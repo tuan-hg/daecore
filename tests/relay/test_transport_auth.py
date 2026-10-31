@@ -104,6 +104,35 @@ def _mac_secret_of(relay, daemon: _FakeDaemon, authorization: str, candidates) -
     return None
 
 
+@pytest.mark.parametrize('boundary', ['before_challenge', 'after_challenge', 'credential_refresh'])
+def test_generation_binding_never_sends_content_to_a_successor(relay, monkeypatch, tmp_path, boundary):
+    write_pidfile(tmp_path, current_pidfile_document())
+    daemon = _FakeDaemon(relay)
+    generation = ['old']
+    monkeypatch.setattr(relay, '_daemon_generation_from_pidfile', lambda _url: generation[0])
+
+    def transport(request, **kwargs):
+        result = daemon(request, **kwargs)
+        if boundary == 'after_challenge':
+            generation[0] = 'new'
+        return result
+
+    def reject(_ticket):
+        generation[0] = 'new'
+        raise _http_error(_URL, 401, relay.unauthenticated_jsonrpc_error(5))
+
+    monkeypatch.setattr(relay, 'urlopen', transport)
+    if boundary == 'before_challenge':
+        generation[0] = 'new'
+    elif boundary == 'credential_refresh':
+        daemon.on_frame = reject
+    with pytest.raises(relay._DaemonUnreachable) as error:
+        relay.post_jsonrpc(_URL, _FRAME, timeout=5, generation='old')
+    assert error.value.never_sent
+    assert len(daemon.frames) == (1 if boundary == 'credential_refresh' else 0)
+    assert len(daemon.challenges) == (0 if boundary == 'before_challenge' else 1)
+
+
 def test_every_frame_carries_a_fresh_ticket_bound_to_the_pidfile_secret(
     relay, monkeypatch, tmp_path,
 ):

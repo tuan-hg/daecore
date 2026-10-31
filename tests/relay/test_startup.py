@@ -698,7 +698,7 @@ def test_recovery_refuses_a_foreign_process_on_the_managed_port(
     )
     monkeypatch.setattr(
         relay,
-        "_reattach",
+        "_discover",
         lambda *_a, **_k: pytest.fail("MCP must not be forwarded to a foreign port"),
     )
 

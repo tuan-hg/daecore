@@ -24,6 +24,8 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -2505,7 +2507,7 @@ def _daemon_generation_from_pidfile(url: str) -> tuple[str, int, str, str, str] 
 
     The relay cannot import daemon identity helpers. The pidfile is the daemon's
     stdlib-readable generation marker; when a long-lived relay sees it change for
-    the same host/port, its cached MCP session id is stale before the next POST.
+    the same endpoint, its cached discovery is stale before the next POST.
     """
     pidfile = _read_pidfile()
     if not pidfile:
@@ -2516,7 +2518,7 @@ def _daemon_generation_from_pidfile(url: str) -> tuple[str, int, str, str, str] 
         pid_port = int(pidfile["port"])
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
-    if pid_host != url_host or pid_port != url_port:
+    if not same_daemon_endpoint(pid_host, pid_port, url_host, url_port):
         return None
 
     pid = pidfile.get("pid")
@@ -5818,6 +5820,7 @@ def post_jsonrpc(
     *,
     timeout: float,
     explicit: bool | None = None,
+    generation=None,
 ) -> list[dict]:
     """POST one JSON-RPC frame carrying a per-frame ticket for this run's secret.
 
@@ -5848,21 +5851,36 @@ def post_jsonrpc(
         raise _DaemonUnreachable("daemon endpoint unparseable", never_sent=True) from None
     if explicit is None:
         explicit = url in _EXPLICIT_URLS
+    deadline = time.monotonic() + timeout
+
+    def _remaining():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _DaemonUnreachable('relay request deadline expired before dispatch', never_sent=True)
+        return remaining
+
+    def _check_generation():
+        if generation is not None and _daemon_generation_from_pidfile(url) != generation:
+            raise _DaemonUnreachable('daemon generation changed before dispatch', never_sent=True)
 
     def _send(secret: str | None) -> list[dict]:
+        _check_generation()
         headers = daemon_headers(payload)
         if secret is not None:
-            ticket, reason = acquire_ticket_detail(host, port, secret, timeout=min(timeout, 5.0))
+            ticket, reason = acquire_ticket_detail(host, port, secret, timeout=min(_remaining(), 5.0))
             if ticket is None:
                 raise _Unproven(reason)
             headers.update(ticket_header(ticket))
-        return _post_jsonrpc_once(url, payload, timeout=timeout, headers=headers)
+        _check_generation()
+        return _post_jsonrpc_once(url, payload, timeout=_remaining(), headers=headers)
 
     def _fresh_secret(previous: str) -> str | None:
+        _check_generation()
         _forget_secret(host, port)
         fresh = _secret_credential(host, port)
         return fresh if fresh and fresh != previous else None
 
+    _check_generation()
     secret = _secret_credential(host, port)
     if secret is None:
         if not explicit:
@@ -5886,6 +5904,7 @@ def post_jsonrpc(
                 f"daemon identity unproven ({again.reason})", never_sent=True,
             ) from again
     except _Unauthenticated as refused:
+        _check_generation()
         _forget_secret(host, port)
         fresh = _secret_credential(host, port)
         if fresh is None:
@@ -6075,34 +6094,15 @@ def _post_jsonrpc_once(
 # transport proves they never left (daecore recalls ACTIVATE returned records,
 # so a blind replay would double-count lifecycle events).
 #
-# HALF-DUPLEX (DELIBERATE)
-# ------------------------
-# This relay is half-duplex by design: ``run_relay`` reads one stdin frame,
-# performs a blocking POST to the daemon, writes the reply, then reads the next
-# frame. The ``daecore-mcp`` launcher it replaces is full-duplex (two concurrent
-# anyio pumps). Half-duplex means a host-issued ``notifications/cancelled`` that
-# arrives WHILE a ``tools/call`` POST is in flight is buffered in the OS pipe and
-# only read after that POST completes -- mid-call cancellation is a no-op, and a
-# concurrent second request is serialized behind the in-flight call.
-#
-# That is intentional and behaviorally equivalent here, because the daemon does
-# NOT honor cancellation: every daecore MCP tool runs synchronously on a worker
-# thread and a Python thread cannot be force-cancelled (see
-# ``server.tool_runtime`` -- the daemon's only recourse for a runaway tool is its
-# own fixed tool deadline + hard-exit watchdog, NOT a
-# ``notifications/cancelled`` frame; the daemon server path has zero cancellation
-# handling). Forwarding a cancel promptly would therefore buy nothing: the tool
-# runs to completion either way. The stall is also bounded -- the daemon answers
-# within its own tool timeout, which is exactly why the relay's read timeout sits
-# a buffer above that bound (see ``_READ_TIMEOUT_SEC``). Restoring full-duplex
-# would inject shared-state concurrency (locking the stdout stream, the session,
-# and ``_RelayState.pending`` across threads) into the one module whose
-# load-bearing property is native-free simplicity, for no functional gain.
-#
-# If a future daemon gains real per-request cancellation (an async tool the
-# daemon can abort on a ``notifications/cancelled``), THIS is the constraint that
-# must be revisited -- move the blocking POST onto a worker thread so the stdin
-# reader can act on an out-of-band cancel while a call is outstanding.
+# BOUNDED CONCURRENT FORWARDING
+# -----------------------------
+# The stdin reader admits at most eight requests to sender threads. A further
+# request waits for capacity. Initialize is an ordered barrier, and replies may
+# finish out of order afterwards. One state owner coordinates daemon generations
+# and reconnects; no network operation holds its lock. Each pending request owns
+# its original timeout and identity, so a late reply cannot settle a reused id.
+# Notifications remain ordered input and are dropped. In particular cancellation
+# cannot stop a synchronous daemon tool; it does not invent that guarantee here.
 # --------------------------------------------------------------------------- #
 
 
@@ -6385,6 +6385,25 @@ def _is_notification(frame: dict) -> bool:
     return _frame_method(frame) is not None and _frame_id(frame) is None
 
 
+class _RelayAttempt:
+    def __init__(self, frame, *, timeout, epoch, started_at=None):
+        self.frame = frame
+        self.deadline = (time.monotonic() if started_at is None else started_at) + timeout
+        self.epoch = epoch
+        self.dispatched = False
+        self.never_sent = False
+        self.replayed = False
+        self.outage_sequence = 0
+
+    def remaining(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise _DaemonUnreachable(
+                'relay request deadline expired', never_sent=not self.dispatched or self.never_sent,
+            )
+        return remaining
+
+
 class _RelayState:
     """Protocol state carried ACROSS daemon connections.
 
@@ -6396,17 +6415,145 @@ class _RelayState:
     without importing the native-backed MCP SDK.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, out=None, observer=None) -> None:
         self.initialize_request: dict | None = None
-        # request id -> the original request frame (for replay / fail-back).
+        # Only this owner mutates connection state. Network I/O never holds its lock.
+        self._lock = threading.RLock()
+        self._refresh = None
+        self._announcement = threading.Event()
+        self.out = out
+        self.observer = observer
+        self.session = {}
+        self.epoch = 0
+        self._generation_seen = False
+        self.outage_open = False
+        self.outage_sequence = 0
+        # request id -> this exact attempt, never just a reusable id.
         self.pending: dict = {}
 
-    def observe_downstream(self, frame: dict) -> None:
+    @contextmanager
+    def locked(self):
+        with self._lock:
+            try:
+                yield
+            finally:
+                self._announce()
+
+    def _announce(self):
+        if not self._announcement.is_set() or self.out is None:
+            return
+        init_id = _frame_id(self.initialize_request) if self.initialize_request else None
+        initial = self.pending.get(init_id)
+        if initial is not None and initial.frame is self.initialize_request:
+            return
+        if native_lifecycle_disabled():
+            return
+        self._announcement.clear()
+        self.session['awaiting_tools'] = False
+        try:
+            _write_frame(self.out, _list_changed_notification())
+        except (OSError, ValueError):
+            pass
+
+    def available(self):
+        self._announcement.set()
+        # Conversation renewal cannot wait behind a blocked host output.
+        if self._lock.acquire(blocking=False):
+            try:
+                self._announce()
+            finally:
+                self._lock.release()
+
+    def observe_downstream(self, frame: dict, *, started_at=None):
         """Record a host->daemon frame for cross-reconnect replay."""
         if _is_request(frame):
-            self.pending[_frame_id(frame)] = frame
+            request_id = _frame_id(frame)
+            if type(request_id) not in (str, int):
+                return None
+            if request_id in self.pending:
+                return None  # An active id cannot authorize another execution.
+            attempt = _RelayAttempt(frame, timeout=self.session.get('timeout', TOOL_RESPONSE_TIMEOUT_SEC),
+                                    epoch=self.epoch, started_at=started_at)
+            self.pending[request_id] = attempt
             if _frame_method(frame) == "initialize":
                 self.initialize_request = frame
+            return attempt
+        return None
+
+    def live(self, attempt):
+        return self.pending.get(_frame_id(attempt.frame)) is attempt
+
+    def attempt(self, frame):
+        value = self.pending.get(_frame_id(frame))
+        return value if value is not None and value.frame is frame else None
+
+    def notice_generation(self, generation, *, recovered=False):
+        if generation is None and not recovered:
+            return
+        previous = self.session.get('daemon_generation')
+        changed = self._generation_seen and (generation != previous or (generation is None and recovered))
+        self._generation_seen = True
+        self.session['daemon_generation'] = generation
+        if not changed:
+            return
+        self.epoch += 1
+        self.session['attached'] = False
+        self.session['discover'] = None
+        self._announcement.set()
+        for attempt in tuple(self.pending.values()):
+            if not attempt.dispatched or attempt.never_sent:
+                attempt.epoch = self.epoch
+            elif not self.is_replay_safe(attempt.frame):
+                _settle_retry(self.out, self, attempt.frame)
+
+    def refresh(self, factory, attempt, *, url, recovered=False):
+        """Share one discovery/recovery attempt, without locking across its I/O."""
+        with self.locked():
+            future = self._refresh
+            leader = future is None
+            if leader:
+                remaining = attempt.remaining()
+                snapshot = dict(self.session)
+                snapshot['timeout'] = remaining
+                future = self._refresh = Future()
+        if not leader:
+            try:
+                return future.result(timeout=attempt.remaining())
+            except TimeoutError as exc:
+                raise _DaemonUnreachable('relay connection wait expired') from exc
+        try:
+            ready = factory(snapshot)
+            with self.locked():
+                if ready:
+                    if _daemon_generation_from_pidfile(url) != snapshot.get('daemon_generation'):
+                        raise _DaemonUnreachable('daemon changed before discovery was published')
+                    self.notice_generation(snapshot.get('daemon_generation'), recovered=recovered)
+                    self._generation_seen = True
+                    for key in ('attached', 'discover', 'discover_error', 'unserviceable', 'discover_seq'):
+                        if key in snapshot:
+                            self.session[key] = snapshot[key]
+                else:
+                    self.session['attached'] = False
+                self._refresh = None
+            future.set_result(ready)
+            return ready
+        except BaseException as exc:
+            with self.locked():
+                self.session['attached'] = False
+                self._refresh = None
+            future.set_exception(exc)
+            raise
+
+    def outage(self, reason):
+        if not self.outage_open:
+            self.outage_open = True
+            self.outage_sequence += 1
+            _notify_observer(self.observer, 'outage', reason=reason)
+
+    def delivered(self, attempt):
+        if self.outage_open and attempt.outage_sequence == self.outage_sequence:
+            self.outage_open = False
+            _notify_observer(self.observer, 'recovered')
 
     def settle(self, request_id) -> None:
         """Drop a pending request once its response reached the host."""
@@ -6420,25 +6567,6 @@ class _RelayState:
         replaying one that may have already applied would double-count)."""
         return _frame_method(frame) != "tools/call"
 
-    def split_pending(self) -> tuple[list[dict], list[dict]]:
-        """Return ``(replayable, fail_back)`` over pending requests, excluding
-        the captured initialize (the handshake replay answers it separately)."""
-        init_id = _frame_id(self.initialize_request) if self.initialize_request else None
-        replayable: list[dict] = []
-        fail_back: list[dict] = []
-        for request_id, frame in list(self.pending.items()):
-            if request_id == init_id:
-                continue
-            (replayable if self.is_replay_safe(frame) else fail_back).append(frame)
-        return replayable, fail_back
-
-
-# Counts every relay-authored settle (retry-me, unserviceable, or an answer
-# standing in for an unavailable daemon). The pump is single-threaded, so
-# run_relay compares this around one frame to distinguish "returned without
-# raising" from "demonstrably delivered" — a frame the relay settled itself
-# must never close an outage episode as recovered.
-_RETRY_ME_COUNT = 0
 
 
 def _retry_me_error(request_id, message: str | None = None) -> dict:
@@ -6446,8 +6574,6 @@ def _retry_me_error(request_id, message: str | None = None) -> dict:
     left unconfirmed, or to enable an installation deliberately disabled.
     ``message`` names a more specific cause when the caller knows one; a
     disabled installation always wins."""
-    global _RETRY_ME_COUNT
-    _RETRY_ME_COUNT += 1
     if native_lifecycle_state() == "disabled":
         message = f"{TURNED_OFF_NOTICE}."
     elif message is None:
@@ -6463,10 +6589,7 @@ def _unserviceable_error(request_id, reason: str) -> dict:
     """A JSON-RPC error for a request the process at the daemon address can
     never serve. ``reason`` says what it answered instead of a discover
     result; the message names the operator action, because unlike retry-me
-    nothing clears the condition on its own. Counts as a relay-authored
-    settle so an open outage is not closed as recovered by it."""
-    global _RETRY_ME_COUNT
-    _RETRY_ME_COUNT += 1
+    nothing clears the condition on its own."""
     return {
         "jsonrpc": "2.0",
         "id": request_id,
@@ -6495,8 +6618,6 @@ _UNAVAILABLE_INSTRUCTIONS = (
 
 def _answer_locally(out, state: _RelayState, request_id, result: dict) -> None:
     """Answer a request in the daemon's place: a relay-authored settle."""
-    global _RETRY_ME_COUNT
-    _RETRY_ME_COUNT += 1
     state.settle(request_id)
     _write_frame(out, {"jsonrpc": "2.0", "id": request_id, "result": result})
 
@@ -6510,11 +6631,8 @@ def _settle_unavailable(out, state: _RelayState, session: dict, frame: dict) -> 
     An explicit endpoint has no worker that could, so its handshake is told to
     retry like every other request. The relay owns ``ping``.
     """
-    global _RETRY_ME_COUNT
     request_id = _frame_id(frame)
     if request_id is None:
-        # A dropped notification was not delivered either.
-        _RETRY_ME_COUNT += 1
         return
     method = _frame_method(frame)
     if method == "initialize" and session.get("installation_endpoint"):
@@ -6555,7 +6673,7 @@ def _settle_retry(out, state: _RelayState, frame: dict) -> None:
     exit the read loop and kill the relay (host MCP dead). A notification (no
     id) has nothing to answer — drop it silently."""
     rid = _frame_id(frame)
-    if rid is not None:
+    if rid is not None and state.attempt(frame) is not None:
         state.settle(rid)
         _write_frame(out, _retry_me_error(rid))
 
@@ -6565,7 +6683,7 @@ def _deliver_responses(
     state: _RelayState,
     frame: dict,
     frames: list,
-) -> None:
+) -> bool:
     """Relay the daemon's response frames and NEVER leave a request hanging.
 
     A bodyless HTTP error, a malformed 2xx body, or a 202 answered to a
@@ -6576,15 +6694,24 @@ def _deliver_responses(
     legitimately produce no frames and get no backstop.
     """
     rid = _frame_id(frame)
+    if state.attempt(frame) is None:
+        return False
     answered = rid is None
     for response in frames:
-        _write_frame(out, response)
-        state.settle(_frame_id(response))
-        if not answered and _frame_id(response) == rid:
+        if not isinstance(response, dict):
+            continue
+        response_id = _frame_id(response)
+        if _is_notification(response):
+            _write_frame(out, response)
+        elif not answered and type(response_id) is type(rid) and response_id == rid:
+            _write_frame(out, response)
+            state.settle(rid)
             answered = True
     if not answered:
         state.settle(rid)
         _write_frame(out, _retry_me_error(rid))
+    return rid is not None and answered
+
 
 
 def _stamp_transport_meta(
@@ -6734,7 +6861,12 @@ def _discover(url: str, state: _RelayState, session: dict) -> None:
     session["discover_error"] = None
     session["unserviceable"] = None
     try:
-        frames = post_jsonrpc(url, frame, timeout=session["timeout"])
+        generation = _daemon_generation_from_pidfile(url)
+        kwargs = {'generation': generation} if generation is not None else {}
+        frames = post_jsonrpc(url, frame, timeout=session["timeout"], **kwargs)
+        if _daemon_generation_from_pidfile(url) != generation:
+            raise _DaemonUnreachable('daemon changed during discovery', never_sent=True)
+        session['daemon_generation'] = generation
     except _EndpointChanged:
         session["attached"] = True
         session["unserviceable"] = "answered server/discover with a bodyless HTTP 404"
@@ -6804,98 +6936,32 @@ def _initialize_result_from_discover(discover: dict | None, host_init: dict | No
     return result
 
 
-def _reattach(url: str, state: _RelayState, session: dict) -> dict | None:
-    """(Re)attach to a possibly new daemon.
-
-    Refreshes the discover cache and records the generation of the daemon
-    that answered, so swap detection compares against THIS attachment.
-    Returns the synthesized ``initialize`` answer for a host whose handshake
-    died unanswered, or None when no handshake was captured or the daemon
-    answered no discover: a fabricated handshake would hide the failure and
-    strip the server's real capabilities and instructions for the whole
-    session.
-    """
-    _discover(url, state, session)
-    session["daemon_generation"] = _daemon_generation_from_pidfile(url)
-    if state.initialize_request is None or session.get("discover") is None:
-        return None
-    return {
-        "jsonrpc": "2.0",
-        "id": _frame_id(state.initialize_request),
-        "result": _initialize_result_from_discover(
-            session.get("discover"), state.initialize_request,
-        ),
-    }
-
-
-def _preflight_attach(
-    url: str,
-    frame: dict,
-    state: _RelayState,
-    session: dict,
-    out,
-) -> bool:
-    """Attach on first use and refresh a stale attachment.
-
-    Runs BEFORE the frame is posted, so there is no at-most-once replay risk.
-    First frame of a relay lifetime: discover the daemon. Pidfile-generation
-    change: re-discover (the swapped daemon may expose a different surface)
-    and nudge a tool re-list so the host reconciles it. Returns whether a
-    probe was posted for this frame.
-    """
-    if not session.get("attached"):
-        _discover(url, state, session)
-        session["daemon_generation"] = _daemon_generation_from_pidfile(url)
-        return True
-    current = _daemon_generation_from_pidfile(url)
-    recorded = session.get("daemon_generation")
-    if recorded is None:
-        session["daemon_generation"] = current
+def _preflight_attach(url, frame, state, session, out) -> bool:
+    """Share discovery, then use only the cache for the currently observed daemon."""
+    with state.locked():
+        attempt = state.attempt(frame)
+        if attempt is None:
+            return False
+        state.notice_generation(_daemon_generation_from_pidfile(url))
+        needs_probe = not session.get('attached') or (
+            _frame_method(frame) == 'initialize' and session.get('discover') is None
+        )
+    if not needs_probe:
         return False
-    if current is None or current == recorded:
-        return False
-    session["daemon_generation"] = current
-    method = _frame_method(frame)
-    if method is None or method == "initialize":
-        _discover(url, state, session)
+
+    def discover(snapshot):
+        _discover(url, state, snapshot)
         return True
-    _reattach(url, state, session)
-    _write_frame(out, _list_changed_notification())
+
+    state.refresh(discover, attempt, url=url)
     return True
-
-
-def _resume_after_reconnect(
-    out, state: _RelayState, init_response: dict | None,
-) -> None:
-    """Reconcile a daemon swap with the host: answer a died-mid-handshake
-    initialize, fail pending writes honestly, and nudge a tool re-list.
-
-    Pending READS are NOT auto-replayed here: under the per-POST transport the
-    relay re-drives each still-pending read through the normal request path on
-    its next host retry. Mirrors mcp_launcher._resume_after_reconnect's
-    fail-back + list_changed contract; the SDK relay's read-replay is unneeded
-    because there is no long-lived session pump to resume into.
-    """
-    init_id = _frame_id(state.initialize_request) if state.initialize_request else None
-    if init_id is not None and init_id in state.pending and init_response is not None:
-        state.settle(init_id)
-        rewritten = dict(init_response)
-        rewritten["id"] = init_id
-        _write_frame(out, rewritten)
-
-    _replayable, fail_back = state.split_pending()
-    for frame in fail_back:
-        request_id = _frame_id(frame)
-        state.settle(request_id)
-        _write_frame(out, _retry_me_error(request_id))
-    _write_frame(out, _list_changed_notification())
 
 
 # --------------------------------------------------------------------------- #
 # Main pump.
 # --------------------------------------------------------------------------- #
 
-def _answer_initialize(frame: dict, state: _RelayState, session: dict, out) -> None:
+def _answer_initialize(frame: dict, state: _RelayState, session: dict, out) -> bool:
     """Answer the host's handshake with the discovered surface or its typed refusal."""
     rid = _frame_id(frame)
     state.settle(rid)
@@ -6908,16 +6974,17 @@ def _answer_initialize(frame: dict, state: _RelayState, session: dict, out) -> N
             _write_frame(out, {"jsonrpc": "2.0", "id": rid, "error": dict(error)})
         else:
             _write_frame(out, _retry_me_error(rid))
-        return
+        return isinstance(error, dict)
     _write_frame(out, {
         "jsonrpc": "2.0", "id": rid,
         "result": _initialize_result_from_discover(discover, frame),
     })
+    return True
+
 
 
 def _reject_unsendable_name(frame: dict, state: _RelayState, out) -> bool:
     """Settle a named request whose name cannot ride the required HTTP header."""
-    global _RETRY_ME_COUNT
     method = _frame_method(frame)
     name_key = _NAME_BEARING_METHODS.get(method) if isinstance(method, str) else None
     if not name_key:
@@ -6929,7 +6996,6 @@ def _reject_unsendable_name(frame: dict, state: _RelayState, out) -> bool:
     # The value must ride Mcp-Name verbatim. Fail honestly before http.client
     # raises inside POST and the host loops on an impossible retry.
     rid = _frame_id(frame)
-    _RETRY_ME_COUNT += 1
     state.settle(rid)
     _write_frame(out, {
         "jsonrpc": "2.0", "id": rid,
@@ -6945,106 +7011,79 @@ def _reject_unsendable_name(frame: dict, state: _RelayState, out) -> bool:
     return True
 
 
-def _forward_request(
-    url: str,
-    frame: dict,
-    state: _RelayState,
-    session: dict,
-    out,
-) -> None:
-    """Forward one host frame to the daemon and relay the answer to the host.
+def _post_attempt(url, frame, state, session, out) -> bool:
+    """Post outside the state lock; deliver only to the original pending attempt."""
+    with state.locked():
+        attempt = state.attempt(frame)
+        if attempt is None:
+            return False
+        timeout = attempt.remaining()
+        generation = session.get('daemon_generation')
+        attempt.epoch = state.epoch
+        attempt.dispatched = True
+        attempt.never_sent = False
+        attempt.outage_sequence = state.outage_sequence
+        _stamp_daemon_meta(frame, state)
+    kwargs = {'generation': generation} if generation is not None else {}
+    try:
+        frames = post_jsonrpc(url, frame, timeout=timeout, **kwargs)
+    except _EndpointChanged as exc:
+        raise _DaemonUnreachable(
+            'daemon endpoint changed shape (bodyless HTTP 404)',
+        ) from exc
+    except _DaemonUnreachable as exc:
+        with state.locked():
+            attempt.never_sent = exc.never_sent
+        raise
+    with state.locked():
+        state.notice_generation(_daemon_generation_from_pidfile(url))
+        if not state.live(attempt):
+            return False
+        if attempt.epoch != state.epoch:
+            raise _DaemonUnreachable('daemon changed while answering')
+        attempt.remaining()
+        return _deliver_responses(out, state, frame, frames)
 
-    The stdio host speaks the handshake protocol and the daemon the 2026
-    sessionless one, so the relay translates. ``initialize`` is answered
-    locally from the cached ``server/discover`` result -- or with the
-    daemon's own typed refusal of the probe, or with the unserviceable error
-    naming what answered instead of a daemon. Only the installation's own
-    endpoint, disabled or unavailable, accepts the handshake without tools
-    (``_settle_unavailable``); nothing is probed or proxied while Daecore is
-    disabled. ``ping`` is answered locally (the 2026 surface
-    does not define it; the daemon would answer METHOD_NOT_FOUND). ALL
-    notifications are dropped: the protocol defines no client->server
-    notifications over HTTP, so POSTing one only draws a malformed-request
-    ``id: null`` error frame the host never asked for -- and the daemon has
-    no cancellation handling for ``notifications/cancelled`` either way.
-    Everything else posts with the daemon envelope. If the pidfile already
-    proves a generation change before this frame is posted, the relay
-    re-discovers first. ``http_transport._DaemonUnreachable`` propagates unchanged so
-    run_relay's recovery path applies. Every frame settled without reaching
-    the daemon counts as relay-authored, so it never closes an outage.
-    """
-    global _RETRY_ME_COUNT
-    # Stamp transport meta (cwd + episode) BEFORE observe_downstream records
-    # the frame, so both ride along on a recovery replay too
-    # (observe_downstream stores the same dict reference into state.pending /
-    # initialize_request).
-    _stamp_transport_meta(frame)
-    state.observe_downstream(frame)
+
+def _forward_request(url, frame, state, session, out) -> bool:
+    """Translate one admitted request, sharing only connection state with peers."""
     method = _frame_method(frame)
     rid = _frame_id(frame)
-    if method == "tools/list" and rid is not None and session.get("awaiting_tools"):
-        # Until the worker announces the daemon's tools, the session lists
-        # none; the worker clears the flag before it writes the announcement.
-        _answer_locally(out, state, rid, {"tools": []})
-        return
-    if native_lifecycle_disabled():
-        # A disabled installation or workspace is never probed or proxied.
-        _settle_unavailable(out, state, session, frame)
-        return
-    if _is_notification(frame):
-        # Nothing forwards a notification, so it neither probes the daemon
-        # nor starts one ahead of the requests queued behind it.
-        _RETRY_ME_COUNT += 1
-        return
-    probed = _preflight_attach(url, frame, state, session, out)
-    if (
-        method == "initialize" and rid is not None
-        and session.get("discover") is None and not probed
-    ):
-        # The cache was left empty by the daemon's typed refusal of an earlier
-        # probe: one fresh probe, so a refusal that has cleared since is not
-        # reported stale to a host that is (re)connecting now.
-        _discover(url, state, session)
-    reason = session.get("unserviceable")
-    if reason:
-        # The process at the address provably serves no daemon surface, so
-        # nothing is posted to it: every request is answered with the cause,
-        # and the next frame probes again because the fix is a restart.
-        session["attached"] = False
-        if rid is not None:
+    with state.locked():
+        if state.attempt(frame) is None:
+            return False
+        if method == 'tools/list' and session.get('awaiting_tools'):
+            _answer_locally(out, state, rid, {'tools': []})
+            return False
+        if native_lifecycle_disabled():
+            _settle_unavailable(out, state, session, frame)
+            return False
+    _preflight_attach(url, frame, state, session, out)
+    with state.locked():
+        attempt = state.attempt(frame)
+        if attempt is None:
+            return False
+        attempt.remaining()
+        reason = session.get('unserviceable')
+        if reason:
+            session['attached'] = False
             state.settle(rid)
             _write_frame(out, _unserviceable_error(rid, reason))
-        return
-    if method == "initialize" and rid is not None:
-        _answer_initialize(frame, state, session, out)
-        return
-    if method == "ping":
-        _answer_locally(out, state, rid, {})
-        return
-    if _reject_unsendable_name(frame, state, out):
-        return
-    _stamp_daemon_meta(frame, state)
-    try:
-        frames = post_jsonrpc(url, frame, timeout=session["timeout"])
-    except _EndpointChanged as exc:
-        # A BODYLESS 404: the process behind this URL no longer serves the
-        # sessionless surface (the daemon's METHOD_NOT_FOUND 404 carries a
-        # JSON-RPC body and is delivered as a normal answer by http_transport.post_jsonrpc).
-        # The attachment is gone; the one recovery path owns what follows:
-        # it opens the outage episode, proves the listener's identity,
-        # re-attaches, replays a protocol read once, and fails a tools/call
-        # back because a 404 does not prove the call never ran.
-        session["attached"] = False
-        session["discover"] = None
-        raise _DaemonUnreachable(
-            "daemon endpoint changed shape (bodyless HTTP 404)",
-        ) from exc
-    _deliver_responses(out, state, frame, frames)
+            return False
+        if method == 'initialize':
+            attempt.outage_sequence = state.outage_sequence
+            return _answer_initialize(frame, state, session, out)
+        if method == 'ping':
+            _answer_locally(out, state, rid, {})
+            return False
+        if _reject_unsendable_name(frame, state, out):
+            return False
+    return _post_attempt(url, frame, state, session, out)
 
 
 def _wait_for_draining_endpoint(host, port, spawn_timeout) -> bool:
     """Wait within the existing drain budget and report whether the endpoint survived."""
-    drain_deadline = time.monotonic() + min(30.0, max(5.0, spawn_timeout))
+    drain_deadline = time.monotonic() + min(30.0, max(0.0, spawn_timeout))
     while time.monotonic() < drain_deadline:
         if not tcp_alive(host, port, timeout=0.5):
             break
@@ -7053,154 +7092,83 @@ def _wait_for_draining_endpoint(host, port, spawn_timeout) -> bool:
 
 
 def _replay_recovered_frame(url, frame, state, session, out, request_id) -> bool:
-    """Replay an admitted frame once, settling delivery failures exactly once."""
-    _stamp_daemon_meta(frame, state)
+    """Replay one proved safe attempt once, within its original budget."""
+    with state.locked():
+        attempt = state.attempt(frame)
+        if attempt is None:
+            return False
+        if attempt.replayed:
+            _settle_retry(out, state, frame)
+            return False
+        attempt.replayed = True
     try:
-        frames = post_jsonrpc(url, frame, timeout=session["timeout"])
-        _deliver_responses(out, state, frame, frames)
-        return True
+        return _post_attempt(url, frame, state, session, out)
     except (_EndpointChanged, _DaemonUnreachable):
-        if request_id is not None:
-            state.settle(request_id)
-            _write_frame(out, _retry_me_error(request_id))
+        with state.locked():
+            _settle_retry(out, state, frame)
         return False
 
 
 def _recover_unreachable_daemon(
-    url: str,
-    host: str,
-    port: int,
-    frame: dict,
-    state: _RelayState,
-    session: dict,
-    out,
-    spawn_timeout: float,
-    *,
-    never_sent: bool = False,
-    draining: bool = False,
-    allow_spawn: bool = True,
+    url, host, port, frame, state, session, out, spawn_timeout, *,
+    never_sent=False, draining=False, allow_spawn=True,
 ) -> bool:
-    """Recover from a DOWN (not merely replaced) daemon, then settle ``frame``.
-
-    Surviving the update sweep is necessary but NOT sufficient: the daemon is
-    legitimately absent after its final-detach shutdown and during the update
-    window, so a relay that only fails back forever would leave the host's MCP
-    dead until a manual restart. This restores service by demand-starting the
-    daemon. Readiness remains server-side admission for the recovered frame;
-    this single-threaded stdio pump never waits for model warm-up.
-
-    HARD GUARD: never spawn while ``_update_in_progress()`` -- the venv is being
-    replaced, and spawning into it is the exact corruption the non-venv relay
-    exists to avoid. While the lock is held the call fails back and the host's
-    retries ride until it clears (the stdlib equivalent of the SDK's extended
-    ``_UPDATE_RECONNECT_WINDOW_SEC``).
-
-    A daemon that is still TCP-alive is "slow, not down" (a long tool tripped the
-    relay's read timeout): skip the spawn -- a second ``daecore serve`` would
-    only fail to bind the in-use port and churn -- and recover by re-attaching
-    to the live daemon.
-
-    The host's handshake never waits here for a daemon start: the
-    installation's endpoint accepts it without tools, and the conversation
-    worker starts the daemon and announces them (``_settle_unavailable``).
-    """
-    request_id = _frame_id(frame)
-    if native_lifecycle_disabled():
-        _settle_unavailable(out, state, session, frame)
-        return False
-    daemon_alive = tcp_alive(host, port)
-    if _update_in_progress():
-        _settle_unavailable(out, state, session, frame)
-        return False
-    if draining and daemon_alive and _frame_method(frame) != "initialize":
-        # A draining daemon still accepts TCP while it refuses work, so the
-        # aliveness probe alone would misread it as "slow, not down", skip
-        # the respawn, and bounce the frame off the same refusal. The drain
-        # ends with the process exiting (final-detach) or being terminated
-        # by its replacer: wait — bounded — for the port to actually drop,
-        # then take the ordinary demand-start path so the never-sent frame
-        # really is delivered exactly once to the successor. The handshake
-        # does not wait: the drain refusal settles it without tools.
-        daemon_alive = _wait_for_draining_endpoint(host, port, spawn_timeout)
-    if daemon_alive and allow_spawn and not _local_daemon_identity(host, port):
-        # The locally managed endpoint is not identified by TCP occupancy.
-        # A different process can take the old port between daemon death and
-        # recovery; never re-attach to it or forward an MCP frame. Explicit
-        # URLs set ``allow_spawn=False`` and remain operator-authorized remote
-        # endpoints that cannot be proven through this installation's pidfile.
-        _settle_unavailable(out, state, session, frame)
-        return False
-    if not daemon_alive:
-        if (
-            not allow_spawn
-            or _frame_method(frame) == "initialize"
-            or not maybe_spawn_daemon(host, port, spawn_timeout)
-        ):
+    """Share connection recovery; settle or replay each request independently."""
+    with state.locked():
+        attempt = state.attempt(frame)
+        if attempt is None:
+            return False
+        attempt.never_sent = never_sent or not attempt.dispatched
+        if native_lifecycle_disabled():
             _settle_unavailable(out, state, session, frame)
             return False
-        # Do not wait for the readiness boundary here. This function runs on
-        # the one stdio pump, and the recovered frame's daemon-side deadline
-        # already includes its bounded readiness wait. Blocking here would
-        # freeze initialize/cancel/other frames for the full warm-up.
+        # A failure from an older generation cannot invalidate a newer cache.
+        if attempt.epoch == state.epoch:
+            session['attached'] = False
 
-    # Daemon is reachable again (respawned, or alive-but-was-slow). Protocol
-    # reads retry in-band. A tools/call is replayed only when the transport proves
-    # the POST was never sent; maybe-applied calls still fail back.
-    if _is_notification(frame):
-        return False
-    # Recovery is STRICTLY at-most-once for state-changing calls. A timeout/reset
-    # may have reached and applied inside the daemon, so a non-idempotent tool
-    # (recall ACTIVATE, correct_memory / annotate_memory, forget) cannot be
-    # blindly replayed. Re-attach so subsequent frames work; replay
-    # only protocol reads and tools/call frames whose connection was refused before
-    # any POST left the relay.
+    def recover(snapshot):
+        attempt.remaining()
+        if native_lifecycle_disabled() or _update_in_progress():
+            return False
+        daemon_alive = tcp_alive(host, port)
+        if draining and daemon_alive and _frame_method(frame) != 'initialize':
+            daemon_alive = _wait_for_draining_endpoint(
+                host, port, min(spawn_timeout, attempt.remaining()),
+            )
+        if daemon_alive and allow_spawn and not _local_daemon_identity(host, port):
+            return False
+        if not daemon_alive:
+            if not allow_spawn or _frame_method(frame) == 'initialize':
+                return False
+            if not maybe_spawn_daemon(host, port, min(spawn_timeout, attempt.remaining())):
+                return False
+        snapshot['timeout'] = attempt.remaining()
+        _discover(url, state, snapshot)
+        return True
+
     try:
-        init_response = _reattach(url, state, session)
+        ready = state.refresh(recover, attempt, url=url, recovered=True)
     except (_EndpointChanged, _DaemonUnreachable):
-        # Daemon died during the discover. Settle the frame rather than
-        # letting the raise escape run_relay's `except http_transport._DaemonUnreachable`
-        # handler (which does NOT re-catch) and kill the relay pump -> host
-        # MCP dead.
-        _settle_unavailable(out, state, session, frame)
-        return False
-    reason = session.get("unserviceable")
-    if reason:
-        # Reachable, identified, and still not a daemon surface: nothing is
-        # replayed into it. The host learns the cause; the next frame probes
-        # again through _forward_request.
-        session["attached"] = False
-        if request_id is not None:
-            state.settle(request_id)
-            _write_frame(out, _unserviceable_error(request_id, reason))
-        return False
-    if not _RelayState.is_replay_safe(frame):
-        if never_sent:
-            # The connection was REFUSED, so this tools/call never reached the
-            # daemon and never executed. The daemon is reachable again (respawned
-            # or recovered), so replay it exactly once instead of bothering the
-            # host with retry-me -- this is the cold-start / demand-shutdown case
-            # where the first call would otherwise ALWAYS fail back. A timeout or
-            # reset leaves never_sent=False, so a maybe-applied call still fails
-            # back below.
-            return _replay_recovered_frame(url, frame, state, session, out, request_id)
-        # maybe-applied tools/call: reconcile the swap (fails this call back with
-        # retry-me via split_pending's fail-back + nudges a tool re-list). NOT
-        # replayed -- the POST may already have applied.
-        _resume_after_reconnect(out, state, init_response)
-        return False
-    if _frame_method(frame) == "initialize":
-        # The re-attach already synthesized this handshake's answer from the
-        # fresh discover; the daemon has no initialize to forward.
-        if init_response is not None:
-            state.settle(request_id)
-            _write_frame(out, init_response)
-            return True
-        elif request_id is not None:
-            state.settle(request_id)
-            _write_frame(out, _retry_me_error(request_id))
-        return False
-    # Replay-safe protocol read: re-drive in-band under the fresh attachment.
-    return _replay_recovered_frame(url, frame, state, session, out, request_id)
+        ready = False
+    with state.locked():
+        if not state.live(attempt):
+            return False
+        if not ready:
+            _settle_unavailable(out, state, session, frame)
+            return False
+        reason = session.get('unserviceable')
+        if reason:
+            session['attached'] = False
+            state.settle(_frame_id(frame))
+            _write_frame(out, _unserviceable_error(_frame_id(frame), reason))
+            return False
+        if _frame_method(frame) == 'initialize':
+            attempt.outage_sequence = state.outage_sequence
+            return _answer_initialize(frame, state, session, out)
+        if not state.is_replay_safe(frame) and not attempt.never_sent:
+            _settle_retry(out, state, frame)
+            return False
+    return _replay_recovered_frame(url, frame, state, session, out, _frame_id(frame))
 
 
 def _notify_observer(observer, event: str, **fields) -> None:
@@ -7215,18 +7183,11 @@ def _notify_observer(observer, event: str, **fields) -> None:
         pass
 
 
-def _start_relay_attachment(host, port, spawn_timeout, session, out_stream, *, allow_spawn):
-    """Start the renewable conversation lease; the pump retains EOF cleanup ownership."""
-    def _announce_tools() -> None:
-        # The worker attached: a session that awaits its tools learns they
-        # exist, unless Daecore was disabled meanwhile.
-        if not session.get("awaiting_tools") or native_lifecycle_disabled():
-            return
-        session["awaiting_tools"] = False
-        try:
-            _write_frame(out_stream, _list_changed_notification())
-        except (OSError, ValueError):
-            pass  # The host is gone; the pump ends at EOF.
+def _start_relay_attachment(host, port, spawn_timeout, state, *, allow_spawn):
+    """Start the renewable lease; only the state owner announces its tools."""
+    def _announce_tools():
+        if state.session.get('awaiting_tools'):
+            state.available()
 
     attachment = ConversationAttachment(
         host, port, spawn_timeout, allow_spawn=allow_spawn,
@@ -7246,7 +7207,7 @@ def _start_relay_attachment(host, port, spawn_timeout, session, out_stream, *, a
         attachment = None
         # Nothing can announce tools later, so a handshake the daemon
         # cannot answer is refused rather than accepted without them.
-        session["installation_endpoint"] = False
+        state.session["installation_endpoint"] = False
     return attachment
 
 
@@ -7327,8 +7288,9 @@ def run_relay(
     if spawn_timeout is None:
         spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
-    state = _RelayState()
-    session: dict = {
+    state = _RelayState(out=out_stream, observer=observer)
+    session = state.session
+    session.update({
         "timeout": timeout,
         "daemon_generation": None,
         # Attachment state: the first frame discovers the daemon
@@ -7341,52 +7303,84 @@ def run_relay(
         # Only the installation's own endpoint has a worker that can announce
         # tools to a handshake answered without them.
         "installation_endpoint": allow_spawn,
-    }
-    # One outage spans every consecutive unreachable episode; it closes only
-    # when a later frame demonstrably succeeds end to end, so a respawn that
-    # never actually restored service does not report a recovery.
-    outage_open = False
-
+    })
     attachment = (
-        _start_relay_attachment(
-            host, port, spawn_timeout, session, out_stream, allow_spawn=allow_spawn,
-        ) if hold_conversation else None
+        _start_relay_attachment(host, port, spawn_timeout, state, allow_spawn=allow_spawn)
+        if hold_conversation else None
     )
-    try:
-        for frame in _relay_frames(in_stream):
+    capacity = threading.BoundedSemaphore(MAX_INFLIGHT_REQUESTS)
+
+    def process(attempt):
+        frame = attempt.frame
+        try:
+            delivered = _forward_request(url, frame, state, session, out_stream)
+        except _DaemonUnreachable as exc:
+            with state.locked():
+                if not state.live(attempt):
+                    return
+                state.outage(str(exc) or 'daemon unreachable')
             try:
-                retry_marks_before = _RETRY_ME_COUNT
-                _forward_request(url, frame, state, session, out_stream)
-                if outage_open and _RETRY_ME_COUNT == retry_marks_before:
-                    # Demonstrated delivery only: a frame the relay settled back
-                    # with retry-me returned "successfully" too, and must not
-                    # close the outage as recovered.
-                    outage_open = False
-                    _notify_observer(observer, "recovered")
-            except _DaemonUnreachable as exc:
-                if not outage_open:
-                    outage_open = True
-                    _notify_observer(
-                        observer, "outage", reason=str(exc) or "daemon unreachable",
-                    )
-                try:
-                    recovered = _recover_unreachable_daemon(
-                        url, host, port, frame, state, session,
-                        out_stream, spawn_timeout, never_sent=exc.never_sent,
-                        draining=exc.draining,
-                        allow_spawn=allow_spawn,
-                    )
-                    if outage_open and recovered:
-                        outage_open = False
-                        _notify_observer(observer, "recovered")
-                except Exception:  # noqa: BLE001 — recovery must never kill the pump
+                delivered = _recover_unreachable_daemon(
+                    url, host, port, frame, state, session, out_stream,
+                    spawn_timeout, never_sent=exc.never_sent, draining=exc.draining,
+                    allow_spawn=allow_spawn,
+                )
+            except Exception:  # noqa: BLE001 - fail this frame without killing the pipe
+                with state.locked():
                     _settle_retry(out_stream, state, frame)
-            except Exception:  # noqa: BLE001 — no single frame may kill the relay pump
-                # The relay is the transport every recall and memory flow rides; an
-                # unexpected raise must fail THAT frame back to the host (retry-me) and
-                # keep pumping, never exit the loop and leave the host MCP dead.
+                return
+        except Exception:  # noqa: BLE001 - fail this frame without killing the pipe
+            with state.locked():
                 _settle_retry(out_stream, state, frame)
+            return
+        if delivered:
+            with state.locked():
+                state.delivered(attempt)
+
+    try:
+        with ThreadPoolExecutor(
+            max_workers=MAX_INFLIGHT_REQUESTS, thread_name_prefix='daecore-relay',
+        ) as senders:
+            for frame in _relay_frames(in_stream):
+                if not _is_request(frame) or type(_frame_id(frame)) not in (str, int):
+                    continue  # Notifications, including cancellation, have no daemon action.
+                started_at = time.monotonic()
+                with state.locked():
+                    if _frame_id(frame) in state.pending:
+                        continue
+                initialize = _frame_method(frame) == 'initialize'
+                permits = MAX_INFLIGHT_REQUESTS if initialize else 1
+                acquired = 0
+                for _ in range(permits):
+                    if not capacity.acquire(timeout=max(0.0, started_at + timeout - time.monotonic())):
+                        break
+                    acquired += 1
+                if acquired != permits:
+                    for _ in range(acquired):
+                        capacity.release()
+                    _write_frame(out_stream, _retry_me_error(_frame_id(frame)))
+                    continue
+                with state.locked():
+                    _stamp_transport_meta(frame)
+                    attempt = state.observe_downstream(frame, started_at=started_at)
+                if attempt is None or initialize:
+                    try:
+                        if attempt is not None:
+                            process(attempt)
+                    finally:
+                        for _ in range(permits):
+                            capacity.release()
+                    continue
+                try:
+                    future = senders.submit(process, attempt)
+                except RuntimeError:
+                    with state.locked():
+                        _settle_retry(out_stream, state, frame)
+                    capacity.release()
+                else:
+                    future.add_done_callback(lambda _future: capacity.release())
     finally:
+        # EOF drains admitted work before releasing the conversation's lifetime.
         if attachment is not None:
             attachment.close()
 

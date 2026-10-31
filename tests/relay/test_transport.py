@@ -258,7 +258,7 @@ def test_run_relay_reads_past_the_fixed_tool_deadline(monkeypatch, tmp_path):
 
     posts: list[tuple[str | None, float]] = []
 
-    def _capture(url, payload, *, timeout, explicit=None):
+    def _capture(url, payload, *, timeout, explicit=None, generation=None):
         posts.append((payload.get("method"), timeout))
         if payload.get("id") is None:
             return []
@@ -279,7 +279,8 @@ def test_run_relay_reads_past_the_fixed_tool_deadline(monkeypatch, tmp_path):
         relay.post_jsonrpc = saved
 
     assert relay.TOOL_TIMEOUT_SEC == 30.0
-    assert ("tools/call", 45.0) in posts
+    call_timeout = next(value for method, value in posts if method == "tools/call")
+    assert relay.TOOL_TIMEOUT_SEC < call_timeout <= 45.0
     replies = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
     reply = next(message for message in replies if message.get("id") == 1)
     assert reply["error"]["code"] == MCP_TOOL_TIMEOUT_ERROR_CODE
@@ -340,20 +341,6 @@ def test_update_in_progress_idle_state_is_not_held(monkeypatch, tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_relay_state_split_pending_separates_calls_from_protocol():
-    relay = _load_relay()
-    state = relay._RelayState()
-    state.observe_downstream({"jsonrpc": "2.0", "id": "init", "method": "initialize", "params": {}})
-    state.observe_downstream({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
-    state.observe_downstream({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {}})
-    replayable, fail_back = state.split_pending()
-    replay_methods = [f["method"] for f in replayable]
-    fail_methods = [f["method"] for f in fail_back]
-    assert "tools/list" in replay_methods
-    assert "initialize" not in replay_methods  # excluded -- handshake replay handles it
-    assert fail_methods == ["tools/call"]
-
-
 def test_relay_state_captures_handshake():
     relay = _load_relay()
     state = relay._RelayState()
@@ -362,7 +349,8 @@ def test_relay_state_captures_handshake():
     state.observe_downstream(init)
     state.observe_downstream(notif)
     assert state.initialize_request == init
-    assert state.pending == {"h": init}
+    assert set(state.pending) == {"h"}
+    assert state.pending["h"].frame is init
 
 
 # --------------------------------------------------------------------------- #
@@ -390,6 +378,7 @@ def test_pump_tool_call_404_fails_back_with_retry_me(monkeypatch):
     or a blind replay, because a 404 does not prove the call never ran --
     and the relay re-attaches before the host's re-send is posted."""
     relay = _load_relay()
+    monkeypatch.setattr(relay, "MAX_INFLIGHT_REQUESTS", 1)
     stub_reachable_daemon(relay, monkeypatch)
     transport = _FakeTransport()
     transport.fail_next_404_for_method = "tools/call"
@@ -417,6 +406,7 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
     """If the pidfile proves the daemon changed before a tools/call is sent,
     re-discover first so the call is posted exactly once to the new daemon."""
     relay = _load_relay()
+    monkeypatch.setattr(relay, "MAX_INFLIGHT_REQUESTS", 1)
     home = tmp_path / "home"
     home.mkdir()
     pid = home / "daemon.pid"
@@ -437,7 +427,7 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
 
     transport = _FakeTransport()
 
-    def _transport(url, payload, *, timeout, explicit=None):
+    def _transport(url, payload, *, timeout, explicit=None, generation=None):
         method = payload.get("method")
         # The daemon is swapped while it answers the tools/list; the new
         # daemon republishes the pidfile before the host's next frame.
@@ -556,7 +546,7 @@ class _UnreachableTransport(_FakeTransport):
         self.healed = False
         self.unreachable_for = "tools/call"
 
-    def __call__(self, url, payload, *, timeout, explicit=None):
+    def __call__(self, url, payload, *, timeout, explicit=None, generation=None):
         method = payload.get("method")
         if not self.healed and method == self.unreachable_for:
             raise self._DaemonUnreachable("daemon unreachable (timeout/reset)")
@@ -567,7 +557,7 @@ class _RefusedTransport(_UnreachableTransport):
     """A REFUSED connection (never_sent=True): the daemon never received the POST,
     so the relay may safely REPLAY the triggering tools/call after recovery."""
 
-    def __call__(self, url, payload, *, timeout, explicit=None):
+    def __call__(self, url, payload, *, timeout, explicit=None, generation=None):
         if not self.healed and payload.get("method") == self.unreachable_for:
             raise self._DaemonUnreachable("connection refused", never_sent=True)
         return _FakeTransport.__call__(self, url, payload, timeout=timeout)
@@ -843,9 +833,9 @@ def test_pump_unreachable_but_daemon_alive_skips_spawn():
 class _AllUnreachableTransport(_FakeTransport):
     """Raises _DaemonUnreachable for EVERY call — the forward AND the recovery
     re-attach. Models an alive-but-slow daemon that dies before the recovery
-    discover, so _reattach raises from inside the recovery path."""
+    discover, so _discover raises from inside the recovery path."""
 
-    def __call__(self, url, payload, *, timeout, explicit=None):
+    def __call__(self, url, payload, *, timeout, explicit=None, generation=None):
         raise self._DaemonUnreachable("daemon died during recovery")
 
 
@@ -881,51 +871,6 @@ def test_pump_survives_reattach_failure_during_alive_but_slow_recovery():
         "second frame must be processed — the relay pump must not die on a "
         "recovery-path re-attach failure"
     )
-
-
-# --------------------------------------------------------------------------- #
-# Half-duplex is deliberate: a mid-call cancel is read AFTER the call, and the
-# daemon does not honor cancellation anyway (documented constraint).
-# --------------------------------------------------------------------------- #
-
-
-def test_cancel_during_tool_call_is_dropped_after_the_call_completes():
-    """A ``notifications/cancelled`` queued behind an in-flight ``tools/call`` is
-    read only AFTER the call completes -- the relay is half-duplex -- and is
-    then dropped: the protocol defines no client->server notifications over
-    HTTP and the daemon has no cancellation handling.
-
-    This pins the DELIBERATE constraint (not a latent full-duplex contract): the
-    relay reads one stdin frame at a time, so a cancel buffered in the pipe is
-    not acted on mid-call. If the daemon ever gains real cancellation, this
-    test must flip to assert the cancel is seen mid-call."""
-    relay = _load_relay()
-    order: list[str] = []
-
-    def _transport(url, payload, *, timeout, explicit=None):
-        method = payload.get("method")
-        order.append(method)
-        return [{"jsonrpc": "2.0", "id": payload["id"], "result": {"echo": method}}]
-
-    frames = [
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "brief"}},
-        {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}},
-    ]
-    in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
-    out_stream = io.StringIO()
-    saved = relay.post_jsonrpc
-    relay.post_jsonrpc = _transport
-    try:
-        relay.run_relay(in_stream, out_stream, url="http://x/mcp", timeout=5.0)
-    finally:
-        relay.post_jsonrpc = saved
-
-    # The tools/call was forwarded and answered; the cancel never reached the
-    # daemon, and the call's answer proves it was not read mid-call.
-    assert order == ["server/discover", "tools/call"]
-    out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
-    call_reply = next(f for f in out if f.get("id") == 1)
-    assert call_reply["result"]["echo"] == "tools/call"
 
 
 # --------------------------------------------------------------------------- #

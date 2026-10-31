@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 from daecore.relay_support import identity, protocol
 
@@ -166,6 +167,7 @@ def post_jsonrpc(
     *,
     timeout: float,
     explicit: bool | None = None,
+    generation=None,
 ) -> list[dict]:
     """POST one JSON-RPC frame carrying a per-frame ticket for this run's secret.
 
@@ -196,21 +198,36 @@ def post_jsonrpc(
         raise _DaemonUnreachable("daemon endpoint unparseable", never_sent=True) from None
     if explicit is None:
         explicit = url in _EXPLICIT_URLS
+    deadline = time.monotonic() + timeout
+
+    def _remaining():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _DaemonUnreachable('relay request deadline expired before dispatch', never_sent=True)
+        return remaining
+
+    def _check_generation():
+        if generation is not None and identity._daemon_generation_from_pidfile(url) != generation:
+            raise _DaemonUnreachable('daemon generation changed before dispatch', never_sent=True)
 
     def _send(secret: str | None) -> list[dict]:
+        _check_generation()
         headers = daemon_headers(payload)
         if secret is not None:
-            ticket, reason = identity.acquire_ticket_detail(host, port, secret, timeout=min(timeout, 5.0))
+            ticket, reason = identity.acquire_ticket_detail(host, port, secret, timeout=min(_remaining(), 5.0))
             if ticket is None:
                 raise _Unproven(reason)
             headers.update(protocol.ticket_header(ticket))
-        return _post_jsonrpc_once(url, payload, timeout=timeout, headers=headers)
+        _check_generation()
+        return _post_jsonrpc_once(url, payload, timeout=_remaining(), headers=headers)
 
     def _fresh_secret(previous: str) -> str | None:
+        _check_generation()
         identity._forget_secret(host, port)
         fresh = identity._secret_credential(host, port)
         return fresh if fresh and fresh != previous else None
 
+    _check_generation()
     secret = identity._secret_credential(host, port)
     if secret is None:
         if not explicit:
@@ -234,6 +251,7 @@ def post_jsonrpc(
                 f"daemon identity unproven ({again.reason})", never_sent=True,
             ) from again
     except _Unauthenticated as refused:
+        _check_generation()
         identity._forget_secret(host, port)
         fresh = identity._secret_credential(host, port)
         if fresh is None:

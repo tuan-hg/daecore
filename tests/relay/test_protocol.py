@@ -163,7 +163,7 @@ def test_discover_caches_the_daemon_result():
     session = _session()
     seen = []
 
-    def _fake_post(url, payload, *, timeout, explicit=None):
+    def _fake_post(url, payload, *, timeout, explicit=None, generation=None):
         seen.append(payload)
         assert payload["method"] == "server/discover"
         return [
@@ -189,7 +189,7 @@ def test_discover_leaves_no_capability_cache_for_a_process_that_is_not_a_daemon(
     relay = _load_relay()
     session = _session(discover={"stale": True})
 
-    def _fake_post(url, payload, *, timeout, explicit=None):
+    def _fake_post(url, payload, *, timeout, explicit=None, generation=None):
         if answer == "bodyless-404":
             raise relay._EndpointChanged()
         return [
@@ -215,7 +215,7 @@ def test_discover_keeps_the_daemons_typed_refusal_of_the_probe():
     relay = _load_relay()
     session = _session()
 
-    def _fake_post(url, payload, *, timeout, explicit=None):
+    def _fake_post(url, payload, *, timeout, explicit=None, generation=None):
         return [{
             "jsonrpc": "2.0", "id": payload["id"],
             "error": {"code": -32000, "message": "credential unproven; reconnect",
@@ -242,7 +242,7 @@ def test_discover_with_no_correlated_answer_is_the_recovery_paths_case(frames):
     relay = _load_relay()
     session = _session(discover={"stale": True})
 
-    def _fake_post(url, payload, *, timeout, explicit=None):
+    def _fake_post(url, payload, *, timeout, explicit=None, generation=None):
         return list(frames)
 
     relay.post_jsonrpc = _fake_post
@@ -260,7 +260,7 @@ def test_discover_lets_an_unreachable_daemon_propagate():
     relay = _load_relay()
     session = _session()
 
-    def _fake_post(url, payload, *, timeout, explicit=None):
+    def _fake_post(url, payload, *, timeout, explicit=None, generation=None):
         raise relay._DaemonUnreachable("down", never_sent=True)
 
     relay.post_jsonrpc = _fake_post
@@ -343,7 +343,7 @@ class _RefusingThenServingTransport(_FakeTransport):
         super().__init__(discover=_DAEMON_DISCOVER)
         self.refusals_left = 1
 
-    def __call__(self, url, payload, *, timeout, explicit=None):
+    def __call__(self, url, payload, *, timeout, explicit=None, generation=None):
         if payload.get("method") == "server/discover" and self.refusals_left:
             self.refusals_left -= 1
             self.calls.append(payload)
@@ -385,6 +385,7 @@ def test_bodyless_404_takes_the_recovery_path(monkeypatch):
     attachment. A 404 WITH a JSON-RPC body is a normal METHOD_NOT_FOUND
     answer (below)."""
     relay = _load_relay()
+    monkeypatch.setattr(relay, "MAX_INFLIGHT_REQUESTS", 1)
     stub_reachable_daemon(relay, monkeypatch)
     transport = _FakeTransport()
     transport.fail_next_404_for_method = "tools/call"
@@ -417,10 +418,11 @@ def test_bodyless_404_on_a_squatting_process_is_reported_not_retried_forever(mon
     the probe with a bodyless 404 is unserviceable, and the host is told so
     instead of receiving retry-me forever while nothing is posted."""
     relay = _load_relay()
+    monkeypatch.setattr(relay, "MAX_INFLIGHT_REQUESTS", 1)
     stub_reachable_daemon(relay, monkeypatch)
 
     class _SquatsAfterFirstProbe(_FakeTransport):
-        def __call__(self, url, payload, *, timeout, explicit=None):
+        def __call__(self, url, payload, *, timeout, explicit=None, generation=None):
             if self.calls:
                 self.calls.append(payload)
                 raise self._endpoint_changed()
@@ -523,7 +525,7 @@ def test_unavailable_daemon_at_the_handshake_is_answered_without_tools(monkeypat
     relay = _load_relay()
     calls = []
 
-    def _transport(url, payload, *, timeout, explicit=None):
+    def _transport(url, payload, *, timeout, explicit=None, generation=None):
         calls.append(payload.get("method"))
         raise relay._DaemonUnreachable("down", never_sent=True)
 
@@ -587,49 +589,28 @@ def test_disabled_relay_never_probes_or_proxies_a_reachable_daemon(monkeypatch):
     assert posted == []
 
 
-def test_reattach_records_the_generation_and_synthesizes_the_handshake():
-    """A re-attach records the generation of the daemon that answered, so swap
-    detection compares against THIS attachment, and answers a captured
-    handshake from the fresh discover."""
+def test_discovery_records_the_generation_that_supplied_the_capabilities():
     relay = _load_relay()
-    state = relay._RelayState()
-    state.observe_downstream(dict(_INIT_FRAME))
     session = _session(attached=True, daemon_generation="G1")
+    generations = []
 
-    def _fake_post(url, payload, *, timeout, explicit=None):
+    def post(url, payload, *, timeout, generation=None):
+        generations.append(generation)
         return [{"jsonrpc": "2.0", "id": payload["id"], "result": {"capabilities": {"tools": {}}}}]
 
-    relay.post_jsonrpc = _fake_post
+    relay.post_jsonrpc = post
     relay._daemon_generation_from_pidfile = lambda url: "G2"
-    init_response = relay._reattach("http://x/mcp", state, session)
+    relay._discover("http://x/mcp", relay._RelayState(), session)
+    assert generations == ["G2"]
     assert session["daemon_generation"] == "G2"
-    assert init_response["id"] == 0
-    assert init_response["result"]["capabilities"]["tools"] == {"listChanged": True}
-
-
-def test_reattach_synthesizes_nothing_without_discover():
-    """No discover cache means no synthesized handshake (a fabricated one
-    would hide the failure from a died-mid-handshake host)."""
-    relay = _load_relay()
-    state = relay._RelayState()
-    state.observe_downstream(dict(_INIT_FRAME))
-    session = _session()
-
-    def _fake_post(url, payload, *, timeout, explicit=None):
-        return [{"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "bad"}}]
-
-    relay.post_jsonrpc = _fake_post
-    relay._daemon_generation_from_pidfile = lambda url: "G1"
-    assert relay._reattach("http://x/mcp", state, session) is None
-    assert session["discover"] is None
-    assert session["daemon_generation"] == "G1"
+    assert session["discover"] == {"capabilities": {"tools": {}}}
 
 
 class _EmptyListTransport(_FakeTransport):
     """Returns zero frames for tools/list -- the shape post_jsonrpc produces
     for a bodyless HTTP error or malformed 2xx body."""
 
-    def __call__(self, url, payload, *, timeout, explicit=None):
+    def __call__(self, url, payload, *, timeout, explicit=None, generation=None):
         if payload.get("method") == "tools/list":
             self.calls.append(payload)
             return []

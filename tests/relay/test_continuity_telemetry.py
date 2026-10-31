@@ -34,6 +34,8 @@ def _frames(count: int) -> io.StringIO:
 
 def _run_relay_with(observer, monkeypatch, *, outcomes, forwarded=None, recovery_error=True):
     """Drive real forwarding and settlement with scripted HTTP outcomes."""
+    # These cases model successive host retries; overlapping calls have separate coverage.
+    monkeypatch.setattr(protocol, "MAX_INFLIGHT_REQUESTS", 1)
     forwarded = [] if forwarded is None else forwarded
 
     def respond(_path, payload, _timeout):
@@ -41,6 +43,7 @@ def _run_relay_with(observer, monkeypatch, *, outcomes, forwarded=None, recovery
             return 200, {'jsonrpc': '2.0', 'id': payload['id'],
                          'result': {'capabilities': {'tools': {}}}}
         step = outcomes[payload['id'] - 1]
+        forwarded.append(step)
         if step == 'fail':
             raise ConnectionRefusedError('boom')
         if step == 'settle':
@@ -53,8 +56,7 @@ def _run_relay_with(observer, monkeypatch, *, outcomes, forwarded=None, recovery
         return False
 
     def incoming():
-        for number, step in enumerate(outcomes, 1):
-            forwarded.append(step)
+        for number, _step in enumerate(outcomes, 1):
             yield json.dumps({'jsonrpc': '2.0', 'id': number, 'method': 'tools/call'}) + '\n'
 
     install_json_transport(monkeypatch, respond)

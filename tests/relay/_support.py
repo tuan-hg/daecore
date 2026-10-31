@@ -54,7 +54,7 @@ class FakeTransport:
         self.discover = discover
         self.fail_next_404_for_method = None
 
-    def __call__(self, url, payload, *, timeout, explicit=None):
+    def __call__(self, url, payload, *, timeout, explicit=None, generation=None):
         self.calls.append(payload)
         method = payload.get("method")
         if method == self.fail_next_404_for_method:

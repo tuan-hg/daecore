@@ -319,7 +319,7 @@ def _daemon_generation_from_pidfile(url: str) -> tuple[str, int, str, str, str] 
 
     The relay cannot import daemon identity helpers. The pidfile is the daemon's
     stdlib-readable generation marker; when a long-lived relay sees it change for
-    the same host/port, its cached MCP session id is stale before the next POST.
+    the same endpoint, its cached discovery is stale before the next POST.
     """
     pidfile = _read_pidfile()
     if not pidfile:
@@ -330,7 +330,7 @@ def _daemon_generation_from_pidfile(url: str) -> tuple[str, int, str, str, str] 
         pid_port = int(pidfile["port"])
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
-    if pid_host != url_host or pid_port != url_port:
+    if not same_daemon_endpoint(pid_host, pid_port, url_host, url_port):
         return None
 
     pid = pidfile.get("pid")
