@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 
+from daecore.cli.machine import JSON_RESULT_HELP
+
 
 def _tcp_port(value: str) -> int:
     port = int(value)
@@ -62,7 +64,7 @@ def _wire_workspace_verbs(sub):
     sync_p.add_argument(
         '--json',
         action='store_true',
-        help='Emit a versioned JSON result',
+        help=JSON_RESULT_HELP,
     )
     refresh_p = sub.add_parser(
         'refresh',
@@ -110,7 +112,7 @@ def _wire_workspace_verbs(sub):
         action='store_true',
         help='Approve the resolved changes without prompting',
     )
-    add_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result; applying changes requires --yes')
+    add_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP + '; applying changes requires --yes')
     remove_p = sub.add_parser(
         'remove',
         help="Remove a workspace's files from Daecore; keep saved memories",
@@ -121,7 +123,7 @@ def _wire_workspace_verbs(sub):
     remove_p.add_argument('--cancel', action='store_true', help='Cancel a pending removal before it commits')
     remove_p.add_argument('--dry-run', action='store_true', help='Preview indexed file removal without making changes')
     remove_p.add_argument('--yes', action='store_true', help='Approve the resolved changes without prompting')
-    remove_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
+    remove_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
 
 
 def _wire_lifecycle_verbs(sub):
@@ -178,7 +180,7 @@ def _wire_lifecycle_verbs(sub):
     )
     relocate_p.add_argument(
         '--json', action='store_true',
-        help='Emit a versioned JSON result; moving also requires --yes',
+        help=JSON_RESULT_HELP + '; moving also requires --yes',
     )
     disable_p = sub.add_parser(
         'disable',
@@ -285,7 +287,7 @@ def _wire_versioning_verbs(sub):
     status_p.add_argument(
         '--json',
         action='store_true',
-        help='Emit a versioned JSON result; --watch emits one object per changed state',
+        help=JSON_RESULT_HELP + '; --watch emits one object per changed state',
     )
 
     sources_p = sub.add_parser('sources', help='Show connected sources and stored file decisions')
@@ -294,7 +296,7 @@ def _wire_versioning_verbs(sub):
     detail.add_argument('--path', help='Explain a stored file decision; relative to cwd, or the root with -w')
     detail.add_argument('--all', action='store_true', help='Show every stored file decision; requires -w WORKSPACE')
     sources_p.add_argument('-v', '--verbose', action='store_true', help='Include classifier evidence')
-    sources_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
+    sources_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
     sources_p.set_defaults(_skip_autonomous_housekeeping=True)
 
     # --- Diagnostics ----------------------------------------------------------
@@ -312,7 +314,7 @@ def _wire_versioning_verbs(sub):
     doctor_p.add_argument(
         '--json',
         action='store_true',
-        help='Emit a versioned JSON result',
+        help=JSON_RESULT_HELP,
     )
     doctor_p.set_defaults(_skip_autonomous_housekeeping=True)
 
@@ -414,7 +416,7 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = True):
     search_p.add_argument(
         '--json',
         action='store_true',
-        help='Emit a versioned JSON result',
+        help=JSON_RESULT_HELP,
     )
     search_p.set_defaults(_skip_autonomous_housekeeping=True)
 
@@ -434,7 +436,7 @@ def _wire_memory_root_verbs(sub):
     )
     remember_p.add_argument(
         '--json', action='store_true',
-        help='Emit a versioned JSON result',
+        help=JSON_RESULT_HELP,
     )
 
     forget_p = sub.add_parser(
@@ -500,6 +502,6 @@ def _wire_memory_root_verbs(sub):
         '--json',
         action='store_true',
         help=(
-            'Emit a versioned JSON result; scheduling also requires --yes'
+            JSON_RESULT_HELP + '; scheduling also requires --yes'
         ),
     )

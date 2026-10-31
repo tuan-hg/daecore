@@ -29,7 +29,6 @@ def _projected_chunk(*, content: str, source_path: str) -> dict[str, object]:
         "origin": "discovered",
         "origin_subtype": "cascade",
         "passage_content_hash": "d" * 64,
-        "projection_version": "corpus-projection.v1",
         "qrel_target_id": "e" * 64,
         "revision_occurrence_id": "f" * 64,
         "source": "docs",

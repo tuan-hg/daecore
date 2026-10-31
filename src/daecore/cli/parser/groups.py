@@ -8,6 +8,7 @@ order is independent of where its members were wired historically.
 from __future__ import annotations
 
 from daecore.cli.handlers import LazyHandler as lazy
+from daecore.cli.machine import JSON_RESULT_HELP
 
 
 def _wire_memory(memory_sub):
@@ -22,7 +23,7 @@ def _wire_memory(memory_sub):
     health_p.set_defaults(_skip_autonomous_housekeeping=True)
     health_p.add_argument('-v', '--verbose', action='store_true',
                           help='List every memory that needs attention')
-    health_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
+    health_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
     health_p.set_defaults(memory_func=lazy('commands.memory.health', 'cmd_health'))
 
     # --- Backup and its recovery ---------------------------------------------
@@ -33,7 +34,7 @@ def _wire_memory(memory_sub):
     backup_p.add_argument('path', help='Directory to write the backup to')
     backup_p.add_argument(
         '--json', action='store_true',
-        help='Emit a versioned JSON result',
+        help=JSON_RESULT_HELP,
     )
     backup_p.set_defaults(memory_func=lazy('commands.memory.backup', 'cmd_backup'))
     restore_p = memory_sub.add_parser(
@@ -52,7 +53,7 @@ def _wire_memory(memory_sub):
     restore_p.add_argument(
         '--json', action='store_true',
         help=(
-            'Emit a versioned JSON result; restoring also requires --yes'
+            JSON_RESULT_HELP + '; restoring also requires --yes'
         ),
     )
     restore_p.set_defaults(memory_func=lazy('commands.memory.backup', 'cmd_restore'))
@@ -68,7 +69,7 @@ def _wire_memory(memory_sub):
     )
     send_p.add_argument(
         '--json', action='store_true',
-        help='Emit a versioned JSON result',
+        help=JSON_RESULT_HELP,
     )
     send_p.set_defaults(memory_func=lazy('commands.memory.transfer', 'cmd_send'))
     receive_p = memory_sub.add_parser(
@@ -88,7 +89,7 @@ def _wire_memory(memory_sub):
     )
     receive_p.add_argument(
         '--json', action='store_true',
-        help='Emit a versioned JSON result',
+        help=JSON_RESULT_HELP,
     )
     receive_p.set_defaults(memory_func=lazy('commands.memory.transfer', 'cmd_receive'))
 
@@ -107,7 +108,7 @@ def _wire_memory(memory_sub):
     )
     memory_reclassify_p.add_argument(
         '--json', action='store_true',
-        help='Emit a versioned JSON result',
+        help=JSON_RESULT_HELP,
     )
     memory_reclassify_p.set_defaults(
         memory_func=lazy('commands.memory.reclassify', 'cmd_reclassify'),
@@ -137,7 +138,7 @@ def _wire_memory(memory_sub):
     )
     memory_correct_p.add_argument(
         '--json', action='store_true',
-        help='Emit a versioned JSON result; requires --yes',
+        help=JSON_RESULT_HELP + '; requires --yes',
     )
     memory_correct_p.set_defaults(
         memory_func=lazy('commands.memory.verbs', 'cmd_memory_correct'),
@@ -150,7 +151,7 @@ def _wire_memory(memory_sub):
     memory_revert_p.add_argument('correction_id', help='The correction ID to revert')
     memory_revert_p.add_argument(
         '--json', action='store_true',
-        help='Emit a versioned JSON result',
+        help=JSON_RESULT_HELP,
     )
     memory_revert_p.set_defaults(
         memory_func=lazy('commands.memory.verbs', 'cmd_correction_revert'),

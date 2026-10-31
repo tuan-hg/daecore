@@ -29,8 +29,6 @@ from daecore.relay_support.protocol import (
     UPDATE_WINDOW_ROUTE,
 )
 
-REGISTRY_SCHEMA_VERSION = 1
-
 
 def _op(prefix: str, name: str) -> str:
     return f"daecore.{prefix}.{name.replace(' ', '.').replace('-', '_')}"
@@ -1220,7 +1218,6 @@ def registry_generation() -> str:
     global _REGISTRY_GENERATION
     if _REGISTRY_GENERATION is None:
         fields = {
-            "schema_version": REGISTRY_SCHEMA_VERSION,
             "descriptors": {
                 name: descriptor.descriptor_hash
                 for name, descriptor in sorted(OPERATION_REGISTRY.items())
@@ -1313,7 +1310,6 @@ __all__ = [
     "REPAIR_OPERATION_TYPES",
     "REFRESH_OFFLINE_OPERATION_TYPE",
     "REFRESH_OPERATION_TYPE",
-    "REGISTRY_SCHEMA_VERSION",
     "WHILE_DISABLED_POLICY",
     "WhileDisabledRule",
     "background_initiator",

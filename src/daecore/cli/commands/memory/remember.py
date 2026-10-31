@@ -19,8 +19,6 @@ from daecore.memory.records.remember import (
 )
 from daecore.memory.records.schema import validate_memory_content
 
-REMEMBER_RESULT_SCHEMA_VERSION = 6
-
 
 def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> str:
     """Resolve direct text or bounded redirected stdin through one validator."""
@@ -71,7 +69,6 @@ def _emit_error(
     if json_mode:
         machine.emit_error(
             message,
-            schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
             code=code,
             **({'retirement': retirement} if retirement is not None else {}),
         )
@@ -101,7 +98,6 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool, flow=None) 
     if json_mode:
         machine.emit_success(
             payload,
-            schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
         )
         return
 
@@ -144,7 +140,6 @@ def cmd_remember(args) -> int:
         if json_mode:
             machine.emit_error(
                 "input was interrupted; nothing was written",
-                schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
                 code="remember.interrupted",
             )
         else:
@@ -198,7 +193,6 @@ def cmd_remember(args) -> int:
             if json_mode:
                 machine.emit_error(
                     "write outcome is unknown; inspect memory before retrying",
-                    schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
                     code="remember.interrupted",
                 )
             else:
@@ -253,8 +247,7 @@ def cmd_remember(args) -> int:
             )
         def unavailable():
             if json_mode:
-                machine.emit_success({'disposition': result.disposition.value, 'result_availability': 'unavailable'},
-                                     schema_version=REMEMBER_RESULT_SCHEMA_VERSION)
+                machine.emit_success({'disposition': result.disposition.value, 'result_availability': 'unavailable'})
             else:
                 flow.finish('complete', title='Memory saved',
                             detail='Its state changed before the result could be shown; inspect the current memory.')
@@ -263,7 +256,6 @@ def cmd_remember(args) -> int:
 
 
 __all__ = [
-    "REMEMBER_RESULT_SCHEMA_VERSION",
     "_remember_content",
     "_render_success",
     "cmd_remember",

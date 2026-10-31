@@ -5,7 +5,6 @@ import sqlite3
 
 import pytest
 
-from daecore.chunking.contract import GEOMETRY_VERSION
 from daecore.classifier_inputs import input_digest
 from daecore.storage.index import chunk_projection, schema
 from tests._helpers.chunks import projected_chunk
@@ -16,7 +15,7 @@ from tests._helpers.chunks import projected_chunk
 def test_physical_schema_requires_a_32_byte_blob(table, value):
     chunk = projected_chunk('exact\r\ninput')
     chunk_id = chunk_projection.resolve_chunk_id(chunk)
-    chunk.update(id=chunk_id, geometry_version=GEOMETRY_VERSION, parent_id=chunk_id,
+    chunk.update(id=chunk_id, parent_id=chunk_id,
                  parent_qrel_target_id=chunk['qrel_target_id'], parent_content_hash=chunk['passage_content_hash'],
                  passage_ordinal=0, passage_count=1, content_length=len(chunk['content']), header_length=0,
                  content_ref=input_digest(chunk['content']).hex(), created_at=1, written_at=1)

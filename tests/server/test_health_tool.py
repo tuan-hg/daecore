@@ -170,7 +170,7 @@ def test_index_statistics_failure_uses_the_current_response_contract(configured,
         raise OSError('index is unreadable')
     monkeypatch.setattr(profiles, 'read_index_profile', unreadable)
     result = json.loads(application.resource_index_stats())
-    assert result['schema_version'] == 3 and result['capacity'] is None
+    assert 'schema_version' not in result and result['capacity'] is None
     assert result['error'] == 'index is unreadable'
     assert 'scale_status' not in result and 'scale_notice' not in result
 

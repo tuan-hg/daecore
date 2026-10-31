@@ -49,13 +49,6 @@ from daecore.storage import database
 from daecore.storage.database import invalidate_path
 from daecore.tree_copy import CopiedPathChange
 
-RELOCATE_SCHEMA_VERSION = 2
-"""Stable machine contract for `relocate`.
-
-Bumped only when an existing field changes meaning, name, type, or
-nullability; new fields are additive.
-"""
-
 
 @dataclass(frozen=True)
 class RelocatePlan:
@@ -123,7 +116,6 @@ class RelocateResult:
 
     def to_dict(self) -> dict[str, object]:
         return {
-            "schema_version": RELOCATE_SCHEMA_VERSION,
             "ok": self.successful,
             "source": str(self.source),
             "target": str(self.target),

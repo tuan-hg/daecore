@@ -206,7 +206,6 @@ def resource_sources() -> str:
     config = get_context().config()
     entries = _configured_source_entries(config)
     payload = {
-        'schema_version': 2,
         'repo_root': str(config.repo_root),
         'config_path': str(config.config_path) if config.config_path else None,
         'source_count': len(entries),
@@ -239,7 +238,6 @@ def resource_index_stats() -> str:
         profile = profiles.read_index_profile(config.index_path)
     except Exception as exc:  # noqa: BLE001 — resources stay readable diagnostics.
         payload = {
-            'schema_version': 3,
             'index_path': str(config.index_path),
             'resolved_index_path': str(config.index_path),
             'generation': None,
@@ -265,7 +263,6 @@ def resource_index_stats() -> str:
 
     capacity = assess_capacity(profile.chunk_count, observation=get_context().search_capacity())
     payload = {
-        'schema_version': 3,
         'index_path': str(config.index_path),
         'resolved_index_path': str(resolved_index_path),
         'generation': profile.generation,
@@ -296,10 +293,6 @@ def resource_memory_stats() -> str:
 
     assert_unlocked()
     payload = {
-        # Version 2: `working_records` became `active_records`, and the
-        # attention/tier tallies are derived per record rather than read
-        # from a stored field.
-        'schema_version': 2,
         'path': None,
         'records': 0,
         'current_records': 0,

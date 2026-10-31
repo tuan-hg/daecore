@@ -57,7 +57,6 @@ from daecore.storage.index import connections as _connections
 from daecore.storage.index.generations import (
     manual_build_priority_requested_by_other,
 )
-from daecore.storage.index.schema import PROJECTION_VERSION
 from daecore.term import Progress, task
 
 # Cooperative cancellation is observed roughly per source file / per batch;
@@ -497,7 +496,6 @@ def run_candidate_pipeline(
                 tz=UTC,
             ).isoformat().replace("+00:00", "Z")
             projector = CorpusProjector(
-                projection_version=PROJECTION_VERSION,
                 updated_at=projection_time,
                 previous_revisions=(
                     read_previous_source_revisions(serving)

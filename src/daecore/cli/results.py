@@ -10,56 +10,6 @@ from contextlib import contextmanager
 from daecore.cli import machine
 
 
-def _shared_version(route: str) -> int | None:
-    # Import only the selected owner, and only when its command failed.
-    match route:
-        case 'add':
-            from daecore.cli.commands.add import ADD_SCHEMA_VERSION
-
-            return ADD_SCHEMA_VERSION
-        case 'remember':
-            from daecore.cli.commands.memory.remember import REMEMBER_RESULT_SCHEMA_VERSION
-
-            return REMEMBER_RESULT_SCHEMA_VERSION
-        case 'forget':
-            from daecore.cli.commands.forget import FORGET_RESULT_SCHEMA_VERSION
-
-            return FORGET_RESULT_SCHEMA_VERSION
-        case 'memory health':
-            from daecore.status.memory_health import MEMORY_HEALTH_SCHEMA_VERSION
-
-            return MEMORY_HEALTH_SCHEMA_VERSION
-        case 'memory reclassify':
-            from daecore.cli.commands.memory.reclassify import RECLASSIFY_RESULT_SCHEMA_VERSION
-
-            return RECLASSIFY_RESULT_SCHEMA_VERSION
-        case 'memory correct':
-            from daecore.cli.commands.memory.verbs import CORRECT_RESULT_SCHEMA_VERSION
-
-            return CORRECT_RESULT_SCHEMA_VERSION
-        case 'memory revert':
-            from daecore.cli.commands.memory.verbs import REVERT_RESULT_SCHEMA_VERSION
-
-            return REVERT_RESULT_SCHEMA_VERSION
-        case 'status':
-            from daecore.status.snapshot import STATUS_SCHEMA_VERSION
-
-            return STATUS_SCHEMA_VERSION
-        case 'sources':
-            from daecore.status.sources import SOURCES_SCHEMA_VERSION
-
-            return SOURCES_SCHEMA_VERSION
-        case 'sync':
-            from daecore.sync.result import SYNC_RESULT_SCHEMA_VERSION
-
-            return SYNC_RESULT_SCHEMA_VERSION
-        case 'remove':
-            from daecore.cli.commands.remove import REMOVE_SCHEMA_VERSION
-
-            return REMOVE_SCHEMA_VERSION
-    return None
-
-
 def emit_command_failure(args, error: BaseException, *, code: str, outcome_unknown=False, **fields) -> None:
     """Render failures outside the handler using the selected surface's owner.
 
@@ -75,10 +25,13 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
     from daecore.cli.common import shown_error
 
     message = shown_error(error) or 'Command interrupted.'
-    schema_version = _shared_version(route)
-    if schema_version is not None:
-        machine.emit_document({'schema_version': schema_version,
-                       'ok': False, 'error': message, 'code': code, **fields},
+    if route in machine.CONTRACTED:
+        payload = {'ok': False, 'error': message, 'code': code, **fields}
+        if route == 'status':
+            from daecore.status.snapshot import STATUS_SCHEMA_VERSION
+
+            payload['schema_version'] = STATUS_SCHEMA_VERSION
+        machine.emit_document(payload,
                       ndjson=bool(getattr(args, 'watch', False)))
         return
     if route == 'doctor':
@@ -93,13 +46,12 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
         emit_failure(error, duration_ms=0, reason_code=code, owner=owner, action=action)
         return
     if route == 'search':
-        from daecore.cli.commands.retrieval.search import SEARCH_JSON_SCHEMA_VERSION
+        from daecore.cli.commands.retrieval.search import _shown_payload
         from daecore.retrieval.contracts import RetrievalResponse
 
-        payload = {**RetrievalResponse.failure(None, mode='inspect' if args.inspect else 'search',
+        payload = _shown_payload(RetrievalResponse.failure(None, mode='inspect' if args.inspect else 'search',
                                                error=message, code=code,
-                                               retryable=bool(fields.get('retryable'))).to_payload(),
-                   'schema_version': SEARCH_JSON_SCHEMA_VERSION}
+                                               retryable=bool(fields.get('retryable'))).to_payload())
     elif route in {'memory backup', 'memory restore'}:
         from daecore.cli.commands.memory.backup import (
             BackupOutcome,
@@ -126,7 +78,7 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
     else:
         raise ValueError(f'no machine failure contract for {route}')
     if outcome_unknown and route != 'search':
-        payload = {'schema_version': payload['schema_version'], 'ok': False,
+        payload = {'ok': False,
                    'error': message, 'code': code, 'outcome_unknown': True}
     else:
         from daecore._exclusive_lock import lock_fault

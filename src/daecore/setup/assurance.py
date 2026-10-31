@@ -24,7 +24,6 @@ def assurance_declarations() -> FeatureDeclarations:
     capability = CapabilityContract(
         capability_id=_CAPABILITY_ID,
         owner="daecore.setup",
-        declaration_version=1,
         applicability=ApplicabilityPolicy.OPTIONAL_EXPLICIT,
         allowed_disabled_reasons=frozenset({"no_supported_host", "operator_disabled"}),
         activation_probe_id=_PROVIDER_ID,

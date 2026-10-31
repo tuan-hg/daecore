@@ -7,7 +7,6 @@ from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
 from daecore.storage.index import chunk_projection, connections, vector_encoding
 from daecore.storage.index.payloads import payloads
-from daecore.storage.index.schema import PROJECTION_VERSION
 
 pytestmark = pytest.mark.ci
 
@@ -29,7 +28,6 @@ def _projected_chunk(path, text, *, heading='Heading'):
         'classifier_input_digest': input_digest(text),
     }]
     CorpusProjector(
-        projection_version=PROJECTION_VERSION,
         updated_at='2026-09-01T00:00:00Z',
     ).project_source(chunks, SourceConfig(name='documents', path='docs'))
     return chunks[0]

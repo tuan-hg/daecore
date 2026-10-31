@@ -14,7 +14,6 @@ PAGE = ROOT / 'docs' / 'reference' / 'mcp-tools.md'
 
 
 def render_results() -> str:
-    from daecore.agent_use.capabilities import TOOL_CONTRACT_VERSION
     from daecore.agent_use.features import AgentFeatures
     from daecore.server.application import create_application
     from daecore.server.result_catalog import result_catalog
@@ -25,9 +24,8 @@ def render_results() -> str:
         app = create_application(features)
         catalog = result_catalog({tool.name: tool.fn for tool in app._tool_manager.list_tools()}, features,
                                  include_schemas=True)
-        catalog.pop('tool_contract_version')
         profiles[catalog['profile']] = catalog
-    return json.dumps({'tool_contract_version': TOOL_CONTRACT_VERSION, 'profiles': profiles},
+    return json.dumps({'profiles': profiles},
                       ensure_ascii=False, indent=2, sort_keys=True) + '\n'
 
 

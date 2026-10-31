@@ -39,7 +39,6 @@ from daecore.inference.execution import (
 
 from ._accelerator_client import _WorkerClient
 from ._accelerator_protocol import (
-    _PROTOCOL_SCHEMA,
     AcceleratorWorkerCrashed,
     AcceleratorWorkerError,
     _decode_worker_admission,
@@ -166,7 +165,7 @@ def _worker_main(connection) -> None:
         from daecore.inference.model.assets import enforce_read_only_model_opens
 
         enforce_read_only_model_opens()
-        connection.send({"schema": _PROTOCOL_SCHEMA, "kind": "ready"})
+        connection.send({"kind": "ready"})
         while True:
             try:
                 message = connection.recv()
@@ -193,7 +192,6 @@ def _worker_main(connection) -> None:
                 response = _worker_failure(request_id, exc)
             else:
                 response = {
-                    "schema": _PROTOCOL_SCHEMA,
                     "request_id": request_id,
                     "ok": True,
                     "result": result,
@@ -222,8 +220,8 @@ def _handle_worker_request(
     *,
     sessions: dict[str, Any],
 ) -> Any:
-    if not isinstance(message, dict) or message.get("schema") != _PROTOCOL_SCHEMA:
-        raise ValueError("Accelerator worker request has an unsupported schema")
+    if not isinstance(message, dict):
+        raise ValueError("Accelerator worker request must be an object")
     request_id = message.get("request_id")
     if isinstance(request_id, bool) or not isinstance(request_id, int):
         raise ValueError("Accelerator worker request id must be an integer")
@@ -254,7 +252,6 @@ def _handle_worker_request(
 
 def _create_session(message, sessions):
     required = {
-        "schema",
         "request_id",
         "operation",
         "session_id",
@@ -330,7 +327,6 @@ def _run_inputs(message, resident):
 
 def _run_session(message, sessions):
     required = {
-        "schema",
         "request_id",
         "operation",
         "session_id",
@@ -352,7 +348,7 @@ def _run_session(message, sessions):
 
 
 def _session_memory(message, sessions):
-    required = {"schema", "request_id", "operation", "session_id"}
+    required = {"request_id", "operation", "session_id"}
     if set(message) != required:
         raise ValueError("Accelerator session-memory request has unexpected fields")
     if str(message["session_id"]) not in sessions:
@@ -362,7 +358,7 @@ def _session_memory(message, sessions):
 
 
 def _device_capacity(message, sessions):
-    required = {"schema", "request_id", "operation", "provider", "model_path"}
+    required = {"request_id", "operation", "provider", "model_path"}
     if set(message) != required:
         raise ValueError("Accelerator device-capacity request has unexpected fields")
     provider = _validate_providers([message["provider"]])[0]
@@ -379,7 +375,7 @@ def _device_capacity(message, sessions):
 
 
 def _release_session(message, sessions):
-    required = {"schema", "request_id", "operation", "session_id"}
+    required = {"request_id", "operation", "session_id"}
     if set(message) != required:
         raise ValueError("Accelerator release-session request has unexpected fields")
     resident = sessions.pop(str(message["session_id"]), None)

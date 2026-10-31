@@ -9,17 +9,10 @@ from typing import Any
 
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import (
-    MEMORY_RECORD_VALIDATOR_REVISION,
-    MEMORY_SCHEMA_VERSION,
     MemoryEvent,
     MemoryRecord,
 )
 from daecore.time_utils import format_time, utc_now
-
-VALIDATOR_IDENTITY = (
-    f"memory-record-schema-{MEMORY_SCHEMA_VERSION}-"
-    f"validator-{MEMORY_RECORD_VALIDATOR_REVISION}"
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,14 +98,13 @@ def create_hold(
     raw_hash = payload_sha256(raw_payload)
     conn.execute(
         "INSERT INTO record_holds (record_id, payload_sha256, hold_type, "
-        "reason_code, validator_identity, runtime_identity, "
+        "reason_code, runtime_identity, "
         "record_schema_version, created_at, last_checked_at) "
-        "VALUES (?, ?, 'quarantined', ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, 'quarantined', ?, ?, ?, ?, ?)",
         (
             record_id,
             raw_hash,
             failure.reason_code,
-            VALIDATOR_IDENTITY,
             current_runtime_identity,
             failure.record_schema_version,
             format_time(now),
@@ -122,7 +114,6 @@ def create_hold(
     metadata = {
         "payload_sha256": raw_hash,
         "reason_code": failure.reason_code,
-        "validator_identity": VALIDATOR_IDENTITY,
         "runtime_identity": current_runtime_identity,
     }
     _insert_event(
@@ -144,16 +135,20 @@ def create_hold(
 
 
 def stale_holds(conn: Any, *, current_runtime_identity: str) -> list[Any]:
-    """Return holds not yet checked by this validator/runtime/schema identity."""
+    """Return holds not yet checked by this runtime's validator.
+
+    Runtime identity covers the installed code and its payload validator, so a
+    validator change is already a reason to reconsider the exact held bytes.
+    """
 
     return conn.execute(
         "SELECT h.record_id, h.payload_sha256, h.reason_code, "
-        "h.validator_identity, h.runtime_identity, h.record_schema_version, "
+        "h.runtime_identity, h.record_schema_version, "
         "r.payload FROM record_holds AS h "
         "LEFT JOIN records AS r ON r.id = h.record_id "
-        "WHERE h.validator_identity <> ? OR h.runtime_identity <> ? "
+        "WHERE h.runtime_identity <> ? "
         "ORDER BY h.record_id",
-        (VALIDATOR_IDENTITY, current_runtime_identity),
+        (current_runtime_identity,),
     ).fetchall()
 
 
@@ -169,10 +164,9 @@ def record_revalidation_failure(
 
     now = utc_now()
     conn.execute(
-        "UPDATE record_holds SET validator_identity = ?, runtime_identity = ?, "
+        "UPDATE record_holds SET runtime_identity = ?, "
         "record_schema_version = ?, last_checked_at = ? WHERE record_id = ?",
         (
-            VALIDATOR_IDENTITY,
             current_runtime_identity,
             record_schema_version,
             format_time(now),
@@ -189,7 +183,6 @@ def record_revalidation_failure(
             metadata={
                 "outcome": "recovery_required",
                 "reason_code": reason_code,
-                "validator_identity": VALIDATOR_IDENTITY,
                 "runtime_identity": current_runtime_identity,
             },
         ),
@@ -208,7 +201,6 @@ def release_hold(
     now = utc_now()
     metadata = {
         "payload_sha256": raw_hash,
-        "validator_identity": VALIDATOR_IDENTITY,
         "runtime_identity": current_runtime_identity,
     }
     _insert_event(
@@ -231,7 +223,6 @@ def release_hold(
 
 __all__ = [
     "PayloadFailure",
-    "VALIDATOR_IDENTITY",
     "create_hold",
     "decode_record",
     "payload_sha256",

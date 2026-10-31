@@ -10,7 +10,7 @@ import pytest
 from jsonschema import Draft202012Validator, ValidationError
 from mcp.client import Client
 
-from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI, TOOL_CONTRACT_VERSION
+from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI
 from daecore.agent_use.features import AgentFeatures, bind_features
 from daecore.server.application import create_application
 from daecore.server.packets import envelope, reply_body
@@ -36,7 +36,7 @@ def test_catalog_and_per_tool_resources_work_through_the_actual_sdk(installed, m
             capabilities = await resource('daecore://capabilities')
             catalog = await resource(capabilities['result_contracts']['uri'])
             assert catalog == result_catalog(functions, features)
-            assert catalog['tool_contract_version'] == capabilities['tool_contract_version'] == TOOL_CONTRACT_VERSION
+            assert 'tool_contract_version' not in catalog and 'tool_contract_version' not in capabilities
             assert set(catalog['tools']) == PUBLIC_MCP_TOOL_NAMES
             assert len(json.dumps(catalog).encode()) < 4096
             for name, entry in catalog['tools'].items():

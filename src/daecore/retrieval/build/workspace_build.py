@@ -435,7 +435,6 @@ def _project_workspace_corpus(
         project_sources,
         read_previous_source_revisions,
     )
-    from daecore.storage.index.schema import PROJECTION_VERSION
 
     projection_epoch = time.time() if started_micro is None else started_micro
     projection_time = datetime.fromtimestamp(
@@ -446,7 +445,6 @@ def _project_workspace_corpus(
         chunk['workspace_id'] = workspace_id
     project_sources(
         CorpusProjector(
-            projection_version=PROJECTION_VERSION,
             updated_at=projection_time,
             previous_revisions=read_previous_source_revisions(conn),
         ),

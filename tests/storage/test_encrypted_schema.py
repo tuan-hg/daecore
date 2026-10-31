@@ -295,7 +295,7 @@ def test_one_unconstrained_identity_table_fails_validation_by_name(
         "INSERT INTO stamp_ledger (ts, record_id, payload) VALUES ('t', 'untyped', '{}')",
         (
             "INSERT INTO record_holds VALUES "
-            "('untyped', '" + "a" * 64 + "', 'quarantined', 'bad', 'v', 'r', "
+            "('untyped', '" + "a" * 64 + "', 'quarantined', 'bad', 'r', "
             "8, 't', 't')"
         ),
         (

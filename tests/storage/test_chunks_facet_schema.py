@@ -17,7 +17,6 @@ from daecore.classifier_inputs import input_digest
 from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
 from daecore.storage.index import chunk_projection, connections, errors, metadata, profiles, schema
-from daecore.storage.index.schema import PROJECTION_VERSION
 
 
 @pytest.fixture(autouse=True)
@@ -74,7 +73,6 @@ def _project(chunks):
     """Stamp the full projection identity the way the indexer does."""
     stamp = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
     CorpusProjector(
-        projection_version=PROJECTION_VERSION,
         updated_at=stamp,
     ).project_source(chunks, SourceConfig(name='lessons', path='docs'))
     return chunks

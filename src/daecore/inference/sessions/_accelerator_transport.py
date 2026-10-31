@@ -13,7 +13,6 @@ from daecore.inference.execution import (
 from daecore.subprocesses import windowless_spawn_context
 
 from ._accelerator_protocol import (
-    _PROTOCOL_SCHEMA,
     AcceleratorWorkerCrashed,
     AcceleratorWorkerError,
     _valid_seconds,
@@ -106,7 +105,7 @@ class _WorkerTransport:
                 exit_code=exit_code,
                 operation="startup",
             ) from exc
-        if ready != {"schema": _PROTOCOL_SCHEMA, "kind": "ready"}:
+        if ready != {"kind": "ready"}:
             self._discard_locked(terminate=True)
             raise AcceleratorWorkerError("Accelerator worker returned an invalid ready frame")
         self._generation += 1
@@ -229,10 +228,8 @@ class _WorkerTransport:
     def _validate_response(self, response, request_id, call):
         operation = call.operation
         if not isinstance(response, dict) or (
-            response.get("schema") != _PROTOCOL_SCHEMA
-            or response.get("request_id") != request_id
+            response.get("request_id") != request_id
             or set(response).difference({
-                "schema",
                 "request_id",
                 "ok",
                 "result",
@@ -304,7 +301,6 @@ class _WorkerTransport:
         self._request_id += 1
         request_id = self._request_id
         message = {
-            "schema": _PROTOCOL_SCHEMA,
             "request_id": request_id,
             "operation": operation,
             "ticket": call.ticket,

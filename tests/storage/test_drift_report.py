@@ -34,7 +34,6 @@ _ALL_COLUMNS = tuple(
     for name in (*schema.CHUNK_COLUMNS, *schema.CHUNK_DIGEST_COLUMNS)
 )
 _PARENT_GEOMETRY_COLUMNS = frozenset({
-    'geometry_version',
     'parent_id',
     'parent_qrel_target_id_bytes',
     'parent_content_hash_bytes',

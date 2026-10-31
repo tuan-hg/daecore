@@ -7,8 +7,8 @@ Use the [tool reference](mcp-tools.md) for inputs.
 
 ## Discover the current contract
 
-Read `daecore://capabilities` for `tool_contract_version` and the
-`result_contracts.uri` resource. That resource lists the current feature profile,
+Read `daecore://capabilities` for the `result_contracts.uri` resource.
+That resource lists the current feature profile,
 a digest of its result definitions, and one schema resource per tool, such as
 `daecore://contracts/inspect`. Fetch only the definitions your code needs.
 From a source checkout, export both profiles with
@@ -18,14 +18,14 @@ refusal and error replies, rather than the richer
 internal packets used by the implementation. The ordinary MCP result channel
 remains unchanged.
 
-Code consumers should check `tool_contract_version` before acting. Refuse an
-unsupported revision explicitly; do not guess field meanings or strip unfamiliar
-write arguments and retry. Cache definitions by their digest and profile. Treat
-new optional fields as additive only if your consumer ignores unknown fields or
-refreshes its schema. Removing a field, changing its type or meaning, narrowing
-accepted inputs, or expanding a closed enum requires a new contract revision.
-This is separate from the MCP protocol version, stored-memory format and CLI
-JSON versions.
+Cache definitions by their digest and profile, and validate the result against
+the current schema. The digest identifies output structure; it does not cover
+input arguments or guarantee unchanged behavior. The tool list describes inputs,
+and the installed package version identifies the release. There is no separate
+manual application-contract counter. Refuse an unsupported shape explicitly;
+do not guess field meanings or strip unfamiliar write arguments and retry.
+Optional fields are additive only for consumers that tolerate them or refresh
+their schema. MCP protocol negotiation and stored-data versions are separate.
 
 Without the optional classifier, its inputs, labels and score sections disappear
 together. A missing classifier field is not a negative classification. Resource

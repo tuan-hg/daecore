@@ -8,8 +8,6 @@ from pathlib import Path
 from daecore import exit_codes, term
 from daecore.cli import machine
 
-REMOVE_SCHEMA_VERSION = 3
-
 
 def cmd_remove(args) -> int:
     from daecore.retrieval.workspace_withdrawal import finish_removal, plan_removal
@@ -28,7 +26,7 @@ def cmd_remove(args) -> int:
     if dry_run and getattr(args, 'yes', False):
         message = '--dry-run cannot approve removal; omit --yes'
         if as_json:
-            machine.emit_error(message, schema_version=REMOVE_SCHEMA_VERSION)
+            machine.emit_error(message)
         else:
             term.step('fail', message, stream=sys.stderr)
         return exit_codes.USAGE
@@ -67,7 +65,7 @@ def cmd_remove(args) -> int:
                               'can_cancel': entry.availability == 'removing', 'original_files_untouched': True}
                     if as_json:
                         machine.emit_success({'command': 'remove', 'workspace': label, 'memories_retained': True,
-                                              **result}, schema_version=REMOVE_SCHEMA_VERSION)
+                                              **result})
                     else:
                         _render_plan(plan, label, stream=out)
                         flow.finish('complete', title='Preview only', detail='nothing removed')
@@ -96,7 +94,7 @@ def cmd_remove(args) -> int:
                 if result.get('cancelled'):
                     detail = decision.detail or 'workspace removal was not approved'
                     if as_json:
-                        machine.emit_error(detail, schema_version=REMOVE_SCHEMA_VERSION,
+                        machine.emit_error(detail,
                                            command='remove', cancelled=True, pending=False)
                     else:
                         flow.finish('skip', title='Nothing removed', detail=detail)
@@ -117,9 +115,9 @@ def cmd_remove(args) -> int:
         if as_json:
             payload = {'command': 'remove', **result}
             if payload.pop('ok'):
-                machine.emit_success(payload, schema_version=REMOVE_SCHEMA_VERSION)
+                machine.emit_success(payload)
             else:
-                machine.emit_error(payload.pop('error'), schema_version=REMOVE_SCHEMA_VERSION, **payload)
+                machine.emit_error(payload.pop('error'), **payload)
         elif result['ok']:
             if dry_run:
                 flow.finish('complete', title='Preview only',

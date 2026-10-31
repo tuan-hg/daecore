@@ -11,7 +11,6 @@ def _optional_capability():
     return CapabilityContract(
         capability_id="models.gpu-acceleration",
         owner="daecore.inference",
-        declaration_version=1,
         applicability=ApplicabilityPolicy.OPTIONAL_EXPLICIT,
         allowed_disabled_reasons=frozenset({"hardware_unavailable", "operator_disabled"}),
         activation_probe_id="models.gpu-acceleration.activation",
@@ -103,7 +102,6 @@ def test_intent_rejects_unknown_reason_and_disabling_required_capability(tmp_pat
     required = CapabilityContract(
         capability_id="storage.encryption",
         owner="daecore.storage",
-        declaration_version=1,
         applicability=ApplicabilityPolicy.REQUIRED,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id="storage.encryption.activation",
@@ -134,7 +132,6 @@ def test_lifecycle_reconciliation_only_manages_its_declared_capabilities(tmp_pat
     second = CapabilityContract(
         capability_id="host.integrations",
         owner="daecore.setup",
-        declaration_version=1,
         applicability=ApplicabilityPolicy.OPTIONAL_EXPLICIT,
         allowed_disabled_reasons=frozenset({"no_supported_host", "operator_disabled"}),
         activation_probe_id="host.integrations.activation",

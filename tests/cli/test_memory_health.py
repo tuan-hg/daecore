@@ -11,7 +11,6 @@ from daecore import exit_codes
 from daecore.cli.commands.memory import health
 from daecore.cli.commands.memory.health import render_memory_health
 from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
-from daecore.status.memory_health import MEMORY_HEALTH_SCHEMA_VERSION
 from tests._helpers.evidence_ids import mem_ref
 from tests.term.streams import Utf8Pipe
 
@@ -146,7 +145,7 @@ def test_json_carries_every_section_and_a_complete_report_exits_zero(monkeypatch
     code, out = _run(monkeypatch, capsys, REPORT, json=True)
     document = json.loads(out)
     assert code == exit_codes.OK
-    assert (document['schema_version'], document['ok']) == (MEMORY_HEALTH_SCHEMA_VERSION, True)
+    assert 'schema_version' not in document and document['ok'] is True
     # JSON keeps the full id agents and scripts can resolve exactly.
     assert document['citations']['memories'][0]['id'] == FLAGGED[0]['id']
     assert set(document) >= {'citations', 'composition', 'age', 'clients', 'models', 'changes', 'observed_at'}

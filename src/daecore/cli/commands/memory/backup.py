@@ -30,12 +30,6 @@ from daecore.cli.common import shown_error
 from daecore.config import load_config
 from daecore.storage.encrypted_snapshot import BackupRestoreError
 
-BACKUP_SCHEMA_VERSION = 3
-"""Stable machine contract for `memory backup`."""
-
-RESTORE_SCHEMA_VERSION = 5
-"""Stable machine contract for `memory restore`."""
-
 # Why Daecore kept a checkpoint, from the last part of its name.
 _CHECKPOINT_REASONS = {'m': 'scheduled', 'p': 'before a change'}
 
@@ -72,7 +66,6 @@ class BackupOutcome:
         from daecore.time_utils import calendar, shown_times
 
         return shown_times({
-            'schema_version': BACKUP_SCHEMA_VERSION,
             'ok': self.ok,
             'destination': str(self.destination),
             'detail': self.detail,
@@ -117,7 +110,6 @@ class RestoreOutcome:
         from daecore.time_utils import calendar, shown_times
 
         return shown_times({
-            'schema_version': RESTORE_SCHEMA_VERSION,
             'ok': self.ok,
             'checkpoint': str(self.checkpoint),
             'detail': self.detail,
@@ -353,7 +345,7 @@ def restore_listing(detail: str, *, artifacts=(), issues=(), selectable=()) -> d
     observation = {'state': 'partial' if issues else 'available', 'observed_at': utc_now().isoformat(),
                    'items': [item.as_dict() for item in artifacts], 'issues': list(issues)}
     return shown_times({
-        'schema_version': RESTORE_SCHEMA_VERSION, 'ok': False, 'action': 'list', 'detail': detail,
+        'ok': False, 'action': 'list', 'detail': detail,
         'artifacts': observation, 'selectable': list(selectable),
     }, tuple(('artifacts', *path) for path in ARTIFACT_TIMES), calendar())
 
@@ -458,7 +450,7 @@ def cmd_restore(args) -> int:
                 _engine, plan = _plan_restore(config, checkpoint)
                 if as_json:
                     data.emit_json(shown_times({
-                        'schema_version': RESTORE_SCHEMA_VERSION, 'ok': True, 'action': 'preview',
+                        'ok': True, 'action': 'preview',
                         'approved': False, 'checkpoint': str(plan.path), 'checkpoint_id': plan.checkpoint_id,
                         'manifest_digest': plan.manifest_digest, 'captured_at': plan.created_at,
                         'destination_home': str(plan.destination_home),

@@ -52,7 +52,6 @@ def _fixture_contracts():
     capability = c["CapabilityContract"](
         capability_id="example.runtime",
         owner="example",
-        declaration_version=1,
         applicability=c["ApplicabilityPolicy"].REQUIRED,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id="example.runtime.activation",
@@ -95,7 +94,6 @@ def test_catalog_digest_is_independent_of_declaration_order() -> None:
     second_capability = first_capability.__class__(
         capability_id="example.storage",
         owner="example",
-        declaration_version=1,
         applicability=first_capability.applicability,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id="example.storage.activation",
@@ -175,7 +173,6 @@ def test_optional_capability_requires_a_closed_disabled_reason_set() -> None:
         c["CapabilityContract"](
             capability_id="example.optional",
             owner="example",
-            declaration_version=1,
             applicability=c["ApplicabilityPolicy"].OPTIONAL_EXPLICIT,
             allowed_disabled_reasons=frozenset(),
             activation_probe_id="example.optional.activation",

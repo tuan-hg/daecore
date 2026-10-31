@@ -123,7 +123,6 @@ class FindingPolicy:
 class CapabilityContract:
     capability_id: str
     owner: str
-    declaration_version: int
     applicability: ApplicabilityPolicy
     allowed_disabled_reasons: frozenset[str]
     activation_probe_id: str
@@ -134,8 +133,6 @@ class CapabilityContract:
         _require_id(self.capability_id, "capability_id")
         if not self.owner.strip():
             raise ValueError("capability owner must be non-empty")
-        if self.declaration_version != 1:
-            raise ValueError("unsupported capability declaration version")
         _require_id(self.activation_probe_id, "activation_probe_id")
         _require_refs(self.entrypoint_refs, "entrypoint_refs")
         _require_refs(self.persisted_authority_refs, "persisted_authority_refs")

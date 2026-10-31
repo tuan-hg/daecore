@@ -152,7 +152,7 @@ def test_transfer_prompts_show_local_expiry_without_changing_the_request(monkeyp
     assert '2026-10-21T21:52:00-05:00' in (captured.err if json_mode else captured.out)
     assert receive_file_bytes(request) == original
     if json_mode:
-        assert json.loads(captured.out)['schema_version'] == 1
+        assert 'schema_version' not in json.loads(captured.out)
 
 
 @pytest.mark.parametrize('json_mode', [False, True])
@@ -298,7 +298,7 @@ def test_a_non_interactive_terminal_is_refused_before_any_engine_call(monkeypatc
     assert payload['ok'] is False
     assert payload['refusal_code'] == 'usage'
     assert 'interactive terminal' in payload['detail']
-    assert payload['schema_version'] == 1
+    assert 'schema_version' not in payload
 
     rc = getattr(transfer_commands, command)(_args(json=False))
     captured = capsys.readouterr()

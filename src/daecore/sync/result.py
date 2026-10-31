@@ -4,8 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-SYNC_RESULT_SCHEMA_VERSION = 3
-
 
 @dataclass(frozen=True)
 class LaneResult:
@@ -78,7 +76,6 @@ class SyncResult:
 
 
 __all__ = [
-    'SYNC_RESULT_SCHEMA_VERSION',
     'LaneResult',
     'SyncResult',
 ]

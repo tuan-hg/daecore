@@ -13,7 +13,6 @@ from datetime import timedelta
 
 from daecore import exception_text
 
-MEMORY_HEALTH_SCHEMA_VERSION = 1
 # Ages of saved memories in days since saving; each bucket ends where the next
 # begins, and the last one holds everything older.
 AGE_BOUNDS = (7, 30, 90)
@@ -199,4 +198,4 @@ def _stats(store, raw_filters, *, group_by=(), include=()) -> dict:
     return result
 
 
-__all__ = ['AGE_BOUNDS', 'CHANGE_DAYS', 'MEMORY_HEALTH_SCHEMA_VERSION', 'build_memory_health', 'report_complete']
+__all__ = ['AGE_BOUNDS', 'CHANGE_DAYS', 'build_memory_health', 'report_complete']

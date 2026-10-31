@@ -53,10 +53,9 @@ class CapturedSources:
         from daecore.retrieval.build.source import iter_workspace_chunk_windows
         from daecore.retrieval.document_projection import document_for_file
         from daecore.retrieval.projection import CorpusProjector
-        from daecore.storage.index.schema import PROJECTION_VERSION
         from daecore.time_utils import format_time, utc_now
 
-        projector = CorpusProjector(projection_version=PROJECTION_VERSION, updated_at=format_time(utc_now()))
+        projector = CorpusProjector(updated_at=format_time(utc_now()))
         for item in self.workspaces:
             discovery.validated_source_snapshots(item.config)
             documents = deque()

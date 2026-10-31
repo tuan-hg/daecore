@@ -1,8 +1,15 @@
 # Schema versioning
 
-Daecore versions stored data, messages between processes, command results and
-identity recipes separately. A change to one does not change the others. Read
-current values from their source owners; this page records how to change them.
+Daecore versions stored data, independently exchanged messages and identity
+recipes where a reader makes a compatibility decision. A change to one does not
+change the others. Read current values from their source owners; this page
+records how to change them.
+
+Keep a manual counter only when its owner can name the reader, what a mismatch
+does, and why the existing package or content identity cannot make that decision.
+Ordinary CLI output, generated MCP schemas and same-package declarations have no
+independent counter. Package stamps in setup files identify their producer;
+they are not a separate format revision to maintain.
 
 The [executable inventory](../../tests/architecture/_version_contracts.py) names
 version owners, compatibility rules and test owners, including smaller journals
@@ -45,24 +52,28 @@ an old file to make its stamp match, or delete it to bypass a refusal.
 
 | Boundary | Token and source owner | Change rule |
 |---|---|---|
-| Public MCP inputs and replies | `TOOL_CONTRACT_VERSION` in [agent_use/capabilities.py](../../src/daecore/agent_use/capabilities.py) | One revision covers the family; discovery serves the current feature profile and generated public schemas. Breaking input/output meaning requires a new revision. Optional additions require consumers that tolerate them or refresh the schema by digest. Generated JSON exports are not tracked. |
-| `status --json` | `STATUS_SCHEMA_VERSION` in [status/snapshot.py](../../src/daecore/status/snapshot.py) | Update the result contract and its consumer tests. |
-| `sources --json` | `SOURCES_SCHEMA_VERSION` in [status/sources.py](../../src/daecore/status/sources.py) | Update the result contract and its consumer tests. |
-| `search --json` | `SEARCH_JSON_SCHEMA_VERSION` in [cli/commands/retrieval/search.py](../../src/daecore/cli/commands/retrieval/search.py) | Update with the retrieval response it carries, including each result's evidence, the request it repeats and any inspection, which have no versions of their own. It shows that response's times in local time, so it does not share the daemon protocol's version. |
-| `doctor --json` | `DOCTOR_JSON_SCHEMA_VERSION` in [doctor/contracts.py](../../src/daecore/doctor/contracts.py) | Update the finding/result contract and its consumer tests. |
-| Transfer request, wire messages, private state, publication receipt and result | `RECEIVE_REQUEST_VERSION`, `TRANSFER_WIRE_VERSION`, `TRANSFER_STATE_SCHEMA`, `PUBLICATION_RECEIPT_SCHEMA_VERSION`, `TRANSFER_RESULT_SCHEMA_VERSION` in [transfer/contracts.py](../../src/daecore/transfer/contracts.py) | Change each affected boundary and its sender/receiver tests together; these tokens are not aliases for storage schemas. |
+| MCP inputs and replies | Tool declarations and [generated result schemas](../../src/daecore/server/result_catalog.py) | Discovery serves the current feature profile and output-schema digest, with no manual family counter. The digest does not cover inputs or behavioral meaning. Generated JSON exports are not tracked. |
+| `status --json` | `STATUS_SCHEMA_VERSION` in [status/snapshot.py](../../src/daecore/status/snapshot.py) | The installation verifier rejects an unexpected version; update both sides and their tests. |
+| Ordinary CLI results | [Shared result emission](../../src/daecore/cli/machine.py) and command-owned results | No independent counter. Preserve success, refusal, interruption and unknown-outcome semantics together. Search removes the daemon wire stamp when presenting local times. |
+| `doctor --json` | `DOCTOR_JSON_SCHEMA_VERSION` in [doctor/contracts.py](../../src/daecore/doctor/contracts.py) | The installation verifier rejects an unexpected version; update both sides and their tests. |
+| Transfer request, wire messages, private state and publication receipt | `RECEIVE_REQUEST_VERSION`, `TRANSFER_WIRE_VERSION`, `TRANSFER_STATE_SCHEMA`, `PUBLICATION_RECEIPT_SCHEMA_VERSION` in [transfer/contracts.py](../../src/daecore/transfer/contracts.py) | Change each affected boundary and its sender/receiver tests together; these tokens are not aliases for storage schemas. |
 
 Additive compatibility is permitted only when the owning contract explicitly
 allows it. For messages between independently running processes, test the
 old/new pairing and every intentional copy of the protocol definition. An
 external standard's version follows that standard's negotiation rules.
 
+The accelerator worker is a private child of the same immutable runtime as its
+parent. Its ready frame and operation messages validate their actual fields;
+there is no independent worker protocol counter. The relay, daemon retrieval,
+update probes and transfer peers retain their separately checked boundaries.
+
 ## Identities and validation
 
 | Meaning | Token and source owner | Change rule |
 |---|---|---|
 | Workspace membership digest | `REGISTRY_SIGNATURE_VERSION` in [workspace/registry.py](../../src/daecore/workspace/registry.py) | Change the digest recipe and golden vectors together; unrelated registry metadata must not change membership identity. |
-| Memory record validation | `MEMORY_RECORD_VALIDATOR_REVISION` in [memory/records/schema.py](../../src/daecore/memory/records/schema.py) | Recheck held records when validation semantics change, without claiming that the stored payload format changed. |
+| Memory record validation | Runtime fingerprint in [record_holds.py](../../src/daecore/memory/canonical/record_holds.py) | A changed runtime rechecks exact held bytes under its current validator. No additional validator counter or stored identity is needed. |
 | Durable references | `DURABLE_REFERENCE_INDEX_REVISION` in [memory/canonical/backend.py](../../src/daecore/memory/canonical/backend.py) | Rebuild derived references on a writable open; read-only recovery must not rewrite them, and an unknown newer revision is refused. |
 | Transferred memory's origin description | `CONTINUITY_PROVENANCE_SCHEMA` in [memory/records/continuity_provenance.py](../../src/daecore/memory/records/continuity_provenance.py) | Validate this optional record field through ordinary record validation; assess its validator, payload and inspection contracts separately. |
 
@@ -70,6 +81,12 @@ Digest and cache-key revisions describe recipes, not migration steps. Model and
 policy identities must be derived from their actual artifacts or text and tested
 at their consumers. Evaluation-file versions belong to the tools that produce
 and read them; product startup must not depend on private evaluation results.
+
+Catalog and operation-registry digests hash their actual declarations without
+an extra format salt. Registry-generation mismatch checks still protect saved
+maintenance decisions. Passages use the index-wide geometry contract rather
+than duplicate version columns; independently exported evaluation records keep
+the geometry identity needed by their own readers.
 
 Corpus rows carry the SHA-256 digest of their exact logical-section input,
 assembled by [classifier_inputs.py](../../src/daecore/classifier_inputs.py).

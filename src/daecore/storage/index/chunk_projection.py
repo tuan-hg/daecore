@@ -19,7 +19,6 @@ from daecore.storage.index.schema import (
     INGESTION_REPORT_ENTRIES_DDL,
     INGESTION_REPORT_PATH_INDEX_DDL,
     INGESTION_REPORTS_DDL,
-    PROJECTION_IDENTITY_SCHEMA,
     SCHEMA_VERSION,
     chunk_column_diff,
     chunks_ddl,
@@ -203,7 +202,6 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
 
     metadata.set_meta(conn, 'schema_version', str(SCHEMA_VERSION))
     metadata.set_meta(conn, 'embedder_dim', str(embed_dim))
-    metadata.set_meta(conn, 'projection_identity_schema', PROJECTION_IDENTITY_SCHEMA)
     # set_meta's INSERT opens an implicit tx (Python sqlite3 default mode);
     # close it so callers can open their own explicit BEGIN later.
     conn.commit()
@@ -256,7 +254,6 @@ def _chunk_row_values(
     now_epoch: int,
 ) -> tuple:
     """Serialize one fully projected chunk in the canonical column order."""
-    from daecore.chunking.contract import GEOMETRY_VERSION
     from daecore.chunking.structural import validate_header_length
     from daecore.time_utils import sortable_time
 
@@ -269,7 +266,6 @@ def _chunk_row_values(
     row['content_length'] = len(row['content'])
     row['header_length'] = validate_header_length(row['content'], row.get('header_length', 0))
     row["id"] = chunk_id_value
-    row.setdefault("geometry_version", GEOMETRY_VERSION)
     row.setdefault("parent_id", chunk_id_value)
     row.setdefault("parent_qrel_target_id", row.get("qrel_target_id"))
     row.setdefault("parent_content_hash", row.get("passage_content_hash"))
@@ -298,8 +294,6 @@ def _chunk_row_values(
         "content_blob_id",
         "atom_identity",
         "passage_content_hash",
-        "projection_version",
-        "geometry_version",
         "parent_id",
         "parent_qrel_target_id",
         "parent_content_hash",

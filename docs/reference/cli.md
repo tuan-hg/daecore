@@ -29,7 +29,7 @@ Catch up sources or control automatic syncing
 | `--off` | Turn off automatic source synchronization; Daecore keeps running |
 | `--dry-run` | Preview the connect or disconnect plan without making changes |
 | `--yes` | Approve the resolved changes without prompting |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ```bash
 daecore sync
@@ -50,7 +50,7 @@ Add a workspace's files to Daecore
 | `--reattach WORKSPACE` | Move an existing workspace to this path, preserving its identity and source references |
 | `--dry-run` | Preview registration and file decisions without making changes |
 | `--yes` | Approve the resolved changes without prompting |
-| `--json` | Emit a versioned JSON result; applying changes requires --yes |
+| `--json` | Emit a JSON result; applying changes requires --yes |
 
 ```bash
 daecore add .
@@ -71,7 +71,7 @@ Remove a workspace's files from Daecore and stop syncing it. Saved memories keep
 | `--cancel` | Cancel a pending removal before it commits |
 | `--dry-run` | Preview indexed file removal without making changes |
 | `--yes` | Approve the resolved changes without prompting |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ## `daecore setup`
 
@@ -168,7 +168,7 @@ Show installation and workspace status
 | `-h, --help` | Show help |
 | `--watch` | Watch until Ctrl-C; stopping this view leaves ongoing work running |
 | `-v, --verbose` | Also show models, memory and disk use, tool use and retained files |
-| `--json` | Emit a versioned JSON result; --watch emits one object per changed state |
+| `--json` | Emit a JSON result; --watch emits one object per changed state |
 
 ```bash
 daecore status
@@ -187,7 +187,7 @@ Show connected sources and stored file decisions
 | `--path PATH` | Explain a stored file decision; relative to cwd, or the root with -w |
 | `--all` | Show every stored file decision; requires -w WORKSPACE |
 | `-v, --verbose` | Include classifier evidence |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ## `daecore doctor`
 
@@ -197,7 +197,7 @@ Check that Daecore works: settings, models, storage, search, agent apps and back
 |---|---|
 | `-h, --help` | Show help |
 | `-v, --verbose` | Show every check and when it ran |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ```bash
 daecore doctor
@@ -223,7 +223,7 @@ Search memory and workspace files in the same order your agents' recall uses, or
 | `--include-bodies` | With --inspect, include exact predecessor and successor bodies |
 | `--cursor CURSOR` | With --inspect, continue a retained event page |
 | `-v, --verbose` | Show the served request and exact ranking identity |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ```bash
 daecore search "why was this approach chosen?"
@@ -239,7 +239,7 @@ Keep information available across future sessions
 |---|---|
 | `-h, --help` | Show help |
 | `TEXT` | Text to keep; omit it to read standard input |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ```bash
 daecore remember "Verify the changed behavior before committing"
@@ -259,7 +259,7 @@ Permanently erase memory Daecore owns: one memory by its mem_ reference, every m
 | `--filter JSON\|@FILE` | Select memory with a fetch_stats JSON filter (no links or source_provider); current revisions only by default |
 | `--dry-run` | Preview the exact impact without scheduling erasure |
 | `--yes` | Approve the resolved changes without prompting; the 24-hour wait still applies |
-| `--json` | Emit a versioned JSON result; scheduling also requires --yes |
+| `--json` | Emit a JSON result; scheduling also requires --yes |
 
 ```bash
 daecore forget MEM_ID --dry-run
@@ -284,7 +284,7 @@ Show which memories need attention and how memory is made up
 |---|---|
 | `-h, --help` | Show help |
 | `-v, --verbose` | List every memory that needs attention |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ```bash
 daecore memory health
@@ -299,7 +299,7 @@ Back up saved memories and their history
 |---|---|
 | `-h, --help` | Show help |
 | `PATH` | Directory to write the backup to |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ## `daecore memory send`
 
@@ -309,7 +309,7 @@ Send this installation's memory to a waiting destination
 |---|---|
 | `-h, --help` | Show help |
 | `RECEIVE_FILE` | Connection invitation from the destination; contains no memories |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ## `daecore memory receive`
 
@@ -320,7 +320,7 @@ Receive memory from another installation into this empty one
 | `-h, --help` | Show help |
 | `RECEIVE_FILE` | Create a connection invitation here; contains no memories |
 | `--listen HOST[:PORT]` | Address of this machine that the source can reach; the port is chosen by the system when omitted |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ## `daecore memory reclassify`
 
@@ -330,7 +330,7 @@ Label memories and documents that are not labeled yet, here and now. Daecore doe
 |---|---|
 | `-h, --help` | Show help |
 | `--dry-run` | Report what is not labeled yet without labeling anything |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |
 
 ## `daecore memory correct`
 
@@ -345,7 +345,7 @@ Replace one memory with corrected text, retire one from recall, or merge two or 
 | `--merge TEXT` | Merge the memories into one memory with this text |
 | `--reason REASON` | Why, in at most 256 characters |
 | `--yes` | Apply the correction without prompting |
-| `--json` | Emit a versioned JSON result; requires --yes |
+| `--json` | Emit a JSON result; requires --yes |
 
 ## `daecore memory revert`
 
@@ -355,4 +355,4 @@ Undo a correction and restore the earlier memory
 |---|---|
 | `-h, --help` | Show help |
 | `CORRECTION_ID` | The correction ID to revert |
-| `--json` | Emit a versioned JSON result |
+| `--json` | Emit a JSON result |

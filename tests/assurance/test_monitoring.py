@@ -43,7 +43,6 @@ def _catalog(*, fast_cadence=10.0, slow_cadence=30.0, freshness=None):
     capability = CapabilityContract(
         capability_id="test.feature",
         owner="tests",
-        declaration_version=1,
         applicability=ApplicabilityPolicy.REQUIRED,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id="test.provider.fast",

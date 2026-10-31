@@ -61,8 +61,6 @@ def _jsonable(value):
 class AssuranceCatalog:
     """Validated immutable projection of feature-owned declarations."""
 
-    schema_version = 2
-
     def __init__(
         self,
         *,
@@ -208,7 +206,6 @@ class AssuranceCatalog:
             raise CatalogValidationError("; ".join(sorted(errors)))
 
         payload = {
-            "schema_version": cls.schema_version,
             "capabilities": [_jsonable(item) for item in capability_map.values()],
             "health_contracts": [_jsonable(item) for item in health_map.values()],
             "provider_ids": list(providers),

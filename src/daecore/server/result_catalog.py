@@ -11,7 +11,7 @@ import json
 from copy import deepcopy
 from typing import get_type_hints
 
-from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI, TOOL_CONTRACT_VERSION
+from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI
 from daecore.agent_use.features import AgentFeatures
 from daecore.server import packets
 from daecore.server.reply_contracts import (
@@ -198,7 +198,7 @@ def public_result_schema(tool, packet_type, features: AgentFeatures):
     else:
         views = [({'browse': BrowseView, 'fetch_stats': StatsView}.get(tool), None)]
     profile = 'with-labels' if features.classifier_installed else 'core'
-    identity = f'{RESULT_CONTRACTS_URI}/{TOOL_CONTRACT_VERSION}/{profile}/{tool}'
+    identity = f'{RESULT_CONTRACTS_URI}/{profile}/{tool}'
     variants = [*(_success(tool, packet_type, view, reference=reference, features=features)
                   for view, reference in views), _failure(packet_type)]
     return {'$schema': _DIALECT, '$id': identity,
@@ -214,8 +214,7 @@ def result_catalog(functions, features: AgentFeatures, *, include_schemas=False)
     schemas = {name: public_result_schema(name, get_type_hints(function, include_extras=True)['return'], features)
                for name, function in sorted(functions.items())}
     encoded = json.dumps(schemas, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
-    return {'tool_contract_version': TOOL_CONTRACT_VERSION,
-            'profile': 'with-labels' if features.classifier_installed else 'core',
+    return {'profile': 'with-labels' if features.classifier_installed else 'core',
             'schema_dialect': _DIALECT, 'digest': hashlib.sha256(encoded).hexdigest(),
             'channel': 'one JSON object in MCP content[0].text',
             'tools': {name: {'uri': f'{RESULT_CONTRACTS_URI}/{name}',

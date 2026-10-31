@@ -17,7 +17,6 @@ from daecore.evidence_identity import EvidenceKind, sql_reference_check
 from daecore.schema_versions import INDEX_SCHEMA_VERSION as SCHEMA_VERSION
 
 PROJECTION_IDENTITY_SCHEMA = "stable-projection-identity.v1"
-PROJECTION_VERSION = "corpus-projection.v1"
 
 
 @dataclass(frozen=True)
@@ -104,8 +103,6 @@ CHUNK_COLUMNS = (
     "content_blob_id_bytes",
     "atom_identity_bytes",
     "passage_content_hash_bytes",
-    "projection_version",
-    "geometry_version",
     "parent_id",
     "parent_qrel_target_id_bytes",
     "parent_content_hash_bytes",
@@ -282,8 +279,6 @@ CREATE TABLE {existence}{table} (
     {_digest_column_ddl("content_blob_id")},
     {_digest_column_ddl("atom_identity")},
     {_digest_column_ddl("passage_content_hash")},
-    projection_version           TEXT NOT NULL,
-    geometry_version             TEXT NOT NULL,
     parent_id                    TEXT NOT NULL,
     {_digest_column_ddl("parent_qrel_target_id")},
     {_digest_column_ddl("parent_content_hash")},
@@ -501,7 +496,6 @@ __all__ = [
     "INGESTION_REPORTS_DDL",
     "MemoryProjectionIdentity",
     "PROJECTION_IDENTITY_SCHEMA",
-    "PROJECTION_VERSION",
     "SCHEMA_VERSION",
     "chunk_column_diff",
     "chunks_ddl",

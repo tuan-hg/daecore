@@ -28,9 +28,6 @@ from daecore.agent_use.features import INSTALLED_FEATURES, AgentFeatures
 # a test pins the sum.
 MAX_COMPACT_SUMMARY_BYTES = 975
 MAX_CAPABILITY_RESOURCE_BYTES = 32_768
-CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION = 2
-CAPABILITY_RESOURCE_SCHEMA_VERSION = 2
-TOOL_CONTRACT_VERSION = 11
 RESULT_CONTRACTS_URI = 'daecore://contracts'
 
 
@@ -144,8 +141,6 @@ class AgentCapability:
 class AdoptionSnapshot:
     """Immutable package catalog plus an optional install-level posture view."""
 
-    schema_version: int
-    tool_contract_version: int
     catalog_digest: str
     assurance_catalog_digest: str
     operation_registry_generation: str
@@ -162,8 +157,6 @@ class AdoptionSnapshot:
 
     def as_dict(self) -> dict[str, object]:
         return {
-            "schema_version": self.schema_version,
-            "tool_contract_version": self.tool_contract_version,
             "result_contracts": {"uri": RESULT_CONTRACTS_URI},
             "catalog_digest": self.catalog_digest,
             "assurance_catalog_digest": self.assurance_catalog_digest,
@@ -275,8 +268,6 @@ def _catalog_payload(
     assurance_capabilities: dict[str, Any],
 ) -> dict[str, object]:
     return {
-        "schema_version": CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION,
-        "tool_contract_version": TOOL_CONTRACT_VERSION,
         "capabilities": [
             {
                 "family_id": item.family_id,
@@ -575,8 +566,6 @@ def build_adoption_snapshot(
         )
 
     return AdoptionSnapshot(
-        schema_version=CAPABILITY_RESOURCE_SCHEMA_VERSION,
-        tool_contract_version=TOOL_CONTRACT_VERSION,
         catalog_digest=catalog_digest,
         assurance_catalog_digest=assurance_catalog.digest,
         operation_registry_generation=generation,
@@ -689,8 +678,6 @@ __all__ = [
     "AgentCapability",
     "AgentOperation",
     "AgentSurface",
-    "CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION",
-    "CAPABILITY_RESOURCE_SCHEMA_VERSION",
     "CLASSIFIER_ROUTES",
     "COMMON_ROUTES",
     "MAX_CAPABILITY_RESOURCE_BYTES",

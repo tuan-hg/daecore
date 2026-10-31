@@ -10,8 +10,6 @@ from daecore.cli.commands.memory.common import _memory_store, complete_memory_wr
 from daecore.cli.content_output import emit_content
 from daecore.memory.publication import current_stamp, preparation_scope
 
-REVERT_RESULT_SCHEMA_VERSION = 2
-
 
 def cmd_correction_revert(args):
     """Cancel an isolated accidental correction and restore its prior states.
@@ -51,7 +49,7 @@ def cmd_correction_revert(args):
         except KeyboardInterrupt:
             note = 'completed revert may remain; inspect correction state before retry'
             if json_mode:
-                machine.emit_error(note, schema_version=REVERT_RESULT_SCHEMA_VERSION, code='revert.interrupted')
+                machine.emit_error(note, code='revert.interrupted')
             else:
                 flow.finish('interrupted', detail=note)
             return exit_codes.INTERRUPTED
@@ -73,7 +71,7 @@ def cmd_correction_revert(args):
                 fix = retry
             def failed(shown):
                 if json_mode:
-                    machine.emit_error(shown, schema_version=REVERT_RESULT_SCHEMA_VERSION, code=f'revert.{code}')
+                    machine.emit_error(shown, code=f'revert.{code}')
                 else:
                     term.step('fail', label, detail=shown, fix=fix, stream=sys.stdout)
                     flow.finish('failed', title='Revert requires recovery' if code == 'correction_recovery_pending'
@@ -86,8 +84,7 @@ def cmd_correction_revert(args):
             return exit_codes.FAILED
         def render():
             if json_mode:
-                machine.emit_success({**result, **({'warnings': [warning]} if warning else {})},
-                                     schema_version=REVERT_RESULT_SCHEMA_VERSION)
+                machine.emit_success({**result, **({'warnings': [warning]} if warning else {})})
             else:
                 restored = result.get('target_ids') or [result['target_id']]
                 term.step('info', 'Restored', detail=', '.join(restored), persistent=True, stream=sys.stdout)
@@ -102,8 +99,7 @@ def cmd_correction_revert(args):
 
         def unavailable():
             if json_mode:
-                machine.emit_success({'outcome': 'reverted', 'result_availability': 'unavailable'},
-                                     schema_version=REVERT_RESULT_SCHEMA_VERSION)
+                machine.emit_success({'outcome': 'reverted', 'result_availability': 'unavailable'})
             else:
                 term.step('info', 'Correction reverted', detail='The state changed before its details could be shown.',
                           persistent=True, stream=sys.stdout)
@@ -121,7 +117,6 @@ def cmd_correction_revert(args):
     return exit_codes.OK
 
 
-CORRECT_RESULT_SCHEMA_VERSION = 1
 
 
 def _correct_request(args):
@@ -219,7 +214,7 @@ def cmd_memory_correct(args):
     def refused(message, code, *, fix='daecore memory correct --help', status=exit_codes.FAILED, guarded=False):
         def show(shown):
             if json_mode:
-                machine.emit_error(shown, schema_version=CORRECT_RESULT_SCHEMA_VERSION, code=f'correct.{code}')
+                machine.emit_error(shown, code=f'correct.{code}')
             else:
                 term.step('fail', 'Nothing corrected', detail=shown, fix=fix, stream=sys.stdout)
         # A refusal that names stored memory is withheld if that memory was erased since it was read.
@@ -350,7 +345,7 @@ def cmd_memory_correct(args):
         except KeyboardInterrupt:
             note = 'a completed correction may remain; inspect the memory before retrying'
             if json_mode:
-                machine.emit_error(note, schema_version=CORRECT_RESULT_SCHEMA_VERSION, code='correct.interrupted')
+                machine.emit_error(note, code='correct.interrupted')
             else:
                 flow.finish('interrupted', detail=note)
             return exit_codes.INTERRUPTED
@@ -382,8 +377,7 @@ def cmd_memory_correct(args):
 
         def render():
             if json_mode:
-                machine.emit_success({**result, 'replayed': replayed, **({'warnings': [warning]} if warning else {})},
-                                     schema_version=CORRECT_RESULT_SCHEMA_VERSION)
+                machine.emit_success({**result, 'replayed': replayed, **({'warnings': [warning]} if warning else {})})
                 return
             if replayed:
                 term.step('info', 'Already applied',
@@ -409,8 +403,7 @@ def cmd_memory_correct(args):
             if json_mode:
                 machine.emit_success({'outcome': result.get('outcome'), 'replayed': replayed,
                                       'result_availability': 'unavailable',
-                                      **({'warnings': [warning]} if warning else {})},
-                                     schema_version=CORRECT_RESULT_SCHEMA_VERSION)
+                                      **({'warnings': [warning]} if warning else {})})
             else:
                 term.step('info', 'Correction applied', detail='The state changed before its details could be shown.',
                           persistent=True, stream=sys.stdout)

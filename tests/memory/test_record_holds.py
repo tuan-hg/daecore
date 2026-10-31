@@ -135,9 +135,9 @@ def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> N
         ).fetchone()[0]
         conn.execute(
             "INSERT INTO record_holds (record_id, payload_sha256, hold_type, "
-            "reason_code, validator_identity, runtime_identity, "
+            "reason_code, runtime_identity, "
             "record_schema_version, created_at, last_checked_at) "
-            "VALUES (?, ?, 'quarantined', 'prior_validator', 'memory-record-v4', "
+            "VALUES (?, ?, 'quarantined', 'prior_validator', "
             "'prior-runtime', 5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
             (record.id, payload_sha256(raw_payload)),
         )
@@ -165,6 +165,36 @@ def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> N
             )
         finally:
             reopened.close()
+
+
+def test_only_a_changed_runtime_rechecks_an_existing_hold(tmp_path, monkeypatch):
+    from daecore.memory.canonical import record_holds
+
+    monkeypatch.setattr(record_holds, 'runtime_identity', lambda: 'runtime-a')
+    key = b'h' * 32
+    backend = SqlcipherBackend(tmp_path, key)
+    record = _record()
+    with _scope():
+        backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
+        conn = backend._connection()
+        raw = conn.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0]
+        create_hold(conn, record_id=record.id, raw_payload=raw, failure=PayloadFailure('prior_check', record.schema_version),
+                    current_runtime_identity='runtime-a')
+        conn.commit()
+        backend.close()
+        same_runtime = SqlcipherBackend(tmp_path, key)
+        try:
+            assert same_runtime.get_record(record.id) is None
+            assert same_runtime._connection().execute('SELECT COUNT(*) FROM record_holds').fetchone()[0] == 1
+        finally:
+            same_runtime.close()
+        monkeypatch.setattr(record_holds, 'runtime_identity', lambda: 'runtime-b')
+        changed_runtime = SqlcipherBackend(tmp_path, key)
+        try:
+            assert changed_runtime.get_record(record.id).to_dict() == record.to_dict()
+            assert changed_runtime._connection().execute('SELECT COUNT(*) FROM record_holds').fetchone()[0] == 0
+        finally:
+            changed_runtime.close()
 
 
 def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) -> None:

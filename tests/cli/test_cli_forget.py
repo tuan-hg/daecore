@@ -11,7 +11,7 @@ import pytest
 
 from daecore import exit_codes
 from daecore.cli.commands import forget as forget_commands
-from daecore.cli.commands.forget import FORGET_RESULT_SCHEMA_VERSION, cmd_forget
+from daecore.cli.commands.forget import cmd_forget
 from daecore.memory.erasure_selection import required_confirmation_phrase
 from daecore.memory.forget import FORGET_DELAY, find_request, list_requests
 from daecore.memory.store import MemoryStore
@@ -85,7 +85,7 @@ def _sweep_authority():
 
 def _stdout_json(capsys) -> dict:
     payload = json.loads(capsys.readouterr().out)
-    assert payload['schema_version'] == FORGET_RESULT_SCHEMA_VERSION
+    assert 'schema_version' not in payload
     return payload
 
 
@@ -195,13 +195,6 @@ def test_yes_approves_the_same_sealed_plan_without_shortening_the_wait(
     request = list_requests(cli.config)[0]
     assert request.execute_after == request.created_at + FORGET_DELAY
     assert request.record_count == 1
-
-
-def test_forget_result_schema_version_is_pinned():
-    # Version-contract literal pin (cli.forget-result): bumping the constant
-    # must force a deliberate edit here, with the compatibility story told in
-    # tests/architecture/_version_contracts.py.
-    assert FORGET_RESULT_SCHEMA_VERSION == 3
 
 
 @pytest.mark.parametrize('json_mode', [False, True])

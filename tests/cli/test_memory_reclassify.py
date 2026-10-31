@@ -61,7 +61,6 @@ def test_dry_run_counts_what_is_owed_without_loading_the_classifier(config, monk
         'labeled': 0,
         'owed': {'memories': 2, 'passages': 0, 'inputs': 2, 'retrying': 0, 'due': 2},
         'dry_run': True,
-        'schema_version': reclassify.RECLASSIFY_RESULT_SCHEMA_VERSION,
         'ok': True,
     }
     assert _labels(config, classifier.contract_digest) == {}
@@ -120,7 +119,7 @@ def test_without_a_classifier_it_refuses_and_changes_nothing(config, monkeypatch
 
     envelope = json.loads(capsys.readouterr().out)
     assert envelope['ok'] is False and envelope['code'] == 'reclassify.unavailable'
-    assert envelope['schema_version'] == reclassify.RECLASSIFY_RESULT_SCHEMA_VERSION
+    assert 'schema_version' not in envelope
 
 
 def test_unreadable_corpus_is_incomplete_after_memory_labels_commit(config, monkeypatch, capsys):

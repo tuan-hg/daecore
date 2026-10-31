@@ -9,7 +9,6 @@ from daecore.status.inventory import corpus_counts
 from daecore.status.snapshot import LIVE_UPDATE_TIMES
 from daecore.sync.snapshot import load_source_snapshot
 
-SOURCES_SCHEMA_VERSION = 4
 # The instants ``sources --json`` shows in local time.
 SOURCES_TIMES = (
     ('generated_at',), ('sources', '[]', 'last_reconciled_at'),

@@ -106,7 +106,6 @@ def test_current_schema_has_overflow_parent_storage_and_passage_coordinates(
         # The parent identities are stored as digest bytes; their hex names
         # are virtual columns, which table_info does not list.
         assert {
-            "geometry_version",
             "parent_content_hash_bytes",
             "parent_id",
             "parent_qrel_target_id_bytes",

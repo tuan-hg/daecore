@@ -21,24 +21,8 @@ import daecore.cli.dispatch as cli_dispatch
 import daecore.cli.entry as cli_entry
 import daecore.cli.handlers as cli_handlers
 import daecore.cli.parser.builder as parser_builder
-from daecore.cli.commands.add import ADD_SCHEMA_VERSION
-from daecore.cli.commands.forget import FORGET_RESULT_SCHEMA_VERSION
-from daecore.cli.commands.memory.backup import BACKUP_SCHEMA_VERSION, RESTORE_SCHEMA_VERSION
-from daecore.cli.commands.memory.reclassify import RECLASSIFY_RESULT_SCHEMA_VERSION
-from daecore.cli.commands.memory.remember import REMEMBER_RESULT_SCHEMA_VERSION
-from daecore.cli.commands.memory.verbs import (
-    CORRECT_RESULT_SCHEMA_VERSION,
-    REVERT_RESULT_SCHEMA_VERSION,
-)
-from daecore.cli.commands.remove import REMOVE_SCHEMA_VERSION
-from daecore.cli.commands.retrieval.search import SEARCH_JSON_SCHEMA_VERSION
-from daecore.daemon.relocation import RELOCATE_SCHEMA_VERSION
 from daecore.doctor.contracts import DOCTOR_JSON_SCHEMA_VERSION
-from daecore.status.memory_health import MEMORY_HEALTH_SCHEMA_VERSION
 from daecore.status.snapshot import STATUS_SCHEMA_VERSION
-from daecore.status.sources import SOURCES_SCHEMA_VERSION
-from daecore.sync.result import SYNC_RESULT_SCHEMA_VERSION
-from daecore.transfer.contracts import TRANSFER_RESULT_SCHEMA_VERSION
 
 
 def _live_leaf_names() -> tuple[str, ...]:
@@ -179,31 +163,31 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     sentinel.write_text('test fixture', encoding='utf-8')
     disabled, payload = invoke('forget', '--all', '--yes')
     assert disabled.returncode == 5
-    assert (payload['code'], payload['schema_version']) == ('disabled', FORGET_RESULT_SCHEMA_VERSION)
+    assert payload['code'] == 'disabled' and 'schema_version' not in payload
     sentinel.unlink()
     lease = acquire_operation_admission_lease(exclusive=True)
     assert lease is not None
     with lease:
         busy, payload = invoke('remember', 'never admitted')
         assert busy.returncode != 0 and payload['retryable'] is True
-        assert (payload['code'], payload['schema_version']) == ('operation.admission_busy', REMEMBER_RESULT_SCHEMA_VERSION)
+        assert payload['code'] == 'operation.admission_busy' and 'schema_version' not in payload
     # Neither refusal is allowed to reach the erasure or memory writer.
     assert not (crash_home / 'erasure.enc').exists()
     assert not (crash_home / 'projects').exists()
 
 
-# Each surface's owner pins its number; this checks a refusal keeps that surface's schema.
+# Every refusal keeps its result shape; only independently checked boundaries carry a version.
 @pytest.mark.parametrize(('route', 'version'), [
-    ('add', ADD_SCHEMA_VERSION), ('remember', REMEMBER_RESULT_SCHEMA_VERSION),
-    ('forget', FORGET_RESULT_SCHEMA_VERSION), ('memory reclassify', RECLASSIFY_RESULT_SCHEMA_VERSION),
-    ('memory revert', REVERT_RESULT_SCHEMA_VERSION), ('memory health', MEMORY_HEALTH_SCHEMA_VERSION),
-    ('memory correct', CORRECT_RESULT_SCHEMA_VERSION),
+    ('add', None), ('remember', None),
+    ('forget', None), ('memory reclassify', None),
+    ('memory revert', None), ('memory health', None),
+    ('memory correct', None),
     ('status', STATUS_SCHEMA_VERSION),
-    ('sources', SOURCES_SCHEMA_VERSION), ('sync', SYNC_RESULT_SCHEMA_VERSION), ('remove', REMOVE_SCHEMA_VERSION),
-    ('doctor', DOCTOR_JSON_SCHEMA_VERSION), ('search', SEARCH_JSON_SCHEMA_VERSION),
-    ('memory backup', BACKUP_SCHEMA_VERSION), ('memory restore', RESTORE_SCHEMA_VERSION),
-    ('relocate', RELOCATE_SCHEMA_VERSION), ('memory send', TRANSFER_RESULT_SCHEMA_VERSION),
-    ('memory receive', TRANSFER_RESULT_SCHEMA_VERSION),
+    ('sources', None), ('sync', None), ('remove', None),
+    ('doctor', DOCTOR_JSON_SCHEMA_VERSION), ('search', None),
+    ('memory backup', None), ('memory restore', None),
+    ('relocate', None), ('memory send', None),
+    ('memory receive', None),
 ])
 @pytest.mark.parametrize('failure', [RuntimeError('preflight failed'), KeyboardInterrupt()])
 def test_every_machine_surface_keeps_its_schema_before_admission(
@@ -220,7 +204,10 @@ def test_every_machine_surface_keeps_its_schema_before_admission(
         cli_entry.main()
     assert raised.value.code == (130 if isinstance(failure, KeyboardInterrupt) else 1)
     payload = json.loads(capsys.readouterr().out)
-    assert payload['schema_version'] == version
+    if version is None:
+        assert 'schema_version' not in payload
+    else:
+        assert payload['schema_version'] == version
     if route == 'doctor':
         assert 'ok' not in payload
         assert payload['completed'] is False and payload['scan']['scan_id'] is None
@@ -296,7 +283,7 @@ def test_a_custody_handler_crash_does_not_invent_no_change(crash_home, monkeypat
                           monkeypatch, command='memory')
     assert code == 1
     payload = json.loads(capsys.readouterr().out)
-    assert payload == {'schema_version': 3, 'ok': False, 'code': 'command_failed',
+    assert payload == {'ok': False, 'code': 'command_failed',
                        'error': 'custody outcome needs inspection', 'outcome_unknown': True}
 
 

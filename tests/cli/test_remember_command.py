@@ -161,7 +161,7 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     assert payload['workspace_id'] is None
     assert payload['origin_subtype'] == 'cli'
     assert 'classification' not in payload and 'Classification' not in human
-    assert payload['schema_version'] == 6
+    assert 'schema_version' not in payload
     assert payload['ok'] is True
     assert 'similar_memory_id' not in payload
     assert 'adoption_event_id' not in payload

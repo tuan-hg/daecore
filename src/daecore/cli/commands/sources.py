@@ -8,7 +8,6 @@ from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.cli.source_output import render_watcher
 from daecore.status.sources import (
-    SOURCES_SCHEMA_VERSION,
     SOURCES_TIMES,
     SourceSelectionError,
     build_sources_snapshot,
@@ -195,13 +194,13 @@ def cmd_sources(args) -> int:
         )
     except (SourceSelectionError, WorkspaceSelectorError) as exc:
         if getattr(args, 'json', False):
-            machine.emit_error(str(exc), schema_version=SOURCES_SCHEMA_VERSION, code='source_selection')
+            machine.emit_error(str(exc), code='source_selection')
         else:
             term.step('fail', str(exc), stream=sys.stderr)
         return exit_codes.USAGE
     except Exception as exc:  # noqa: BLE001 - a machine call always has one complete envelope
         if getattr(args, 'json', False):
-            machine.emit_error(str(exc), schema_version=SOURCES_SCHEMA_VERSION)
+            machine.emit_error(str(exc))
         else:
             term.step('fail', 'Sources unavailable', detail=str(exc), stream=sys.stderr)
         return exit_codes.FAILED
@@ -212,10 +211,10 @@ def cmd_sources(args) -> int:
 
         shown = shown_times(payload, SOURCES_TIMES, calendar())
         if result == exit_codes.OK:
-            machine.emit_success(shown, schema_version=SOURCES_SCHEMA_VERSION)
+            machine.emit_success(shown)
         else:
             machine.emit_error('source information is incomplete' if not payload['complete'] else
-                               'source state needs attention', schema_version=SOURCES_SCHEMA_VERSION, **shown)
+                               'source state needs attention', **shown)
     else:
         render_sources(payload, verbose=bool(getattr(args, 'verbose', False)))
     return result

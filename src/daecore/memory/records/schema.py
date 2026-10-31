@@ -39,11 +39,6 @@ from daecore.time_utils import (
     utc_now,
 )
 
-# Independent payload-validator revision for record-hold revalidation. Schema
-# and validator semantics move separately: a validator-only fix must still
-# cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 15
-
 
 def _require_current_payload_schema(
     data: dict[str, Any],

@@ -42,7 +42,6 @@ from daecore.storage.index import (
     vector_encoding,
 )
 from daecore.storage.index.schema import (
-    PROJECTION_VERSION,
     memory_projection_identity,
 )
 from daecore.time_utils import format_time, sortable_time
@@ -52,7 +51,6 @@ from daecore.time_utils import format_time, sortable_time
 # Lifecycle fields stay out of the current projection: tier and attention are
 # derived store truth, and the index carries no relevance-adjacent state.
 PROJECTION_CONTRACT_VERSION = 5
-MEMORY_GEOMETRY_VERSION = "memory-record.v1"
 
 
 def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
@@ -75,8 +73,6 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
         'content_blob_id': identity.content_blob_id,
         'atom_identity': identity.atom_identity,
         'passage_content_hash': identity.passage_content_hash,
-        'projection_version': PROJECTION_VERSION,
-        'geometry_version': MEMORY_GEOMETRY_VERSION,
         'memory_id': record.id,
         'correction_revision_identity': record.correction_revision_identity,
         'content': record.content,

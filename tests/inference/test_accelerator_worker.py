@@ -38,7 +38,7 @@ def test_worker_failure_uses_connection_with_missing_standard_streams(monkeypatc
 
     connection = Mock()
     connection.recv.side_effect = [
-        {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'unknown-operation', 'admission': None},
+        {'request_id': 1, 'operation': 'unknown-operation', 'admission': None},
         EOFError(),
     ]
     with monkeypatch.context() as child:
@@ -46,7 +46,7 @@ def test_worker_failure_uses_connection_with_missing_standard_streams(monkeypatc
         child.setattr(sys, 'stderr', None)
         worker._worker_main(connection)
     ready, failure = [call.args[0] for call in connection.send.call_args_list]
-    assert ready == {'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'}
+    assert ready == {'kind': 'ready'}
     assert failure['ok'] is False
     assert failure['error_type'] == 'ValueError'
     # The protocol refuses any request without a dispatch ticket first.
@@ -140,7 +140,7 @@ def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch)
     sessions = {}
     with pytest.raises(RuntimeError, match='CUDAExecutionProvider did not load'):
         worker._handle_worker_request(
-            {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'create_session', 'session_id': 's',
+            {'request_id': 1, 'operation': 'create_session', 'session_id': 's',
              'model_path': str(model.resolve()), 'providers': ['CUDAExecutionProvider', 'CPUExecutionProvider'],
              'options': {}, 'geometry': None},
             sessions=sessions,
@@ -150,13 +150,13 @@ def test_worker_rejects_cpu_session_before_registering_it(tmp_path, monkeypatch)
 
 
 def _crash_after_ready(connection) -> None:
-    connection.send({"schema": worker._PROTOCOL_SCHEMA, "kind": "ready"})
+    connection.send({"kind": "ready"})
     connection.recv()
     os._exit(37)
 
 
 def _hang_after_ready(connection, *, started=None) -> None:
-    connection.send({"schema": worker._PROTOCOL_SCHEMA, "kind": "ready"})
+    connection.send({"kind": "ready"})
     connection.recv()
     if started is not None:
         started.set()
@@ -164,13 +164,12 @@ def _hang_after_ready(connection, *, started=None) -> None:
 
 
 def _echo_after_ready(connection) -> None:
-    connection.send({"schema": worker._PROTOCOL_SCHEMA, "kind": "ready"})
+    connection.send({"kind": "ready"})
     while True:
         message = connection.recv()
         if message.get("operation") == "shutdown":
             return
         connection.send({
-            "schema": worker._PROTOCOL_SCHEMA,
             "request_id": message["request_id"],
             "ok": True,
             "admission_wait": 0.,
@@ -299,7 +298,7 @@ def test_capacity_probe_rejects_a_malformed_request_before_reading(monkeypatch, 
     from daecore.inference.memory_budget import MEMORY_BUDGET
 
     monkeypatch.setattr(MEMORY_BUDGET, 'observe', lambda *_args, **_kwargs: pytest.fail('read before validation'))
-    message = {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'device_capacity',
+    message = {'request_id': 1, 'operation': 'device_capacity',
                'provider': 'CUDAExecutionProvider', 'model_path': str((tmp_path / 'model.onnx').resolve())}
     with pytest.raises(ValueError):
         worker._handle_worker_request({**message, **change}, sessions={})
@@ -399,7 +398,7 @@ def test_worker_arms_read_only_models_before_publication(monkeypatch) -> None:
 
     assert calls[:2] == [
         ("read-only", None),
-        ("send", {"schema": worker._PROTOCOL_SCHEMA, "kind": "ready"}),
+        ("send", {"kind": "ready"}),
     ]
     assert calls[-1] == ("close", None)
 
@@ -409,7 +408,7 @@ def test_worker_refuses_native_work_without_an_admitted_ticket(monkeypatch, tick
     native_calls = []
     monkeypatch.setattr(worker, '_handle_worker_request', lambda *args, **kwargs: native_calls.append(args))
     responses = []
-    messages = iter([{'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1,
+    messages = iter([{'request_id': 1,
                       'operation': 'run_session', 'ticket': ticket, 'admission': None}])
 
     class Connection:
@@ -449,7 +448,7 @@ def test_worker_rejects_invalid_admission_limits_before_native_work(monkeypatch,
     with execution.MODEL_SCHEDULER.dispatch() as ticket:
         connection = Mock()
         connection.recv.side_effect = [
-            {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1,
+            {'request_id': 1,
              'operation': 'run_session', 'ticket': ticket.identity, **limits},
             EOFError(),
         ]
@@ -461,9 +460,9 @@ def test_worker_rejects_invalid_admission_limits_before_native_work(monkeypatch,
 
 
 def _invalid_admission_wait_after_ready(connection):
-    connection.send({'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'})
+    connection.send({'kind': 'ready'})
     message = connection.recv()
-    connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
+    connection.send({'request_id': message['request_id'],
                      'ok': True, 'result': None, 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.,
                      message['bad_field']: message['bad_value']})
     connection.recv()  # stay alive until the parent retires the invalid owner
@@ -668,7 +667,6 @@ def test_protocol_rejects_unknown_fields_before_native_execution() -> None:
     with pytest.raises(ValueError, match="unexpected fields"):
         worker._handle_worker_request(
             {
-                "schema": worker._PROTOCOL_SCHEMA,
                 "request_id": 1,
                 "operation": "run_session",
                 "session_id": "session",
@@ -690,7 +688,7 @@ def test_worker_applies_the_required_final_batch_marker_before_native_execution(
         last_run_seconds=.01,
     )
     sessions = {'session': SimpleNamespace(session=session, provider='CUDAExecutionProvider', plan=None)}
-    message = {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'run_session',
+    message = {'request_id': 1, 'operation': 'run_session',
                'session_id': 'session', 'output_names': None, 'feeds': {}}
     with pytest.raises(ValueError, match='unexpected fields'):
         worker._handle_worker_request(message, sessions=sessions)
@@ -707,7 +705,7 @@ def test_worker_applies_the_required_final_batch_marker_before_native_execution(
 
 
 def _stuck_before_read(connection):
-    connection.send({'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'})
+    connection.send({'kind': 'ready'})
     time.sleep(60)
 
 
@@ -735,14 +733,14 @@ def test_deadline_also_interrupts_a_pipe_send_and_allows_a_fresh_worker():
 
 
 def _release_order_after_ready(connection):
-    connection.send({'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'})
+    connection.send({'kind': 'ready'})
     operations = []
     while True:
         message = connection.recv()
         if message['operation'] == 'shutdown':
             return
         operations.append(message['operation'])
-        connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
+        connection.send({'request_id': message['request_id'],
                          'ok': True, 'result': list(operations), 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.})
 
 
@@ -800,12 +798,12 @@ def test_worker_admission_prevents_native_execution_when_memory_drops(monkeypatc
     model.touch()
     sessions = {}
     worker._handle_worker_request({
-        'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'create_session',
+        'request_id': 1, 'operation': 'create_session',
         'session_id': 's', 'model_path': str(model), 'providers': ['CUDAExecutionProvider'],
         'options': {'disable_cpu_fallback': True, 'log_severity_level': 3, 'intra_op_threads': 1},
         'geometry': asdict(geometry),
     }, sessions=sessions)
-    message = {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'run_session',
+    message = {'request_id': 1, 'operation': 'run_session',
                'session_id': 's', 'output_names': None, 'feeds': {'input_ids': np.zeros((2, 32), dtype=np.int64)},
                'final_batch': True}
     monkeypatch.setattr('daecore.inference.memory_budget.device_memory',
@@ -828,13 +826,13 @@ def test_worker_admission_prevents_native_execution_when_memory_drops(monkeypatc
 
 
 def _delayed_after_ready(connection):
-    connection.send({'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'})
+    connection.send({'kind': 'ready'})
     operations = []
     while True:
         message = connection.recv()
         operations.append(message['operation'])
         time.sleep(message.get('delay', .25 if message['operation'] == 'session_memory' else 0))
-        connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
+        connection.send({'request_id': message['request_id'],
                          'ok': True, 'result': list(operations), 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.})
 
 
@@ -1038,7 +1036,7 @@ def test_abandoned_session_creation_releases_only_its_own_allocation():
 
 
 def _session_after_ready(connection):
-    connection.send({'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'})
+    connection.send({'kind': 'ready'})
     while True:
         try:
             message = connection.recv()
@@ -1054,7 +1052,7 @@ def _session_after_ready(connection):
             result = {'outputs': [7], 'native_seconds': .25}
         else:
             result = None
-        connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'], 'ok': True,
+        connection.send({'request_id': message['request_id'], 'ok': True,
                          'result': result, 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.})
 
 

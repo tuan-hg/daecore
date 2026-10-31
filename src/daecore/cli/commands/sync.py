@@ -9,7 +9,6 @@ from typing import Any
 from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.sync.result import (
-    SYNC_RESULT_SCHEMA_VERSION,
     LaneResult,
     SyncResult,
 )
@@ -100,11 +99,10 @@ def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
             ('sources', '[]', 'last_reconciled_at'), *(('watcher', *path) for path in LIVE_UPDATE_TIMES),
         ), calendar())
         if result.ok:
-            machine.emit_success(payload, schema_version=SYNC_RESULT_SCHEMA_VERSION)
+            machine.emit_success(payload)
         else:
             machine.emit_error(
                 result.error or result.summary,
-                schema_version=SYNC_RESULT_SCHEMA_VERSION,
                 **payload,
             )
         return result.exit_code

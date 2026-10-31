@@ -59,7 +59,6 @@ def assurance_declarations() -> FeatureDeclarations:
     models = CapabilityContract(
         capability_id=_MODELS_ID,
         owner="daecore.inference",
-        declaration_version=1,
         applicability=ApplicabilityPolicy.REQUIRED,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_MODEL_PROVIDER,
@@ -69,7 +68,6 @@ def assurance_declarations() -> FeatureDeclarations:
     acceleration = CapabilityContract(
         capability_id=_ACCELERATION_ID,
         owner="daecore.inference",
-        declaration_version=1,
         applicability=ApplicabilityPolicy.OPTIONAL_EXPLICIT,
         allowed_disabled_reasons=frozenset({"hardware_unavailable", "operator_disabled"}),
         activation_probe_id=_ACCELERATION_PROVIDER,

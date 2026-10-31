@@ -256,9 +256,9 @@ def test_erasing_other_records_preserves_links_to_held_records_that_still_exist(
     conn.execute(
         'INSERT INTO record_holds ('
         'record_id, payload_sha256, hold_type, reason_code, '
-        'validator_identity, runtime_identity, record_schema_version, '
+        'runtime_identity, record_schema_version, '
         'created_at, last_checked_at'
-        ") VALUES (?, ?, 'quarantined', 'test_hold', 'prior-validator', "
+        ") VALUES (?, ?, 'quarantined', 'test_hold', "
         "'test-runtime', 5, '2026-01-01T00:00:00Z', "
         "'2026-01-01T00:00:00Z')",
         (held.id, payload_sha256(raw_payload)),

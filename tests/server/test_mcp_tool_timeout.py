@@ -412,9 +412,7 @@ def test_a_failed_model_execution_lock_is_the_same_operator_error(monkeypatch, t
 
 
 def _stalled_gpu_worker(connection):
-    from daecore.inference.sessions.accelerator_worker import _PROTOCOL_SCHEMA
-
-    connection.send({'schema': _PROTOCOL_SCHEMA, 'kind': 'ready'})
+    connection.send({'kind': 'ready'})
     connection.recv()
     time.sleep(60)
 

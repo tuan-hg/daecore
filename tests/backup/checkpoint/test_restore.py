@@ -342,7 +342,7 @@ def test_cli_restore_preview_verifies_real_backup_without_changing_home_or_fenci
     payload = json.loads(capsys.readouterr().out)
     assert not payload['approved']
     assert payload['ok'] and payload['action'] == 'preview'
-    assert payload['schema_version'] == backup.RESTORE_SCHEMA_VERSION
+    assert 'schema_version' not in payload
     assert payload['contains']['records'] == 1
     assert payload['checkpoint_id'] and payload['manifest_digest']
     # A damaged store is what restore repairs: the preview names it and why, before approval.

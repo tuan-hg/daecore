@@ -533,11 +533,9 @@ def _project_file(
         CorpusProjector,
         read_previous_source_revisions,
     )
-    from daecore.storage.index.schema import PROJECTION_VERSION
 
     projection_time = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     CorpusProjector(
-        projection_version=PROJECTION_VERSION,
         updated_at=projection_time,
         previous_revisions=read_previous_source_revisions(conn),
     ).project_source(canonical_chunks, source)

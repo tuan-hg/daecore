@@ -392,7 +392,7 @@ def test_unreadable_consent_keeps_workspace_evidence_and_returns_partial(source_
         main()
     assert outcome.value.code == 4
     result = json.loads(capsys.readouterr().out)
-    assert result['ok'] is False and result['schema_version'] == 4
+    assert result['ok'] is False and 'schema_version' not in result
     assert result['sections']['consent']['complete'] is False
     assert result['sections']['workspaces']['complete'] is True
     assert result['sources'][0]['decisions']['summary']['parser_files'] == 2

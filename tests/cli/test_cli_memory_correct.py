@@ -40,7 +40,7 @@ def test_replace_applies_once_and_the_identical_command_reports_its_first_result
     code, out = _run(capsys, _args(target.id[:12], replace='The cache holds 512 entries.'))
 
     payload = json.loads(out)
-    assert code == exit_codes.OK and (payload['schema_version'], payload['ok']) == (1, True)
+    assert code == exit_codes.OK and 'schema_version' not in payload and payload['ok'] is True
     assert (payload['outcome'], payload['retired'], payload['replayed']) == ('replaced', [target.id], False)
     winner = store.get(payload['id'])
     assert winner.is_current and winner.content == 'The cache holds 512 entries.'

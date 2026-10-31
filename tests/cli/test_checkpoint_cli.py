@@ -120,7 +120,7 @@ def test_backup_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert rc == exit_codes.OK
-    assert payload["schema_version"] == backup_commands.BACKUP_SCHEMA_VERSION
+    assert 'schema_version' not in payload
     assert payload["ok"] is True
     assert payload["destination"] == str(backup_dir)
     assert payload["included"] == {
@@ -148,7 +148,7 @@ def test_backup_json_dates_are_local_but_the_receipt_stays_canonical(monkeypatch
     assert backup_commands.cmd_backup(_backup_args(tmp_path, json=True)) == exit_codes.OK
     payload = json.loads(capsys.readouterr().out)
     assert payload['created_at'] == '2026-10-21T21:52:00-05:00'
-    assert payload['schema_version'] == 3
+    assert 'schema_version' not in payload
     assert payload['manifest_digest'] == 'a' * 64
     assert result.created_at == '2026-10-22T02:52:00.123456Z'
     assert payload['artifact']['created_at'] == payload['created_at']
@@ -334,7 +334,7 @@ def test_restore_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert rc == exit_codes.OK
-    assert payload["schema_version"] == backup_commands.RESTORE_SCHEMA_VERSION
+    assert 'schema_version' not in payload
     assert payload["ok"] is True
     assert payload["checkpoint"] == str(checkpoint)
     assert payload["restored"] == {
@@ -438,7 +438,7 @@ def test_restore_json_without_a_name_lists_kept_checkpoints(monkeypatch, tmp_pat
     assert [item['created_at'] for item in payload['artifacts']['items']] == [
         '2026-10-14T09:00:00-05:00', '2026-10-14T04:00:00-05:00',
     ]
-    assert payload['schema_version'] == 5
+    assert 'schema_version' not in payload
     assert [entry.created_at.hour for entry in entries] == [14, 9]
 
 
@@ -468,7 +468,7 @@ def test_restore_preview_shows_local_capture_without_changing_the_plan(monkeypat
     assert '2026-10-21T21:52:00-05:00' in output
     if json_mode:
         payload = json.loads(output)
-        assert payload['schema_version'] == 5
+        assert 'schema_version' not in payload
         assert payload['captured_at'] == '2026-10-21T21:52:00-05:00'
         assert payload['manifest_digest'] == 'a' * 64
     assert plan.created_at == '2026-10-22T02:52:00.123456Z'

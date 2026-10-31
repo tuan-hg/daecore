@@ -22,9 +22,6 @@ RECEIVE_REQUEST_VERSION = 1
 TRANSFER_WIRE_VERSION = 3
 """Encrypted transfer wire, framing, and manifest contract."""
 
-TRANSFER_RESULT_SCHEMA_VERSION = 1
-"""Public machine-result envelope for both transfer commands."""
-
 TRANSFER_STATE_SCHEMA = 7
 """Persisted stamp of the destination's private request state."""
 
@@ -472,7 +469,6 @@ class TransferOutcome:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            'schema_version': TRANSFER_RESULT_SCHEMA_VERSION,
             'ok': self.ok,
             'role': self.role,
             'detail': self.detail,
@@ -519,7 +515,6 @@ __all__ = [
     'RECEIVE_REQUEST_VERSION',
     'REQUEST_LIFETIME',
     'SEND_WINDOW',
-    'TRANSFER_RESULT_SCHEMA_VERSION',
     'TRANSFER_COUNT_KEYS',
     'TRANSFER_STATE_SCHEMA',
     'TRANSFER_WIRE_VERSION',

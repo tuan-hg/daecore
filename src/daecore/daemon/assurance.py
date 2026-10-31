@@ -34,7 +34,6 @@ def assurance_declarations() -> FeatureDeclarations:
     capability = CapabilityContract(
         capability_id=_CAPABILITY_ID,
         owner="daecore.daemon",
-        declaration_version=1,
         applicability=ApplicabilityPolicy.REQUIRED,
         allowed_disabled_reasons=frozenset(),
         activation_probe_id=_PROVIDER_ID,

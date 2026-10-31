@@ -82,15 +82,11 @@ class CorpusProjector:
     def __init__(
         self,
         *,
-        projection_version: str,
         updated_at: str,
         previous_revisions: dict[str, PreviousSourceRevision] | None = None,
     ) -> None:
-        if not projection_version.strip():
-            raise ValueError("projection_version must not be empty")
         if not updated_at.strip():
             raise ValueError("the projection time must not be empty")
-        self._projection_version = projection_version
         self._updated_at = updated_at
         self._previous = dict(previous_revisions or {})
 
@@ -159,7 +155,6 @@ class CorpusProjector:
                 content_blob_id=revision.content_blob_id,
                 atom_identity=atom_identity,
                 passage_content_hash=content_hash,
-                projection_version=self._projection_version,
                 origin=source.origin,
                 origin_subtype=source.origin_subtype,
                 corpus_state="live",

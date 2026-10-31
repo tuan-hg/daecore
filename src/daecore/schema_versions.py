@@ -47,8 +47,9 @@
 # One version covers everything an index saves, including complete record
 # parser units, workspace source manifests, discovery inventories and
 # ingestion reports; served reads that interpret them check it.
-# Index schema 33 names a note's links by its note id and caches body citations only.
-INDEX_SCHEMA_VERSION = 33
+# Index schema 34 removes redundant per-row projection and geometry stamps.
+# Geometry compatibility remains an index-wide contract.
+INDEX_SCHEMA_VERSION = 34
 MEMORY_SCHEMA_VERSION = 21
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

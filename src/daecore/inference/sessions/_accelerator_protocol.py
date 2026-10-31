@@ -1,4 +1,4 @@
-"""Request lifetime, typed failures and the worker protocol version."""
+"""Request lifetime, typed failures and paired-worker message validation."""
 from __future__ import annotations
 
 import math
@@ -17,8 +17,6 @@ from daecore.inference.execution import (
     report_queue_cleanup_fault,
     request_budget,
 )
-
-_PROTOCOL_SCHEMA = 10
 
 
 class AcceleratorWorkerError(AcceleratorError):
@@ -100,8 +98,8 @@ def _valid_seconds(value):
 
 def _decode_worker_admission(message):
     admission, wait_policy = None, 'allowance'
-    if not isinstance(message, dict) or message.get('schema') != _PROTOCOL_SCHEMA:
-        raise ValueError('Accelerator worker request has an unsupported schema')
+    if not isinstance(message, dict):
+        raise ValueError('Accelerator worker request must be an object')
     message = dict(message)
     ticket = message.pop('ticket', None)
     quiet = message.pop('quiet', False)
@@ -125,7 +123,6 @@ def _worker_failure(request_id, exc):
     from daecore.inference.sessions.provider_faults import classify_fault
 
     response = {
-        "schema": _PROTOCOL_SCHEMA,
         "request_id": request_id,
         "ok": False,
         "error_type": exception_text.type_name(exc),

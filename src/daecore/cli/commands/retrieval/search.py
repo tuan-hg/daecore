@@ -9,9 +9,7 @@ from daecore.cli import data
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
 
-# ``search --json`` is the daemon's retrieval response with its times in local time, so it carries its
-# own version, not the protocol's.
-SEARCH_JSON_SCHEMA_VERSION = 12
+# ``search --json`` shows the daemon's retrieval response with local times.
 # The times an inspection shows locally, a passage's dates included; a date known only to the day names no
 # offset and stays as written.
 INSPECTION_TIMES = (
@@ -68,7 +66,8 @@ def _shown_payload(payload: dict) -> dict:
     shown = shown_times(payload, tuple(('items', '[]', *path) for path in _ITEM_TIMES), local)
     if isinstance(payload.get('inspection'), dict):
         shown['inspection'] = _shown_inspection(payload['inspection'], local)
-    return {**shown, 'schema_version': SEARCH_JSON_SCHEMA_VERSION}
+    shown.pop('schema_version')  # The daemon wire stamp is not the CLI contract.
+    return shown
 
 
 def _usage(message: str, *, machine_mode: bool, mode: str) -> int:

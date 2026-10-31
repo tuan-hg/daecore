@@ -11,7 +11,6 @@ from __future__ import annotations
 import sys
 import time
 
-RECLASSIFY_RESULT_SCHEMA_VERSION = 2
 # How often owed work is counted again while labeling or waiting.
 _COUNT_SECONDS = 2.0
 
@@ -22,7 +21,6 @@ def _emit_error(message: str, *, code: str, json_mode: bool, **details) -> None:
 
         machine.emit_error(
             message,
-            schema_version=RECLASSIFY_RESULT_SCHEMA_VERSION,
             code=code,
             **details,
         )
@@ -95,7 +93,6 @@ def cmd_reclassify(args) -> int:
             if json_mode:
                 machine.emit_success(
                     {'disposition': 'preview', 'labeled': 0, 'owed': _owed_payload(owed), 'dry_run': True},
-                    schema_version=RECLASSIFY_RESULT_SCHEMA_VERSION,
                 )
             else:
                 term.summary(f'Owed labels: {_owed_text(owed, term)}', ok=None if owed.due else True,
@@ -170,7 +167,6 @@ def cmd_reclassify(args) -> int:
                 'owed': _owed_payload(owed),
                 'dry_run': False,
             },
-            schema_version=RECLASSIFY_RESULT_SCHEMA_VERSION,
         )
     elif complete:
         term.summary(f"Labeled {term.count(labeled, 'text')}; nothing is owed", stream=sys.stdout)
@@ -180,4 +176,4 @@ def cmd_reclassify(args) -> int:
     return exit_codes.OK if complete else exit_codes.PARTIAL
 
 
-__all__ = ["RECLASSIFY_RESULT_SCHEMA_VERSION", "cmd_reclassify"]
+__all__ = ["cmd_reclassify"]

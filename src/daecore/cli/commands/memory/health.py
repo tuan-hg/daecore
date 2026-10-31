@@ -7,7 +7,6 @@ import sys
 from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.status.memory_health import (
-    MEMORY_HEALTH_SCHEMA_VERSION,
     build_memory_health,
     report_complete,
 )
@@ -30,17 +29,16 @@ def cmd_health(args) -> int:
     if setup_absent():
         missing = 'Daecore is not set up for this account yet'
         if as_json:
-            machine.emit_error(missing, schema_version=MEMORY_HEALTH_SCHEMA_VERSION, code='not_set_up')
+            machine.emit_error(missing, code='not_set_up')
         else:
             term.precondition(missing, 'setup', stream=sys.stdout)
         return exit_codes.FAILED
-    ok, report = machine.guard_json_call(build_memory_health, enabled=as_json,
-                                         schema_version=MEMORY_HEALTH_SCHEMA_VERSION)
+    ok, report = machine.guard_json_call(build_memory_health, enabled=as_json)
     if not ok or report is None:
         return exit_codes.FAILED
     complete = report_complete(report)
     if as_json:
-        machine.emit_document({'schema_version': MEMORY_HEALTH_SCHEMA_VERSION, 'ok': complete,
+        machine.emit_document({'ok': complete,
                                **({} if complete else {'error': 'some sections could not be read'}), **report})
     else:
         render_memory_health(report, verbose=bool(getattr(args, 'verbose', False)))

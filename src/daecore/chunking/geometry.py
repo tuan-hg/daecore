@@ -15,7 +15,6 @@ from daecore.chunk_identity import (
 )
 from daecore.chunking.contract import (
     BOUNDED_CANONICAL_SUFFIXES,
-    GEOMETRY_VERSION,
 )
 from daecore.chunking.structural import (
     TextPart,
@@ -268,7 +267,6 @@ class HybridChunkGeometry:
                     parent_qrel_target_id=parent_qrel,
                     passage_count=len(parts),
                     passage_ordinal=0,
-                    geometry_version=GEOMETRY_VERSION,
                 )
                 overflow_parents.append(parent)
             for ordinal, part in enumerate(parts):
@@ -297,7 +295,6 @@ class HybridChunkGeometry:
                     passage_content_hash=content_hash,
                     passage_count=len(parts),
                     passage_ordinal=ordinal,
-                    geometry_version=GEOMETRY_VERSION,
                 )
                 if len(parts) > 1:
                     row["qrel_target_id"] = stable_qrel_target_id(
@@ -316,7 +313,6 @@ class HybridChunkGeometry:
 
 __all__ = [
     "BOUNDED_CANONICAL_SUFFIXES",
-    "GEOMETRY_VERSION",
     "HybridChunkGeometry",
     "PassageProjection",
     "TotalTokenCounter",

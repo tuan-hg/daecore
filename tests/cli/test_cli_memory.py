@@ -147,7 +147,7 @@ def test_revert_json_prints_only_the_record_on_stdout(tmp_path, monkeypatch, cap
         captured = capsys.readouterr()
         assert code == exit_codes.OK
         payload = json.loads(captured.out)
-        assert (payload['schema_version'], payload['ok'], payload['target_id']) == (2, True, target.id)
+        assert 'schema_version' not in payload and (payload['ok'], payload['target_id']) == (True, target.id)
         assert payload.get('warnings', []) == (['store_close_failed_after_commit'] if close_fails else [])
         assert 'Lexical recall restored' in captured.err
     finally:
@@ -399,6 +399,6 @@ def test_a_failed_json_revert_prints_one_error_envelope(monkeypatch, capsys, tmp
     code = cmd_correction_revert(types.SimpleNamespace(correction_id=corr_ref('123'), reason=None, json=True))
     captured = capsys.readouterr()
     assert code == exit_codes.FAILED
-    assert json.loads(captured.out) == {'schema_version': 2, 'ok': False, 'code': 'revert.refused',
+    assert json.loads(captured.out) == {'ok': False, 'code': 'revert.refused',
                                         'error': 'correction has already been reverted'}
     assert captured.err == ''

@@ -175,9 +175,9 @@ def test_cold_recall_defers_optional_maintenance_then_converges_on_reuse(frozen_
     else:
         payload = conn.execute('SELECT payload FROM records WHERE id=?', (held.id,)).fetchone()[0]
         conn.execute(
-            "INSERT INTO record_holds (record_id,payload_sha256,hold_type,reason_code,validator_identity,"
+            "INSERT INTO record_holds (record_id,payload_sha256,hold_type,reason_code,"
             "runtime_identity,record_schema_version,created_at,last_checked_at) "
-            "VALUES (?,?,'quarantined','prior_validator','memory-record-v4','prior-runtime',5,"
+            "VALUES (?,?,'quarantined','prior_validator','prior-runtime',5,"
             "'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')", (held.id, payload_sha256(payload)))
     conn.commit()
     revision = world.store.backend.activity_revision()

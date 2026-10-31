@@ -44,7 +44,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 24 requires the payload-20 canceled correction representation.
 # Store 26 keeps no query text in delivered-query occurrences.
 # Store 27 requires the payload-21 notes, which no event records.
-ENCRYPTED_SCHEMA_VERSION = 27
+# Store 28 uses runtime identity alone for held-record revalidation.
+ENCRYPTED_SCHEMA_VERSION = 28
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -264,7 +265,6 @@ CREATE TABLE {existence}{table} (
     ),
     hold_type               TEXT NOT NULL CHECK (hold_type = 'quarantined'),
     reason_code             TEXT NOT NULL,
-    validator_identity      TEXT NOT NULL,
     runtime_identity        TEXT NOT NULL,
     record_schema_version   INTEGER,
     created_at              TEXT NOT NULL,

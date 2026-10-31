@@ -44,9 +44,6 @@ from daecore.memory.forget import (
 )
 from daecore.memory.publication import PublicationStamp
 
-FORGET_RESULT_SCHEMA_VERSION = 3
-"""Stable machine-output schema for every `forget` action's --json result."""
-
 _PERMANENCE_DISCLOSURE = (
     'Execution is permanent: Daecore prevents its own restore, import, '
     'replay, and rebuild paths from reviving erased memory, and no recovery '
@@ -60,7 +57,6 @@ def _usage_error(message: str, *, json_mode: bool = False) -> int:
         # error must arrive as the stable envelope, not loose stderr text.
         machine.emit_error(
             message,
-            schema_version=FORGET_RESULT_SCHEMA_VERSION,
             code='usage',
         )
     else:
@@ -74,7 +70,6 @@ def _render_failure(label: str, exc: Exception, *, fix: str, json_mode: bool,
     if json_mode:
         machine.emit_error(
             f'{label}: {exc}',
-            schema_version=FORGET_RESULT_SCHEMA_VERSION,
         )
     elif flow is not None:
         # Inside a rail the problem keeps its fix, and the verdict closes the rail.
@@ -201,7 +196,6 @@ def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool, show) -> 
     if json_mode:
         machine.emit_success(
             {'action': 'scheduled', **_request_payload(request, show)},
-            schema_version=FORGET_RESULT_SCHEMA_VERSION,
         )
         return
     term.panel(
@@ -246,7 +240,6 @@ def _schedule(args, show) -> int:
         machine.emit_error(
             'scheduling erasure with --json requires --yes: machine output '
             'never implies approval, so nothing was scheduled',
-            schema_version=FORGET_RESULT_SCHEMA_VERSION,
             code='approval-required',
         )
         return exit_codes.FAILED
@@ -291,7 +284,7 @@ def _schedule(args, show) -> int:
                     'warning': ('Permanent erasure of the selected memories and all their older revisions. '
                                 'Undo until execution begins; Daecore cannot restore them afterward. '
                                 'For corrections, supersede the memory instead.'),
-                }, schema_version=FORGET_RESULT_SCHEMA_VERSION)
+                })
             return True
 
         from daecore.memory.canonical.erasure_ledger import daecore_home_for
@@ -388,7 +381,6 @@ def _status(args, show) -> int:
                 'action': 'status',
                 'requests': [_request_payload(request, show) for request in requests],
             },
-            schema_version=FORGET_RESULT_SCHEMA_VERSION,
         )
         return exit_codes.OK
     if not requests:
@@ -449,7 +441,6 @@ def _undo(args, show) -> int:
         if json_mode:
             machine.emit_success(
                 {'action': 'undone', **_request_payload(request, show)},
-                schema_version=FORGET_RESULT_SCHEMA_VERSION,
             )
             return exit_codes.OK
         flow.finish('complete', title='Forget request undone',

@@ -47,7 +47,6 @@ def project_chunks(
     from daecore.config import SourceConfig
     from daecore.retrieval.build.source import group_logical_sections
     from daecore.retrieval.projection import CorpusProjector
-    from daecore.storage.index.schema import PROJECTION_VERSION
 
     for group in group_logical_sections(chunks):
         digest = input_digest(section_input(group))
@@ -56,7 +55,6 @@ def project_chunks(
 
     stamp = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     CorpusProjector(
-        projection_version=PROJECTION_VERSION,
         updated_at=stamp,
     ).project_source(chunks, SourceConfig(name=source_name, path=source_path))
     return chunks

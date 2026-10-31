@@ -31,7 +31,7 @@ pytestmark = pytest.mark.usefixtures(
 )
 
 
-@pytest.mark.parametrize('case', ['earlier-schema', 'changed-layout'])
+@pytest.mark.parametrize('case', ['earlier-schema', 'changed-layout', 'retired-row-stamps'])
 def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
     """Reuse verified vectors across a schema number change, retaining source history."""
     root = tmp_path / "repo-a"
@@ -56,7 +56,7 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             return global_build.build_global_index(cfg, load_registry())
 
-    revision_columns = "source_uid, revision_occurrence_id, updated_at"
+    revision_columns = "id, qrel_target_id, source_uid, revision_occurrence_id, passage_content_hash, updated_at"
     _build()
     before = read_pointer(cfg.index_path)
     assert before is not None
@@ -68,6 +68,11 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
         metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION - 1))
         if case == "changed-layout":
             conn.execute("ALTER TABLE chunks ADD COLUMN unknown_layout TEXT")
+        elif case == 'retired-row-stamps':
+            for table in ('chunks', 'chunk_parents'):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN projection_version TEXT NOT NULL DEFAULT 'corpus-projection.v1'")
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN geometry_version TEXT NOT NULL DEFAULT 'previous-geometry'")
+            metadata.set_meta(conn, 'projection_identity_schema', schema.PROJECTION_IDENTITY_SCHEMA)
         conn.commit()
     finally:
         conn.close()
@@ -75,7 +80,7 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
 
     seen.clear()
     result = _build()
-    if case != "changed-layout":
+    if case == "earlier-schema":
         assert not seen, "unchanged verified vectors must be reused"
         metrics = result['metrics']
         assert metrics['vectors_reused_candidate'] + metrics['vectors_reused_serving'] > 0
@@ -89,6 +94,9 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
         assert metadata.get_meta(conn, "schema_version") == str(schema.SCHEMA_VERSION)
         assert metadata.get_meta(conn, "facet_contract_version") is None
         assert metadata.get_meta(conn, "facet_semantic_sha256") is None
+        assert metadata.get_meta(conn, 'projection_identity_schema') is None
+        assert not {'projection_version', 'geometry_version'} & {
+            row[1] for row in conn.execute('PRAGMA table_info(chunks)')}
         current = {tuple(row) for row in conn.execute(
             f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
     finally:

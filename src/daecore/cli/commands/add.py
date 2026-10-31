@@ -8,8 +8,6 @@ from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.workspace import intake
 
-ADD_SCHEMA_VERSION = 1
-
 
 def _plan_payload(plan) -> dict:
     from daecore.workspace.reattach import ReattachPlan
@@ -205,9 +203,9 @@ def cmd_add(args) -> int:
     if as_json:
         payload = {'action': 'preview' if preview else 'apply', **payload}
         if code == exit_codes.OK:
-            machine.emit_success({**payload, 'detail': detail}, schema_version=ADD_SCHEMA_VERSION)
+            machine.emit_success({**payload, 'detail': detail})
         else:
-            machine.emit_error(detail, schema_version=ADD_SCHEMA_VERSION, **payload)
+            machine.emit_error(detail, **payload)
     return code
 
 
