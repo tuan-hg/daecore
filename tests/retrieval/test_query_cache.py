@@ -11,6 +11,13 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
+from daecore.inference.execution import inference_request, request_budget
+from daecore.request_deadline import (
+    RequestDeadline,
+    RequestDeadlineExceeded,
+    bind_deadline,
+    current_deadline,
+)
 from daecore.retrieval.query_cache import QueryEmbeddingCache
 from daecore.retrieval.searcher import query_variant_pairs
 
@@ -301,3 +308,161 @@ def test_one_failed_query_preserves_other_inflight_waiters():
         assert leader.result(timeout=5)[0].tobytes() == follower.result(timeout=5)[0].tobytes()
     cache.embed(model, ['slow'])
     assert model.calls.count(('slow',)) == 1
+
+
+def _request(cache, model, deadline, forms=('same question',)):
+    with bind_deadline(deadline), inference_request(deadline=deadline.deadline):
+        return query_variant_pairs(model, forms[0], cache=cache)
+
+
+def test_expired_follower_leaves_shared_work_and_live_peer_running():
+    entered, release = threading.Event(), threading.Event()
+    cache = QueryEmbeddingCache()
+
+    class Blocked(Model):
+        def embed(self, texts, **kwargs):
+            entered.set()
+            assert release.wait(5)
+            return super().embed(texts, **kwargs)
+
+    model = Blocked()
+    long = RequestDeadline(time.perf_counter(), 5)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        leader = pool.submit(_request, cache, model, long)
+        try:
+            assert entered.wait(5)
+            short = RequestDeadline(time.perf_counter(), .15)
+            expired = pool.submit(_request, cache, model, short)
+            peer = pool.submit(_request, cache, model, long)
+            _wait_for(lambda: cache.snapshot()['coalesced'] == 2)
+            with pytest.raises(RequestDeadlineExceeded):
+                expired.result(timeout=2)
+            assert not leader.done() and not peer.done()
+            assert cache.snapshot()['in_flight'] == 1
+        finally:
+            release.set()
+        assert leader.result(timeout=5)[0][1].tobytes() == peer.result(timeout=5)[0][1].tobytes()
+    assert len(model.calls) == 1
+    assert cache.snapshot()['entries'] == 1
+
+
+@pytest.mark.parametrize('failure', ['provider', 'deadline', 'cancel', 'invalid'])
+@pytest.mark.parametrize('retry_fails', [False, True])
+def test_failed_leader_retries_live_peers_separately_with_their_original_budgets(failure, retry_fails):
+    entered, release = threading.Event(), threading.Event()
+    cache = QueryEmbeddingCache()
+    attempts = []
+    fault = {'provider': RuntimeError('shared provider failure'),
+             'deadline': RequestDeadlineExceeded(.1, 100),
+             'cancel': KeyboardInterrupt(), 'invalid': None}[failure]
+
+    class FailedLeader(Model):
+        def embed(self, texts, **kwargs):
+            attempts.append((current_deadline(), request_budget(), tuple(texts)))
+            if len(attempts) == 1:
+                entered.set()
+                assert release.wait(5)
+                if fault is None:
+                    return []
+                raise fault
+            if retry_fails:
+                raise ValueError('own retry failed')
+            return super().embed(texts, **kwargs)
+
+    model = FailedLeader()
+    deadlines = [RequestDeadline(time.perf_counter(), 5 + i) for i in range(3)]
+    original_ends = [deadline.deadline for deadline in deadlines]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        leader = pool.submit(_request, cache, model, deadlines[0])
+        try:
+            assert entered.wait(5)
+            peers = [pool.submit(_request, cache, model, d) for d in deadlines[1:]]
+            _wait_for(lambda: cache.snapshot()['coalesced'] == 2)
+        finally:
+            release.set()
+        with pytest.raises(type(fault) if fault is not None else ValueError):
+            leader.result(timeout=5)
+        for peer in peers:
+            if retry_fails:
+                with pytest.raises(ValueError, match='own retry failed'):
+                    peer.result(timeout=5)
+            else:
+                assert peer.result(timeout=5)[0][1].shape == (32,)
+    assert len(attempts) == 3, 'one failed shared call and exactly one separate attempt per live peer'
+    assert len({id(budget) for _, budget, _ in attempts}) == 3
+    assert {deadline for deadline, _, _ in attempts} == set(deadlines)
+    assert [deadline.deadline for deadline in deadlines] == original_ends
+    assert all(budget.deadline == deadline.deadline and forms == ('same question',)
+               for deadline, budget, forms in attempts)
+    assert cache.snapshot()['entries'] == cache.snapshot()['in_flight'] == 0
+
+
+@pytest.mark.parametrize('path', ['miss', 'hit', 'identityless', 'slotted', 'disabled'])
+def test_expired_caller_cannot_use_a_hit_or_bypass(path):
+    calls = []
+
+    class Slotted:
+        __slots__ = ()
+
+        def embed(self, texts, **kwargs):
+            calls.append(tuple(texts))
+            return [[1.] for _ in texts]
+
+    model = Slotted() if path == 'slotted' else Model()
+    cache = QueryEmbeddingCache(capacity=0) if path == 'disabled' else QueryEmbeddingCache()
+    if path == 'identityless':
+        model.execution_identity = None
+    if path == 'hit':
+        cache.embed(model, ['same question'])
+    with bind_deadline(RequestDeadline(time.perf_counter() - 1, .1)):
+        with pytest.raises(RequestDeadlineExceeded):
+            cache.embed(model, ['same question'])
+    assert len(calls if path == 'slotted' else model.calls) == (1 if path == 'hit' else 0)
+
+
+def test_completed_native_work_is_not_returned_or_cached_after_its_caller_expires():
+    deadline = RequestDeadline(time.perf_counter(), 5)
+
+    class Late(Model):
+        def embed(self, texts, **kwargs):
+            # Advance only this request's deadline, without changing global clocks.
+            deadline.deadline = time.perf_counter() - 1
+            return super().embed(texts, **kwargs)
+
+    model, cache = Late(), QueryEmbeddingCache()
+    with bind_deadline(deadline), pytest.raises(RequestDeadlineExceeded):
+        cache.embed(model, ['same question'])
+    assert len(model.calls) == 1
+    assert cache.snapshot()['entries'] == cache.snapshot()['in_flight'] == 0
+
+
+def test_shutdown_while_waiting_does_not_cancel_or_retry_shared_work():
+    entered, release, stopping = threading.Event(), threading.Event(), threading.Event()
+    cache = QueryEmbeddingCache()
+
+    class Blocked(Model):
+        def embed(self, texts, **kwargs):
+            entered.set()
+            assert release.wait(5)
+            return super().embed(texts, **kwargs)
+
+    def check_wait():
+        if stopping.is_set():
+            raise RuntimeError('service stopping')
+
+    model = Blocked()
+    deadline = RequestDeadline(time.perf_counter(), 5, check_wait=check_wait)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        leader = pool.submit(cache.embed, model, ['same question'])
+        try:
+            assert entered.wait(5)
+            peer = pool.submit(_request, cache, model, deadline)
+            _wait_for(lambda: cache.snapshot()['coalesced'] == 1)
+            stopping.set()
+            with pytest.raises(RuntimeError, match='service stopping'):
+                peer.result(timeout=2)
+            assert not leader.done()
+        finally:
+            release.set()
+        assert leader.result(timeout=5)[0].shape == (32,)
+    assert len(model.calls) == 1

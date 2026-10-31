@@ -9,6 +9,8 @@ from collections import OrderedDict
 from concurrent.futures import Future
 from threading import RLock
 
+from daecore.request_deadline import current_deadline, wait_future
+
 _QUERY_CACHE_BYTES = 2 * 1024 * 1024
 _MAX_PENDING = 32
 _IMMUTABLE_OWNER = object()
@@ -35,7 +37,21 @@ def _decode(encoded):
     import numpy as np
 
     # Callers own writable copies. They can never mutate a later cache hit.
-    return [np.frombuffer(blob, dtype=dtype).copy() for dtype, blob in encoded]
+    result = [np.frombuffer(blob, dtype=dtype).copy() for dtype, blob in encoded]
+    _check_deadline()
+    return result
+
+
+def _check_deadline():
+    if (deadline := current_deadline()) is not None:
+        deadline.check()
+
+
+def _embed(model, forms):
+    _check_deadline()
+    encoded = _encode(model.embed(forms, input_role='query'), len(forms))
+    _check_deadline()
+    return encoded
 
 
 def _entry_bytes(key, encoded):
@@ -53,6 +69,8 @@ class QueryEmbeddingCache:
     vectors when the model is dropped, without retaining its native allocation.
     Queries themselves are not retained. Failed batches are not cached and do
     not evict unrelated vectors; identical calls share the in-flight result.
+    Each caller waits within its own deadline. If the first call fails, live
+    followers retry independently once, retaining their original budgets.
     """
 
     def __init__(self, capacity=_QUERY_CACHE_BYTES):
@@ -93,6 +111,7 @@ class QueryEmbeddingCache:
             }
 
     def embed(self, model, forms):
+        _check_deadline()
         if not forms or any(not isinstance(text, str) for text in forms):
             raise ValueError('query cache requires a nonempty batch of exact query forms')
         # Length-delimited JSON preserves form boundaries and Unicode exactly.
@@ -102,14 +121,14 @@ class QueryEmbeddingCache:
             with self._lock:
                 self._clear()
                 self._bypasses += 1
-            return _decode(_encode(model.embed(forms, input_role='query'), len(forms)))
+            return _decode(_embed(model, forms))
         try:
             owner = weakref.ref(model, self._retire)
         except TypeError:
             # Cache ownership must not narrow the embedding interface.
             with self._lock:
                 self._bypasses += 1
-            return _decode(_encode(model.embed(forms, input_role='query'), len(forms)))
+            return _decode(_embed(model, forms))
         with self._lock:
             if self._owner is None or self._owner() is not model or self._identity != identity:
                 self._clear()
@@ -136,15 +155,21 @@ class QueryEmbeddingCache:
                 else:
                     self._bypasses += 1
         if not leader:
-            return _decode(pending.result())
+            encoded = wait_future(pending)
+            # Failed shared work does not carry its caller's error or budget
+            # into a peer. A retry uses only this caller's exact form batch,
+            # without joining another future or starting a retry chain.
+            return _decode(_embed(model, forms) if encoded is None else encoded)
         try:
-            encoded = _encode(model.embed(forms, input_role='query'), len(forms))
-        except BaseException as exc:
+            encoded = _embed(model, forms)
+        except BaseException:
             with self._lock:
                 if pending is not None and self._pending.get(key) is pending:
                     del self._pending[key]
             if pending is not None:
-                pending.set_exception(exc)
+                # Include cancellation/expiry without propagating another
+                # thread's BaseException or retaining its traceback and inputs.
+                pending.set_result(None)
             raise
         with self._lock:
             if pending is not None and self._pending.get(key) is pending:
