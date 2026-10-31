@@ -5,6 +5,7 @@ import json
 
 from daecore.artifact_observation import (
     MAX_ARTIFACT_OBSERVATIONS,
+    REFRESH_SECONDS,
     ArtifactObservation,
     ObservationBudget,
 )
@@ -84,11 +85,19 @@ def _attention_reason(item: ArtifactObservation) -> str:
     return 'cleanup deferred'
 
 
+def observed_ago(observed_at: str) -> str:
+    """How long ago an observation was taken; stale after two missed refreshes."""
+    from daecore import term
+    from daecore.time_utils import parse_time, utc_now
+
+    age = max(0, int((utc_now() - parse_time(observed_at)).total_seconds()))
+    return term.format_ago(age) + (' (stale)' if age > 2 * REFRESH_SECONDS else '')
+
+
 def render_retained(value: dict, *, stream) -> None:
     """Retained files that need attention, one row per kind and reason, with when the list was checked;
     never inspects storage."""
     from daecore import term
-    from daecore.artifact_observation import observed_ago
 
     if value.get('state') == 'unavailable' or not value:
         term.step('info', 'Retained file details unavailable',
@@ -121,4 +130,4 @@ def render_retained(value: dict, *, stream) -> None:
 
 
 __all__ = ['MAX_ARTIFACT_BYTES', 'artifact_bytes', 'artifact_counts', 'build_observation', 'compatibility_label',
-           'needs_attention', 'render_retained', 'validate_observation']
+           'needs_attention', 'observed_ago', 'render_retained', 'validate_observation']

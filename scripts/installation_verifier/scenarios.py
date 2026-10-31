@@ -1562,8 +1562,9 @@ _RECOVERY_ENDED = (
 # This one waits until no process runs from the sandbox, names a path in it, or
 # still carries the sandbox runtime in __PYVENV_LAUNCHER__ (CPython clears it at
 # start, its helpers keep it), leaving out itself and the launcher that started it.
-# Two scans a second apart must find nothing, each with the same process ids
-# before and after it, so no parent can hand off to a child unseen in between.
+# Two scans a second apart must find nothing, each having inspected every PID
+# still present at its end. An uninspected newcomer invalidates the scan;
+# unrelated processes exiting during it do not prevent sandbox quiescence.
 _SANDBOX_QUIET = (
     'import json, os, time\n'
     'import psutil\n'
@@ -1573,14 +1574,15 @@ _SANDBOX_QUIET = (
     '    text = os.path.normcase(text or "")\n'
     '    return text == root or text.startswith(root + os.sep)\n'
     'def running():\n'
-    '    before = set(psutil.pids())\n'
+    '    inspected = set()\n'
     '    found = set()\n'
     '    for process in psutil.process_iter(["pid", "name", "exe", "cmdline", "environ"]):\n'
     '        info = process.info\n'
+    '        inspected.add(info["pid"])\n'
     '        launcher = (info["environ"] or {{}}).get("__PYVENV_LAUNCHER__")\n'
     '        if info["pid"] not in mine and any(map(inside, [info["exe"], launcher, *(info["cmdline"] or [])])):\n'
     '            found.add(info["name"] or "?")\n'
-    '    return sorted(found), set(psutil.pids()) == before\n'
+    '    return sorted(found), set(psutil.pids()) <= inspected\n'
     'deadline = time.monotonic() + {seconds}\n'
     'quiet_scans = 0\n'
     'while True:\n'
@@ -1609,8 +1611,8 @@ def _await_quiet(drive, predecessor: Path) -> dict:
     server it started running, so a host request can return before that
     server has recovered, or even taken the update lock. Once nothing runs
     from the sandbox, no recovery is left to change the journal. Quiet must
-    hold across two scans that each saw the same process ids throughout, so a
-    parent that hands off to its child and exits is still seen. Work
+    hold across two scans that each inspected every process still present at
+    the end, so an unseen child invalidates a scan even if its parent exited. Work
     dispatched outside the sandbox, and a base-interpreter spawn whose
     arguments never name the sandbox once its helpers have exited, are beyond
     this sight. ``processes`` names what was still running when the allowance

@@ -196,7 +196,7 @@ def _gpu_label(gpu) -> str:
 def _disk_label(disk, dot):
     if disk.get('state') not in {'available', 'partial'}:
         return 'not yet measured' if 'Not yet' in disk.get('detail', '') else 'unavailable'
-    from daecore.artifact_observation import observed_ago
+    from daecore.resources.artifacts import observed_ago
 
     # The size of Daecore's files, each counted once; the categories in -v add up to it.
     label = term.format_bytes(disk['unique_file_bytes'])
@@ -218,8 +218,7 @@ def _resource_rows(snapshot, dot):
 def _retained_note(artifacts, stream) -> None:
     """One line when retained files need attention, which -v lists; an incomplete list may hold more.
     Both lines say when the list was checked: files cleaned up after that still appear."""
-    from daecore.artifact_observation import observed_ago
-    from daecore.resources.artifacts import artifact_counts
+    from daecore.resources.artifacts import artifact_counts, observed_ago
 
     attention = artifact_counts(artifacts).get('needs_attention')
     partial = bool(artifacts.get('issues'))

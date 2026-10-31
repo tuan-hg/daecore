@@ -518,6 +518,30 @@ def test_an_empty_scan_while_processes_change_never_counts_as_quiet(tmp_path):
     assert json.loads(ran.stdout) == {'quiet': False, 'processes': []}
 
 
+def test_unrelated_process_turnover_does_not_prevent_sandbox_quiet(tmp_path):
+    stub = tmp_path / 'stub'
+    stub.mkdir()
+    # Each scan inspects a new outside process and an old one. The old one
+    # exits before the final PID list; every survivor has still been read.
+    (stub / 'psutil.py').write_text(
+        'from types import SimpleNamespace\n'
+        'generation = 0\n'
+        'def pids():\n'
+        '    return [generation]\n'
+        'def process_iter(_attrs):\n'
+        '    global generation\n'
+        '    generation += 1\n'
+        '    return iter(SimpleNamespace(info={"pid": pid, "name": "outside",\n'
+        '        "exe": "/outside/python", "cmdline": [], "environ": {}})\n'
+        '        for pid in (generation - 1, generation))\n',
+        encoding='utf-8',
+    )
+    script = scenarios._SANDBOX_QUIET.format(root=str(tmp_path / 'box'), seconds=3)
+    ran = subprocess.run([sys.executable, '-c', script], env={**os.environ, 'PYTHONPATH': str(stub)},
+                         capture_output=True, text=True, check=True)
+    assert json.loads(ran.stdout) == {'quiet': True, 'processes': []}
+
+
 def test_the_configuration_is_restored_when_a_host_request_raises(rehearsal):
     drive = rehearsal.drive
 

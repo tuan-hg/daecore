@@ -201,6 +201,47 @@ def test_macos_spawn_identity_uses_native_start_time(monkeypatch, response, owne
     assert relay.process_start_token(pid) == expected
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows process query rights')
+@pytest.mark.parametrize('owner', ['source', 'relay'])
+@pytest.mark.parametrize('exited', [False, True])
+def test_identity_can_be_read_when_termination_access_is_denied(monkeypatch, owner, exited):
+    import ctypes
+
+    from daecore.relay_support import identity
+
+    reader = identity if owner == 'source' else load_relay()
+    with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE) as child:
+        expected = reader.process_start_token(child.pid)
+        assert expected
+        if exited:
+            child.stdin.close()
+            child.wait(timeout=10)
+        load = ctypes.WinDLL
+        kernel = load('kernel32', use_last_error=True)
+
+        def open_process(access, inherit, pid):
+            if access & 1:  # PROCESS_TERMINATE
+                ctypes.set_last_error(5)
+                return 0
+            kernel.OpenProcess.argtypes = open_process.argtypes
+            kernel.OpenProcess.restype = open_process.restype
+            return kernel.OpenProcess(access, inherit, pid)
+
+        class QueryOnly:
+            OpenProcess = staticmethod(open_process)
+
+            def __getattr__(self, name):
+                return getattr(kernel, name)
+
+        monkeypatch.setattr(ctypes, 'WinDLL', lambda *a, **kw: QueryOnly())
+        try:
+            assert reader.process_start_token(child.pid) == ('' if exited else expected)
+        finally:
+            if child.poll() is None:
+                child.stdin.close()
+            child.wait(timeout=10)
+
+
 def test_looping_outcome_hint_is_silently_ignored(monkeypatch, tmp_path, capsys):
     from pathlib import Path
 

@@ -114,7 +114,7 @@ def status(*, verbose=False):
                    'root': str(DISPLAY_HOME.parent.parent / 'work' / 'repo'), 'disabled': False,
                    'availability': 'available'}]
     corpus = {'generation': 7, 'chunks': 986, 'files': 124, 'workspaces': [
-        {'workspace_id': snapshot.workspace.workspace_id, 'live_files': 124, 'live_chunks': 986, 'sealed_chunks': 0}]}
+        {'workspace_id': snapshot.workspace.workspace_id, 'files': 124, 'chunks': 986}]}
     recovery = recovery_gallery()
     render_status(replace(snapshot, version='0.2.0', tool_usage=usage, operations=operations,
                           resources=recovery.resources, daecore_home=recovery.home.as_posix(), workspaces=workspaces,

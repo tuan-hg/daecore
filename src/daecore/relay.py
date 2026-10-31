@@ -2856,7 +2856,7 @@ def _forget_secret(host: str, port: int) -> None:
 
 
 @contextlib.contextmanager
-def _spawn_process_handle(pid: int):
+def _spawn_process_handle(pid: int, *, terminate: bool = True):
     """Pin a Windows process object for identity checks and termination."""
     import ctypes
     from ctypes import wintypes
@@ -2868,7 +2868,9 @@ def _spawn_process_handle(pid: int):
     kernel.GetProcessTimes.argtypes = [wintypes.HANDLE, *([ctypes.POINTER(wintypes.FILETIME)] * 4)]
     kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-    handle = kernel.OpenProcess(0x00100000 | 0x1000 | 1, False, pid)
+    # Reading identity must not require termination rights: Windows can deny
+    # those for a process already exiting while its query handle still proves exit.
+    handle = kernel.OpenProcess(0x00100000 | 0x1000 | int(terminate), False, pid)
     if not handle:
         if ctypes.get_last_error() == 87:
             raise ProcessLookupError(pid)
@@ -2887,7 +2889,7 @@ def process_start_token(pid: int) -> str | None:
     """A start token, empty for a confirmed exit, or None if unobservable."""
     try:
         if os.name == 'nt':
-            with _spawn_process_handle(pid) as (kernel, handle, start):
+            with _spawn_process_handle(pid, terminate=False) as (kernel, handle, start):
                 return '' if kernel.WaitForSingleObject(handle, 0) == 0 else start
         if sys.platform == 'darwin':
             import ctypes

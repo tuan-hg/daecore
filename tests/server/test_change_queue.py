@@ -633,6 +633,7 @@ def test_a_change_during_the_failed_attempt_is_held_until_the_cooldown_ends():
 def test_the_worker_wakes_for_a_held_change_with_no_later_event():
     recovered = threading.Event()
     calls = []
+    held = []
 
     def _recover(_scope, payload):
         calls.append(payload)
@@ -641,20 +642,24 @@ def test_the_worker_wakes_for_a_held_change_with_no_later_event():
         recovered.set()
         return QueueOutcome.APPLIED
 
+    def _hold_repair(scope, *_args):
+        # Enqueue from the exhaustion notification, while the cooldown has
+        # just begun. No scheduler race can turn this into a later fresh event.
+        queue.enqueue('c.md', scope=scope, payload='repaired')
+        held.append(queue.snapshot().blocked_scopes)
+
     queue = CoalescingChangeQueue(
         name='held-worker', quiet_seconds=0.01, max_wait_seconds=0.05, limit=1,
         apply=lambda *_args: QueueOutcome.APPLIED, recover=_recover,
         max_attempts=1, retry_base_seconds=0.01, blocked_cooldown_seconds=0.3,
+        on_exhausted=_hold_repair,
     )
     try:
-        queue.enqueue('a.md', scope='ws-a', payload='old')
+        # Keep the first slot occupied until the second event overflows it.
+        queue.enqueue('a.md', scope='ws-a', payload='old', delay_seconds=60)
         queue.enqueue('b.md', scope='ws-a', payload='overflow')
-        for _ in range(500):
-            if queue.snapshot().blocked_scopes:
-                break
-            threading.Event().wait(0.01)
-        queue.enqueue('c.md', scope='ws-a', payload='repaired')
         assert recovered.wait(5)
+        assert held == [('ws-a',)]
         assert calls == ['overflow', 'repaired']
     finally:
         queue.close(timeout=5)
@@ -672,12 +677,13 @@ def test_a_shutdown_drain_finishes_and_keeps_a_held_change_blocked():
         apply=lambda *_args: QueueOutcome.APPLIED, recover=_recover,
         max_attempts=1, retry_base_seconds=0.01, blocked_cooldown_seconds=60.0,
     )
-    queue.enqueue('a.md', scope='ws-a', payload='old')
+    queue.enqueue('a.md', scope='ws-a', payload='old', delay_seconds=60)
     queue.enqueue('b.md', scope='ws-a', payload='overflow')
     for _ in range(500):
         if queue.snapshot().blocked_scopes:
             break
         threading.Event().wait(0.01)
+    assert queue.snapshot().blocked_scopes == ('ws-a',)
     queue.enqueue('c.md', scope='ws-a', payload='held')
     queue.close(drain=True, timeout=2)
     assert calls == ['overflow']

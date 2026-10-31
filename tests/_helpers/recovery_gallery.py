@@ -146,7 +146,10 @@ def recovery_gallery():
         home = Path(temporary) / 'home'
         control = Path(temporary) / ('DaecoreControl' if os.name == 'nt' else 'daecore-control') / 'control' / 'runtime-use'
         _populate(home, control)
-        budget = ObservationBudget()
+        # A rendering fixture has no latency contract. Keep the real readers
+        # and entry limits, but do not turn CI scheduling or fixture creation
+        # time into a different screen. Production budget behavior has its own tests.
+        budget = ObservationBudget(seconds=float('inf'))
         runtimes = tuple(observe_runtime_artifacts(home, budget))
         models = _model_observations(home, budget)
         indexes = _index_observations(home, budget)

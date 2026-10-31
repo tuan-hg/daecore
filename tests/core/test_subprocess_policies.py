@@ -105,7 +105,7 @@ def test_capture_cancellation_cleans_group_after_leader_exit(tmp_path, monkeypat
                 pass
 
 
-@pytest.mark.parametrize('cleanup_fault', ['none', 'missing', 'timeout', 'refused'] if os.name == 'nt' else ['none'])
+@pytest.mark.parametrize('cleanup_fault', ['none', 'pending', 'late', 'missing', 'timeout', 'refused'] if os.name == 'nt' else ['none'])
 def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch, cleanup_fault):
 
     import psutil
@@ -116,9 +116,47 @@ def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch
               'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
               'Path(sys.argv[1]).write_text(json.dumps([os.getpid(), child.pid]))\n'
               'time.sleep(60)\n')
-    if cleanup_fault != 'none':
+    if cleanup_fault == 'late':
+        script = script.removesuffix('time.sleep(60)\n') + (
+            'while not Path(sys.argv[1] + ".spawn").exists(): time.sleep(.01)\n'
+            'late = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+            'staged = Path(sys.argv[1] + ".next")\n'
+            'staged.write_text(json.dumps([os.getpid(), child.pid, late.pid]))\n'
+            'staged.replace(sys.argv[1])\n'
+            'Path(sys.argv[1] + ".ready").touch()\n'
+            'time.sleep(60)\n')
+    cleanup = None
+    if cleanup_fault == 'pending':
+        import threading
+        import time
+
+        run = subprocess.run
+
+        def request_cleanup(command, **kwargs):
+            nonlocal cleanup
+
+            def finish():
+                time.sleep(0.2)
+                run(command, **kwargs)
+
+            cleanup = threading.Thread(target=finish)
+            cleanup.start()
+            return subprocess.CompletedProcess(command, 0)
+
+        monkeypatch.setattr(subprocesses.subprocess, 'run', request_cleanup)
+    elif cleanup_fault != 'none':
         def fail_cleanup(command, **kwargs):
             assert command[0] == subprocesses.executable_path('taskkill')
+            if cleanup_fault == 'late':
+                import time
+
+                Path(str(pidfile) + '.spawn').touch()
+                ready = Path(str(pidfile) + '.ready')
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert ready.exists()
+                assert len(json.loads(pidfile.read_text())) == 3
             if cleanup_fault == 'missing':
                 raise OSError('taskkill is unavailable')
             if cleanup_fault == 'timeout':
@@ -132,6 +170,8 @@ def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch
         for pid in json.loads(pidfile.read_text()):
             assert not psutil.pid_exists(pid), f'owned child still running: {pid}'
     finally:
+        if cleanup is not None:
+            cleanup.join(timeout=15)
         if pidfile.exists():
             for pid in json.loads(pidfile.read_text()):
                 try:
@@ -140,6 +180,25 @@ def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch
                     process.wait(timeout=5)
                 except psutil.NoSuchProcess:
                     pass
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows tree termination fallback')
+def test_unreadable_descendants_do_not_skip_the_tree_termination_attempt(monkeypatch):
+    import psutil
+
+    failure = RuntimeError('interrupted')
+    stopped = []
+    child = SimpleNamespace(pid=12345, poll=lambda: None, kill=lambda: None, wait=lambda **kw: None)
+
+    def unreadable(*_args, **_kwargs):
+        raise psutil.AccessDenied(child.pid)
+
+    monkeypatch.setattr(psutil.Process, 'children', unreadable)
+    monkeypatch.setattr(psutil.Process, '__init__', lambda self, pid: None)
+    monkeypatch.setattr(subprocesses.subprocess, 'run', lambda command, **kw: stopped.append(command))
+    subprocesses.stop_process_tree(child, failure)
+    assert stopped == [[subprocesses.executable_path('taskkill'), '/PID', str(child.pid), '/T', '/F']]
+    assert any('inventory incomplete' in note for note in failure.__notes__)
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows worker launch contract')

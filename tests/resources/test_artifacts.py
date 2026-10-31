@@ -322,7 +322,8 @@ def test_an_observation_reads_stale_once_two_refreshes_pass(monkeypatch):
     from datetime import timedelta
 
     from daecore import time_utils
-    from daecore.artifact_observation import REFRESH_SECONDS, observed_ago
+    from daecore.artifact_observation import REFRESH_SECONDS
+    from daecore.resources.artifacts import observed_ago
 
     instant = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(time_utils, 'utc_now', lambda: instant)

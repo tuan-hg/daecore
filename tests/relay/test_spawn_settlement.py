@@ -239,7 +239,7 @@ def test_pid_reuse_or_unverifiable_identity_never_authorizes_a_signal(monkeypatc
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows process access rights')
 def test_access_denied_is_not_evidence_that_a_child_exited(monkeypatch, tmp_path):
-    def denied(_pid):
+    def denied(_pid, **_kwargs):
         raise PermissionError('query denied')
 
     monkeypatch.setattr(relay, '_spawn_process_handle', denied)
@@ -287,8 +287,8 @@ def test_a_process_already_exiting_when_settlement_reaches_it_counts_as_stopped(
             return 0
 
     @contextlib.contextmanager
-    def exiting(pid):
-        with handle_for(pid) as (kernel, handle, start):
+    def exiting(pid, **kwargs):
+        with handle_for(pid, **kwargs) as (kernel, handle, start):
             yield Exiting(kernel), handle, start
 
     monkeypatch.setattr(relay, '_spawn_process_handle', exiting)

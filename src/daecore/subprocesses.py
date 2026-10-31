@@ -204,27 +204,40 @@ def stop_process_tree(child, failure: BaseException) -> None:
         return
     try:
         if os.name == 'nt':
+            import psutil
+
+            # Capture identities while the parent still connects the tree.
+            # taskkill returning success requests termination; it does not
+            # prove that every descendant has finished exiting.
+            descendants = set()
+
+            def remember_descendants():
+                try:
+                    descendants.update(psutil.Process(child.pid).children(recursive=True))
+                except psutil.NoSuchProcess:
+                    pass
+                except psutil.Error as exc:
+                    # An unavailable census cannot skip the independent tree
+                    # termination attempt or discard children already captured.
+                    failure.add_note(f'helper descendant inventory incomplete: {exc}')
+
+            remember_descendants()
             try:
                 subprocess.run([executable_path('taskkill'), '/PID', str(child.pid), '/T', '/F'],
                                capture_output=True, timeout=10, check=True, env=child_environment(), **no_window_kwargs())
             except (OSError, subprocess.SubprocessError):
                 # A missing or failed taskkill must not leave the helper
                 # alive or replace the original interruption/timeout.
-                import psutil
-
-                try:
-                    descendants = psutil.Process(child.pid).children(recursive=True)
-                except psutil.NoSuchProcess:
-                    descendants = []
+                remember_descendants()
                 child.kill()
                 for descendant in descendants:
                     try:
                         descendant.kill()
                     except psutil.NoSuchProcess:
                         pass
-                _, alive = psutil.wait_procs(descendants, timeout=10)
-                if alive:
-                    raise RuntimeError(f'helper descendants still running: {[p.pid for p in alive]}') from None
+            _, alive = psutil.wait_procs(descendants, timeout=10)
+            if alive:
+                raise RuntimeError(f'helper descendants still running: {[p.pid for p in alive]}') from None
         else:
             os.killpg(child.pid, signal.SIGKILL)
     except ProcessLookupError:

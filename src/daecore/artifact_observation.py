@@ -269,17 +269,7 @@ class ObservationBudget:
         return tuple(sorted(result))
 
 
-def observed_ago(observed_at: str) -> str:
-    """How long ago an hourly observation was taken; stale once two refreshes passed without one."""
-    from daecore import term
-    from daecore.time_utils import parse_time, utc_now
-
-    age = max(0, int((utc_now() - parse_time(observed_at)).total_seconds()))
-    return term.format_ago(age) + (' (stale)' if age > 2 * REFRESH_SECONDS else '')
-
-
 __all__ = [
     'ArtifactObservation', 'ArtifactSize', 'ArtifactVerification', 'DatabaseObservation',
     'ARTIFACT_TIMES', 'MAX_ARTIFACT_OBSERVATIONS', 'REFRESH_SECONDS', 'ObservationBudget', 'ObservationLimit',
-    'observed_ago',
 ]
