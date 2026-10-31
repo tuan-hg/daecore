@@ -14,11 +14,12 @@ from daecore.memory.evidence_inspection import (
     StaleEvidenceReference,
 )
 from daecore.operations.errors import OperationRefusedError
+from daecore.request_deadline import RequestDeadlineExceeded
 from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import SCOPE_CONTENT
 from daecore.server.reads.service import InspectionUnavailable
 from daecore.server.tool_codes import MCP_TOOL_LOCK_FAULT_ERROR_CODE
-from daecore.server.tool_runtime import ToolDeadlineExceeded, ToolWorkersBusy, run_http_tool
+from daecore.server.tool_runtime import run_http_tool
 
 
 async def retrieval(request):
@@ -133,10 +134,10 @@ async def retrieval(request):
 
     try:
         return await run_http_tool('/retrieval', _execute_retrieval)
-    except (ToolDeadlineExceeded, ToolWorkersBusy) as exc:
+    except RequestDeadlineExceeded as exc:
         return JSONResponse(RetrievalResponse.failure(
             parsed, mode=parsed.mode, error=str(exc), retryable=True,
-            code='deadline_exceeded' if isinstance(exc, ToolDeadlineExceeded) else 'operation_refused',
+            code='deadline_exceeded',
         ).to_payload(), status_code=503)
     except DocumentTextUnavailable as exc:
         return JSONResponse(RetrievalResponse.failure(

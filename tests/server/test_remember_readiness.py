@@ -293,9 +293,10 @@ def test_parked_remembers_do_not_occupy_execution_slots(warming, mode):
 
 @pytest.mark.parametrize('mode', ['direct', 'async'])
 def test_similarity_wait_and_body_share_the_original_deadline(warming, monkeypatch, mode):
+    from tests._helpers.deadlines import wait_with_clock
+
     clock, budgets, waits = [100.0], [], []
     release = threading.Event()
-    original_wait = tool_runtime.wait
 
     def wait_ready(remaining):
         waits.append(remaining)
@@ -306,7 +307,7 @@ def test_similarity_wait_and_body_share_the_original_deadline(warming, monkeypat
 
     def observe_budget(futures, timeout):
         budgets.append(timeout)
-        return original_wait(futures, timeout=timeout)
+        return wait_with_clock(futures, clock=clock, timeout=timeout)
 
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 0.1)
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])

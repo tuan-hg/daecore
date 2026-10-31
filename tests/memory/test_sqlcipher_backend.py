@@ -130,9 +130,11 @@ class SqlcipherBackendTests:
             backend.close()
 
     def test_health_reads_committed_counts_even_when_every_recall_reader_is_busy(self):
+        import time
         from contextlib import ExitStack
 
-        from daecore.storage.database import READ_POOL_CAPACITY, ReadPoolUnavailable
+        from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
+        from daecore.storage.database import READ_POOL_CAPACITY
 
         backend = self._backend()
         try:
@@ -140,8 +142,9 @@ class SqlcipherBackendTests:
             with ExitStack() as stack:
                 for _ in range(READ_POOL_CAPACITY):
                     stack.enter_context(backend._query_readers.acquire())
-                with pytest.raises(ReadPoolUnavailable):
-                    stack.enter_context(backend._query_readers.acquire())
+                with bind_deadline(RequestDeadline(time.perf_counter(), .02)):
+                    with pytest.raises(RequestDeadlineExceeded):
+                        stack.enter_context(backend._query_readers.acquire())
                 conn = backend._connection()
                 conn.execute('BEGIN')
                 conn.execute('DELETE FROM records')

@@ -939,18 +939,18 @@ def test_recall_execution_failures_keep_their_coded_text(stubbed_recall, monkeyp
     from daecore.server.reads import service
 
     def refused(request, **_kwargs):
-        response = RetrievalResponse.failure(request, mode='search', code='retrieval_busy',
-                                             error='readers saturated', retryable=True)
+        response = RetrievalResponse.failure(request, mode='search', code='retrieval_changed',
+                                             error='reader generation retired', retryable=True)
         return service.RetrievalExecution(request=request, response=response, bundle=None)
 
     monkeypatch.setattr(service, 'execute_search', refused)
     result = harness['recall']('q', ctx=None)
     packet = _checked(harness['recall'], result, tool='recall')
-    assert (packet['outcome'], packet['code'], packet['retryable']) == ('error', 'retrieval_busy', True)
+    assert (packet['outcome'], packet['code'], packet['retryable']) == ('error', 'retrieval_changed', True)
     # The reply carries no empty result, only the failure.
     assert json.loads(_text(result)) == {
         'duration_ms': packet['duration_ms'], 'outcome': 'error',
-        'error': {'code': 'retrieval_busy', 'message': 'readers saturated', 'retryable': True, 'action_by': 'agent'},
+        'error': {'code': 'retrieval_changed', 'message': 'reader generation retired', 'retryable': True, 'action_by': 'agent'},
     }
 
 
@@ -1176,7 +1176,7 @@ def test_probability_near_the_cutoff_is_not_rounded_across_it(probability):
 def test_recent_context_packets_on_every_branch(harness, monkeypatch):
     from daecore.server.reads import recent_context
     from daecore.server.tools import recall as recall_tools
-    from daecore.storage.database import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolRetired
 
     tool = recall_tools.recent_context
     item = {'reference': mem_ref('recent'), 'memory_id': mem_ref('recent'), 'kind': 'owned_memory',
@@ -1205,7 +1205,7 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
 
     for exc, code, retryable in (
         (recent_context.ActivityChanged('workspace access changed'), 'activity_changed', True),
-        (ReadPoolUnavailable('readers busy'), 'retrieval_busy', True),
+        (ReadPoolRetired('reader generation retired'), 'retrieval_changed', True),
         (RuntimeError('storage exploded'), 'activity_unavailable', False),
     ):
         outcomes['page'] = exc

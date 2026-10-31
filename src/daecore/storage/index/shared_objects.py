@@ -150,7 +150,7 @@ class SharedObjects:
             if file_probe.path_is_symlink(self._root_directory) or file_probe.path_is_symlink(control):
                 raise SchemaMismatchError('Shared retrieval catalog ownership is unsafe.')
             try:
-                held = self._lifetime.enter_context(acquire_lease(control, exclusive=False, create=False))
+                held = self._lifetime.enter_context(self._lease(control, wait=self._readonly))
             except FileNotFoundError as exc:
                 raise SchemaMismatchError('Shared retrieval catalog layout or ownership is missing.') from exc
             if held.read() != catalog_witness(self.path) or (existed and not file_probe.path_is_file(self.path)):
@@ -271,6 +271,32 @@ class SharedObjects:
             raise
 
     @contextmanager
+    def _lease(self, path, *, exclusive=False, wait=True):
+        """One wait policy for catalog and root cleanup exclusion."""
+        from daecore.request_deadline import current_deadline
+
+        request = current_deadline()
+        deadline = self._deadline
+        if deadline is None and not self._readonly:
+            deadline = time.monotonic() + 5.0
+        with ExitStack() as lease:
+            while True:
+                if request is not None:
+                    request.check()
+                if self._closed:
+                    raise RuntimeError('shared retrieval catalog is closed')
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise LockHeldError('shared retrieval acquisition budget exhausted')
+                try:
+                    witness = lease.enter_context(acquire_lease(path, exclusive=exclusive, create=False))
+                    break
+                except LockHeldError:
+                    if exclusive or not wait:
+                        raise
+                    time.sleep(0.01 if request is None else request.wait_seconds(0.01))
+            yield witness
+
+    @contextmanager
     def root(self, root: str, *, exclusive: bool = False) -> Iterator[Root]:
         """Bind an actual lifetime lease before reading or changing membership."""
         path = self.root_path(root)
@@ -278,17 +304,7 @@ class SharedObjects:
             raise SchemaMismatchError('Shared retrieval root ownership is unsafe.')
         try:
             with ExitStack() as lease:
-                deadline = time.monotonic() + 5.0 if self._deadline is None else self._deadline
-                while True:
-                    if time.monotonic() >= deadline:
-                        raise LockHeldError('shared retrieval root acquisition budget exhausted')
-                    try:
-                        witness = lease.enter_context(acquire_lease(path, exclusive=exclusive, create=False))
-                        break
-                    except LockHeldError:
-                        if exclusive or time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.01)
+                witness = lease.enter_context(self._lease(path, exclusive=exclusive))
                 if witness.read() != self._witness(root):
                     raise SchemaMismatchError('Shared retrieval root ownership differs from its catalog.')
                 with self._lock:

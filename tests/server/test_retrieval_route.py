@@ -432,6 +432,8 @@ def test_http_worker_keeps_the_original_deadline_after_scheduling_and_admission(
     clock = [1000.0]
     seen = []
     monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
+    from daecore import request_deadline as deadlines
+    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
 
     class ScheduledExecutor(ThreadPoolExecutor):
         def submit(self, fn, *args, **kwargs):
@@ -577,6 +579,8 @@ def test_cancelled_http_wait_keeps_the_original_deadline_and_slot_until_completi
     waits = []
     real_wait = threading.Event.wait
     monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
+    from daecore import request_deadline as deadlines
+    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
 
     def watch_wait(event, timeout=None):
         if threading.current_thread().name.startswith('daecore-timeout-hard-exit-'):
@@ -670,6 +674,7 @@ def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
 
     release = threading.Event()
     entered = [threading.Event() for _ in range(4)]
+    monkeypatch.setattr(protocol, 'MAX_INFLIGHT_REQUESTS', 4)
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', _DEADLINE_SEC if end_wait == 'timeout' else 5)
     monkeypatch.setattr(health, 'build_health_snapshot', lambda **kw: {'pid': 123, 'version': '0.2.0'})
 
@@ -702,12 +707,15 @@ def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
             with pytest.raises(asyncio.CancelledError):
                 await task
         assert runtime_probe.scopes.count('serving') == 4
-        status, payload = await _drive_async(app, request)
-        assert status == 503 and payload['code'] == 'operation_refused'
-        assert payload['retryable'] is True and payload['request'] == request
-        assert payload['error'] == 'Daecore is busy with other requests; retry shortly.'
+        monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1)
+        queued = asyncio.create_task(_drive_async(app, request))
+        await asyncio.sleep(.01)
         status, payload = await asyncio.wait_for(_drive_async(app, {}, path='/health', token=None), 1)
         assert status == 200 and payload['pid'] == 123
+        status, payload = await queued
+        assert status == 503 and payload['code'] == 'deadline_exceeded'
+        assert payload['retryable'] is True and payload['request'] == request
+        assert runtime_probe.scopes.count('serving') == 4
 
     with ThreadPoolExecutor(max_workers=3) as callers:
         futures = [callers.submit(mcp, index) for index in range(3)]
@@ -810,6 +818,8 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', _DEADLINE_SEC)
     monkeypatch.setattr(return_credit, 'record_written', lambda recalled, serving: recorded.append(recalled))
     monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0]))
+    from daecore import request_deadline as deadlines
+    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
 
     def block():
         if slow[0]:

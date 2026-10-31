@@ -281,7 +281,7 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.server.reads.browse_links import LinkCountDeadline
-    from daecore.storage.database import DB_ERRORS, ReadPoolUnavailable
+    from daecore.storage.database import DB_ERRORS, ReadPoolRetired
 
     if searcher is None:
         return None, 'links_unavailable'
@@ -300,7 +300,7 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
                                       confirmed_ids=confirmed_ids, clock=clock)
     except (LinkCountDeadline, _StatsBudgetExceeded):
         return None, 'links_incomplete'
-    except (MemoryQueryChanged, ReadPoolUnavailable, RetrievalStateChanged, OSError, *DB_ERRORS):
+    except (MemoryQueryChanged, ReadPoolRetired, RetrievalStateChanged, OSError, *DB_ERRORS):
         logging.getLogger(__name__).warning('link counts could not be read', exc_info=True)
         return None, 'links_unavailable'
     return report, None
@@ -534,7 +534,7 @@ def fetch_stats(filters: Filters, *, sources: Sources,
     """Exact counts over the eligible population, plus optional breakdowns."""
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.database import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolRetired
 
     selection = sources.selection
     group_by = group_by or ()
@@ -566,5 +566,5 @@ def fetch_stats(filters: Filters, *, sources: Sources,
         )
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise PageError('snapshot_changed', 'metadata changed during the aggregate; retry') from exc
-    except ReadPoolUnavailable as exc:
-        raise PageError('retrieval_busy', str(exc)) from exc
+    except ReadPoolRetired as exc:
+        raise PageError('retrieval_changed', str(exc)) from exc

@@ -272,7 +272,7 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
         except SnapshotRetired:
             if attempt:
                 raise LinkReadError(
-                    'index_busy', 'the index kept changing while the links were read; retry', retryable=True,
+                    'retrieval_changed', 'the index kept changing while the links were read; retry', retryable=True,
                 ) from None
     continuation = None
     if after is not None:

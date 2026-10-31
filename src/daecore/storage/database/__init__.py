@@ -31,7 +31,7 @@ from daecore.storage.database.read_pool import (
     READ_PAGE_CACHE_KIB,
     READ_POOL_CAPACITY,
     ReadPool,
-    ReadPoolUnavailable,
+    ReadPoolRetired,
 )
 
 __all__ = [
@@ -45,7 +45,7 @@ __all__ = [
     'READ_PAGE_CACHE_KIB',
     'READ_POOL_CAPACITY',
     'ReadPool',
-    'ReadPoolUnavailable',
+    'ReadPoolRetired',
     'StoreFsUnsafeError',
     'database_family_paths',
     'detect_virtualized_path',

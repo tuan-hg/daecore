@@ -417,7 +417,7 @@ def _execute_search(
     from daecore.inference.execution import AcceleratorError
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.database import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolRetired
     from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
     period = None
@@ -456,16 +456,13 @@ def _execute_search(
                                                retryable=exc.fault_kind != 'non_retryable'),
             elapsed_ms=(time.perf_counter() - started) * 1000,
         )
-    except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolUnavailable) as exc:
+    except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolRetired):
         return RetrievalExecution(
             request=request, query=query, operation_now=operation_now,
             response=RetrievalResponse.failure(
                 request, mode='search',
-                code='retrieval_busy' if isinstance(exc, ReadPoolUnavailable) else 'retrieval_changed',
-                retryable=True, error=(
-                    'Retrieval restarted or is busy; retry the search.' if isinstance(exc, ReadPoolUnavailable)
-                    else 'Evidence changed repeatedly during this request; retry the search.'
-                ),
+                code='retrieval_changed', retryable=True,
+                error='Evidence changed during this request; retry the search.',
             ), elapsed_ms=(time.perf_counter() - started) * 1000,
         )
     except (SchemaMismatchError, EmbedderMismatchError):
@@ -793,7 +790,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
 
         features = current_features()
         from daecore.memory.canonical.errors import MemoryQueryChanged
-        from daecore.storage.database import ReadPoolUnavailable
+        from daecore.storage.database import ReadPoolRetired
 
         try:
             payload = inspect_evidence(
@@ -814,8 +811,8 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
                     if parsed.kind is EvidenceKind.DOCUMENT and index_connection is not None else None
                 ),
             )
-        except (MemoryQueryChanged, ReadPoolUnavailable) as exc:
-            raise InspectionUnavailable('Memory changed or its reader is busy; retry the inspection.') from exc
+        except (MemoryQueryChanged, ReadPoolRetired) as exc:
+            raise InspectionUnavailable('Memory or its reader generation changed; retry the inspection.') from exc
         if parsed.kind is EvidenceKind.CORPUS:
             occurrence = payload['occurrence']
             occurrence['workspace_root'] = _inspection_workspace_root(

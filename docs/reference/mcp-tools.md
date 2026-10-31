@@ -192,8 +192,8 @@ Refusals: an unknown filter key or value, order or section fails
 validation (`invalid_arguments`), naming the accepted values. A
 broken filter rule (`invalid_filter`) or a repeated section
 (`invalid_request`): fix what the message names. A changed selection's
-cursor (`invalid_cursor`, `cursor_stale`): start again without it. A busy
-read (`retrieval_busy`) is `retryable`: retry shortly. An empty listing's
+cursor (`invalid_cursor`, `cursor_stale`): start again without it. A changed
+reader generation (`retrieval_changed`) is `retryable`: retry shortly. An empty listing's
 `next` suggests filter changes.
 ```
 
@@ -694,7 +694,7 @@ give a longer id. A root too large (`root_too_large`): start from a
 narrower heading, or explore without structure. An unknown root: start
 from an id a read tool returned or an indexed file path. A cursor that no
 longer fits (`cursor_stale`, `invalid_cursor`, `walk_expired`,
-`path_changed`): call again without it. `index_busy` is `retryable`: retry
+`path_changed`): call again without it. `retrieval_changed` is `retryable`: retry
 shortly.
 ```
 

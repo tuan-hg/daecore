@@ -32,7 +32,7 @@ from daecore.server.tools._arguments import Focus, IdPrefix, Workspaces
 
 # Codes a caller can act on by retrying (after restarting without a cursor,
 # or once the busy reader frees up); validation and refusals are final.
-_RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_busy', 'activity_changed'})
+_RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_changed', 'activity_changed'})
 # Notices that leave a recall's evidence whole. Any other notice means reduced
 # coverage, which the operator's recall window counts as degraded; the agent's
 # outcome says only whether evidence came back.
@@ -510,7 +510,7 @@ def recent_context(
     from daecore.server.reads.pagination import PageError
     from daecore.server.reads.recent_context import ActivityChanged, recent_context_snapshot
     from daecore.server.scoping import current_selection, load_registry_or_none
-    from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolUnavailable
+    from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolRetired
     from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
     from daecore.time_utils import calendar as process_calendar
 
@@ -552,8 +552,8 @@ def recent_context(
         return failed(exc.code, str(exc))
     except ActivityChanged as exc:
         return failed('activity_changed', str(exc))
-    except ReadPoolUnavailable as exc:
-        return failed('retrieval_busy', str(exc))
+    except ReadPoolRetired as exc:
+        return failed('retrieval_changed', str(exc))
     except (SchemaMismatchError, EmbedderMismatchError):
         raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - any storage failure is a structured refusal, never empty activity

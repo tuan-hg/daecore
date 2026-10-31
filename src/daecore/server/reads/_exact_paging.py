@@ -232,7 +232,7 @@ def read_exact_page(request: ExactRequest, *, sources: Sources,
     """
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.database import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolRetired
 
     read = _PageRead(request, sources.selection, cursor, limits, calendar)
     filters = request.population
@@ -253,5 +253,5 @@ def read_exact_page(request: ExactRequest, *, sources: Sources,
         return read.finish(snapshot, totals)
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise PageError('cursor_stale', 'data changed during the read; restart without a cursor') from exc
-    except ReadPoolUnavailable as exc:
-        raise PageError('retrieval_busy', str(exc)) from exc
+    except ReadPoolRetired as exc:
+        raise PageError('retrieval_changed', str(exc)) from exc

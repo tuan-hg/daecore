@@ -91,7 +91,7 @@ def test_a_lost_call_count_or_tool_event_counts_as_a_fault(tmp_path, monkeypatch
     monkeypatch.setattr(rolling, "record_mcp_call", broken)
     monkeypatch.setattr(event_log, "append_mcp_event", broken)
     tool_audit.record_call("recall", "completed", 1.0)
-    tool_audit.emit_busy("recall", "codex:session", 2)
+    tool_audit.emit_late_finish("recall", "codex:session", 2.0)
 
     assert rolling.FAULTS.snapshot()["by_kind"] == {"call_count:failed": 1, "call_event:failed": 1}
 

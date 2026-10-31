@@ -37,7 +37,7 @@ from daecore.server.tools._arguments import (
 )
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
-_RETRYABLE_CODES = frozenset({'retrieval_busy', 'snapshot_changed', 'cursor_stale', 'links_unavailable'})
+_RETRYABLE_CODES = frozenset({'retrieval_changed', 'snapshot_changed', 'cursor_stale', 'links_unavailable'})
 logger = logging.getLogger(__name__)
 
 
@@ -231,8 +231,8 @@ def browse(
     validation (`invalid_arguments`), naming the accepted values. A
     broken filter rule (`invalid_filter`) or a repeated section
     (`invalid_request`): fix what the message names. A changed selection's
-    cursor (`invalid_cursor`, `cursor_stale`): start again without it. A busy
-    read (`retrieval_busy`) is `retryable`: retry shortly. An empty listing's
+    cursor (`invalid_cursor`, `cursor_stale`): start again without it. A changed
+    reader generation (`retrieval_changed`) is `retryable`: retry shortly. An empty listing's
     `next` suggests filter changes.
     """
     from daecore.memory.filtering import FilterError, compile_filters

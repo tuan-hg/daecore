@@ -28,6 +28,7 @@ DEFAULT_DAEMON_PORT = 7424
 # 15 seconds for the response, independently of daemon startup and attachment.
 TOOL_TIMEOUT_SEC = 30.0
 TOOL_RESPONSE_TIMEOUT_SEC = TOOL_TIMEOUT_SEC + 15.0
+MAX_INFLIGHT_REQUESTS = 8
 
 
 # Optional update-window negotiation, independent of relay framing version.

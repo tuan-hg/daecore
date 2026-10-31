@@ -753,10 +753,10 @@ def test_a_busy_index_says_retry_rather_than_restart(tool, monkeypatch):
     from daecore.server.reads.link_walks import WalkRestart
 
     def busy(*_args, **_kwargs):
-        raise WalkRestart('index_busy', 'the index kept changing while the page was read; retry')
+        raise WalkRestart('retrieval_changed', 'the index kept changing while the page was read; retry')
 
     monkeypatch.setattr(links, 'explore_page', busy)
 
     packet = _packet(tool, root='docs/guide.md')
 
-    assert (packet['code'], packet['retryable'], packet['action']) == ('index_busy', True, 'retry shortly')
+    assert (packet['code'], packet['retryable'], packet['action']) == ('retrieval_changed', True, 'retry shortly')

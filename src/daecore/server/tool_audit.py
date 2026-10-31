@@ -22,7 +22,6 @@ from daecore.server.attribution import extract_agent_attribution, telemetry_clie
 from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
 from daecore.server.tool_codes import (
     MCP_TOOL_ACCELERATOR_ERROR_CODE,
-    MCP_TOOL_BUSY_ERROR_CODE,
     MCP_TOOL_CONFIG_ERROR_CODE,
     MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE,
     MCP_TOOL_LOCK_FAULT_ERROR_CODE,
@@ -63,7 +62,6 @@ _ANNOTATION_OPERATIONS = frozenset({'add', 'edit', 'withdraw'})
 _MCP_ERROR_NAMES = {
     RATE_LIMIT_ERROR_CODE: 'rate_limited',
     MCP_TOOL_TIMEOUT_ERROR_CODE: 'timeout',
-    MCP_TOOL_BUSY_ERROR_CODE: 'busy',
     MCP_TOOL_CONFIG_ERROR_CODE: 'configuration',
     MCP_TOOL_STORE_LOCKED_ERROR_CODE: 'store_locked',
     protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE: 'maintenance',
@@ -298,17 +296,6 @@ def emit_config_error(tool_name: str, client: str, exc: Exception) -> None:
     )
 
 
-def emit_busy(tool_name: str, client: str, active_timed_workers: int) -> None:
-    _append_event(
-        'mcp_tool_busy',
-        'error',
-        tool=tool_name,
-        client_id=client,
-        active_timed_workers=active_timed_workers,
-        action_hint='every timed worker is in use; restart the daemon if this persists',
-    )
-
-
 def emit_late_finish(tool_name: str, client: str, elapsed_ms: float) -> None:
     _append_event(
         'mcp_tool_late_finished',
@@ -325,7 +312,6 @@ __all__ = [
     'call_audit',
     'client_id',
     'current_call_audit',
-    'emit_busy',
     'emit_call_audit',
     'emit_config_error',
     'emit_late_finish',

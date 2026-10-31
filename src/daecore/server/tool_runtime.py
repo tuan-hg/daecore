@@ -17,6 +17,7 @@ import math
 import os
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
@@ -28,10 +29,10 @@ from mcp.shared.exceptions import MCPError
 from daecore import envconf, exception_text, read_posture
 from daecore.observability.timings import CallTimings, bind_timings, current_timings, stage
 from daecore.relay_support import protocol
+from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
 from daecore.server import content_access, tool_audit
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import (
-    MCP_TOOL_BUSY_ERROR_CODE,
     MCP_TOOL_OPERATION_REFUSED_ERROR_CODE,
     MCP_TOOL_TIMEOUT_ERROR_CODE,
     MCP_TOOL_TIMEOUT_HARD_EXIT_CODE,
@@ -40,10 +41,9 @@ from daecore.server.tool_inventory import write_audit_tools
 
 _T = TypeVar('_T')
 
-_MAX_ACTIVE_TIMED_WORKERS = 4
-
 _ACTIVE_LOCK = threading.Lock()
 _ACTIVE_TIMED_WORKERS = 0
+_WAITING_WORKERS: deque[Future] = deque()
 # The longest post-timeout grace: within the 1e6-second wait Daecore supports
 # on every platform.
 _LONGEST_GRACE_SEC = 999_985.0
@@ -223,15 +223,11 @@ def run_mcp_tool[T](
 
     features = current_features()
     client_id = tool_audit.client_id(ctx)
-    call = _TimedExecution(tool_name, client_id, deadline_started, timeout_sec)
-    execution_started_at = call.execution_started_at
+    call = _TimedExecution(tool_name, client_id, deadline_started, timeout_sec, check_wait=serving.check_wait)
 
     def _run_body() -> T:
         # Admission, lazy imports and worker scheduling precede execution.
-        now = time.perf_counter()
-        if now >= deadline_started + timeout_sec:
-            raise call.deadline_error()
-        execution_started_at.append(time.perf_counter())
+        call.begin_execution()
         # Native worker threads do not inherit request ContextVars. Carry only
         # the selected presentation contract; worker admission owns authority.
         # The frozen-read worker uses this same body and must reset it too.
@@ -275,62 +271,47 @@ def run_mcp_tool[T](
                     )
                     return _run_body()
         except OperationRefusedError as exc:
+            call.check_admission_refusal(exc)
             raise _operation_refusal_error(exc) from exc
 
     try:
-        call.start(_run_body if frozen is not None else _run_guarded, frozen=frozen)
         try:
+            call.start(_run_body if frozen is not None else _run_guarded, frozen=frozen)
             return call.result()
         except Exception as exc:
-            if isinstance(exc, MCPError | ToolDeadlineExceeded | ToolWorkersBusy):
+            if isinstance(exc, MCPError):
                 raise
             known_error = content_access.content_error(tool_name, client_id, exc)
             if known_error is not None:
                 raise known_error from exc
             raise
-    except ToolDeadlineExceeded as exc:
-        raise _timeout_error(tool_name, client_id, exc.timeout_sec, exc.elapsed_ms, writes=writes) from None
-    except ToolWorkersBusy:
-        raise _busy_error(tool_name, client_id) from None
+    except RequestDeadlineExceeded as exc:
+        raise _timeout_error(tool_name, client_id, exc.timeout_sec, exc.elapsed_ms,
+                             writes=writes and not call.execution_prevented) from None
 
 
-class ToolDeadlineExceeded(RuntimeError):
-    """The execution owner's deadline expired, not a worker-raised TimeoutError."""
-
-    def __init__(self, timeout_sec: float, elapsed_ms: float) -> None:
-        self.timeout_sec = timeout_sec
-        self.elapsed_ms = elapsed_ms
-        super().__init__(f'Retrieval timed out after {timeout_sec:g} seconds. '
-                         'Retry once; if it repeats, run `daecore doctor`.')
-
-
-class ToolWorkersBusy(RuntimeError):
-    """The shared timed-worker capacity is occupied."""
-
-    def __init__(self) -> None:
-        super().__init__('Daecore is busy with other requests; retry shortly.')
-
-
-class _TimedExecution:
+class _TimedExecution(RequestDeadline):
     """Own one actual worker future through completion or process containment."""
 
-    def __init__(self, name: str, client_id: str, started: float, timeout_sec: float) -> None:
+    def __init__(self, name: str, client_id: str, started: float, timeout_sec: float, *, check_wait=None) -> None:
+        super().__init__(started, timeout_sec, check_wait=check_wait)
         self.name = name
         self.client_id = client_id
-        self.started = started
-        self.timeout_sec = timeout_sec
-        self.deadline = started + timeout_sec
         self.execution_started_at: list[float] = []
+        self.execution_prevented = False
+        self._execution_lock = threading.Lock()
         self.executor = None
         self.future: Future
 
-    def remaining(self) -> float:
-        return max(0.0, self.deadline - time.perf_counter())
+    def begin_execution(self):
+        """Grant body execution or revoke it atomically with timeout settlement."""
+        with self._execution_lock:
+            if self.execution_prevented or self.remaining() <= 0:
+                self.execution_prevented = True
+                raise self.deadline_error()
+            self.execution_started_at.append(time.perf_counter())
 
-    def deadline_error(self) -> ToolDeadlineExceeded:
-        return ToolDeadlineExceeded(self.timeout_sec, (time.perf_counter() - self.started) * 1000)
-
-    def observe_timeout(self, error: ToolDeadlineExceeded, grace: float | None, *, active: int | None = None) -> None:
+    def observe_timeout(self, error: RequestDeadlineExceeded, grace: float | None, *, active: int | None = None) -> None:
         _runtime_observation(self.name, self.client_id, 'timed_out', timeout_sec=self.timeout_sec,
                              elapsed_ms=error.elapsed_ms, hard_exit_after_sec=grace,
                              active_timed_workers=_active_worker_count() if active is None else active)
@@ -343,30 +324,56 @@ class _TimedExecution:
         if self.name not in write_audit_tools() and self.remaining() <= 0:
             raise self.deadline_error()
 
+    def check_admission_refusal(self, exc) -> None:
+        if (exc.refusal.code == 'operation.admission_busy' and not self.execution_started_at
+                and self.remaining() <= 0):
+            raise self.deadline_error() from exc
+
+    @contextmanager
+    def _admission(self):
+        self.timings = current_timings()
+        self.waiting = self.timings.begin('worker_wait') if self.timings is not None else None
+        reservation = None
+        try:
+            self.check()
+            reservation = _reserve_worker_slot()
+            yield reservation
+            self.check()
+        except BaseException as exc:
+            self.execution_prevented = True
+            if reservation is not None:
+                _abandon_worker_slot(reservation)
+            if self.timings is not None:
+                self.timings.end(self.waiting)
+            if isinstance(exc, RequestDeadlineExceeded):
+                self.observe_timeout(exc, None)
+            raise
+
     def start(self, fn: Callable[[], _T], *, frozen=None) -> None:
-        if self.remaining() <= 0:
-            error = self.deadline_error()
-            self.observe_timeout(error, None)
-            raise error
-        timings = current_timings()
-        waiting = timings.begin('worker_wait') if timings is not None else None
+        with self._admission() as reservation:
+            self.wait_future(reservation)
+        self._launch(fn, frozen=frozen)
+
+    async def start_async(self, fn: Callable[[], _T]) -> None:
+        with self._admission() as reservation:
+            await self.wait_future_async(reservation)
+        self._launch(fn)
+
+    def _launch(self, fn, *, frozen=None):
+        timings, waiting = self.timings, self.waiting
 
         def timed_fn():
             if timings is not None:
                 timings.end(waiting)
-            with bind_timings(timings):
+            with bind_timings(timings), bind_deadline(self):
                 return fn()
 
-        if not _acquire_worker_slot():
-            if timings is not None:
-                timings.end(waiting)
-            _runtime_observation(self.name, self.client_id, 'busy', active_timed_workers=_MAX_ACTIVE_TIMED_WORKERS)
-            raise ToolWorkersBusy()
         try:
             if frozen is not None:
                 # Keep the snapshot's actual future: no second worker may hide queued cancellation.
-                self.future = frozen.submit(self.name, timed_fn, deadline=self.deadline,
-                                             check_complete=self.check_complete)
+                with bind_deadline(self):
+                    self.future = frozen.submit(self.name, timed_fn, deadline=self.deadline,
+                                                 check_complete=self.check_complete)
             else:
                 transport = 'http' if self.name.startswith('/') else 'mcp'
                 self.executor = ThreadPoolExecutor(
@@ -395,11 +402,14 @@ class _TimedExecution:
         self.shutdown()
         _release_slot_once_stopped(self.future, self.name, self.client_id,
                                    self.execution_started_at, self.remaining())
-        if isinstance(exc, ToolDeadlineExceeded):
+        if isinstance(exc, RequestDeadlineExceeded):
             self.observe_timeout(exc, None, active=active)
 
-    def expired(self) -> ToolDeadlineExceeded:
+    def expired(self) -> RequestDeadlineExceeded:
         error = self.deadline_error()
+        with self._execution_lock:
+            if not self.execution_started_at:
+                self.execution_prevented = True
         cancelled = self.future.cancel()
         grace = None if cancelled else _resolve_timeout_hard_exit_seconds()
         active = _active_worker_count()
@@ -415,7 +425,10 @@ class _TimedExecution:
     def result(self):
         try:
             # Only future completion distinguishes a deadline from a worker's TimeoutError.
-            finished = self.future in wait((self.future,), timeout=max(0.001, self.remaining())).done
+            while True:
+                finished = self.future in wait((self.future,), timeout=max(0.001, self.remaining())).done
+                if finished or self.remaining() <= 0:
+                    break
             result = self.future.result() if finished else None
         except BaseException as exc:
             self.failed(exc)
@@ -431,7 +444,10 @@ class _TimedExecution:
             future = asyncio.wrap_future(self.future)
             # The HTTP caller may leave first. Consume a later exception without cancelling running work.
             future.add_done_callback(lambda done: None if done.cancelled() else done.exception())
-            finished, _ = await asyncio.wait((future,), timeout=max(0.001, self.remaining()))
+            while True:
+                finished, _ = await asyncio.wait((future,), timeout=max(0.001, self.remaining()))
+                if finished or self.remaining() <= 0:
+                    break
             result = self.future.result() if finished else None
         except BaseException as exc:
             self.failed(exc)
@@ -445,8 +461,10 @@ class _TimedExecution:
 
 async def run_http_tool[T](path: str, fn: Callable[[], T]) -> T:
     """Run an authenticated, validated HTTP body under the shared tool deadline."""
-    call = _TimedExecution(path, 'cli', time.perf_counter(), protocol.TOOL_TIMEOUT_SEC)
+    started = time.perf_counter()
     serving = get_context()
+    call = _TimedExecution(path, 'cli', started, protocol.TOOL_TIMEOUT_SEC,
+                           check_wait=serving.check_wait)
 
     def guarded():
         from daecore.inference.execution import inference_request
@@ -455,22 +473,18 @@ async def run_http_tool[T](path: str, fn: Callable[[], T]) -> T:
 
         def execute():
             with inference_request(deadline=call.deadline):
-                if call.remaining() <= 0:
-                    raise call.deadline_error()
-                call.execution_started_at.append(time.perf_counter())
+                call.begin_execution()
                 return fn()
 
         with serving.request():
             try:
                 result = _run_http_operation(path, execute, timeout_sec=call.remaining())
             except OperationRefusedError as exc:
-                if (exc.refusal.code == 'operation.admission_busy' and not call.execution_started_at
-                        and call.remaining() <= 0):
-                    raise call.deadline_error() from exc
+                call.check_admission_refusal(exc)
                 raise
         return result
 
-    call.start(guarded)
+    await call.start_async(guarded)
     return await call.async_result()
 
 
@@ -480,8 +494,6 @@ def _runtime_observation(name: str, client_id: str, outcome: str, **fields) -> N
             tool_audit.emit_timeout(name, client_id, fields['timeout_sec'], fields['elapsed_ms'],
                                     hard_exit_after_sec=fields['hard_exit_after_sec'],
                                     active_timed_workers=fields['active_timed_workers'])
-        elif outcome == 'busy':
-            tool_audit.emit_busy(name, client_id, fields['active_timed_workers'])
         elif outcome == 'late_finished':
             tool_audit.emit_late_finish(name, client_id, fields['elapsed_ms'])
         else:
@@ -587,19 +599,40 @@ def _extract_ctx(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any | None:
     return None
 
 
-def _acquire_worker_slot() -> bool:
+def _reserve_worker_slot() -> Future:
     global _ACTIVE_TIMED_WORKERS
+    reservation = Future()
     with _ACTIVE_LOCK:
-        if _ACTIVE_TIMED_WORKERS >= _MAX_ACTIVE_TIMED_WORKERS:
-            return False
-        _ACTIVE_TIMED_WORKERS += 1
-        return True
+        if _ACTIVE_TIMED_WORKERS < protocol.MAX_INFLIGHT_REQUESTS:
+            _ACTIVE_TIMED_WORKERS += 1
+            reservation.set_running_or_notify_cancel()
+            reservation.set_result(None)
+        else:
+            _WAITING_WORKERS.append(reservation)
+    return reservation
+
+
+def _abandon_worker_slot(reservation: Future) -> None:
+    with _ACTIVE_LOCK:
+        if reservation.cancel():
+            _WAITING_WORKERS.remove(reservation)
+            return
+    # Admission won the race. It owns a slot even if its result has not yet
+    # reached the caller; release it exactly once when that grant completes.
+    reservation.add_done_callback(lambda _future: _release_worker_slot())
 
 
 def _release_worker_slot() -> None:
     global _ACTIVE_TIMED_WORKERS
+    next_waiter = None
     with _ACTIVE_LOCK:
         _ACTIVE_TIMED_WORKERS = max(0, _ACTIVE_TIMED_WORKERS - 1)
+        if _WAITING_WORKERS:
+            next_waiter = _WAITING_WORKERS.popleft()
+            next_waiter.set_running_or_notify_cancel()
+            _ACTIVE_TIMED_WORKERS += 1
+    if next_waiter is not None:
+        next_waiter.set_result(None)
 
 
 def _release_slot_once_stopped(
@@ -746,27 +779,6 @@ def _timeout_error(
         )
 
 
-def _busy_error(tool_name: str, client_id: str) -> MCPError:
-    # Saturation is an immediate structured refusal (never a wait or an
-    # automatic repost); the honest retry class for a full worker pool is a
-    # short backoff, distinct from maintenance/build refusals.
-    action = 'Retry after a short wait. If this persists, the operator runs `daecore restart`.'
-    return MCPError(
-            code=MCP_TOOL_BUSY_ERROR_CODE,
-            message=(f'{tool_name} did not start, so nothing was changed: all {_MAX_ACTIVE_TIMED_WORKERS} tool '
-                     f'workers are in use. {action}'),
-            data={
-                'tool': tool_name,
-                'client_id': client_id,
-                'active_timed_workers': _MAX_ACTIVE_TIMED_WORKERS,
-                'retryable': True,
-                'retry_after_class': 'short_backoff',
-                'action': action,
-                'action_by': 'agent',
-            },
-        )
-
-
 def _active_worker_count() -> int:
     with _ACTIVE_LOCK:
         return _ACTIVE_TIMED_WORKERS
@@ -777,6 +789,5 @@ __all__ = [
     'request_deadline',
     'run_mcp_tool',
     'run_http_tool',
-    'ToolDeadlineExceeded',
-    'ToolWorkersBusy',
+    'RequestDeadlineExceeded',
 ]

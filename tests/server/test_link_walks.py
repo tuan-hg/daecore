@@ -328,7 +328,7 @@ def test_a_retired_snapshot_reads_the_page_again_and_twice_restarts(partial, whe
         walk_page(
             request, cursor=first.cursor, open_graph=lambda: flaky(True), epoch='e', generation='g', cache=cache,
         )
-    assert busy.value.code == 'index_busy'
+    assert busy.value.code == 'retrieval_changed'
     # Neither failed read may consume the cursor or mutate the saved frontier.
     failures = iter([True, False])
     page = walk_page(

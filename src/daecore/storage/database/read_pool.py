@@ -1,17 +1,18 @@
 """Bounded ownership of independent read handles across concurrent requests."""
 from contextlib import contextmanager
-from threading import Lock
+from threading import Condition
 
 from daecore import exception_text
 from daecore.observability.timings import stage
+from daecore.request_deadline import current_deadline, wait_condition
 
 READ_POOL_CAPACITY = 8
 READ_PAGE_CACHE_KIB = 2 * 1024
 PAYLOAD_PAGE_CACHE_KIB = 4 * 1024
 
 
-class ReadPoolUnavailable(RuntimeError):
-    """A retired or fully occupied reader pool cannot admit another request."""
+class ReadPoolRetired(RuntimeError):
+    """The requested generation no longer admits readers."""
 
 
 class ReadPool:
@@ -22,7 +23,7 @@ class ReadPool:
             raise ValueError('reader capacity must be a positive integer')
         self._factory = factory
         self._capacity = capacity
-        self._lock = Lock()
+        self._lock = Condition()
         self._idle = []
         self._active = 0
         self._closed = False
@@ -30,8 +31,13 @@ class ReadPool:
     @contextmanager
     def acquire(self):
         with stage('reader_wait'), self._lock:
-            if self._closed or self._active >= self._capacity:
-                raise ReadPoolUnavailable('read handles are retired or fully occupied; retry the request')
+            while not self._closed and self._active >= self._capacity:
+                wait_condition(self._lock)
+            if self._closed:
+                raise ReadPoolRetired('the reader generation retired; retry the request')
+            deadline = current_deadline()
+            if deadline is not None:
+                deadline.check()
             self._active += 1
             reader = self._idle.pop() if self._idle else None
         healthy = False
@@ -41,7 +47,9 @@ class ReadPool:
                 reader = self._factory()
             with self._lock:
                 if self._closed:
-                    raise ReadPoolUnavailable('the reader owner retired while opening the handle')
+                    raise ReadPoolRetired('the reader owner retired while opening the handle')
+            if deadline is not None:
+                deadline.check()
             yield reader
             healthy = True
         except BaseException as exc:
@@ -53,6 +61,7 @@ class ReadPool:
                 retain = reader is not None and healthy and not self._closed
                 if retain:
                     self._idle.append(reader)
+                self._lock.notify_all()
             if reader is not None and not retain:
                 try:
                     reader.close()
@@ -65,6 +74,7 @@ class ReadPool:
         with self._lock:
             self._closed = True
             idle, self._idle = self._idle, []
+            self._lock.notify_all()
         errors = []
         for reader in idle:
             try:

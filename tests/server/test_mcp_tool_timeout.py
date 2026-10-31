@@ -120,6 +120,9 @@ def _wait_for_worker_entry(monkeypatch, entered):
 def test_containment_setup_failure_exits_only_while_a_real_worker_remains(tmp_path, stage, body_ended):
     script = r'''
 import os, sys, threading
+import time
+from types import SimpleNamespace
+from daecore import request_deadline as deadline_owner
 from daecore.server import tool_runtime
 from mcp.shared.exceptions import MCPError
 from daecore.relay_support import protocol
@@ -127,12 +130,18 @@ from daecore.relay_support import protocol
 protocol.TOOL_TIMEOUT_SEC = 30.0
 entered, release = threading.Event(), threading.Event()
 original_event, original_wait = threading.Event, tool_runtime.wait
+offset = [0.0]
+tool_runtime.time = SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0])
+deadline_owner.time = tool_runtime.time
 stage, body_ended = sys.argv[1], sys.argv[2] == 'True'
 def fail(*args, **kwargs):
     raise MemoryError('containment setup unavailable')
 def observe_wait(futures, **kwargs):
     assert entered.wait(5)
     outcome = original_wait(futures, timeout=0.001)
+    # Expire the real deadline before injecting containment setup failure;
+    # an early waiter wakeup alone is not a request timeout.
+    offset[0] = 60.0
     future, = futures
     if body_ended:
         release.set()
@@ -186,6 +195,8 @@ def test_completed_read_uses_worker_completion_time_and_never_serializes_late(mo
     exits = []
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
+    from daecore import request_deadline as deadlines
+    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     monkeypatch.setattr(os, '_exit', exits.append)
 
@@ -196,7 +207,7 @@ def test_completed_read_uses_worker_completion_time_and_never_serializes_late(mo
             # itself reports the deadline. A delayed waiter alone is harmless.
             try:
                 future.result(timeout=5)
-            except tool_runtime.ToolDeadlineExceeded:
+            except tool_runtime.RequestDeadlineExceeded:
                 pass
             clock[0] += 60
             return future
@@ -288,6 +299,8 @@ def test_a_stalled_timeout_record_never_holds_a_finished_workers_slot(monkeypatc
     clock = [100.0]
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
+    from daecore import request_deadline as deadlines
+    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     recording, release, errors = threading.Event(), threading.Event(), []
 
@@ -301,7 +314,7 @@ def test_a_stalled_timeout_record_never_holds_a_finished_workers_slot(monkeypatc
         def submit(self, fn, /, *args, **kwargs):
             future = super().submit(fn, *args, **kwargs)
             # The waiter sees a finished future whose own deadline check failed.
-            with pytest.raises(tool_runtime.ToolDeadlineExceeded):
+            with pytest.raises(tool_runtime.RequestDeadlineExceeded):
                 future.result(timeout=5)
             return future
 
@@ -334,6 +347,8 @@ def test_completed_mutation_keeps_its_committed_outcome_after_deadline(monkeypat
 
     clock = [100.0]
     monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
+    from daecore import request_deadline as deadlines
+    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
 
     class CompletedExecutor(ThreadPoolExecutor):

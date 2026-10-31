@@ -28,8 +28,7 @@ class ServingWork:
     def request(self):
         """Keep resources alive until actual execution, including late work, ends."""
         with self._workers_condition:
-            if self._stopping.is_set():
-                raise ServingClosed('the daemon is stopping; retry after it restarts')
+            self.check_wait()
             self._active_requests += 1
         try:
             yield self
@@ -37,6 +36,11 @@ class ServingWork:
             with self._workers_condition:
                 self._active_requests -= 1
                 self._workers_condition.notify_all()
+
+    def check_wait(self):
+        """Interrupt a queued request without closing resources an active body owns."""
+        if self._stopping.is_set():
+            raise ServingClosed('the daemon is stopping; retry after it restarts')
 
     def run_background(self, name: str, operation: Callable[[], None], *, supervisor: bool = False) -> bool:
         """Start at most one worker per name and own it until it actually ends."""

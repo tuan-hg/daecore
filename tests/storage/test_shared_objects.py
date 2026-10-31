@@ -437,3 +437,44 @@ def test_interruption_after_witness_removal_finishes_retirement(catalog):
     catalog.root_path(root).unlink()
     assert catalog.collect(root).root_removed
     assert _counts(catalog) == (0, 0, 0)
+
+
+@pytest.mark.parametrize('boundary', ['catalog', 'root'])
+@pytest.mark.parametrize('expires', [False, True])
+def test_shared_read_waits_for_cleanup_under_its_request_deadline(tmp_path, boundary, expires):
+    from concurrent.futures import TimeoutError
+    from threading import Event
+
+    from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
+
+    path = tmp_path / 'shared.enc'
+    with SharedObjects(path, KEY, create=True) as catalog:
+        with catalog.create_root() as root:
+            root_id = root.identity
+            references = root.put([b'kept evidence'])
+        witness = catalog.root_path(root_id)
+    if boundary == 'catalog':
+        witness = witness.parent / 'catalog.lock'
+    entered = Event()
+
+    def read():
+        with bind_deadline(RequestDeadline(time.perf_counter(), .05 if expires else 10)):
+            entered.set()
+            with SharedObjects(path, KEY, readonly=True) as reader, reader.root(root_id) as root:
+                return root.read(references)
+
+    with ThreadPoolExecutor(1) as workers:
+        with acquire_lease(witness, exclusive=True, create=False):
+            pending = workers.submit(read)
+            assert entered.wait(2)
+            if expires:
+                with pytest.raises(RequestDeadlineExceeded):
+                    pending.result(2)
+            else:
+                with pytest.raises(TimeoutError):
+                    pending.result(5.1)
+                assert not pending.done(), 'cleanup waiting was cut short by a fixed timeout'
+        if not expires:
+            assert pending.result(2) == [b'kept evidence']
+    with SharedObjects(path, KEY, readonly=True) as reader, reader.root(root_id) as root:
+        assert root.read(references) == [b'kept evidence']

@@ -1,17 +1,9 @@
-"""Q3 conformance: a saturated timed-worker pool refuses immediately.
-
-Amended Q3 (2026-07-23) requires that when all four timed-worker slots are
-occupied, the next call returns the stable busy code with ``retryable=true``
-and the honest ``short_backoff`` retry class — without executing the tool,
-without waiting or polling for a slot, and without consuming another
-request. Maintenance/build refusals carry their own distinct retry classes
-(pinned by the operation-refusal suites); this file pins the saturation leg.
-"""
+"""Worker contention waits within each call's original deadline."""
 from __future__ import annotations
 
-import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -19,85 +11,151 @@ from daecore.relay_support import protocol
 from daecore.server import tool_codes, tool_runtime
 
 
-def _events(tmp_path):
-    path = tmp_path / 'mcp_events.jsonl'
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
-
-
-def _wait_until(predicate, *, timeout_sec: float = 5.0) -> bool:
+def _wait_until(predicate, *, timeout_sec=5.0):
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         if predicate():
             return True
-        time.sleep(0.01)
+        time.sleep(.01)
     return predicate()
 
 
-def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
-    monkeypatch, tmp_path,
-):
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
+def test_twelve_calls_wait_for_eight_workers_and_all_complete(monkeypatch):
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 10.0)
     release = threading.Event()
-    results: list[str] = []
+    started = []
+    lock = threading.Lock()
 
-    def _blocked(ctx=None):
-        release.wait(timeout=10.0)
-        return 'ok'
+    def execute(index):
+        with lock:
+            started.append(index)
+        assert release.wait(5)
+        return index
 
-    wrapped = tool_runtime.mcp_tool_guard('recall')(_blocked)
-    workers = [
-        threading.Thread(
-            target=lambda: results.append(wrapped()),
-            name=f'saturation-worker-{index}',
-            daemon=True,
-        )
-        for index in range(4)
-    ]
-    try:
-        for worker in workers:
-            worker.start()
-        assert _wait_until(
-            lambda: tool_runtime._active_worker_count() == 4
-        ), 'four timed workers must be active before the conformance probe'
+    with ThreadPoolExecutor(12) as callers:
+        first = [callers.submit(tool_runtime.run_mcp_tool, 'health', None, lambda i=i: execute(i))
+                 for i in range(8)]
+        try:
+            assert _wait_until(lambda: len(started) == 8)
+            later = [callers.submit(tool_runtime.run_mcp_tool, 'health', None, lambda i=i: execute(i))
+                     for i in range(8, 12)]
+            time.sleep(.05)
+            assert len(started) == protocol.MAX_INFLIGHT_REQUESTS == 8
+            assert not any(call.done() for call in later)
+        finally:
+            release.set()
+        assert [call.result(5) for call in (*first, *later)] == list(range(12))
+    assert tool_runtime._active_worker_count() == 0
 
-        def _never_runs(ctx=None):
-            pytest.fail('a saturated pool must refuse before executing the tool')
 
-        probe = tool_runtime.mcp_tool_guard('browse')(_never_runs)
-        with pytest.raises(tool_runtime.MCPError) as exc_info:
-            probe()
+@pytest.mark.parametrize('tool', ['recall', 'remember'])
+def test_a_deadline_while_queued_never_executes_or_claims_a_write(monkeypatch, tool):
+    release = threading.Event()
+    monkeypatch.setattr(protocol, 'MAX_INFLIGHT_REQUESTS', 1)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 5.0)
+    with ThreadPoolExecutor(1) as callers:
+        held = callers.submit(tool_runtime.run_mcp_tool, 'health', None, lambda: release.wait(5))
+        try:
+            assert _wait_until(lambda: tool_runtime._active_worker_count() == 1)
+            with tool_runtime.request_deadline(time.perf_counter(), .05):
+                with pytest.raises(tool_runtime.MCPError) as caught:
+                    tool_runtime.run_mcp_tool(tool, None, lambda: pytest.fail('expired call executed'))
+            assert caught.value.code == tool_codes.MCP_TOOL_TIMEOUT_ERROR_CODE
+            assert 'nothing was changed' in caught.value.message
+            assert 'may or may not' not in caught.value.message
+            assert tool_runtime._active_worker_count() == 1
+        finally:
+            release.set()
+        assert held.result(5)
+    assert tool_runtime.run_mcp_tool('health', None, lambda: 'next') == 'next'
+    assert tool_runtime._active_worker_count() == 0
 
-        # Structural immediacy: the refusal arrived while every slot was still
-        # genuinely occupied — nothing waited, polled, or reposted for a slot.
-        assert not release.is_set()
-        assert tool_runtime._active_worker_count() == 4
 
-        err = exc_info.value
-        assert err.code == tool_codes.MCP_TOOL_BUSY_ERROR_CODE
-        assert err.message.startswith('browse did not start, so nothing was changed')
-        # Four calls still inside their deadlines fill the pool: the refusal names
-        # the full pool, never a timeout that did not happen.
-        assert 'all 4 tool workers are in use' in err.message and 'timed out' not in err.message
-        assert err.data['action_by'] == 'agent' and 'daecore restart' in err.data['action']
-        assert err.data['tool'] == 'browse'
-        assert err.data['retryable'] is True
-        assert err.data['retry_after_class'] == 'short_backoff'
-        assert err.data['active_timed_workers'] == 4
-        busy_events = [ev for ev in _events(tmp_path) if ev['kind'] == 'mcp_tool_busy']
-        assert len(busy_events) == 1
-        assert busy_events[0]['tool'] == 'browse'
-        assert 'timed-out' not in busy_events[0]['action_hint']
-    finally:
-        release.set()
-        for worker in workers:
-            worker.join(timeout=10.0)
+def test_shutdown_wakes_a_queued_request_without_starting_it(monkeypatch):
+    from daecore.server.lifecycle import get_context
 
-    # The refusal consumed nothing: all four occupied calls complete normally,
-    # the pool drains, and the next call executes.
-    assert results == ['ok', 'ok', 'ok', 'ok']
+    serving = get_context()
+    release = threading.Event()
+    entered = threading.Event()
+    monkeypatch.setattr(protocol, 'MAX_INFLIGHT_REQUESTS', 1)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 5.0)
+
+    def hold():
+        entered.set()
+        return release.wait(5)
+
+    with ThreadPoolExecutor(2) as callers:
+        held = callers.submit(tool_runtime.run_mcp_tool, 'health', None, hold)
+        try:
+            assert entered.wait(2)
+            queued = callers.submit(tool_runtime.run_mcp_tool, 'health', None,
+                                    lambda: pytest.fail('shutdown admitted queued work'))
+            with pytest.raises(ExceptionGroup, match='resources remain owned') as failed_close:
+                serving.close(timeout=.01)
+            assert len(failed_close.value.exceptions) == 1
+            assert isinstance(failed_close.value.exceptions[0], TimeoutError)
+            with pytest.raises(tool_runtime.MCPError) as caught:
+                queued.result(2)
+            assert caught.value.data['daemon_stopping'] is True
+        finally:
+            release.set()
+        assert held.result(5)
+    serving.close()
+    assert tool_runtime._active_worker_count() == 0
+
+
+def test_expiry_in_a_required_read_cannot_become_a_skipped_check(monkeypatch):
+    from daecore.storage.database import ReadPool
+
+    pool = ReadPool(lambda: type('Reader', (), {'close': lambda self: None})(), capacity=1)
+    committed = []
+
+    def write():
+        try:
+            with pool.acquire():
+                pass
+        except Exception:  # noqa: BLE001 - prove expiry escapes ordinary dependency fallback
+            committed.append('check skipped')
+        committed.append('written')
+
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .05)
+    with pool.acquire():
+        with pytest.raises(tool_runtime.MCPError) as caught:
+            tool_runtime.run_mcp_tool('remember', None, write)
+    pool.close()
+    assert caught.value.code == tool_codes.MCP_TOOL_TIMEOUT_ERROR_CODE
+    assert committed == []
     assert _wait_until(lambda: tool_runtime._active_worker_count() == 0)
-    follow_up = tool_runtime.mcp_tool_guard('recall')(lambda ctx=None: 'after')
-    assert follow_up() == 'after'
+
+
+def test_a_write_allowed_to_start_keeps_an_uncertain_timeout(monkeypatch):
+    from contextlib import contextmanager
+
+    from daecore.agent_use import features
+
+    entered, release = threading.Event(), threading.Event()
+    changes = []
+    bind = features.bind_features
+
+    @contextmanager
+    def delayed_binding(value):
+        entered.set()
+        assert release.wait(3)
+        with bind(value):
+            yield
+
+    monkeypatch.setattr(features, 'bind_features', delayed_binding)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1)
+    with ThreadPoolExecutor(1) as caller:
+        running = caller.submit(tool_runtime.run_mcp_tool, 'remember', None, lambda: changes.append('committed'))
+        try:
+            assert entered.wait(2)
+            with pytest.raises(tool_runtime.MCPError) as caught:
+                running.result(2)
+            assert 'may or may not have committed' in caught.value.message
+            assert 'nothing was changed' not in caught.value.message
+            assert changes == []
+        finally:
+            release.set()
+    assert _wait_until(lambda: tool_runtime._active_worker_count() == 0)
+    assert changes == ['committed']

@@ -198,6 +198,9 @@ class ServingContext:
         with self._work.request():
             yield self
 
+    def check_wait(self):
+        self._work.check_wait()
+
     @contextmanager
     def index_updates(self):
         """Serialize serving-side index changes with generation replacement."""

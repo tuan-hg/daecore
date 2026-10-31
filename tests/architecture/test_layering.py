@@ -174,6 +174,7 @@ ALLOWED: dict[str, set[str]] = {
         "observability",
         "operations",
         "parsers",
+        "request_deadline",  # Shared loads spend the caller's original budget.
         "storage",
         "subprocesses",
     },
@@ -188,6 +189,7 @@ ALLOWED: dict[str, set[str]] = {
         "inference",  # The query-embedder warmup selects the query path's execution providers.
         "memory",
         "observability",
+        "request_deadline",  # One deadline spans admission, execution and dependent reads.
         "retrieval",
         "storage",
         "workspace",
@@ -216,7 +218,8 @@ ALLOWED: dict[str, set[str]] = {
     "transfer": {"_atomic_file", "memory", "operations", "subprocesses", "operation_files"},
     # operations: canonical-store and recovery-artifact guards on writers.
     # Reader acquisition contributes to the shared content-free call timing collector.
-    "storage": {"_atomic_file", "assurance", "operations", "operation_files", "observability"},
+    "storage": {"_atomic_file", "assurance", "operations", "operation_files", "observability",
+                "request_deadline"},  # Reader waits do not import their server caller.
     # Workspace identity reads git without a console window.
     "workspace": {"subprocesses"},
 }

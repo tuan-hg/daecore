@@ -57,9 +57,9 @@ def test_failed_load_releases_readers_and_refuses_queries(tmp_path, monkeypatch,
         assert reader.conn is None
         assert reader.index_config_hash is None
         assert owners[0].retired
-        from daecore.storage.database import ReadPoolUnavailable
+        from daecore.storage.database import ReadPoolRetired
 
-        with pytest.raises(ReadPoolUnavailable, match='retired'):
+        with pytest.raises(ReadPoolRetired, match='retired'):
             with pools[0].acquire():
                 pytest.fail('failed load left its pool available')
         with pytest.raises(sqlcipher.ProgrammingError, match='closed'):

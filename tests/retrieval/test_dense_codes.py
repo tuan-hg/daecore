@@ -740,13 +740,14 @@ def test_code_retirement_looks_a_text_up_across_scopes_without_a_partition_scan(
         'a rebuilt code table keeps its retirement index')
 
 
-def test_a_stalled_shared_loader_cannot_hold_every_waiter(monkeypatch):
-    from daecore.storage.database import ReadPoolUnavailable
+def test_a_shared_load_spends_only_its_waiters_deadline():
+    import time
+
+    from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
 
     cache, owner = dense.ByteCache(1024), _DenseCacheOwner()
     entered, finish = Event(), Event()
     key = (owner, 'blocked', 0, 1)
-    monkeypatch.setattr(dense, 'LOAD_WAIT_SECONDS', 0.02)
 
     def loader():
         entered.set()
@@ -757,8 +758,9 @@ def test_a_stalled_shared_loader_cannot_hold_every_waiter(monkeypatch):
         first = executor.submit(cache.get, key, loader, len)
         try:
             assert entered.wait(1)
-            with pytest.raises(ReadPoolUnavailable, match='still busy'):
-                cache.get(key, lambda: pytest.fail('waiter started a duplicate load'), len)
+            with bind_deadline(RequestDeadline(time.perf_counter(), .02)):
+                with pytest.raises(RequestDeadlineExceeded):
+                    cache.get(key, lambda: pytest.fail('waiter started a duplicate load'), len)
             assert not first.done()
         finally:
             finish.set()
@@ -1014,3 +1016,35 @@ def test_a_resident_block_with_interior_gaps_serves_its_rows_and_refuses_a_code_
     searcher.conn.commit()
     with searcher.read_snapshot(), pytest.raises(SchemaMismatchError, match='without matching vectors'):
         searcher._dense_retrieve_many(np.array([[1., 0., 0.]], dtype=np.float32), 8)
+
+
+def test_a_shared_load_outlasting_five_seconds_still_serves_its_waiter():
+    import time
+    from concurrent.futures import TimeoutError
+
+    from daecore.request_deadline import RequestDeadline, bind_deadline
+
+    cache, owner = dense.ByteCache(1024), _DenseCacheOwner()
+    entered, finish = Event(), Event()
+    key = (owner, 'slow', 0, 1)
+
+    def loader():
+        entered.set()
+        assert finish.wait(10)
+        return b'value'
+
+    def join():
+        with bind_deadline(RequestDeadline(time.perf_counter(), 10)):
+            return cache.get(key, lambda: pytest.fail('coalesced request loaded twice'), len)
+
+    with ThreadPoolExecutor(2) as workers:
+        first = workers.submit(cache.get, key, loader, len)
+        assert entered.wait(2)
+        second = workers.submit(join)
+        try:
+            with pytest.raises(TimeoutError):
+                second.result(timeout=5.1)
+            assert not second.done()
+        finally:
+            finish.set()
+        assert first.result(2) == second.result(2) == b'value'

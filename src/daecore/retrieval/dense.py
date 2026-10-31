@@ -20,6 +20,7 @@ from threading import Lock
 import numpy as np
 
 from daecore import envconf
+from daecore.request_deadline import wait_future
 from daecore.retrieval.resource_budget import (
     ACTIVITY_CACHE_BYTES,
     DENSE_CACHE_BYTES,
@@ -36,7 +37,7 @@ from daecore.storage.database import (
     PAYLOAD_PAGE_CACHE_KIB,
     READ_PAGE_CACHE_KIB,
     READ_POOL_CAPACITY,
-    ReadPoolUnavailable,
+    ReadPoolRetired,
 )
 from daecore.storage.index.search_atoms import DENSE_BLOCK_ROWS
 from daecore.storage.index.vector_encoding import (
@@ -59,7 +60,6 @@ STRATEGY_ID = 'sign-code-coarse-rescore'
 # 96-query crowded sample. Neither is a claim of lossless nearest neighbors.
 _HEAD_LADDER = ((250_000, 3200), (2_500_000, 6400), (25_000_000, 12800))
 HEAD_MAX = 16384
-LOAD_WAIT_SECONDS = 5.0
 _LOAD_FAILED = object()
 
 
@@ -179,10 +179,9 @@ class ByteCache:
             else:
                 self.coalesced += 1
         if not loading:
-            try:
-                shared = future.result(timeout=LOAD_WAIT_SECONDS)
-            except TimeoutError as exc:
-                raise ReadPoolUnavailable('a shared search read is still busy; retry the request') from exc
+            shared = wait_future(future)
+            if key[0].retired:
+                raise ReadPoolRetired('the shared search reader retired during its load')
             if shared is not _LOAD_FAILED:
                 return shared
             # The failed loader belongs to another connection/snapshot. Try

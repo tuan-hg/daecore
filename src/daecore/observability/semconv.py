@@ -218,6 +218,9 @@ _MCP_EVENTS = {
         'error_type': STR,
         'detail': STR,
     }),
+    # Retained logs from the preceding runtime still pass through the event
+    # verifier. Remove this read contract only after rotation or an explicit
+    # conversion has retired every retained row; there is no live producer.
     'mcp_tool_busy': _schema({
         'tool': STR,
         'client_id': STR,

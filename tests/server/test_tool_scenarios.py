@@ -66,6 +66,10 @@ def _write(base, text, *, path=PATH):
 
 @pytest.fixture
 def world(monkeypatch, manual_memory_projection):
+    return _world(monkeypatch)
+
+
+def _world(monkeypatch):
     """The registered server over a real store and a real serving index holding one guide."""
     from daecore.memory.store import MemoryStore
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
@@ -91,7 +95,7 @@ def world(monkeypatch, manual_memory_projection):
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [1., 0., 0.])])
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
-    yield SimpleNamespace(base=base, store=serving_context().memory_store(prepare=False))
+    return SimpleNamespace(base=base, store=serving_context().memory_store(prepare=False))
 
 
 def _project(world, reference: str) -> None:
@@ -359,3 +363,92 @@ def test_a_file_in_an_archive_folder_is_an_ordinary_document(world):
         assert refused['code'] == 'invalid_arguments'
 
     _run(scenario, SCENARIO_TOOLS['archive folders'])
+
+
+def test_twelve_mixed_calls_match_serial_calls_with_workers_and_readers_full(world, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.server import tool_runtime
+    from daecore.storage.database import READ_POOL_CAPACITY
+
+    inputs = [('recall', {'query': 'cache', 'workspaces': 'all'}),
+              ('browse', {'filters': {'contains': 'cache'}, 'workspaces': 'all'}),
+              ('inspect', {'id': shown(GUIDE_ID)})] * 3
+    texts = [f'Unrelated observation number {number} about astronomy.' for number in range(3)]
+    inputs += [('remember', {'content': text, 'model': MODEL}) for text in texts]
+
+    def prepare(current):
+        seed = current.store.remember('The cache has a retained reference memory.').record
+        _project(current, seed.id)
+        reader = serving_context().searcher(allow_build=False)
+        encoded = []
+
+        class Embedder:
+            def embed(self, values, **_options):
+                encoded.extend(values)
+                return [[0., 1., 0.] for _ in values]
+
+        # Substitute native model cost only. The real duplicate probe leases
+        # a reader, scores projected memory, and returns actual neighbors.
+        current.store.configure_similar_memory_probe(
+            threshold=.94, probe=lambda text: reader.probe_memory_neighbors(text, Embedder(), limit=5))
+        return reader, encoded
+
+    def stable(value):
+        if isinstance(value, dict):
+            return {key: stable(item) for key, item in value.items() if key not in {
+                'duration_ms', 'recorded_at', 'observed_at', 'created_at',
+                'memory_revision', 'citations_revision',
+            }}
+        return [stable(item) for item in value] if isinstance(value, list) else value
+
+    async def run(current, *, concurrent):
+        reader, encoded = prepare(current)
+        release = threading.Event()
+        ready = threading.Barrier(READ_POOL_CAPACITY + 1)
+
+        def hold_reader():
+            with reader.read_snapshot():
+                ready.wait(10)
+                assert release.wait(10)
+
+        async with Client(application.create_application(application.AgentFeatures(classifier_installed=True)),
+                          read_timeout_seconds=60,
+                          client_info=Implementation(name='Concurrency Agent', version='1')) as client:
+            async def call(name, args):
+                result = await client.call_tool(name, args)
+                packet = json.loads(result.content[0].text)
+                assert not result.is_error, packet
+                assert 'similar_memory_probe_unavailable' not in json.dumps(packet)
+                return stable(packet)
+
+            if not concurrent:
+                replies = [await call(name, args) for name, args in inputs]
+            else:
+                with ThreadPoolExecutor(READ_POOL_CAPACITY) as holders:
+                    held = [holders.submit(hold_reader) for _ in range(READ_POOL_CAPACITY)]
+                    pending = []
+                    try:
+                        await asyncio.to_thread(ready.wait, 10)
+                        pending = [asyncio.create_task(call(name, args)) for name, args in inputs]
+                        for _ in range(500):
+                            if tool_runtime._active_worker_count() == 8:
+                                break
+                            await asyncio.sleep(.01)
+                        assert tool_runtime._active_worker_count() == 8
+                        assert not any(task.done() for task in pending)
+                    finally:
+                        release.set()
+                        if pending:
+                            await asyncio.gather(*pending, return_exceptions=True)
+                    replies = await asyncio.gather(*pending)
+                    for future in held:
+                        future.result(5)
+        assert sorted(encoded) == sorted(texts), 'all three saves ran the real similarity check'
+        assert tool_runtime._active_worker_count() == 0
+        return replies
+
+    baseline = asyncio.run(run(world, concurrent=False))
+    candidate = asyncio.run(run(_world(monkeypatch), concurrent=True))
+    assert candidate == baseline

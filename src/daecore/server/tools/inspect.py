@@ -287,7 +287,7 @@ def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memo
     from daecore.server.lifecycle import get_context
     from daecore.server.reads.link_walks import WalkRootError
     from daecore.server.reads.links import LinkReadError, inspect_links, reader_access
-    from daecore.storage.database import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolRetired
 
     failure = None
     page = None
@@ -326,9 +326,9 @@ def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memo
         except EvidenceIdentityError as exc:
             code, action = _id_refusal(exc)
             failure = ('refused', code, str(exc), action)
-        except ReadPoolUnavailable as exc:
+        except ReadPoolRetired as exc:
             retryable = True
-            failure = ('error', 'index_busy', str(exc), 'retry shortly')
+            failure = ('error', 'retrieval_changed', str(exc), 'retry the inspection')
         except (SchemaMismatchError, EmbedderMismatchError):
             raise  # An unusable index refuses every tool with the same index-fault answer.
         except Exception:  # noqa: BLE001 - the refusal names the lane; the log keeps the diagnosis

@@ -174,6 +174,8 @@ def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(f
     exits, timeouts = [], []
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0]))
+    from daecore import request_deadline as deadlines
+    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
     monkeypatch.setattr(os, '_exit', exits.append)
     monkeypatch.setattr(tool_audit, 'emit_timeout', lambda *args, **kwargs: timeouts.append(args))
     submit = world.view.submit
@@ -182,7 +184,7 @@ def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(f
         future = submit(*args, **kwargs)
         try:
             future.result(timeout=5)
-        except tool_runtime.ToolDeadlineExceeded:
+        except tool_runtime.RequestDeadlineExceeded:
             pass
         return future
 
@@ -1011,3 +1013,64 @@ def test_frozen_recall_keeps_calibration_refusals_without_logging(frozen_world, 
         assert 'Packaged relevance calibration rejected' in caplog.text
     finally:
         prefix_selection._registered_calibrations.cache_clear()
+
+
+def test_revocation_wakes_a_frozen_call_waiting_for_a_tool_slot(frozen_world, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from daecore.relay_support import protocol
+    from daecore.server.packets import PendingToolResult
+
+    entered, release = threading.Event(), threading.Event()
+    serialize = PendingToolResult.serialize
+
+    def held_serialization(result, started):
+        entered.set()
+        assert release.wait(5)
+        return serialize(result, started)
+
+    monkeypatch.setattr(protocol, 'MAX_INFLIGHT_REQUESTS', 1)
+    monkeypatch.setattr(PendingToolResult, 'serialize', held_serialization)
+    with ThreadPoolExecutor(2) as callers:
+        first = callers.submit(frozen_world.view.call, 'health')
+        try:
+            assert entered.wait(2)
+            queued = callers.submit(frozen_world.view.call, 'browse', **arguments(frozen_world, 'browse'))
+            assert not queued.done()
+            frozen_world.capability.close()
+            with pytest.raises(MCPError):
+                queued.result(2)
+        finally:
+            release.set()
+        with pytest.raises(MCPError):
+            first.result(3)
+
+
+def test_a_frozen_admission_read_stops_waiting_at_the_tool_deadline(frozen_world, monkeypatch):
+    import time
+
+    from daecore.relay_support import protocol
+    from daecore.server import tool_runtime
+    from daecore.storage.database import ReadPool
+
+    pool = ReadPool(lambda: type('Reader', (), {'close': lambda self: None})(), capacity=1)
+    check = frozen_world.view.check
+
+    def waiting_check(tool):
+        check(tool)
+        if tool == 'browse':
+            with pool.acquire():
+                pass
+
+    monkeypatch.setattr(frozen_world.view, 'check', waiting_check)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1)
+    with pool.acquire():
+        with pytest.raises(MCPError, match='timed out'):
+            frozen_world.view.call('browse', **arguments(frozen_world, 'browse'))
+        limit = time.monotonic() + 2
+        while tool_runtime._active_worker_count() and time.monotonic() < limit:
+            time.sleep(.01)
+        assert tool_runtime._active_worker_count() == 0, 'the expired proof still holds its worker'
+    pool.close()
+    frozen_world.view.call('health')

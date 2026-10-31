@@ -89,7 +89,7 @@ def test_compare_passes_only_measured_pages_within_the_limit_or_the_small_path_a
     assert '| 1.50 | yes, +10.0 ms |' in capsys.readouterr().out
     assert harness._compare(report('large', 60.0), report('added', 70.0), 1.1, added_ms=10, below_ms=50) == 1
     # Failed or unmeasured calls never pass, however fast the answered ones were.
-    assert harness._compare(baseline, report('failing', 10.0, failures={'retrieval_busy': 1}), 1.25) == 1
+    assert harness._compare(baseline, report('failing', 10.0, failures={'retrieval_changed': 1}), 1.25) == 1
     assert 'NO: 1 failed calls' in capsys.readouterr().out
     assert harness._compare(baseline, report('silent', None, failures={'invalid_request': 40}), 1.25) == 1
     assert harness._compare(baseline, report('unmeasured', None), 1.25) == 1

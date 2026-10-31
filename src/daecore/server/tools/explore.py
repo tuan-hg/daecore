@@ -127,12 +127,12 @@ def explore_link(
     narrower heading, or explore without structure. An unknown root: start
     from an id a read tool returned or an indexed file path. A cursor that no
     longer fits (`cursor_stale`, `invalid_cursor`, `walk_expired`,
-    `path_changed`): call again without it. `index_busy` is `retryable`: retry
+    `path_changed`): call again without it. `retrieval_changed` is `retryable`: retry
     shortly.
     """
     from daecore.server.reads.link_walks import WalkRequest, WalkRestart, WalkRootError
     from daecore.server.reads.links import LinkReadError, explore_page, reader_access
-    from daecore.storage.database import ReadPoolUnavailable
+    from daecore.storage.database import ReadPoolRetired
 
     started = time.perf_counter()
 
@@ -183,12 +183,12 @@ def explore_link(
             exc.code, 'start from an id a read tool returned, or an indexed workspace file path',
         ))
     except WalkRestart as exc:
-        busy = exc.code == 'index_busy'
+        busy = exc.code == 'retrieval_changed'
         return failed(exc.code, str(exc), retryable=busy, action='retry shortly' if busy else _RESTART)
     except LinkReadError as exc:
         return failed(exc.code, str(exc), retryable=exc.retryable)
-    except ReadPoolUnavailable as exc:
-        return failed('index_busy', str(exc), retryable=True)
+    except ReadPoolRetired as exc:
+        return failed('retrieval_changed', str(exc), retryable=True)
     except (SchemaMismatchError, EmbedderMismatchError):
         raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis

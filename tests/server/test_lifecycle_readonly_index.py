@@ -188,8 +188,11 @@ def test_generation_retirement_during_reader_acquisition_is_retryable(monkeypatc
             future.result(5)
 
 
-def test_reader_saturation_stays_busy_instead_of_retrying_a_generation(tmp_path):
-    from daecore.storage.database import READ_POOL_CAPACITY, ReadPoolUnavailable
+def test_reader_saturation_waits_without_retrying_a_generation(tmp_path):
+    import time
+
+    from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
+    from daecore.storage.database import READ_POOL_CAPACITY
 
     base = tmp_path / 'index.db'
     create_index(base)
@@ -206,8 +209,8 @@ def test_reader_saturation_stays_busy_instead_of_retrying_a_generation(tmp_path)
         futures = [workers.submit(read) for _ in range(READ_POOL_CAPACITY)]
         try:
             entered.wait(timeout=5)
-            with pytest.raises(ReadPoolUnavailable):
-                with reader.read_snapshot(workspace_ids=()):
+            with bind_deadline(RequestDeadline(time.perf_counter(), .02)):
+                with pytest.raises(RequestDeadlineExceeded), reader.read_snapshot(workspace_ids=()):
                     pytest.fail('a saturated reader admitted more work')
         finally:
             release.set()

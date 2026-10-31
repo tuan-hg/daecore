@@ -1,10 +1,12 @@
 """Read handle ownership survives concurrent requests, retirement and open failure."""
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
 
-from daecore.storage.database import ReadPool, ReadPoolUnavailable
+from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
+from daecore.storage.database import ReadPool, ReadPoolRetired
 
 
 class Reader:
@@ -20,15 +22,16 @@ def test_readers_are_reused_but_never_shared_or_closed_while_leased():
     with pool.acquire() as first:
         with pool.acquire() as second:
             assert first is not second
-            with pytest.raises(ReadPoolUnavailable), pool.acquire():
-                pass
+            with bind_deadline(RequestDeadline(time.perf_counter(), .02)):
+                with pytest.raises(RequestDeadlineExceeded), pool.acquire():
+                    pytest.fail('occupied handles cannot be shared')
     with pool.acquire() as reused:
         assert reused is first
         pool.close()
         assert reused.closes == 0
         assert second.closes == 1
     assert first.closes == 1
-    with pytest.raises(ReadPoolUnavailable), pool.acquire():
+    with pytest.raises(ReadPoolRetired), pool.acquire():
         pass
 
 
@@ -68,6 +71,33 @@ def test_close_failure_preserves_the_original_query_error(query_failed):
         pool.close()
 
 
+@pytest.mark.parametrize('retire', [False, True])
+def test_a_waiter_resumes_when_a_handle_returns_or_the_pool_retires(retire):
+    pool = ReadPool(Reader, capacity=1)
+    entered = Event()
+
+    def borrow():
+        entered.set()
+        with bind_deadline(RequestDeadline(time.perf_counter(), 2)), pool.acquire() as reader:
+            return reader
+
+    with ThreadPoolExecutor(1) as executor:
+        with pool.acquire() as first:
+            queued = executor.submit(borrow)
+            assert entered.wait(1)
+            time.sleep(.02)
+            assert not queued.done()
+            if retire:
+                pool.close()
+                with pytest.raises(ReadPoolRetired):
+                    queued.result(1)
+                assert first.closes == 0
+        if not retire:
+            assert queued.result(1) is first
+    pool.close()
+    assert first.closes == 1
+
+
 def test_retirement_during_open_never_publishes_or_leaks_the_reader():
     opening, finish = Event(), Event()
     reader = Reader()
@@ -88,6 +118,6 @@ def test_retirement_during_open_never_publishes_or_leaks_the_reader():
         assert opening.wait(2)
         pool.close()
         finish.set()
-        with pytest.raises(ReadPoolUnavailable):
+        with pytest.raises(ReadPoolRetired):
             future.result(timeout=2)
     assert reader.closes == 1

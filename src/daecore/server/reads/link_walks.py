@@ -387,7 +387,7 @@ def walk_page(
             break
         except SnapshotRetired:
             if attempt:
-                raise WalkRestart('index_busy', 'the index kept changing while the page was read; retry') from None
+                raise WalkRestart('retrieval_changed', 'the index kept changing while the page was read; retry') from None
         except WalkRestart:
             if walk is not None:
                 cache.discard(walk.id, page=walk.page)

@@ -780,6 +780,8 @@ class ReadinessGateTests:
 
 
 def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
+    from tests._helpers.deadlines import wait_with_clock
+
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 0.1)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '1')
@@ -787,11 +789,10 @@ def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
     budgets: list[float] = []
     clock = [10.0]
     release = threading.Event()
-    wait_for_worker = tool_runtime.wait
 
     def observe_budget(futures, timeout=None):
         budgets.append(timeout)
-        return wait_for_worker(futures, timeout=timeout)
+        return wait_with_clock(futures, clock=clock, timeout=timeout)
 
     def _wait(timeout_sec: float) -> None:
         waits.append(timeout_sec)
@@ -818,6 +819,7 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
     from contextlib import contextmanager
 
     from daecore.operations import runtime as operations_runtime
+    from tests._helpers.deadlines import wait_with_clock
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     # Admission consumes 1.03 seconds of the shared deadline. The body must
@@ -845,6 +847,8 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
     monkeypatch.setattr(operations_runtime, 'operation_scope', delayed_admission)
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
     monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', StartedExecutor)
+    monkeypatch.setattr(tool_runtime, 'wait', lambda futures, timeout:
+                        wait_with_clock(futures, clock=clock, timeout=timeout))
 
     def _wait(_timeout_sec: float) -> None:
         clock[0] += 0.03
@@ -885,7 +889,7 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
 
     assert exc_info.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
     assert emitted.wait(5)
-    assert observed['elapsed_ms'] == pytest.approx(2000)
+    assert observed['elapsed_ms'] == pytest.approx(2050)
     assert observed['body_started'] == pytest.approx(11.03)
 
 
@@ -921,7 +925,7 @@ def test_readiness_wait_precedes_worker_admission(monkeypatch):
         parked.wait(5)
         assert release.wait(10)
 
-    monkeypatch.setattr(tool_runtime, '_MAX_ACTIVE_TIMED_WORKERS', 4)
+    monkeypatch.setattr(protocol, 'MAX_INFLIGHT_REQUESTS', 4)
     monkeypatch.setattr(content_access, 'wait_content_path_ready', wait)
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     with ThreadPoolExecutor(4) as callers:

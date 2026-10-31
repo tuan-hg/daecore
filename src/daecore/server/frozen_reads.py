@@ -26,6 +26,7 @@ from daecore.memory.canonical.erasure_ledger import daecore_home_for, erasure_ad
 from daecore.memory.consent import consent_state
 from daecore.memory.forget import unresolved_forget_requests
 from daecore.operations.frozen_read import FrozenReadRefused
+from daecore.request_deadline import bind_deadline, current_deadline
 from daecore.server import content_access, tool_audit
 from daecore.server.reads.pagination import access_binding
 from daecore.server.scoping import load_registry_or_none
@@ -212,6 +213,11 @@ class FrozenReads:
         if tool not in _HANDLERS:
             raise FrozenReadRefused(self.capability.retry_after_sec)
 
+    def check_wait(self):
+        """A queued call must not outlive its serving owner or frozen capability."""
+        self._serving.check_wait()
+        self.admit('health')
+
     def check(self, tool):
         """On the snapshot worker, check eligibility without converging state."""
         now = utc_now()
@@ -251,9 +257,10 @@ class FrozenReads:
         ``operation`` includes preparing the reply, so the second check covers the prepared reply.
         """
         self.admit(tool)
+        request = current_deadline()
 
         def execute():
-            with read_posture.bind(self), inference_request(deadline=deadline):
+            with read_posture.bind(self), inference_request(deadline=deadline), bind_deadline(request):
                 self.check(tool)
                 result = operation()
                 self.check(tool)

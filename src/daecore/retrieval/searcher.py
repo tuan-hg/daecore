@@ -237,8 +237,7 @@ class SemanticSearcher:
     @contextmanager
     def _query_reader(self):
         """Lease one reader generation and clear thread ownership on every exit."""
-        from daecore._exclusive_lock import LockHeldError
-        from daecore.storage.database import ReadPoolUnavailable
+        from daecore.storage.database import ReadPoolRetired
         from daecore.storage.index.payloads import payloads
 
         readers = self.__dict__.get('_query_readers')
@@ -253,11 +252,9 @@ class SemanticSearcher:
                 finally:
                     self._query_connections.connection = None
                     self._query_connections.dense_owner = None
-        except (ReadPoolUnavailable, LockHeldError) as exc:
+        except ReadPoolRetired as exc:
             if self._closed or readers is not self._query_readers:
                 raise RetrievalStateChanged('the reader generation retired during acquisition') from exc
-            if isinstance(exc, LockHeldError):
-                raise ReadPoolUnavailable('shared retrieval cleanup is finishing; retry the request') from exc
             raise
 
     @contextmanager
@@ -305,7 +302,7 @@ class SemanticSearcher:
                                   include_vectors=include_vectors)
             return
         from daecore.memory.canonical.errors import MemoryQueryChanged
-        from daecore.storage.database import ReadPoolUnavailable
+        from daecore.storage.database import ReadPoolRetired
 
         changed = None
         with self._query_reader() as (readers, connection):
@@ -317,7 +314,7 @@ class SemanticSearcher:
                     withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
                                                        include_memory=include_memory)
                     yield before
-                except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolUnavailable) as exc:
+                except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolRetired) as exc:
                     # Changed policy invalidates this result, but successful
                     # cleanup still returns the usable handle to its pool.
                     changed = exc
@@ -726,7 +723,7 @@ class SemanticSearcher:
             MemoryStoreReadError,
         )
         from daecore.memory.consent import consent_state
-        from daecore.storage.database import EncryptedDbUnavailable, ReadPoolUnavailable
+        from daecore.storage.database import EncryptedDbUnavailable, ReadPoolRetired
 
         # An enclosing query owns its retry, including disclosure and hydration.
         attempts = 1 if getattr(self._query_connections, 'connection', None) is not None else 2
@@ -758,7 +755,7 @@ class SemanticSearcher:
                     if memory_reader is not None and consent_state() != consent:
                         raise RetrievalStateChanged('memory source consent changed during retrieval')
                 return result
-            except (RetrievalStateChanged, MemoryQueryChanged, ReadPoolUnavailable):
+            except (RetrievalStateChanged, MemoryQueryChanged, ReadPoolRetired):
                 if attempt + 1 == attempts:
                     raise
 

@@ -703,3 +703,13 @@ def test_verify_event_logs_rejects_retired_upgrade_history(tmp_path) -> None:
     assert [(issue.code, issue.event_name) for issue in report.issues] == [
         ('unknown_event_name', 'upgrade.installed'),
     ]
+
+
+def test_retained_worker_busy_events_still_pass_log_verification(tmp_path):
+    from daecore.observability.semconv import verify_event_logs
+
+    row = {'timestamp': '2026-10-29T00:00:00Z', 'kind': 'mcp_tool_busy', 'level': 'error',
+           'tool': 'recall', 'client_id': 'previous-runtime', 'active_timed_workers': 4}
+    (tmp_path / 'mcp_events.jsonl.1').write_text(json.dumps(row) + '\n', encoding='utf-8')
+    report = verify_event_logs(tmp_path)
+    assert report.ok and report.records_checked == 1

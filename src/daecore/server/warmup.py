@@ -283,12 +283,12 @@ class Warmup:
     def _preload_search(self, searcher) -> None:
         """Warm sign codes, the keyword reader and resident rows before the first recall."""
         from daecore.retrieval.searcher import RetrievalStateChanged
-        from daecore.storage.database import ReadPoolUnavailable
+        from daecore.storage.database import ReadPoolRetired
 
         t = time.perf_counter()
         try:
             report = searcher.preload_search_state(should_stop=self._stopping.is_set, pace_seconds=0.002)
-        except (RetrievalStateChanged, ReadPoolUnavailable) as exc:
+        except (RetrievalStateChanged, ReadPoolRetired) as exc:
             # The searcher reloaded or its readers were busy: ordinary daemon
             # conditions the pass is designed to yield to, not failures.
             boot_profile.state(search_preload_skipped=exception_text.type_name(exc))
