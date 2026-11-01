@@ -58,9 +58,13 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
     if they could not."""
     import logging
 
+    from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.presentation import evidence_kind, evidence_reference
+    from daecore.retrieval.searcher import RetrievalDataChanged
     from daecore.server.notices import tool_notice
-    from daecore.server.reads.links import reader_access, recall_support
+    from daecore.server.reads.link_walks import SnapshotRetired
+    from daecore.server.reads.links import LinkReadError, reader_access, recall_support
+    from daecore.server.reads.retries import retry_read
 
     if not bundle['items']:
         return []
@@ -69,12 +73,23 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
         searcher = get_context().searcher(allow_build=False)
         if searcher is None:
             return [tool_notice('link_support_unavailable')]
-        flags, connections = recall_support(
-            [evidence_reference(atom) for atom in bundle['items']], searcher=searcher,
-            get_store=lambda: get_context().memory_store(prepare=False), access=access,
-            expected_revisions={evidence_reference(atom): atom.get('memory_revision') for atom in bundle['items']
-                                if atom.get('memory_revision') is not None},
-        )
+        def check_access():
+            if reader_access(workspaces, cwd=cwd)[0].epoch != access.epoch:
+                raise LinkReadError('links_unavailable', 'workspace access or consent changed during support lookup')
+
+        def read_support():
+            check_access()
+            result = recall_support(
+                [evidence_reference(atom) for atom in bundle['items']], searcher=searcher,
+                get_store=lambda: get_context().memory_store(prepare=False), access=access,
+                expected_revisions={evidence_reference(atom): atom.get('memory_revision') for atom in bundle['items']
+                                    if atom.get('memory_revision') is not None},
+            )
+            check_access()
+            return result
+
+        flags, connections = retry_read(read_support, retryable=lambda exc:
+            isinstance(exc, SnapshotRetired) and isinstance(exc.__cause__, (MemoryQueryChanged, RetrievalDataChanged)))
     except Exception:  # noqa: BLE001 - the served evidence stands; the notice says what is missing
         if not read_posture.active():
             logging.getLogger(__name__).exception('recall support flags could not be read')

@@ -1,7 +1,6 @@
 """Coordinated exact-read leases, enrichment and revision binding."""
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -17,6 +16,7 @@ from daecore.server.reads.pagination import (
     access_binding,
     digest,
 )
+from daecore.server.reads.retries import retry_read
 from daecore.time_utils import sortable_time
 
 
@@ -57,27 +57,16 @@ def read_snapshot(sources: Sources, needs: Needs, read, *, retry=True, may_retry
     # data, but must not adopt a different access or classifier contract, even
     # when construction of the first snapshot fails before returning a handle.
     binding = (current_contract(), access_binding(sources.policy_snapshot())) if retry and request is not None else None
-    while True:
-        if request is not None:
-            request.check()
-        try:
-            with ExitStack() as stack:
-                snapshot = Snapshot(sources, stack, needs)
-                snapshot.recheck(binding=binding)
-                result = read(snapshot, stack)
-                snapshot.recheck()
-            if request is not None:
-                request.check()
-            return result
-        except (MemoryQueryChanged, RetrievalDataChanged):
-            if request is not None:
-                request.check()
-            if not retry or request is None or (may_retry is not None and not may_retry()):
-                raise
-            time.sleep(request.wait_seconds(0.01))
-            request.check()
-            if may_retry is not None and not may_retry():
-                raise
+    def attempt():
+        with ExitStack() as stack:
+            snapshot = Snapshot(sources, stack, needs)
+            snapshot.recheck(binding=binding)
+            result = read(snapshot, stack)
+            snapshot.recheck()
+        return result
+
+    return retry_read(attempt, retryable=lambda exc: isinstance(exc, (MemoryQueryChanged, RetrievalDataChanged)),
+                      retry=retry, may_retry=may_retry)
 
 
 class Snapshot:
