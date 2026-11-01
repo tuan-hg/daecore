@@ -65,6 +65,8 @@ def test_retired_registry_name_refuses_without_reading_either_file(tmp_path, mon
     import builtins
     import io
 
+    from daecore import file_read
+
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     old = tmp_path / 'config.toml'
     new = tmp_path / 'workspaces.toml'
@@ -79,6 +81,7 @@ def test_retired_registry_name_refuses_without_reading_either_file(tmp_path, mon
 
         reads.setattr(builtins, 'open', refuse_open)
         reads.setattr(io, 'open', refuse_open)
+        reads.setattr(file_read, 'open_shared_read', refuse_open)
         for read in (load_registry, load_registry_cached, registry_path):
             with pytest.raises(RegistryRenameRequiredError) as caught:
                 read()

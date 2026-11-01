@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import file_probe, read_posture
+from daecore import file_probe, file_read, read_posture
 from daecore.paths import home
 from daecore.workspace.identity import root_key
 from daecore.workspace.scope import WorkspaceScope, resolve_request_scope
@@ -308,7 +308,7 @@ def load_registry() -> Registry:
         # Corrupt/legacy files still raise below.
         return Registry()
     try:
-        with open(path, "rb") as f:
+        with file_read.open_shared_read(path) as f:
             data = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ValueError(f"daecore registry at {path} is unreadable: {exc}") from exc

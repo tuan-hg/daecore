@@ -1,4 +1,4 @@
-"""Bounded reads from regular files without following a substituted final link."""
+"""Shared reads of published files and checked reads of regular inputs."""
 from __future__ import annotations
 
 import hashlib
@@ -89,22 +89,24 @@ def _rooted_input(path: Path, root: Path):
         yield fd
 
 
-def _open_readonly(path: Path) -> int:
+def _open_readonly(path: Path, *, follow_symlinks: bool = False) -> int:
     if os.name != 'nt':
         # NONBLOCK prevents an intervening FIFO replacement from hanging open.
-        return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        flags = os.O_RDONLY if follow_symlinks else os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        return os.open(path, flags)
     import msvcrt
 
     import pywintypes
     import win32con
     import win32file
 
-    # OPEN_REPARSE_POINT opens the link itself, never its device/pipe target.
+    # Checked inputs open the link itself, never its device/pipe target.
+    flags = 0 if follow_symlinks else win32file.FILE_FLAG_OPEN_REPARSE_POINT
     try:
         handle = win32file.CreateFile(
             str(_io_path(path)), win32con.GENERIC_READ,
             win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE,
-            None, win32con.OPEN_EXISTING, win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
+            None, win32con.OPEN_EXISTING, flags, None,
         )
     except pywintypes.error as exc:
         raise OSError(None, exc.strerror, str(path), exc.winerror) from exc
@@ -115,6 +117,23 @@ def _open_readonly(path: Path) -> int:
         raise
     handle.Detach()
     return descriptor
+
+
+@contextmanager
+def open_shared_read(path: Path | str):
+    """Read a trusted published file without excluding native rename handles.
+
+    Like ordinary binary open, this follows file links and holds one file
+    until close. Windows replacement may still wait for that close under the
+    publisher's bounded retry. Inputs requiring containment, size or
+    unchanged-path proof use checked reads.
+    """
+    fd = _open_readonly(Path(path), follow_symlinks=True)
+    try:
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
 
 
 def regular_file_stamp(info: os.stat_result) -> tuple[int, int, int, int]:
@@ -218,5 +237,5 @@ def copy_bounded_regular(source: Path | str, target: Path | str, *, max_bytes: i
     return digest.hexdigest()
 
 
-__all__ = ['FileChangedError', 'lexical_path', 'regular_file_stamp', 'open_checked_regular',
+__all__ = ['FileChangedError', 'lexical_path', 'regular_file_stamp', 'open_checked_regular', 'open_shared_read',
            'read_bounded_regular', 'read_regular_observation', 'copy_bounded_regular']
