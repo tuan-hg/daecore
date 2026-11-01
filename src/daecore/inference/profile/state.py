@@ -20,7 +20,6 @@ from pathlib import Path
 from daecore import exception_text, paths
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
-from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
 from daecore.inference.profile.contracts import (
     PROFILE_STATE_DIAGNOSIS,
     PROFILE_STATE_REPAIR,
@@ -33,6 +32,13 @@ from daecore.inference.profile.registry import (
     FLOOR_PROFILE,
     SUPPORTED_MODES,
     get_profile,
+)
+from daecore.runtime_contracts import (
+    CPU_PROVIDER,
+    CUDA_PROVIDER,
+    WEBGPU_PROVIDER,
+    runtime_install_plan,
+    runtime_modes,
 )
 
 STATE_FILENAME = "execution-profile.json"
@@ -77,22 +83,12 @@ _SUSPECT_TOKENS = frozenset(
     {role.value for role in ModelRole} | {"profile"}
 )
 
-_MODES = ("auto", "cpu", "cuda", "vulkan")
 _SOURCES = ("auto", "explicit")
-
-_DISTRIBUTION_BY_MODE = {
-    "cpu": "onnxruntime",
-    "cuda": "onnxruntime-gpu",
-    "vulkan": "onnxruntime-ep-webgpu",
-}
 
 
 def distribution_for_mode(mode: str) -> str:
     """The ONNX Runtime distribution whose overlay realizes ``mode``."""
-    try:
-        return _DISTRIBUTION_BY_MODE[mode]
-    except KeyError as exc:
-        raise ValueError(f"unsupported accelerator mode: {mode}") from exc
+    return runtime_install_plan(mode).distribution
 
 
 def _utc_now() -> str:
@@ -120,8 +116,8 @@ class ProfileRecord:
     def mode(self) -> str:
         """The recorded runtime choice, independent of this release's models."""
         return next(
-            mode for mode, distribution in _DISTRIBUTION_BY_MODE.items()
-            if distribution == self.active_runtime["distribution"]
+            mode for mode in runtime_modes()
+            if distribution_for_mode(mode) == self.active_runtime["distribution"]
         )
 
     def payload(self) -> dict:
@@ -205,7 +201,7 @@ def _validate(payload: object) -> ProfileRecord:
     _check_keys(payload, _REQUIRED_KEYS, "state")
     if payload["schema"] != _STATE_SCHEMA:
         raise ValueError(f"unsupported schema: {payload['schema']!r}")
-    if payload["requested_mode"] not in _MODES:
+    if payload["requested_mode"] not in SUPPORTED_MODES:
         raise ValueError(f"invalid requested_mode: {payload['requested_mode']!r}")
     if payload["requested_source"] not in _SOURCES:
         raise ValueError(f"invalid requested_source: {payload['requested_source']!r}")
@@ -227,7 +223,7 @@ def _validate(payload: object) -> ProfileRecord:
             if role != ModelRole.RERANKING.value or realization is not None:
                 raise ValueError(f"roles[{role}] cannot be unserved")
         elif (
-            provider not in (CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER)
+            provider not in (CPU_PROVIDER, CUDA_PROVIDER, WEBGPU_PROVIDER)
             or not isinstance(realization, str) or not realization
         ):
             raise ValueError(f"roles[{role}] has an invalid provider or realization")
@@ -242,7 +238,7 @@ def _validate(payload: object) -> ProfileRecord:
             raise ValueError("embedding_compatibility does not match the registered active profile")
         if runtime.get("distribution") != distribution_for_mode(registered.mode):
             raise ValueError("active_runtime distribution does not match the active profile")
-    if runtime.get("distribution") not in _DISTRIBUTION_BY_MODE.values():
+    if runtime.get("distribution") not in {distribution_for_mode(mode) for mode in runtime_modes()}:
         raise ValueError("active_runtime distribution is invalid")
     if not isinstance(runtime.get("onnx_runtime_version"), str) or not runtime.get(
         "onnx_runtime_version"
@@ -301,7 +297,7 @@ def _validate(payload: object) -> ProfileRecord:
                 raise ValueError(
                     "pending embedding_compatibility does not match its profile"
                 )
-            if value.get("requested_mode") not in _MODES:
+            if value.get("requested_mode") not in SUPPORTED_MODES:
                 raise ValueError("pending requested_mode is invalid")
             if value.get("requested_source") not in _SOURCES:
                 raise ValueError("pending requested_source is invalid")

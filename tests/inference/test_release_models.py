@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from daecore.inference import profile as execution_profile
-from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
+from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, WEBGPU_PROVIDER
 from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
 from daecore.inference.profile import ModelRole
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
@@ -89,10 +89,10 @@ def test_cpu_profile_skips_unqualified_reranking():
 
 def test_vulkan_accelerates_bulk_embedding_classification_and_reranking():
     embed = VULKAN_PROFILE.placement(ModelRole.CORPUS_EMBEDDING)
-    assert (embed.provider, embed.realization, embed.provider_chain) == (VULKAN_PROVIDER, 'fp32-vulkan', (VULKAN_PROVIDER, CPU_PROVIDER))
+    assert (embed.provider, embed.realization, embed.provider_chain) == (WEBGPU_PROVIDER, 'fp32-vulkan', (WEBGPU_PROVIDER, CPU_PROVIDER))
     bulk = VULKAN_PROFILE.placement(ModelRole.BULK_CLASSIFICATION)
-    assert bulk.provider == VULKAN_PROVIDER and bulk.fallback_realizations == (CLASSIFY_CPU,)
+    assert bulk.provider == WEBGPU_PROVIDER and bulk.fallback_realizations == (CLASSIFY_CPU,)
     rerank = VULKAN_PROFILE.placement(ModelRole.RERANKING)
-    assert (rerank.provider, rerank.realization, rerank.provider_chain) == (VULKAN_PROVIDER, 'vulkan-fp32', (VULKAN_PROVIDER, CPU_PROVIDER))
+    assert (rerank.provider, rerank.realization, rerank.provider_chain) == (WEBGPU_PROVIDER, 'vulkan-fp32', (WEBGPU_PROVIDER, CPU_PROVIDER))
     bundle = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]
     assert any(r.realization == rerank.realization and r.required_provider == rerank.provider for r in bundle.realizations)

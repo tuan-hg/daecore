@@ -35,7 +35,7 @@ from daecore.inference.execution import AcceleratorError, inference_batch, reque
 from daecore.inference.hardware import (
     CUDA_RUNTIME_REQUIREMENT,
     ONNX_RUNTIME_BASE_REQUIREMENT,
-    VULKAN_RUNTIME_REQUIREMENT,
+    WEBGPU_RUNTIME_REQUIREMENT,
 )
 from daecore.inference.model.assets import (
     ArtifactFile,
@@ -596,7 +596,7 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
             required_provider="WebGpuExecutionProvider",
             include_cpu_control_provider=True,
             runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
-            plugin_requirement=VULKAN_RUNTIME_REQUIREMENT,
+            plugin_requirement=WEBGPU_RUNTIME_REQUIREMENT,
             qualified_session_bytes=1024 << 20,
             geometry=RealizationGeometry(
                 max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=8,

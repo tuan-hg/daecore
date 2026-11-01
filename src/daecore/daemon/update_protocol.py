@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from daecore import _atomic_file, paths
+from daecore.runtime_contracts import SUPPORTED_ACCELERATOR_MODES
 
 PROTOCOL_VERSION = 1
 REQUEST_KEYS = frozenset(
@@ -103,7 +104,7 @@ def _validate_options(request) -> None:
     for name in ("skip_models", "restart_daemon", "explicit_accelerator"):
         if type(request[name]) is not bool:
             raise RuntimeError(f"update option {name} is invalid")
-    if request["requested_mode"] not in ("auto", "cpu", "cuda", "vulkan"):
+    if request["requested_mode"] not in SUPPORTED_ACCELERATOR_MODES:
         raise RuntimeError("update accelerator mode is invalid")
     if request["requested_source"] not in ("auto", "explicit"):
         raise RuntimeError("update accelerator source is invalid")

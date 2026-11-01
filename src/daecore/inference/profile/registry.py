@@ -5,7 +5,6 @@ model registrations. This registry contains no historical or future models.
 """
 from __future__ import annotations
 
-from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
 from daecore.inference.profile.contracts import (
     EmbeddingCompatibilityContract,
     ExecutionProfile,
@@ -13,6 +12,12 @@ from daecore.inference.profile.contracts import (
     RolePlacement,
 )
 from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
+from daecore.runtime_contracts import (
+    CPU_PROVIDER,
+    CUDA_PROVIDER,
+    SUPPORTED_ACCELERATOR_MODES,
+    WEBGPU_PROVIDER,
+)
 
 CLASSIFIER_BUNDLE_ID = "daecore/classifier"
 CLASSIFY_GLICLASS_CPU = "gliclass-fp32-cpu"
@@ -103,8 +108,8 @@ _RERANK_ETTIN_NOT_SERVED = RolePlacement(
 
 _RERANK_ETTIN_VULKAN = RolePlacement(
     role=ModelRole.RERANKING,
-    provider=VULKAN_PROVIDER,
-    provider_chain=(VULKAN_PROVIDER, CPU_PROVIDER),
+    provider=WEBGPU_PROVIDER,
+    provider_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),
     realization=RERANK_ETTIN_FP32_VULKAN,
     model_id=RERANKER_MODEL_ID,
     detail="Ettin Vulkan FP32 realization; shared weights; CPU shape/control allowance; no qualified fallback tier",
@@ -138,14 +143,14 @@ VULKAN_PROFILE = ExecutionProfile(
     mode="vulkan",
     label="Vulkan",
     placements=_placements(
-        corpus_provider=VULKAN_PROVIDER,
-        corpus_chain=(VULKAN_PROVIDER, CPU_PROVIDER),
+        corpus_provider=WEBGPU_PROVIDER,
+        corpus_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),
         corpus_realization=EMBED_GEMMA_FP32_VULKAN,
         query_realization=EMBED_GEMMA_FP32_CPU,
         query_detail=_GEMMA_QUERY_CPU_DETAIL,
         rerank=_RERANK_ETTIN_VULKAN,
-        bulk_classify_provider=VULKAN_PROVIDER,
-        bulk_classify_chain=(VULKAN_PROVIDER, CPU_PROVIDER),
+        bulk_classify_provider=WEBGPU_PROVIDER,
+        bulk_classify_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),
         bulk_classify_realization=CLASSIFY_GLICLASS_VULKAN,
         bulk_classify_fallbacks=(CLASSIFY_GLICLASS_CPU,),
     ),
@@ -185,7 +190,7 @@ PROFILES: dict[str, ExecutionProfile] = {
 }
 _PROFILE_BY_MODE = {p.mode: p for p in PROFILES.values()}
 FLOOR_PROFILE = CPU_PROFILE
-SUPPORTED_MODES = ("auto", "cpu", "vulkan", "cuda")
+SUPPORTED_MODES = SUPPORTED_ACCELERATOR_MODES
 
 
 def get_profile(profile_id: str) -> ExecutionProfile | None:

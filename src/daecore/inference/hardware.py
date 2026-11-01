@@ -15,19 +15,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.relay_support.environment import child_environment
+from daecore.runtime_contracts import (
+    CPU_PROVIDER,
+    CUDA_PROVIDER,
+    CUDA_RUNTIME_REQUIREMENT,
+    ONNX_RUNTIME_BASE_REQUIREMENT,
+    ONNX_RUNTIME_VERSION,
+    WEBGPU_PLUGIN_VERSION,
+    WEBGPU_PROVIDER,
+    WEBGPU_RUNTIME_REQUIREMENT,
+)
 from daecore.subprocesses import no_window_kwargs, python_command
-
-CPU_PROVIDER = "CPUExecutionProvider"
-CUDA_PROVIDER = "CUDAExecutionProvider"
-VULKAN_PROVIDER = 'WebGpuExecutionProvider'
-# The base wheel must match every accelerated overlay. These distributions
-# share the ``onnxruntime`` import namespace, so mixed versions leave the
-# realized native package dependent on install order alone.
-ONNX_RUNTIME_VERSION = "1.24.4"
-ONNX_RUNTIME_BASE_REQUIREMENT = f"onnxruntime=={ONNX_RUNTIME_VERSION}"
-CUDA_RUNTIME_REQUIREMENT = f"onnxruntime-gpu[cuda,cudnn]=={ONNX_RUNTIME_VERSION}"
-VULKAN_PLUGIN_VERSION = '0.4.0'
-VULKAN_RUNTIME_REQUIREMENT = f'onnxruntime-ep-webgpu=={VULKAN_PLUGIN_VERSION}'
 
 
 @dataclass(frozen=True)
@@ -411,7 +409,7 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
         raise RuntimeError("the active ONNX runtime is a DirectML build, which is not supported")
     if "CUDAExecutionProvider" in providers:
         return "cuda", version
-    if VULKAN_PROVIDER in providers:
+    if WEBGPU_PROVIDER in providers:
         return "vulkan", version
     if CPU_PROVIDER in providers:
         return "cpu", version
@@ -430,9 +428,9 @@ __all__ = [
     'MemorySnapshot',
     'ONNX_RUNTIME_BASE_REQUIREMENT',
     'ONNX_RUNTIME_VERSION',
-    'VULKAN_PLUGIN_VERSION',
-    'VULKAN_PROVIDER',
-    'VULKAN_RUNTIME_REQUIREMENT',
+    'WEBGPU_PLUGIN_VERSION',
+    'WEBGPU_PROVIDER',
+    'WEBGPU_RUNTIME_REQUIREMENT',
     'detect_gpu_hardware',
     'detect_runtime_mode',
     'inspect_runtime_identity',

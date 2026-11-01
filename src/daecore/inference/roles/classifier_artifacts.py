@@ -588,6 +588,11 @@ class ClassifierRealization:
     fixed_rows: int = 1
 
 
+def select_realization(realizations, provider: str) -> ClassifierRealization | None:
+    """Select the bundle's execution policy for one provider."""
+    return next((entry for entry in realizations if entry.provider == provider), None)
+
+
 @dataclass(frozen=True)
 class ClassifierBundleSpec:
     """What to download to stand up the classifier bundle on
@@ -621,10 +626,7 @@ class ClassifierBundleSpec:
         return f'{self.classifier_version}-contract'
 
     def realization_for(self, provider: str) -> ClassifierRealization | None:
-        for entry in self.realizations:
-            if entry.provider == provider:
-                return entry
-        return None
+        return select_realization(self.realizations, provider)
 
     def managed_bundle(self) -> ManagedBundle:
         return ManagedBundle(

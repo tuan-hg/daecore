@@ -12,7 +12,7 @@ import pytest
 from daecore.inference.hardware import (
     ONNX_RUNTIME_BASE_REQUIREMENT,
     ONNX_RUNTIME_VERSION,
-    VULKAN_RUNTIME_REQUIREMENT,
+    WEBGPU_RUNTIME_REQUIREMENT,
 )
 from daecore.inference.model.assets import ArtifactFile
 from daecore.inference.roles import lora_reranker as reranker
@@ -31,7 +31,7 @@ def shared_bundle(tmp_path, monkeypatch):
         cuda, onnx_file="model.vulkan.onnx", precision="fp32",
         required_provider="WebGpuExecutionProvider",
         runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
-        plugin_requirement=VULKAN_RUNTIME_REQUIREMENT,
+        plugin_requirement=WEBGPU_RUNTIME_REQUIREMENT,
         geometry=dataclasses.replace(cuda.geometry, max_rows=8),
     )
     tokenizer = build_pair_tokenizer(tmp_path / "tokenizer.json")

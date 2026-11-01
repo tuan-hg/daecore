@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from daecore import term
+from daecore.runtime_contracts import SUPPORTED_ACCELERATOR_MODES
 from daecore.term.verb_help import DesignedVerbParser
 
 from ._application import apply_setup_plan as apply_setup_plan
@@ -61,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     selector.add_argument(
         '--plan', type=Path, metavar='FILE', help='Path to a YAML plan file (`-` for stdin)',
     )
-    selector.add_argument('--accelerator', choices=('auto', 'cpu', 'cuda', 'vulkan'), help=argparse.SUPPRESS)
+    selector.add_argument('--accelerator', choices=SUPPORTED_ACCELERATOR_MODES, help=argparse.SUPPRESS)
     selector.add_argument('--guide', action='store_true', help='Print the agent skill and its connection, maintenance and diagnosis references')
     from daecore.setup import STEP_NAMES
 

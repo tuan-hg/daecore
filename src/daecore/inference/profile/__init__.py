@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
+from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, WEBGPU_PROVIDER
 from daecore.inference.profile.circuit import (
     LATCH_AFTER_CONSECUTIVE_FAILURES,
     RETRY_COOLDOWN_SECONDS,
@@ -303,7 +303,7 @@ __all__ = [
     'select_update_target',
     "CPU_PROVIDER",
     "CUDA_PROVIDER",
-    "VULKAN_PROVIDER",
+    "WEBGPU_PROVIDER",
     "COMPATIBILITY_CONTRACTS",
     "FLOOR_PROFILE",
     "PROFILES",

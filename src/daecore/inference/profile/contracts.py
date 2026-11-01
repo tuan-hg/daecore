@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from daecore.runtime_contracts import ACCELERATOR_REPAIR_COMMAND
+
 
 class ModelRole(str, Enum):
     """The serving placements a profile must answer for.
@@ -171,7 +173,7 @@ class ProfileStateError(ProfileError):
 
 
 # `--accelerator` is hidden from help, so the hint lists every accepted mode.
-PROFILE_STATE_REPAIR = "daecore setup --accelerator <auto|cpu|cuda|vulkan>"
+PROFILE_STATE_REPAIR = ACCELERATOR_REPAIR_COMMAND
 PROFILE_STATE_DIAGNOSIS = "daecore doctor --verbose"
 
 

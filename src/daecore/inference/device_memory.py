@@ -27,7 +27,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER
+from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, WEBGPU_PROVIDER
 
 _NVIDIA_VENDOR_ID = 0x10DE
 _SOFTWARE_VENDOR_ID = 0x1414  # Microsoft Basic Render Driver
@@ -69,7 +69,7 @@ def device_memory(provider: str, *, max_age_seconds: float = _CACHE_SECONDS) -> 
     final GPU admission passes zero to obtain a fresh native reading. No probe
     launches a subprocess or reuses an old reading to admit an allocation.
     """
-    if provider not in (CPU_PROVIDER, CUDA_PROVIDER, VULKAN_PROVIDER):
+    if provider not in (CPU_PROVIDER, CUDA_PROVIDER, WEBGPU_PROVIDER):
         return None
     now = time.monotonic()
     with _lock:
@@ -322,7 +322,7 @@ def _dxgi_reading(provider: str) -> DeviceMemory | None:
     if create(ctypes.byref(_GUID.of(_IID_IDXGIFactory1)), ctypes.byref(factory)) < 0 or not factory:
         return None
     try:
-        if provider == VULKAN_PROVIDER and not _single_dxgi_hardware_adapter(factory):
+        if provider == WEBGPU_PROVIDER and not _single_dxgi_hardware_adapter(factory):
             return None
         enum_adapters = _com_method(factory, 12, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p))
         index = 0

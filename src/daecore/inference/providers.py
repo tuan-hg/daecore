@@ -229,13 +229,13 @@ def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_b
     as well makes ORT discard that configuration and can silently build CPU.
     Both serving and placement proofs use this boundary.
     """
-    from daecore.inference.hardware import VULKAN_PROVIDER
-    from daecore.inference.vulkan import configure_session
+    from daecore.inference.hardware import WEBGPU_PROVIDER
+    from daecore.inference.webgpu import configure_session
 
-    if VULKAN_PROVIDER not in providers:
+    if WEBGPU_PROVIDER not in providers:
         return {'sess_options': options,
                 'providers': provider_entries(providers, cuda_memory_limit_bytes=cuda_memory_limit_bytes)}
-    if providers not in ([VULKAN_PROVIDER], [VULKAN_PROVIDER, 'CPUExecutionProvider']):
+    if providers not in ([WEBGPU_PROVIDER], [WEBGPU_PROVIDER, 'CPUExecutionProvider']):
         raise ValueError('Vulkan must be the lead provider with only CPU shape/control allowance')
     if options is None:
         options = resident_session_options()

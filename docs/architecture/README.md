@@ -72,6 +72,10 @@ every query.
 
 ## Settings and package boundaries
 
+The dependency-free `runtime_contracts` module owns accelerator mode names,
+runtime pins and repair commands shared by setup, update, inference and Doctor.
+Hardware probes and execution-profile selection remain in inference.
+
 Document extraction owns decoding and source locations. Its providers
 run in bounded child processes and use managed temporary files; admission and
 the sole text parser consume their projections. The extraction package uses

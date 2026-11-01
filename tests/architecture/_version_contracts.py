@@ -516,9 +516,9 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='external-standard', compatibility='external-negotiation',
         disposition='external', test_owner=None, rows={
-            'src/daecore/inference/hardware.py:ONNX_RUNTIME_VERSION':
+            'src/daecore/runtime_contracts.py:ONNX_RUNTIME_VERSION':
                 'dependency.onnxruntime',
-            'src/daecore/inference/hardware.py:VULKAN_PLUGIN_VERSION':
+            'src/daecore/runtime_contracts.py:WEBGPU_PLUGIN_VERSION':
                 'dependency.onnxruntime-webgpu-plugin',
             'src/daecore/relay_support/transport.py:_MCP_PROTOCOL_VERSION':
                 'external.mcp-host-protocol',

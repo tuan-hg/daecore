@@ -272,11 +272,7 @@ def _reassert_execution_profile() -> None:
     # available option. CPU and CUDA wheels share an import namespace; Vulkan
     # is registered separately. Exact lead-provider equality catches an overlay installed in
     # the wrong order instead of accepting whichever extra provider appears.
-    expected_lead = {
-        'cpu': 'CPUExecutionProvider',
-        'cuda': 'CUDAExecutionProvider',
-        'vulkan': 'WebGpuExecutionProvider',
-    }[active.profile.mode]
+    expected_lead = plan.provider
     realized_lead = (
         # The retired DirectML wheel is a mismatch whatever else the runtime
         # offers, since an overlay or the Vulkan plugin can sit beside it.

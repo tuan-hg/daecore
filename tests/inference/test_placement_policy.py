@@ -24,7 +24,7 @@ CPU = 'CPUExecutionProvider'
 @pytest.fixture(autouse=True)
 def registered_vulkan_device(monkeypatch):
     device = SimpleNamespace(ep_name=VULKAN)
-    monkeypatch.setattr('daecore.inference.vulkan.registered_devices', lambda: [device])
+    monkeypatch.setattr('daecore.inference.webgpu.registered_devices', lambda: [device])
 
 
 @pytest.mark.parametrize('lock_fault', [False, True], ids=['unavailable', 'lock-fault'])

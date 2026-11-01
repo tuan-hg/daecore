@@ -29,7 +29,7 @@ serving identity, and that identity binds the packaged score mapping. A new
 runtime therefore needs new mappings, qualified on real hardware for the CUDA
 and Vulkan realizations, with their provider startup and fallback checked. The
 pin in `pyproject.toml` and `ONNX_RUNTIME_VERSION` in
-`src/daecore/inference/hardware.py` move together, with the new mappings. Two
+`src/daecore/runtime_contracts.py` move together, with the new mappings. Two
 tests stop a bump that skips this:
 `tests/packaging/test_pyproject_dependencies.py` compares the pin with the
 constant, and `tests/inference/test_rerank_profile_staging.py` pins the serving

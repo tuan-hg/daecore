@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.inference import hardware, providers, vulkan
+from daecore.inference import hardware, providers, webgpu
 from daecore.inference.sessions import accelerator_worker
 
 
@@ -26,10 +26,10 @@ def _fresh_module(module, monkeypatch):
 
 @pytest.fixture
 def plugin(monkeypatch, tmp_path):
-    fresh = _fresh_module(vulkan, monkeypatch)
-    monkeypatch.setattr(sys.modules[__name__], 'vulkan', fresh)
+    fresh = _fresh_module(webgpu, monkeypatch)
+    monkeypatch.setattr(sys.modules[__name__], 'webgpu', fresh)
     calls = []
-    device = SimpleNamespace(ep_name=hardware.VULKAN_PROVIDER)
+    device = SimpleNamespace(ep_name=hardware.WEBGPU_PROVIDER)
     runtime = SimpleNamespace(
         __version__=hardware.ONNX_RUNTIME_VERSION,
         register_execution_provider_library=lambda *args: calls.append(args),
@@ -37,10 +37,10 @@ def plugin(monkeypatch, tmp_path):
     )
     monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
     monkeypatch.setitem(sys.modules, 'onnxruntime_ep_webgpu', SimpleNamespace(
-        get_ep_name=lambda: hardware.VULKAN_PROVIDER,
+        get_ep_name=lambda: hardware.WEBGPU_PROVIDER,
         get_library_path=lambda: 'qualified-plugin',
     ))
-    monkeypatch.setattr(vulkan.importlib.metadata, 'version', lambda _: hardware.VULKAN_PLUGIN_VERSION)
+    monkeypatch.setattr(webgpu.importlib.metadata, 'version', lambda _: hardware.WEBGPU_PLUGIN_VERSION)
     state = SimpleNamespace(runtime=runtime, device=device, calls=calls, loads=[],
                             loaders=[], fail_loader=False, system=tmp_path / 'system')
 
@@ -63,15 +63,15 @@ def plugin(monkeypatch, tmp_path):
         state.loaders.append(weakref.ref(loader))
         return loader
 
-    monkeypatch.setattr(vulkan, 'os', SimpleNamespace(name='nt'))
+    monkeypatch.setattr(webgpu, 'os', SimpleNamespace(name='nt'))
     monkeypatch.setattr(ctypes, 'WinDLL', load, raising=False)
     return state
 
 
 def test_pinned_plugin_registers_once_and_keeps_the_system_loader(plugin):
     device, calls = plugin.device, plugin.calls
-    assert vulkan.registered_devices() == [device]
-    assert vulkan.registered_devices() == [device]
+    assert webgpu.registered_devices() == [device]
+    assert webgpu.registered_devices() == [device]
     assert calls == [('daecore_vulkan', 'qualified-plugin')]
     assert plugin.loads == ['kernel32', str(plugin.system / 'vulkan-1.dll')]
     gc.collect()
@@ -80,13 +80,13 @@ def test_pinned_plugin_registers_once_and_keeps_the_system_loader(plugin):
 
 def test_wrong_plugin_version_never_registers(plugin, monkeypatch):
     calls = plugin.calls
-    monkeypatch.setattr(vulkan.importlib.metadata, 'version', lambda _: '0.3.0')
+    monkeypatch.setattr(webgpu.importlib.metadata, 'version', lambda _: '0.3.0')
     with pytest.raises(RuntimeError, match='requires WebGPU plugin'):
-        vulkan.registered_devices()
+        webgpu.registered_devices()
     assert calls == []
     assert plugin.loads == []
-    monkeypatch.setattr(vulkan.importlib.metadata, 'version', lambda _: hardware.VULKAN_PLUGIN_VERSION)
-    assert vulkan.registered_devices() == [plugin.device]
+    monkeypatch.setattr(webgpu.importlib.metadata, 'version', lambda _: hardware.WEBGPU_PLUGIN_VERSION)
+    assert webgpu.registered_devices() == [plugin.device]
     assert len(calls) == 1
 
 
@@ -94,7 +94,7 @@ def test_wrong_core_version_never_loads_the_plugin(plugin):
     runtime, calls = plugin.runtime, plugin.calls
     runtime.__version__ = '0.0.0'
     with pytest.raises(RuntimeError, match='requires ONNX Runtime'):
-        vulkan.registered_devices()
+        webgpu.registered_devices()
     assert calls == []
     assert plugin.loads == []
 
@@ -102,10 +102,10 @@ def test_wrong_core_version_never_loads_the_plugin(plugin):
 def test_failed_loader_does_not_poison_a_later_retry(plugin):
     plugin.fail_loader = True
     with pytest.raises(OSError, match='driver missing'):
-        vulkan.registered_devices()
+        webgpu.registered_devices()
     assert plugin.calls == []
     plugin.fail_loader = False
-    assert vulkan.registered_devices() == [plugin.device]
+    assert webgpu.registered_devices() == [plugin.device]
     assert len(plugin.calls) == 1
 
 
@@ -114,7 +114,7 @@ def test_changed_plugin_device_contract_is_refused(plugin, count):
     runtime, device = plugin.runtime, plugin.device
     runtime.get_ep_devices = lambda: [device] * count
     with pytest.raises(RuntimeError, match='Expected one Vulkan plugin device'):
-        vulkan.registered_devices()
+        webgpu.registered_devices()
 
 
 @pytest.mark.parametrize('cpu_control', [True, False])
@@ -124,7 +124,7 @@ def test_vulkan_sessions_do_not_override_plugin_selection_with_a_provider_list(p
         add_provider_for_devices=lambda devices, settings: configured.append(('plugin', devices, settings)),
         add_session_config_entry=lambda *args: configured.append(('config', *args)),
     )
-    chain = [hardware.VULKAN_PROVIDER] + (['CPUExecutionProvider'] if cpu_control else [])
+    chain = [hardware.WEBGPU_PROVIDER] + (['CPUExecutionProvider'] if cpu_control else [])
     arguments = providers.session_arguments(chain, options=options)
     assert arguments == {'sess_options': options}
     settings = next(row[2] for row in configured if row[0] == 'plugin')
@@ -138,9 +138,9 @@ def test_vulkan_sessions_do_not_override_plugin_selection_with_a_provider_list(p
 
 
 @pytest.mark.parametrize('chain', [
-    ['CPUExecutionProvider', hardware.VULKAN_PROVIDER],
-    [hardware.VULKAN_PROVIDER, 'CUDAExecutionProvider'],
-    [hardware.VULKAN_PROVIDER, hardware.VULKAN_PROVIDER],
+    ['CPUExecutionProvider', hardware.WEBGPU_PROVIDER],
+    [hardware.WEBGPU_PROVIDER, 'CUDAExecutionProvider'],
+    [hardware.WEBGPU_PROVIDER, hardware.WEBGPU_PROVIDER],
 ])
 def test_vulkan_cannot_inherit_another_accelerator_chain(chain):
     with pytest.raises(ValueError, match='lead provider'):
@@ -161,7 +161,7 @@ def test_cuda_settings_and_cpu_route_are_preserved():
 def test_vulkan_uses_the_native_worker_boundary(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(accelerator_worker, 'AcceleratorSession', lambda *args, **kwargs: calls.append((args, kwargs)))
-    chain = [hardware.VULKAN_PROVIDER, 'CPUExecutionProvider']
+    chain = [hardware.WEBGPU_PROVIDER, 'CPUExecutionProvider']
     accelerator_worker.create_resident_session(tmp_path / 'model.onnx', providers=chain)
     assert calls[0][1]['providers'] == chain
 
@@ -245,7 +245,7 @@ def _dxgi_probe(monkeypatch, adapters, *, enum_error_at=None):
     monkeypatch.setattr(memory, 'os', SimpleNamespace(name='nt'))
     monkeypatch.setattr(ctypes, 'WinDLL', library, raising=False)
     monkeypatch.setattr(ctypes, 'CDLL', unavailable)
-    return memory.device_memory(hardware.VULKAN_PROVIDER, max_age_seconds=0), state
+    return memory.device_memory(hardware.WEBGPU_PROVIDER, max_age_seconds=0), state
 
 
 @pytest.mark.parametrize(('adapters', 'expected'), [
@@ -276,20 +276,20 @@ def test_vulkan_enumeration_failure_is_not_a_single_adapter(monkeypatch, enum_er
 def test_vulkan_native_oom_rebuilds_but_a_preflight_refusal_does_not():
     from daecore.inference.execution import AcceleratorError
 
-    assert accelerator_worker.needs_session_rebuild(RuntimeError('VK_ERROR_OUT_OF_DEVICE_MEMORY'), hardware.VULKAN_PROVIDER)
-    refusal = AcceleratorError('gpu_memory_insufficient', provider=hardware.VULKAN_PROVIDER,
+    assert accelerator_worker.needs_session_rebuild(RuntimeError('VK_ERROR_OUT_OF_DEVICE_MEMORY'), hardware.WEBGPU_PROVIDER)
+    refusal = AcceleratorError('gpu_memory_insufficient', provider=hardware.WEBGPU_PROVIDER,
                                operation='admission', detail='no room')
-    assert not accelerator_worker.needs_session_rebuild(refusal, hardware.VULKAN_PROVIDER)
+    assert not accelerator_worker.needs_session_rebuild(refusal, hardware.WEBGPU_PROVIDER)
 
 
 def test_vulkan_install_plan_pins_both_components():
     from daecore.inference.accelerator import runtime_install_plan
 
     plan = runtime_install_plan('vulkan')
-    assert plan.provider == hardware.VULKAN_PROVIDER
+    assert plan.provider == hardware.WEBGPU_PROVIDER
     assert plan.runtime_version == hardware.ONNX_RUNTIME_VERSION
     assert plan.install_requirements == (f'onnxruntime=={hardware.ONNX_RUNTIME_VERSION}',
-                                         f'onnxruntime-ep-webgpu=={hardware.VULKAN_PLUGIN_VERSION}')
+                                         f'onnxruntime-ep-webgpu=={hardware.WEBGPU_PLUGIN_VERSION}')
 
 
 def _detected_status(plugin, monkeypatch):
@@ -302,7 +302,7 @@ def _detected_status(plugin, monkeypatch):
 
 
 def test_native_capabilities_include_the_registered_plugin(plugin, monkeypatch):
-    assert _detected_status(plugin, monkeypatch).providers == ('CPUExecutionProvider', hardware.VULKAN_PROVIDER)
+    assert _detected_status(plugin, monkeypatch).providers == ('CPUExecutionProvider', hardware.WEBGPU_PROVIDER)
 
 
 def test_failed_plugin_does_not_claim_a_native_provider(plugin, monkeypatch):

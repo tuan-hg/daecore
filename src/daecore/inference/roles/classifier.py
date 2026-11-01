@@ -445,9 +445,7 @@ class FacetClassifier:
         self._length_tok = length_tok
 
     def _realization_for(self, provider: str) -> artifacts.ClassifierRealization | None:
-        return next(
-            (entry for entry in self._realizations if entry.provider == provider), None,
-        )
+        return artifacts.select_realization(self._realizations, provider)
 
     def _build_session(self) -> None:
         """Construct the inference session on the current tier.

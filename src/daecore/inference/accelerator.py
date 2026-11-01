@@ -19,19 +19,16 @@ from dataclasses import dataclass
 from daecore import exception_text, runtime_use
 from daecore._exclusive_lock import LockFault
 from daecore.inference import hardware as _hardware
-from daecore.inference.hardware import (
-    CPU_PROVIDER,
-    CUDA_RUNTIME_REQUIREMENT,
-    ONNX_RUNTIME_BASE_REQUIREMENT,
-    ONNX_RUNTIME_VERSION,
-    VULKAN_PROVIDER,
-    VULKAN_RUNTIME_REQUIREMENT,
-)
 from daecore.relay_support.environment import child_environment
+from daecore.runtime_contracts import (
+    WEBGPU_PROVIDER,
+    RuntimeInstallPlan,
+    runtime_install_plan,
+)
 from daecore.subprocesses import no_window_kwargs, python_command
 
 _ACCEL_PROVIDER_LABELS = {
-    VULKAN_PROVIDER: "Vulkan",
+    WEBGPU_PROVIDER: "Vulkan",
     "CUDAExecutionProvider": "CUDA",
     "ROCMExecutionProvider": "ROCm",
     "CoreMLExecutionProvider": "CoreML",
@@ -71,54 +68,6 @@ class AcceleratorStatus:
         # `choose_runtime_install` skip the real CUDA or Vulkan install.
         return tuple(p for p in self.providers if p in _ACCEL_PROVIDER_LABELS)
 
-@dataclass(frozen=True)
-class RuntimeInstallPlan:
-    """One fixed ONNX runtime provider contract."""
-
-    provider_mode: str
-    label: str
-    provider: str
-    runtime_version: str
-    install_requirements: tuple[str, ...]
-
-
-_RUNTIME_INSTALL_PLANS = {
-    "cpu": RuntimeInstallPlan(
-        provider_mode="cpu",
-        label="CPU",
-        provider=CPU_PROVIDER,
-        runtime_version=ONNX_RUNTIME_VERSION,
-        install_requirements=(ONNX_RUNTIME_BASE_REQUIREMENT,),
-    ),
-    "cuda": RuntimeInstallPlan(
-        provider_mode="cuda",
-        label="CUDA",
-        provider="CUDAExecutionProvider",
-        runtime_version=ONNX_RUNTIME_VERSION,
-        install_requirements=(
-            ONNX_RUNTIME_BASE_REQUIREMENT,
-            CUDA_RUNTIME_REQUIREMENT,
-        ),
-    ),
-    "vulkan": RuntimeInstallPlan(
-        provider_mode="vulkan",
-        label="Vulkan",
-        provider=VULKAN_PROVIDER,
-        runtime_version=ONNX_RUNTIME_VERSION,
-        install_requirements=(ONNX_RUNTIME_BASE_REQUIREMENT, VULKAN_RUNTIME_REQUIREMENT),
-    ),
-}
-
-
-def runtime_install_plan(mode: str) -> RuntimeInstallPlan:
-    """Return the sole fixed contract for an update accelerator mode."""
-
-    try:
-        return _RUNTIME_INSTALL_PLANS[mode]
-    except KeyError as exc:
-        raise ValueError(f"unsupported accelerator mode: {mode}") from exc
-
-
 # Subprocess-probe memo: a doctor pass asks for the provider list from
 # several checks, and each cold probe spawns an interpreter that imports
 # onnxruntime (seconds on Windows). Providers reflect on-disk install state,
@@ -157,14 +106,14 @@ def available_provider_names() -> tuple[str, ...]:
 
     providers = list(ort.get_available_providers())
     try:
-        from daecore.inference.vulkan import registered_devices
+        from daecore.inference.webgpu import registered_devices
 
         registered_devices()
     except Exception:  # noqa: BLE001 - diagnostics name an installed but unavailable plugin below
         pass
     else:
-        if VULKAN_PROVIDER not in providers:
-            providers.append(VULKAN_PROVIDER)
+        if WEBGPU_PROVIDER not in providers:
+            providers.append(WEBGPU_PROVIDER)
     return tuple(providers)
 
 
@@ -227,7 +176,7 @@ def _detect_shadowed_provider_package(
     from importlib import metadata
 
     for package, provider in (
-        ('onnxruntime-ep-webgpu', VULKAN_PROVIDER),
+        ('onnxruntime-ep-webgpu', WEBGPU_PROVIDER),
         ('onnxruntime-gpu', 'CUDAExecutionProvider'),
     ):
         try:
@@ -288,7 +237,7 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
     providers = tuple(status.providers)
     realized = (
         "CUDAExecutionProvider" if "CUDAExecutionProvider" in providers
-        else VULKAN_PROVIDER if VULKAN_PROVIDER in providers
+        else WEBGPU_PROVIDER if WEBGPU_PROVIDER in providers
         else "CPUExecutionProvider" if "CPUExecutionProvider" in providers
         else None
     )
@@ -300,7 +249,7 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
         # installed Vulkan runtime on NVIDIA hardware is preserved.
         realized_mode = {
             "CUDAExecutionProvider": "cuda",
-            VULKAN_PROVIDER: "vulkan",
+            WEBGPU_PROVIDER: "vulkan",
         }.get(realized or "")
         requested = (
             realized_mode
@@ -376,7 +325,7 @@ def verify_runtime_provider(
         "available = discover()",
         "assert 'DmlExecutionProvider' not in available, 'DirectML runtimes are not supported'",
         "selected = next((provider for provider in (",
-        f"    'CUDAExecutionProvider', {VULKAN_PROVIDER!r}, 'CPUExecutionProvider'",
+        f"    'CUDAExecutionProvider', {WEBGPU_PROVIDER!r}, 'CPUExecutionProvider'",
         ") if provider in available), None)",
         "assert selected == target_provider, (available, target_provider)",
         "preload = getattr(ort, 'preload_dlls', None)",

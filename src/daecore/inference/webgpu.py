@@ -1,4 +1,4 @@
-"""Native Vulkan sessions through the pinned ONNX Runtime WebGPU plugin.
+"""Shared native sessions through the pinned ONNX Runtime WebGPU plugin.
 
 WebGPU is the inference API, not the selected device backend. Windows defaults
 can choose D3D12, so every session explicitly requires Vulkan. Registration does
@@ -12,7 +12,7 @@ import os
 import threading
 from pathlib import Path
 
-from daecore.inference.hardware import VULKAN_PLUGIN_VERSION, VULKAN_PROVIDER
+from daecore.inference.hardware import WEBGPU_PLUGIN_VERSION, WEBGPU_PROVIDER
 
 _lock = threading.Lock()
 _registered = False
@@ -47,15 +47,15 @@ def registered_devices():
             if ort.__version__ != ONNX_RUNTIME_VERSION:
                 raise RuntimeError(f'Vulkan requires ONNX Runtime {ONNX_RUNTIME_VERSION}; found {ort.__version__}')
             version = importlib.metadata.version('onnxruntime-ep-webgpu')
-            if version != VULKAN_PLUGIN_VERSION:
-                raise RuntimeError(f'Vulkan requires WebGPU plugin {VULKAN_PLUGIN_VERSION}; found {version}')
-            if plugin.get_ep_name() != VULKAN_PROVIDER:
+            if version != WEBGPU_PLUGIN_VERSION:
+                raise RuntimeError(f'Vulkan requires WebGPU plugin {WEBGPU_PLUGIN_VERSION}; found {version}')
+            if plugin.get_ep_name() != WEBGPU_PROVIDER:
                 raise RuntimeError('The Vulkan plugin reports an unexpected provider')
             loader = _load_system_vulkan()
             ort.register_execution_provider_library('daecore_vulkan', plugin.get_library_path())
             _loader = loader
             _registered = True
-        devices = [device for device in ort.get_ep_devices() if device.ep_name == VULKAN_PROVIDER]
+        devices = [device for device in ort.get_ep_devices() if device.ep_name == WEBGPU_PROVIDER]
     # Version 0.4.0 exposes one logical device and selects the physical adapter
     # by power preference. Do not interpret its logical ID as a DXGI ordinal.
     if len(devices) != 1:

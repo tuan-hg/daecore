@@ -42,6 +42,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 import build_release as release_custody  # noqa: E402
 from installation_verifier import (  # noqa: E402
@@ -59,6 +60,8 @@ from installation_verifier.receipt import (  # noqa: E402
     STATUS_UNDRIVEN,
     Receipt,
 )
+
+from daecore.runtime_contracts import runtime_modes  # noqa: E402
 
 # Every distribution this profile owes, grouped by what would stop it. Named
 # here rather than left implicit in the call sequence: a measurement that is
@@ -308,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
         help='Interrupt the candidate at one durable boundary, then require normal update recovery in this fresh sandbox.',
     )
     parser.add_argument(
-        '--accelerator', choices=('cpu', 'cuda', 'vulkan'), default='cpu',
+        '--accelerator', choices=runtime_modes(), default='cpu',
         help='Expected candidate mode after normal update (default: cpu).',
     )
     parser.add_argument(
@@ -443,7 +446,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # Only this supervisor imports source test support. Measured children
         # retain their allow-listed environment and installed entry points.
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
         from daecore.testing import launch
 
         expected_support = Path(__file__).resolve().parents[1] / 'src/daecore/testing/launch.py'

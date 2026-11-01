@@ -376,7 +376,7 @@ FAULT_TEST_INTERNALS = {
     'daecore.inference.sessions.provider_faults': {
         'tests/inference/test_provider_incidents.py': 'native fault messages and types from each provider failure class',
     },
-    'daecore.inference.vulkan': {
+    'daecore.inference.webgpu': {
         'tests/inference/test_placement_policy.py':
             'plugin devices and sessions that claim an accelerated provider but run material work on CPU',
         'tests/inference/test_vulkan.py':
@@ -985,7 +985,7 @@ def test_listed_modules_exist_and_each_internal_is_still_reached():
         ('tests/server/test_example.py', "monkeypatch.setattr('daecore.inference.profile.state.active_profile', f)\n"),
         ('tests/inference/test_example.py', 'from daecore.inference.batch_geometry import RealizationGeometry\n'),
         ('tests/inference/test_vulkan.py', 'from daecore.inference.batch_geometry import RealizationGeometry\n'),
-        ('eval/example.py', 'from daecore.inference.vulkan import registered_devices\n'),
+        ('eval/example.py', 'from daecore.inference.webgpu import registered_devices\n'),
         ('tests/inference/test_example.py', 'from daecore.inference.assurance_provider import placement_failure\n'),
         ('src/daecore/cli/example.py', 'from daecore.daemon.maintenance import adjudication\n'),
         ('tests/daemon/test_example.py',

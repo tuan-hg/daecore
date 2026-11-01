@@ -37,7 +37,7 @@ def test_fixed_provider_plans_own_install_and_verification_contracts():
     vulkan = accelerator.runtime_install_plan("vulkan")
 
     assert cpu.provider == "CPUExecutionProvider"
-    version, plugin = hardware.ONNX_RUNTIME_VERSION, hardware.VULKAN_PLUGIN_VERSION
+    version, plugin = hardware.ONNX_RUNTIME_VERSION, hardware.WEBGPU_PLUGIN_VERSION
     assert cpu.install_requirements == (f"onnxruntime=={version}",)
     assert cpu.runtime_version == version
     assert cuda.provider == "CUDAExecutionProvider"
@@ -79,7 +79,7 @@ def test_candidate_gate_installs_then_proves_the_exact_provider():
 
     assert installed == [
         f"onnxruntime=={hardware.ONNX_RUNTIME_VERSION}",
-        f"onnxruntime-ep-webgpu=={hardware.VULKAN_PLUGIN_VERSION}",
+        f"onnxruntime-ep-webgpu=={hardware.WEBGPU_PLUGIN_VERSION}",
     ]
     assert verify.call_count == 2
 
@@ -169,7 +169,7 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
     runtime.preload_dlls = lambda **kwargs: preloaded.append(kwargs)
     monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
     monkeypatch.setitem(sys.modules, 'onnxruntime.datasets', SimpleNamespace(get_example=lambda _: 'sigmoid.onnx'))
-    monkeypatch.setattr(importlib.metadata, 'version', lambda name: hardware.VULKAN_PLUGIN_VERSION
+    monkeypatch.setattr(importlib.metadata, 'version', lambda name: hardware.WEBGPU_PLUGIN_VERSION
                         if name == 'onnxruntime-ep-webgpu' else hardware.ONNX_RUNTIME_VERSION)
     helpers = {
         'available_provider_names': lambda: (plan.provider, *offered, 'CPUExecutionProvider'),

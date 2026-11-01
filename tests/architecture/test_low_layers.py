@@ -55,7 +55,8 @@ MODULE_LEVEL = {
         'daecore.time_utils',
     }),
     # Probes suppress windows and strip one-hop handoffs with the stdlib leaf.
-    'hardware': frozenset({'daecore.subprocesses', 'daecore.relay_support.environment'}),
+    'hardware': frozenset({'daecore.subprocesses', 'daecore.relay_support.environment',
+                           'daecore.runtime_contracts'}),
     'native': frozenset(),
 }
 # Layer -> what its modules import from outside it only when a function runs.

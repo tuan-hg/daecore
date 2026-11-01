@@ -108,7 +108,7 @@ LAYERS = {
             'daecore.inference.hardware',
             'daecore.inference.probe',
             'daecore.inference.system',
-            'daecore.inference.vulkan',
+            'daecore.inference.webgpu',
         ),
         'profile': (
             'daecore.inference.admission_teacher',

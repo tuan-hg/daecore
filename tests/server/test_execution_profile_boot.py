@@ -12,7 +12,7 @@ import json
 import pytest
 
 from daecore.inference import profile as execution_profile
-from daecore.inference.hardware import ONNX_RUNTIME_VERSION, VULKAN_PLUGIN_VERSION
+from daecore.inference.hardware import ONNX_RUNTIME_VERSION, WEBGPU_PLUGIN_VERSION
 from daecore.inference.profile import ModelRole
 from daecore.server import boot as server_boot
 from daecore.server import health as server_health
@@ -47,7 +47,7 @@ def _providers(monkeypatch, values):
     monkeypatch.setattr("onnxruntime.get_ep_devices", lambda: [])
 
 
-@pytest.mark.parametrize('plugin_version', [VULKAN_PLUGIN_VERSION, '0.3.0', None])
+@pytest.mark.parametrize('plugin_version', [WEBGPU_PLUGIN_VERSION, '0.3.0', None])
 def test_boot_discovers_plugin_and_checks_its_own_version(profile_home, monkeypatch, plugin_version):
     from importlib.metadata import PackageNotFoundError
     from types import SimpleNamespace
@@ -63,7 +63,7 @@ def test_boot_discovers_plugin_and_checks_its_own_version(profile_home, monkeypa
             return plugin_version
         return ONNX_RUNTIME_VERSION
     monkeypatch.setattr('importlib.metadata.version', version)
-    monkeypatch.setattr('daecore.inference.vulkan.registered_devices',
+    monkeypatch.setattr('daecore.inference.webgpu.registered_devices',
                         lambda: [SimpleNamespace(ep_name='WebGpuExecutionProvider')])
     server_boot.common_boot(start_lifecycle_services=False)
     record = execution_profile.load_state_strict()
@@ -164,7 +164,7 @@ def test_an_accelerated_profile_refuses_a_runtime_that_also_offers_directml(
     _providers(monkeypatch, [lead, 'CPUExecutionProvider'])
     monkeypatch.setattr(
         'importlib.metadata.version',
-        lambda name: VULKAN_PLUGIN_VERSION if name == 'onnxruntime-ep-webgpu' else ONNX_RUNTIME_VERSION,
+        lambda name: WEBGPU_PLUGIN_VERSION if name == 'onnxruntime-ep-webgpu' else ONNX_RUNTIME_VERSION,
     )
     server_boot.common_boot(start_lifecycle_services=False)
     assert execution_profile.load_state().record.suspect is None

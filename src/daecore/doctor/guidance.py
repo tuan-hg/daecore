@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from daecore._exclusive_lock import LockFault
 from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
+from daecore.runtime_contracts import ACCELERATOR_REPAIR_COMMAND
 
 # `--accelerator` is hidden from help, so the action lists every accepted mode.
-_ACCELERATOR_ACTION = "Run `daecore setup --accelerator <auto|cpu|cuda|vulkan>`."
+_ACCELERATOR_ACTION = f"Run `{ACCELERATOR_REPAIR_COMMAND}`."
 _MODEL_REPAIR_ACTION = f"Run `{MODEL_REPAIR_COMMAND}`."
 _LOCK_REPAIR_ACTION = f"{LockFault.repair[:1].upper()}{LockFault.repair[1:]}, then rerun `daecore doctor`."
 _RECOVERY_ACTION = (
