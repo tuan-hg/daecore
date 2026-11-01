@@ -45,9 +45,9 @@ def test_every_production_entry_and_allowlist_names_only_the_release_models():
     bundle = json.loads((REGISTRY / 'memory-retrieval-bundle-v2.json').read_text())
     assert bundle['retriever']['published_id'].lower() == EMBEDDER_MODEL_ID
     assert bundle['reranker']['published_id'].lower() == RERANKER_MODEL_ID
-    assert sorted(p.mode for p in execution_profile.PROFILES.values()) == ['cpu', 'cuda', 'vulkan']
+    assert sorted(p.mode for p in execution_profile.PROFILES.values()) == ['cpu', 'cuda', 'metal', 'vulkan']
     contracts = {p.embedding_compatibility.contract_id for p in execution_profile.PROFILES.values()}
-    assert set(execution_profile.COMPATIBILITY_CONTRACTS) == contracts and len(contracts) == 1
+    assert set(execution_profile.COMPATIBILITY_CONTRACTS) == contracts and len(contracts) == 2
 
 
 @pytest.mark.parametrize('profile', execution_profile.PROFILES.values(), ids=lambda p: p.mode)
@@ -55,8 +55,10 @@ def test_profile_roles_bind_the_registered_graphs_and_qualified_providers(profil
     embedder = EMBED_MODEL_SPECS[EMBEDDER_MODEL_ID]
     contract = profile.embedding_compatibility
     assert (contract.model_id, contract.revision, contract.onnx_file) == (embedder.model_id, embedder.revision, embedder.onnx_file)
-    assert set(contract.approved_corpus_realizations) == {'fp32-cpu', 'fp32-cuda', 'fp32-vulkan'}
-    assert set(contract.approved_query_realizations) == {'fp32-cpu', 'fp32-cuda'}
+    assert set(contract.approved_corpus_realizations) == (
+        {'fp32-metal'} if profile.mode == 'metal' else {'fp32-cpu', 'fp32-cuda', 'fp32-vulkan'})
+    assert set(contract.approved_query_realizations) == (
+        {'fp32-cpu'} if profile.mode == 'metal' else {'fp32-cpu', 'fp32-cuda'})
     for role in (ModelRole.CORPUS_EMBEDDING, ModelRole.QUERY_EMBEDDING):
         placement = profile.placement(role)
         assert placement.model_id == EMBEDDER_MODEL_ID

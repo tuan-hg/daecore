@@ -15,12 +15,15 @@ from daecore.storage.index import model_policy
 from tests._helpers.rerank_staging import _fixture_realization
 
 
-def test_registered_serving_identities_keep_the_qualified_score_mapping():
+def test_registered_serving_identities_keep_the_existing_score_mappings():
     # These published identities bind the packaged calibration. Changing one
     # requires a newly qualified mapping, even when inference itself is unchanged.
     expected = {
         'cuda-fp16': 'bb87e78ec567a2b9f4a12860df1c91152edaf5b8bf1bd7f7777232fba9507b55',
         'vulkan-fp32': '8f94ce4b56ddf2fed6492a3759b03d34cf27231f1c8574b8bdfef939d7e3c4c9',
+        # A new backend gets a distinct identity. Its mapping must be qualified
+        # independently; this pin alone is not evidence of calibration.
+        'metal-fp32': '085f6564ad71370bbd9abcf59409762fe903e2de0cfb66c96b1b45e689e18007',
     }
     actual = {
         realization.realization: spec.serving_identity(realization)['sha256']

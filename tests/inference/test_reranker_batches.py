@@ -17,6 +17,7 @@ from tests.inference._batch_support import warm_background_holds
 def reranker(monkeypatch):
     model = module.LoraOnnxReranker.__new__(module.LoraOnnxReranker)
     model.sequence_profile = None
+    model.pad_multiple_of_four = False
     model.length_sort = True
     model.batch_size = 16
     model._batch_lock = threading.Lock()
@@ -63,6 +64,33 @@ def test_oom_replans_pending_pairs_and_preserves_shorter_shapes(reranker):
     assert list(reranker.rerank('query', ['1', '2', '3', '4'])) == [1., 2., 3., 4.]
     assert reranker.calls == [(4, 4), (2, 4), (2, 2)]
     assert reranker._geometry.overflow_events == 1
+
+
+def test_metal_padding_preserves_content_and_accounts_for_the_actual_width(reranker, monkeypatch):
+    reranker.pad_multiple_of_four = True
+    observed, planned = [], []
+    run = reranker.session.run
+    batch = module.inference_batch
+
+    def capture(names, feeds):
+        observed.append({key: value.copy() for key, value in feeds.items()})
+        return run(names, feeds)
+
+    def plan(**kwargs):
+        planned.append(kwargs['tokens'])
+        return batch(**kwargs)
+
+    monkeypatch.setattr(reranker.session, 'run', capture)
+    monkeypatch.setattr(module, 'inference_batch', plan)
+    assert list(reranker.rerank('query', ['4', '3', '32'], batch_size=1)) == [4., 3., 32.]
+    assert reranker.calls == [(1, 33), (1, 5), (1, 3)]
+    assert planned[0] >= 33  # A 32-token plan would undercount the padded row.
+    for feeds, length in zip(observed, (32, 4, 3), strict=True):
+        mask = feeds['attention_mask'][0]
+        assert int(mask.sum()) == length
+        assert feeds['input_ids'][0][mask.astype(bool)].tolist() == [length] * length
+        if length % 4 == 0:
+            assert mask[-1] == 0 and feeds['input_ids'][0][-1] == 0
 
 
 def test_background_reranking_learns_completed_holds_without_reordering(reranker, monkeypatch):

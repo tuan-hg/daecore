@@ -12,6 +12,7 @@ from daecore.daemon.identity import (
 )
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import RELAY_PROTOCOL_VERSION
+from daecore.runtime_contracts import provider_label
 from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import (
     refusal_snapshot,
@@ -46,14 +47,6 @@ _LAST_INDEX_DURATION_CACHE_LOCK = threading.Lock()
 _LAST_INDEX_DURATION_CACHE_KEY: tuple[str, int] | None = None
 
 _LAST_INDEX_DURATION_CACHE_VALUE: float | None = None
-
-_ACCEL_LABELS = {
-    'WebGpuExecutionProvider': 'Vulkan',
-    'CUDAExecutionProvider': 'CUDA',
-    'ROCMExecutionProvider': 'ROCm',
-    'CoreMLExecutionProvider': 'CoreML',
-}
-
 
 def _execution_profile_health() -> dict | None:
     """The profile authority's snapshot for `/health`; never raises.
@@ -232,7 +225,7 @@ def accelerator_info_cached() -> dict | None:
             detected = _detect_accel()
             provs = list(detected.accelerated_providers)
             label = (
-                ', '.join(_ACCEL_LABELS.get(p, p) for p in provs) if provs else 'CPU'
+                ', '.join(provider_label(p, platform=detected.platform) for p in provs) if provs else 'CPU'
             )
             _ACCEL_INFO_CACHE = {'providers': provs, 'label': label, 'device': detected.gpu_hardware_detail}
         except Exception as exc:  # noqa: BLE001 - health reports no accelerator rather than failing

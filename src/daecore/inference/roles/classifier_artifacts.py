@@ -586,11 +586,16 @@ class ClassifierRealization:
     key: str
     geometry: RealizationGeometry | None = None
     fixed_rows: int = 1
+    backend: str | None = None
 
 
 def select_realization(realizations, provider: str) -> ClassifierRealization | None:
     """Select the bundle's execution policy for one provider."""
-    return next((entry for entry in realizations if entry.provider == provider), None)
+    from daecore.runtime_contracts import WEBGPU_PROVIDER, runtime_mode_for_provider
+
+    return next((entry for entry in realizations if entry.provider == provider
+                 and (provider != WEBGPU_PROVIDER
+                      or (entry.backend or 'vulkan') == runtime_mode_for_provider(provider))), None)
 
 
 @dataclass(frozen=True)
@@ -709,6 +714,15 @@ CLASSIFIER_BUNDLE = ClassifierBundleSpec(
                 reference_ms_per_row=150.0,
             ),
         ),
+        ClassifierRealization(
+            'WebGpuExecutionProvider', 'gliclass-fp32-metal',
+            RealizationGeometry(
+                max_tokens=GLICLASS_MAX_LEN, floor_rows=1, max_rows=1,
+                bytes_per_row_token=512 << 10,
+                reference_ms_per_row=150.0,
+            ),
+            backend='metal',
+        ),
     ),
 )
 
@@ -724,8 +738,7 @@ def filter_classifier_providers(
     pinned release bundle's.
     """
     registered = CLASSIFIER_BUNDLE.realizations if realizations is None else realizations
-    qualified = {entry.provider for entry in registered}
-    filtered = [p for p in providers if p in qualified]
+    filtered = [p for p in providers if select_realization(registered, p) is not None]
     return filtered or ['CPUExecutionProvider']
 
 

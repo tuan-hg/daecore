@@ -302,6 +302,7 @@ def test_registered_reranker_sorts_by_exact_length_and_restores_input_order() ->
     )
     instance.sequence_profile = PRODUCTION_RERANK_SEQUENCE_PROFILE
     instance.batch_size = 2
+    instance.pad_multiple_of_four = False
     instance._geometry = None
     instance._batch_lock = __import__("threading").Lock()
     instance.length_sort = True

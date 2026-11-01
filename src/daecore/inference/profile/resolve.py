@@ -51,6 +51,8 @@ def classify_gpu_vendor(detail: str | None) -> str | None:
         return "amd"
     if any(marker in lowered for marker in _INTEL_MARKERS):
         return "intel"
+    if lowered.startswith('apple '):
+        return "apple"
     return "unknown"
 
 
@@ -91,6 +93,9 @@ def _applicability(
     elif profile.gpu_requirement == "nvidia":
         if not hardware.gpu_detected or hardware.gpu_vendor != "nvidia":
             return "no supported NVIDIA GPU detected"
+    elif profile.gpu_requirement == "apple":
+        if not hardware.gpu_detected or hardware.gpu_vendor != "apple":
+            return "no Apple GPU detected"
     return None
 
 
@@ -98,7 +103,7 @@ def supported_modes(hardware: HardwareSnapshot | None = None) -> tuple[str, ...]
     """Explicit modes this machine can serve, always including ``auto``/``cpu``."""
     snapshot = hardware or probe_hardware()
     modes = ["auto", "cpu"]
-    for mode in ("vulkan", "cuda"):
+    for mode in ("vulkan", "cuda", "metal"):
         if _applicability(profile_for_mode(mode), snapshot) is None:
             modes.append(mode)
     return tuple(modes)
@@ -109,8 +114,8 @@ def resolve_auto(hardware: HardwareSnapshot | None = None) -> Resolution:
 
     Windows and Linux x64 with supported NVIDIA hardware resolve to the CUDA
     profile; Windows or Linux x64 with a supported AMD or Intel GPU resolves to
-    Vulkan; everything else — no GPU, unsupported vendors, Windows ARM,
-    macOS — resolves to CPU. Each mode maps to its currently selectable
+    Vulkan; Apple Silicon with an Apple GPU resolves to Metal. Everything
+    else resolves to CPU. Each mode maps to its currently selectable
     profile, so a newly qualified profile re-points the mode without changing
     what existing installations recorded.
     """
@@ -127,10 +132,15 @@ def resolve_auto(hardware: HardwareSnapshot | None = None) -> Resolution:
             profile=vulkan,
             reason=f"{snapshot.platform} x64 with supported GPU ({snapshot.gpu_detail})",
         )
+    metal = profile_for_mode("metal")
+    if _applicability(metal, snapshot) is None:
+        return Resolution(profile=metal, reason=f"Apple Silicon with Metal ({snapshot.gpu_detail})")
     if snapshot.platform == "win32":
         detail = _applicability(vulkan, snapshot)
     elif snapshot.platform == "linux":
         detail = _applicability(cuda, snapshot)
+    elif snapshot.platform == "darwin":
+        detail = _applicability(metal, snapshot)
     else:
         detail = f"no accelerated profile is registered for {snapshot.platform}"
     return Resolution(profile=profile_for_mode("cpu"), reason=f"cpu floor: {detail}")

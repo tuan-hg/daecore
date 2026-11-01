@@ -288,6 +288,12 @@ def _reassert_execution_profile() -> None:
             f'realizes {realized_lead or "no supported provider"}, expected '
             f'{expected_lead}'
         )
+    else:
+        from daecore.runtime_contracts import runtime_mode_for_provider
+
+        realized_mode = runtime_mode_for_provider(realized_lead)
+        if realized_mode != active.profile.mode:
+            mismatches.append(f'native backend is {realized_mode}, expected {active.profile.mode}')
     if mismatches:
         reason = '; '.join(mismatches) + (
             f'; repair: {execution_profile.PROFILE_STATE_REPAIR}'

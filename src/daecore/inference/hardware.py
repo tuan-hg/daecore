@@ -24,8 +24,32 @@ from daecore.runtime_contracts import (
     WEBGPU_PLUGIN_VERSION,
     WEBGPU_PROVIDER,
     WEBGPU_RUNTIME_REQUIREMENT,
+    runtime_mode_for_provider,
 )
 from daecore.subprocesses import no_window_kwargs, python_command
+
+_MAC_METAL_DEVICE_PROBE = '''
+import ctypes, json
+# Command-line Metal discovery needs CoreGraphics loaded too. Keep all
+# native objects in this bounded child, outside the importing process.
+graphics = ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics', mode=ctypes.RTLD_GLOBAL)
+metal = ctypes.CDLL('/System/Library/Frameworks/Metal.framework/Metal')
+metal.MTLCreateSystemDefaultDevice.argtypes = []
+metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+device = metal.MTLCreateSystemDefaultDevice()
+name = None
+if device:
+    objc = ctypes.CDLL('/usr/lib/libobjc.A.dylib')
+    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    objc.sel_registerName.restype = ctypes.c_void_p
+    # Fixed signatures are required by the ARM64 Objective-C calling convention.
+    object_call = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(('objc_msgSend', objc))
+    string_call = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(('objc_msgSend', objc))
+    label = object_call(device, objc.sel_registerName(b'name'))
+    raw = string_call(label, objc.sel_registerName(b'UTF8String')) if label else None
+    name = raw.decode('utf-8') if raw else None
+print(json.dumps({'name': name}))
+'''
 
 
 @dataclass(frozen=True)
@@ -107,6 +131,23 @@ def _windows_video_controller() -> str | None:
 def detect_gpu_hardware() -> tuple[bool, str | None]:
     """Best-effort local GPU detection without importing heavy ML stacks."""
 
+    if sys.platform == 'darwin':
+        # A headless virtual Metal device is absent from system_profiler's
+        # display inventory. Ask Metal itself, without a compiler or ML import;
+        # real graph execution must still pass before profile activation.
+        try:
+            completed = subprocess.run(
+                python_command(_MAC_METAL_DEVICE_PROBE),
+                env=child_environment(), capture_output=True, text=True,
+                timeout=5.0, check=False, **no_window_kwargs(),
+            )
+            if completed.returncode == 0:
+                name = json.loads(completed.stdout).get('name')
+                if isinstance(name, str) and name.strip():
+                    return True, name.strip()
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+            pass
+        return False, None
     nvidia = _nvidia_smi_gpu()
     if nvidia:
         return True, nvidia
@@ -366,12 +407,13 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
     """
 
     probe = (
-        "import json\n"
+        "import json, sys\n"
         "import onnxruntime as ort\n"
         "from daecore.inference.accelerator import available_provider_names\n"
         "print(json.dumps({\n"
         "    'providers': list(available_provider_names()),\n"
         "    'version': ort.__version__,\n"
+        "    'platform': sys.platform,\n"
         "}))\n"
     )
     try:
@@ -397,22 +439,22 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
         payload = json.loads(completed.stdout)
         providers = payload["providers"]
         version = payload["version"]
+        observed_platform = payload['platform']
         if not isinstance(providers, list) or not all(
             isinstance(provider, str) for provider in providers
         ):
             raise TypeError("providers must be a list of strings")
         if not isinstance(version, str) or not version:
             raise TypeError("version must be a non-empty string")
+        if not isinstance(observed_platform, str) or not observed_platform:
+            raise TypeError("platform must be a non-empty string")
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise RuntimeError("active ONNX runtime returned an invalid provider list") from exc
     if "DmlExecutionProvider" in providers:
         raise RuntimeError("the active ONNX runtime is a DirectML build, which is not supported")
-    if "CUDAExecutionProvider" in providers:
-        return "cuda", version
-    if WEBGPU_PROVIDER in providers:
-        return "vulkan", version
-    if CPU_PROVIDER in providers:
-        return "cpu", version
+    for provider in (CUDA_PROVIDER, WEBGPU_PROVIDER, CPU_PROVIDER):
+        if provider in providers:
+            return runtime_mode_for_provider(provider, platform=observed_platform), version
     raise RuntimeError(f"active ONNX runtime exposes no supported provider: {providers}")
 
 

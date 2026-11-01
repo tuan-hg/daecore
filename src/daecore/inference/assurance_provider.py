@@ -562,10 +562,10 @@ class AccelerationProvider:
                 "acceleration_declined",
                 counts,
             )
-        required = {
-            "vulkan": "WebGpuExecutionProvider",
-            "cuda": "CUDAExecutionProvider",
-        }.get(active.profile.mode)
+        from daecore.runtime_contracts import runtime_install_plan
+
+        required = (runtime_install_plan(active.profile.mode).provider
+                    if active.profile.mode != 'cpu' else None)
         if required is not None:
             if required in providers and accelerated:
                 return self._result(

@@ -563,6 +563,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
 
 ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'embeddinggemma-300m-memory-ft-v2-fp32.query-fp32.v1': 'current',
+    'embeddinggemma-300m-memory-ft-v2-metal.query-fp32.v1': 'current',
     'daecore.acceleration-assurance.v1': 'assurance-maintenance',
     'daecore.admission-decision-input.v1': 'retrieval-evaluation',
     'daecore.admission-decision-route.v1': 'retrieval-evaluation',
@@ -599,6 +600,7 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
 
 ANONYMOUS_IDENTITY_TEST_OWNERS: dict[str, str] = {
     'embeddinggemma-300m-memory-ft-v2-fp32.query-fp32.v1': 'tests/inference/test_release_models.py',
+    'embeddinggemma-300m-memory-ft-v2-metal.query-fp32.v1': 'tests/inference/test_metal.py',
     'daecore.embed-model.v1': 'tests/inference/test_model_registry.py',
     'daecore.model-artifact-manifest.v1': 'tests/inference/test_model_assets.py',
     'daecore.model-bundle-verified.v2': 'tests/inference/test_model_assets.py',

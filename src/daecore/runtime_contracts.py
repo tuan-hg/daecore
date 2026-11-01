@@ -5,6 +5,7 @@ is imported or probed here; execution-profile ownership stays in inference.
 """
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 CPU_PROVIDER = "CPUExecutionProvider"
@@ -43,6 +44,8 @@ _RUNTIME_INSTALL_PLANS = {
                                (ONNX_RUNTIME_BASE_REQUIREMENT, CUDA_RUNTIME_REQUIREMENT)),
     'vulkan': RuntimeInstallPlan('vulkan', 'Vulkan', WEBGPU_PROVIDER, ONNX_RUNTIME_VERSION,
                                  (ONNX_RUNTIME_BASE_REQUIREMENT, WEBGPU_RUNTIME_REQUIREMENT)),
+    'metal': RuntimeInstallPlan('metal', 'Metal', WEBGPU_PROVIDER, ONNX_RUNTIME_VERSION,
+                                (ONNX_RUNTIME_BASE_REQUIREMENT, WEBGPU_RUNTIME_REQUIREMENT)),
 }
 SUPPORTED_ACCELERATOR_MODES = ('auto', *_RUNTIME_INSTALL_PLANS)
 
@@ -58,6 +61,20 @@ def runtime_install_plan(mode: str) -> RuntimeInstallPlan:
         return _RUNTIME_INSTALL_PLANS[mode]
     except KeyError as exc:
         raise ValueError(f'unsupported accelerator mode: {mode}') from exc
+
+
+def runtime_mode_for_provider(provider: str, *, platform: str | None = None) -> str | None:
+    """Native backend behind a provider in the observed process's platform."""
+    if provider == WEBGPU_PROVIDER:
+        return 'metal' if (platform or sys.platform) == 'darwin' else 'vulkan'
+    return {CPU_PROVIDER: 'cpu', CUDA_PROVIDER: 'cuda'}.get(provider)
+
+
+def provider_label(provider: str, *, platform: str | None = None, mode: str | None = None) -> str:
+    if mode not in _RUNTIME_INSTALL_PLANS or runtime_install_plan(mode).provider != provider:
+        mode = runtime_mode_for_provider(provider, platform=platform)
+    return (runtime_install_plan(mode).label if mode else
+            {'ROCMExecutionProvider': 'ROCm'}.get(provider, provider.removesuffix('ExecutionProvider')))
 
 
 ACCELERATOR_REPAIR_COMMAND = f"daecore setup --accelerator <{'|'.join(SUPPORTED_ACCELERATOR_MODES)}>"

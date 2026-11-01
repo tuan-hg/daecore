@@ -265,8 +265,14 @@ def test_every_accelerated_lead_requires_profile_evidence(monkeypatch, tmp_path,
         assert not hasattr(options, 'enable_profiling')
 
 
-def test_labels_come_from_the_shared_provider_table():
-    assert accelerator_label(VULKAN) == 'Vulkan'
+@pytest.mark.parametrize('platform,label', [('linux', 'Vulkan'), ('darwin', 'Metal')])
+def test_labels_come_from_the_shared_provider_table(monkeypatch, platform, label):
+    from types import SimpleNamespace
+
+    from daecore import runtime_contracts
+
+    monkeypatch.setattr(runtime_contracts, 'sys', SimpleNamespace(platform=platform))
+    assert accelerator_label(VULKAN) == label
     assert accelerator_label(CUDA) == 'CUDA'
     assert accelerator_label(ROCM) == 'ROCm'
     assert accelerator_label('FutureExecutionProvider') == 'Future'

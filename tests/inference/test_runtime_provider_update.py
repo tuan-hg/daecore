@@ -22,6 +22,7 @@ def test_runtime_mode_uses_realized_provider_and_prefers_cuda():
                     "CPUExecutionProvider",
                 ],
                 "version": hardware.ONNX_RUNTIME_VERSION,
+                "platform": "win32",
             }
         ),
         stderr="",

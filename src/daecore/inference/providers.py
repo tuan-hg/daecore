@@ -236,7 +236,7 @@ def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_b
         return {'sess_options': options,
                 'providers': provider_entries(providers, cuda_memory_limit_bytes=cuda_memory_limit_bytes)}
     if providers not in ([WEBGPU_PROVIDER], [WEBGPU_PROVIDER, 'CPUExecutionProvider']):
-        raise ValueError('Vulkan must be the lead provider with only CPU shape/control allowance')
+        raise ValueError('WebGPU must be the lead provider with only CPU shape/control allowance')
     if options is None:
         options = resident_session_options()
     if 'CPUExecutionProvider' not in providers:

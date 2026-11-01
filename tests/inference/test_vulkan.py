@@ -64,6 +64,7 @@ def plugin(monkeypatch, tmp_path):
         return loader
 
     monkeypatch.setattr(webgpu, 'os', SimpleNamespace(name='nt'))
+    monkeypatch.setattr(webgpu, 'sys', SimpleNamespace(platform='win32'))
     monkeypatch.setattr(ctypes, 'WinDLL', load, raising=False)
     return state
 
@@ -72,7 +73,7 @@ def test_pinned_plugin_registers_once_and_keeps_the_system_loader(plugin):
     device, calls = plugin.device, plugin.calls
     assert webgpu.registered_devices() == [device]
     assert webgpu.registered_devices() == [device]
-    assert calls == [('daecore_vulkan', 'qualified-plugin')]
+    assert calls == [('daecore_webgpu', 'qualified-plugin')]
     assert plugin.loads == ['kernel32', str(plugin.system / 'vulkan-1.dll')]
     gc.collect()
     assert len(plugin.loaders) == 1 and plugin.loaders[0]() is not None
@@ -113,7 +114,7 @@ def test_failed_loader_does_not_poison_a_later_retry(plugin):
 def test_changed_plugin_device_contract_is_refused(plugin, count):
     runtime, device = plugin.runtime, plugin.device
     runtime.get_ep_devices = lambda: [device] * count
-    with pytest.raises(RuntimeError, match='Expected one Vulkan plugin device'):
+    with pytest.raises(RuntimeError, match='Expected one WebGPU plugin device'):
         webgpu.registered_devices()
 
 
@@ -135,6 +136,19 @@ def test_vulkan_sessions_do_not_override_plugin_selection_with_a_provider_list(p
     # shapes and can starve a later single-row call under desktop contention.
     assert settings['storageBufferCacheMode'] == 'lazyRelease'
     assert (('config', 'session.disable_cpu_ep_fallback', '1') in configured) is not cpu_control
+
+
+def test_metal_uses_native_selection_and_keeps_strict_plugin_options(monkeypatch):
+    monkeypatch.setattr(webgpu, 'sys', SimpleNamespace(platform='darwin'))
+    devices = [object()]
+    monkeypatch.setattr(webgpu, 'registered_devices', lambda: devices)
+    seen = []
+    webgpu.configure_session(SimpleNamespace(add_provider_for_devices=lambda *args: seen.append(args)))
+    configured, options = seen[0]
+    assert configured is devices
+    assert 'dawnBackendType' not in options  # Plugin 0.4.0 rejects the literal Metal.
+    assert options['enableInt64'] == '1'
+    assert options['storageBufferCacheMode'] == 'lazyRelease'
 
 
 @pytest.mark.parametrize('chain', [

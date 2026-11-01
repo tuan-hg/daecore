@@ -8,9 +8,11 @@ marker on mismatch and clearing a stale one on match.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from daecore import runtime_contracts
 from daecore.inference import profile as execution_profile
 from daecore.inference.hardware import ONNX_RUNTIME_VERSION, WEBGPU_PLUGIN_VERSION
 from daecore.inference.profile import ModelRole
@@ -22,6 +24,7 @@ from tests._helpers.boot import isolated_content_plane
 @pytest.fixture()
 def profile_home(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(runtime_contracts, 'sys', SimpleNamespace(platform='win32'))
     execution_profile.invalidate_cache()
     isolated_content_plane(monkeypatch)
     yield tmp_path / "home"
@@ -85,6 +88,23 @@ def test_unrealized_recorded_mode_is_marked_suspect(profile_home, monkeypatch):
     marker = record.suspect["profile"]
     assert "realizes CPUExecutionProvider" in marker["reason"]
     assert execution_profile.PROFILE_STATE_REPAIR in marker["reason"]
+
+
+@pytest.mark.parametrize('profile_id,platform,healthy', [
+    ('metal.r1', 'darwin', True), ('metal.r1', 'linux', False), ('vulkan.r1', 'darwin', False),
+])
+def test_boot_checks_the_native_backend_behind_webgpu(profile_home, monkeypatch, profile_id, platform, healthy):
+    _record(profile_id)
+    monkeypatch.setattr(runtime_contracts, 'sys', SimpleNamespace(platform=platform))
+    _providers(monkeypatch, ['WebGpuExecutionProvider', 'CPUExecutionProvider'])
+    monkeypatch.setattr('importlib.metadata.version', lambda name:
+                        WEBGPU_PLUGIN_VERSION if name == 'onnxruntime-ep-webgpu' else ONNX_RUNTIME_VERSION)
+    server_boot.common_boot(start_lifecycle_services=False)
+    record = execution_profile.load_state_strict()
+    if healthy:
+        assert record.suspect is None
+    else:
+        assert 'native backend is' in record.suspect['profile']['reason']
 
 
 def test_realized_mode_clears_a_stale_boot_suspect(profile_home, monkeypatch):

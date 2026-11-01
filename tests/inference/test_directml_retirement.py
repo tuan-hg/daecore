@@ -62,7 +62,7 @@ def test_a_record_requesting_directml_alone_is_refused(tmp_path, monkeypatch, fi
 ])
 def test_a_directml_runtime_is_refused_whatever_else_it_offers(monkeypatch, providers):
     def run(command, **_kwargs):
-        payload = {'providers': providers, 'version': '1.24.4'}
+        payload = {'platform': 'win32', 'providers': providers, 'version': '1.24.4'}
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr='')
 
     monkeypatch.setattr(hardware.subprocess, 'run', run)

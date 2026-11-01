@@ -42,7 +42,7 @@ from daecore.runtime_contracts import (
 )
 
 STATE_FILENAME = "execution-profile.json"
-_STATE_SCHEMA = 1
+_STATE_SCHEMA = 2
 
 _REQUIRED_KEYS = frozenset({
     "schema",
@@ -60,7 +60,7 @@ _REQUIRED_KEYS = frozenset({
     "updated_at",
 })
 
-_RUNTIME_KEYS = frozenset({"distribution", "onnx_runtime_version", "runtime_target"})
+_RUNTIME_KEYS = frozenset({"mode", "distribution", "onnx_runtime_version", "runtime_target"})
 _VERIFICATION_KEYS = frozenset({"verified_at", "result", "detail"})
 _UNFINISHED_KEYS = frozenset({"profile", "reason", "repair", "recorded_at"})
 _PENDING_KEYS = frozenset({
@@ -115,10 +115,7 @@ class ProfileRecord:
     @property
     def mode(self) -> str:
         """The recorded runtime choice, independent of this release's models."""
-        return next(
-            mode for mode in runtime_modes()
-            if distribution_for_mode(mode) == self.active_runtime["distribution"]
-        )
+        return self.active_runtime["mode"]
 
     def payload(self) -> dict:
         return {
@@ -211,6 +208,10 @@ def _validate(payload: object) -> ProfileRecord:
     if not isinstance(runtime, dict):
         raise ValueError("active_runtime must be an object")
     _check_keys(runtime, _RUNTIME_KEYS, "active_runtime")
+    if runtime['mode'] not in runtime_modes():
+        raise ValueError("active_runtime mode is invalid")
+    if runtime['distribution'] != distribution_for_mode(runtime['mode']):
+        raise ValueError("active_runtime distribution does not match its mode")
     roles = payload["roles"]
     expected_roles = {role.value for role in ModelRole}
     if not isinstance(roles, dict) or set(roles) != expected_roles:
@@ -238,8 +239,8 @@ def _validate(payload: object) -> ProfileRecord:
             raise ValueError("embedding_compatibility does not match the registered active profile")
         if runtime.get("distribution") != distribution_for_mode(registered.mode):
             raise ValueError("active_runtime distribution does not match the active profile")
-    if runtime.get("distribution") not in {distribution_for_mode(mode) for mode in runtime_modes()}:
-        raise ValueError("active_runtime distribution is invalid")
+        if runtime['mode'] != registered.mode:
+            raise ValueError("active_runtime mode does not match the active profile")
     if not isinstance(runtime.get("onnx_runtime_version"), str) or not runtime.get(
         "onnx_runtime_version"
     ):
@@ -602,6 +603,7 @@ def build_activation_record(
         requested_source=requested_source,
         active_profile=profile.profile_id,
         active_runtime={
+            "mode": profile.mode,
             "distribution": distribution_for_mode(profile.mode),
             "onnx_runtime_version": onnx_runtime_version,
             "runtime_target": runtime_target,

@@ -9,6 +9,12 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
+from daecore.runtime_contracts import (
+    CPU_PROVIDER,
+    provider_label,
+    runtime_install_plan,
+    runtime_modes,
+)
 from daecore.status.snapshot import STATUS_SCHEMA_VERSION, STATUS_TIMES, build_status_snapshot
 
 # Command types whose last outcome the Installation block reports.
@@ -20,9 +26,7 @@ _MODEL_JOBS = {'embedder': ('corpus_embedding', 'query_embedding'), 'reranker': 
 _JOBS = {'corpus_embedding': 'corpus', 'query_embedding': 'queries', 'reranking': 'reranking',
          'bulk_classification': 'labeling'}
 # Execution profiles that place models on a GPU, and where each runtime provider runs.
-_GPU_MODES = {'cuda', 'vulkan'}
-_PLACES = {'CUDAExecutionProvider': 'GPU (CUDA)', 'WebGpuExecutionProvider': 'GPU (Vulkan)',
-           'CPUExecutionProvider': 'CPU'}
+_GPU_MODES = {mode for mode in runtime_modes() if runtime_install_plan(mode).provider != CPU_PROVIDER}
 # Degradation codes in the words a person would use; JSON keeps the codes.
 _DEGRADATION = {
     'workspace_registry_unreadable': 'the workspace list cannot be read',
@@ -270,13 +274,18 @@ def _measured_roots(roots, home) -> list[str]:
     return sorted(outer, key=lambda root: Path(root) != Path(home))
 
 
-def _placement(jobs) -> str:
+def _placement(jobs, mode=None) -> str:
     """Where a model runs: one place when all its jobs agree, otherwise each job's."""
-    places = {_PLACES.get(provider, provider) if provider else None for _job, provider in jobs}
+    def place(provider):
+        if not provider or provider == CPU_PROVIDER:
+            return 'CPU' if provider else None
+        return f'GPU ({provider_label(provider, mode=mode)})'
+
+    places = {place(provider) for _job, provider in jobs}
     if len(places) == 1:
         place = places.pop()
         return f'on {place}' if place else 'placement unavailable'
-    return '; '.join(f'{_JOBS[job]} on {_PLACES.get(provider, provider)}' if provider
+    return '; '.join(f'{_JOBS[job]} on {place(provider)}' if provider
                      else f'{_JOBS[job]} placement unavailable' for job, provider in jobs)
 
 
@@ -518,7 +527,8 @@ def render_status(snapshot, *, verbose=False, stream=None):
             jobs = [(job, ((profile.get('roles') or {}).get(job) or {}).get('provider'))
                     for job in _MODEL_JOBS[model['role']]]
             rows.append((labels[model['role']],
-                         f"{model.get('model_id') or 'identity unavailable'} {dot} {state} {dot} {_placement(jobs)}"))
+                         f"{model.get('model_id') or 'identity unavailable'} {dot} {state} {dot} "
+                         f"{_placement(jobs, (snapshot.daemon.execution_profile or {}).get('mode'))}"))
         term.panel('Local models', rows, stream=stream)
     if daemon.labeling is not None and _labeling_shown(daemon.labeling):
         labeling = daemon.labeling

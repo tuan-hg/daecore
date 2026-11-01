@@ -112,10 +112,11 @@ class _ComputeObservation:
             self.selected == "CPUExecutionProvider"
             and self.raw_selected not in ("", "CPUExecutionProvider")
         )
-        if self.selected == "WebGpuExecutionProvider":
-            compute = f"Vulkan — {self.device}" if self.device else "Vulkan"
-        elif self.selected == "CUDAExecutionProvider":
-            compute = f"CUDA — {self.device}" if self.device else "CUDA"
+        if self.selected in ("WebGpuExecutionProvider", "CUDAExecutionProvider"):
+            from daecore.runtime_contracts import provider_label
+
+            label = provider_label(self.selected)
+            compute = f"{label} — {self.device}" if self.device else label
         elif demoted:
             # An accelerated provider IS loaded; the registered graph excludes
             # it. Distinct from the no-provider state — `daecore doctor` would

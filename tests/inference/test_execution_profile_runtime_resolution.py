@@ -14,6 +14,7 @@ def test_runtime_identity_reads_mode_and_version_from_one_process():
         stdout=json.dumps({
             'providers': ['CUDAExecutionProvider', 'CPUExecutionProvider'],
             'version': '1.24.4',
+            'platform': 'linux',
         }),
         stderr='',
     )

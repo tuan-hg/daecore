@@ -11,6 +11,7 @@ from daecore.inference import residency
 from daecore.inference.hardware import CPU_PROVIDER
 from daecore.inference.memory_budget import MEMORY_BUDGET
 from daecore.retrieval import embedders
+from daecore.runtime_contracts import runtime_mode_for_provider
 from daecore.storage.index import metadata, model_policy
 
 # Per-chunk ingest throughput telemetry (`daecore_meta.ingest_perf`), read by
@@ -30,8 +31,7 @@ def _ingest_perf_sig(embedder_model: str) -> str:
     # what embedding actually runs on — a sig that says 'cuda' while the int8
     # graph runs CPU would baseline the wrong stack.
     provs = embedders.embed_providers_for_model(embedder_model) or []
-    kind = 'vulkan' if 'WebGpuExecutionProvider' in provs else (
-        'cuda' if 'CUDAExecutionProvider' in provs else 'cpu')
+    kind = runtime_mode_for_provider(provs[0]) if provs else 'cpu'
     return f'{embedder_model}|seq{embedders._embedder_seq_len(embedder_model)}|{kind}'
 
 

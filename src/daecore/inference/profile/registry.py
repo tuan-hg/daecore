@@ -23,11 +23,14 @@ CLASSIFIER_BUNDLE_ID = "daecore/classifier"
 CLASSIFY_GLICLASS_CPU = "gliclass-fp32-cpu"
 CLASSIFY_GLICLASS_CUDA = "gliclass-fp32-cuda"
 CLASSIFY_GLICLASS_VULKAN = "gliclass-fp32-vulkan"
+CLASSIFY_GLICLASS_METAL = "gliclass-fp32-metal"
 EMBED_GEMMA_FP32_CUDA = "fp32-cuda"
 EMBED_GEMMA_FP32_CPU = "fp32-cpu"
 EMBED_GEMMA_FP32_VULKAN = "fp32-vulkan"
+EMBED_GEMMA_FP32_METAL = "fp32-metal"
 RERANK_ETTIN_FP16_CUDA = "cuda-fp16"
 RERANK_ETTIN_FP32_VULKAN = "vulkan-fp32"
+RERANK_ETTIN_FP32_METAL = "metal-fp32"
 
 GEMMA_FP32_QUERY_FP32_V2 = EmbeddingCompatibilityContract(
     contract_id="embeddinggemma-300m-memory-ft-v2-fp32.query-fp32.v1",
@@ -39,7 +42,19 @@ GEMMA_FP32_QUERY_FP32_V2 = EmbeddingCompatibilityContract(
 )
 
 
-COMPATIBILITY_CONTRACTS = {GEMMA_FP32_QUERY_FP32_V2.contract_id: GEMMA_FP32_QUERY_FP32_V2}
+GEMMA_METAL_QUERY_CPU_V1 = EmbeddingCompatibilityContract(
+    contract_id="embeddinggemma-300m-memory-ft-v2-metal.query-fp32.v1",
+    model_id=GEMMA_FP32_QUERY_FP32_V2.model_id,
+    revision=GEMMA_FP32_QUERY_FP32_V2.revision,
+    onnx_file=GEMMA_FP32_QUERY_FP32_V2.onnx_file,
+    approved_corpus_realizations=(EMBED_GEMMA_FP32_METAL,),
+    approved_query_realizations=(EMBED_GEMMA_FP32_CPU,),
+)
+
+COMPATIBILITY_CONTRACTS = {
+    contract.contract_id: contract
+    for contract in (GEMMA_FP32_QUERY_FP32_V2, GEMMA_METAL_QUERY_CPU_V1)
+}
 
 
 def _placements(
@@ -185,8 +200,37 @@ CUDA_PROFILE = ExecutionProfile(
     gpu_requirement="nvidia",
 )
 
+METAL_PROFILE = ExecutionProfile(
+    profile_id="metal.r1",
+    mode="metal",
+    label="Metal",
+    placements=_placements(
+        corpus_provider=WEBGPU_PROVIDER,
+        corpus_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),
+        corpus_realization=EMBED_GEMMA_FP32_METAL,
+        query_realization=EMBED_GEMMA_FP32_CPU,
+        query_detail="single query vector; fp32 CPU realization paired with Metal corpus vectors",
+        rerank=RolePlacement(
+            role=ModelRole.RERANKING,
+            provider=WEBGPU_PROVIDER,
+            provider_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),
+            realization=RERANK_ETTIN_FP32_METAL,
+            model_id=RERANKER_MODEL_ID,
+            detail="Ettin Metal FP32 realization; shared graph and weights; CPU shape/control allowance",
+        ),
+        bulk_classify_provider=WEBGPU_PROVIDER,
+        bulk_classify_chain=(WEBGPU_PROVIDER, CPU_PROVIDER),
+        bulk_classify_realization=CLASSIFY_GLICLASS_METAL,
+        bulk_classify_fallbacks=(CLASSIFY_GLICLASS_CPU,),
+    ),
+    embedding_compatibility=GEMMA_METAL_QUERY_CPU_V1,
+    supported_platforms=("darwin",),
+    supported_machines=("ARM64", "AARCH64"),
+    gpu_requirement="apple",
+)
+
 PROFILES: dict[str, ExecutionProfile] = {
-    p.profile_id: p for p in (CPU_PROFILE, VULKAN_PROFILE, CUDA_PROFILE)
+    p.profile_id: p for p in (CPU_PROFILE, VULKAN_PROFILE, CUDA_PROFILE, METAL_PROFILE)
 }
 _PROFILE_BY_MODE = {p.mode: p for p in PROFILES.values()}
 FLOOR_PROFILE = CPU_PROFILE

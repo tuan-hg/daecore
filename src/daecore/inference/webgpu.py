@@ -1,14 +1,16 @@
 """Shared native sessions through the pinned ONNX Runtime WebGPU plugin.
 
-WebGPU is the inference API, not the selected device backend. Windows defaults
-can choose D3D12, so every session explicitly requires Vulkan. Registration does
-not prove model placement; candidate preparation profiles the actual graphs.
+WebGPU is the inference API. Windows/Linux explicitly select Vulkan; Apple
+Silicon uses the plugin's native Metal default. Registration does not prove
+model placement; candidate preparation profiles the actual graphs.
 """
 from __future__ import annotations
 
 import ctypes
 import importlib.metadata
 import os
+import platform
+import sys
 import threading
 from pathlib import Path
 
@@ -44,38 +46,44 @@ def registered_devices():
     global _registered, _loader
     with _lock:
         if not _registered:
+            if sys.platform == 'darwin' and platform.machine().lower() not in ('arm64', 'aarch64'):
+                raise RuntimeError('Metal requires Apple Silicon')
             if ort.__version__ != ONNX_RUNTIME_VERSION:
-                raise RuntimeError(f'Vulkan requires ONNX Runtime {ONNX_RUNTIME_VERSION}; found {ort.__version__}')
+                raise RuntimeError(f'WebGPU requires ONNX Runtime {ONNX_RUNTIME_VERSION}; found {ort.__version__}')
             version = importlib.metadata.version('onnxruntime-ep-webgpu')
             if version != WEBGPU_PLUGIN_VERSION:
-                raise RuntimeError(f'Vulkan requires WebGPU plugin {WEBGPU_PLUGIN_VERSION}; found {version}')
+                raise RuntimeError(f'WebGPU requires WebGPU plugin {WEBGPU_PLUGIN_VERSION}; found {version}')
             if plugin.get_ep_name() != WEBGPU_PROVIDER:
-                raise RuntimeError('The Vulkan plugin reports an unexpected provider')
+                raise RuntimeError('The WebGPU plugin reports an unexpected provider')
             loader = _load_system_vulkan()
-            ort.register_execution_provider_library('daecore_vulkan', plugin.get_library_path())
+            ort.register_execution_provider_library('daecore_webgpu', plugin.get_library_path())
             _loader = loader
             _registered = True
         devices = [device for device in ort.get_ep_devices() if device.ep_name == WEBGPU_PROVIDER]
     # Version 0.4.0 exposes one logical device and selects the physical adapter
     # by power preference. Do not interpret its logical ID as a DXGI ordinal.
     if len(devices) != 1:
-        raise RuntimeError(f'Expected one Vulkan plugin device; found {len(devices)}')
+        raise RuntimeError(f'Expected one WebGPU plugin device; found {len(devices)}')
     return devices
 
 
 def configure_session(options) -> None:
     """Bind the native plugin; InferenceSession must receive no providers list."""
-    options.add_provider_for_devices(registered_devices(), {
-        'dawnBackendType': 'Vulkan',
+    settings = {
         'enableInt64': '1',
         'powerPreference': 'high-performance',
         'validationMode': 'basic',
         # Release transient storage buffers after native work completes.
         # Bucket caching accumulated ~900 MiB across changing shapes in the
         # qualification probe and starved fresh one-row admission under load.
-        # The planner deliberately grants no reusable-arena credit to Vulkan.
+        # The planner grants no reusable-arena credit to these sessions.
         'storageBufferCacheMode': 'lazyRelease',
-    })
+    }
+    # Plugin 0.4.0 accepts only Vulkan/D3D12 as explicit overrides. On macOS
+    # Dawn's native default selects Metal; the string "Metal" is rejected.
+    if sys.platform != 'darwin':
+        settings['dawnBackendType'] = 'Vulkan'
+    options.add_provider_for_devices(registered_devices(), settings)
 
 
 __all__ = ['configure_session', 'registered_devices']

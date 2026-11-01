@@ -117,6 +117,7 @@ class LoraOnnxReranker:
         batch_size: int = 16,
         length_sort: bool = False,
         geometry: RealizationGeometry | None = None,
+        pad_multiple_of_four: bool = False,
     ):
         # Production callers pass a directory produced by the exact managed
         # manifest. Direct construction remains an internal evaluation seam.
@@ -147,6 +148,10 @@ class LoraOnnxReranker:
         self._pad_token = padding_meta.get("pad_token", "[PAD]")
         self._pad_type_id = padding_meta.get("pad_type_id", 0)
         self.sequence_profile = sequence_profile
+        self.pad_multiple_of_four = pad_multiple_of_four
+        ceiling = sequence_profile.pair_total_tokens if sequence_profile is not None else max_length
+        if pad_multiple_of_four and ceiling % 4 == 0:
+            raise ValueError('the sequence envelope must leave room for Metal padding')
         self.batch_size = int(batch_size)
         self.length_sort = bool(length_sort)
         self._batch_lock = _threading.Lock()
@@ -285,11 +290,16 @@ class LoraOnnxReranker:
             pairs.append(pair)
         return pairs
 
+    def _padded_token_count(self, tokens: int) -> int:
+        # The pinned Metal reranker drifts at widths divisible by four. One
+        # masked position selects the verified shape without changing content.
+        return tokens + int(self.pad_multiple_of_four and tokens % 4 == 0)
+
     def _pad_encodings(self, encodings):
         # An allocation retry can regroup these rows at a shorter length.
         # Keep their original token lengths intact for every subsequent plan.
         encodings = [copy.deepcopy(encoding) for encoding in encodings]
-        padded_length = max(len(encoding.ids) for encoding in encodings)
+        padded_length = self._padded_token_count(max(len(encoding.ids) for encoding in encodings))
         for encoding in encodings:
             encoding.pad(
                 padded_length,
@@ -386,15 +396,15 @@ class LoraOnnxReranker:
                 if plan is not None:
                     self._observe_budget()
                 if self.length_sort:
-                    tokens = padded_length(lengths[pending[0]])
+                    tokens = padded_length(self._padded_token_count(lengths[pending[0]]))
                     rows = min(batch_size, plan.batch_rows(tokens)) if plan is not None else batch_size
                     indices = pending[:rows]
                 else:
                     indices = pending[:batch_size]
                     if plan is not None:
-                        tokens = padded_length(max(lengths[index] for index in indices))
+                        tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
                         indices = indices[:plan.batch_rows(tokens)]
-                tokens = padded_length(max(lengths[index] for index in indices))
+                tokens = padded_length(self._padded_token_count(max(lengths[index] for index in indices)))
                 tick = _time.perf_counter()
                 try:
                     with inference_batch(final=len(indices) == len(pending), plan=plan,
@@ -460,6 +470,10 @@ class RerankRealization:
     # Historical qualification input retained only in the published identity.
     # Admission and batch planning use measured capacity, never this value.
     qualified_session_bytes: int | None = None
+    # A WebGPU provider has distinct native backends. The existing Vulkan
+    # identity predates this discriminator and must retain its calibration.
+    backend: str | None = None
+    pad_multiple_of_four: bool = False
 
     @property
     def local_onnx_file(self) -> str:
@@ -468,7 +482,7 @@ class RerankRealization:
     @property
     def realization(self) -> str:
         """Short realization key for status output, e.g. ``cuda-fp16``."""
-        provider = {
+        provider = self.backend or {
             "CUDAExecutionProvider": "cuda",
             "WebGpuExecutionProvider": "vulkan",
             "CPUExecutionProvider": "cpu",
@@ -495,9 +509,9 @@ class RerankBundleSpec:
     pair_template_sha256: str | None = None
 
     def __post_init__(self) -> None:
-        providers = [item.required_provider for item in self.realizations]
+        providers = [(item.required_provider, item.backend) for item in self.realizations]
         if not providers or len(set(providers)) != len(providers):
-            raise ValueError("reranker requires one realization per supported provider")
+            raise ValueError("reranker requires one realization per supported provider/backend")
 
     def managed_bundle(self) -> ManagedBundle:
         if not self.artifacts:
@@ -540,6 +554,8 @@ class RerankBundleSpec:
                 "runtime_requirement": realization.runtime_requirement,
                 **({"plugin_requirement": realization.plugin_requirement}
                    if realization.plugin_requirement else {}),
+                **({'backend': realization.backend} if realization.backend else {}),
+                **({'sequence_padding': 'avoid-multiple-of-four'} if realization.pad_multiple_of_four else {}),
             }
         )
 
@@ -600,6 +616,20 @@ RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
             qualified_session_bytes=1024 << 20,
             geometry=RealizationGeometry(
                 max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=8,
+                bytes_per_row_token=512 << 10,
+                reference_ms_per_row=200,
+            ),
+        ), RerankRealization(
+            onnx_file="model.vulkan.onnx",
+            precision="fp32",
+            required_provider="WebGpuExecutionProvider",
+            backend="metal",
+            pad_multiple_of_four=True,
+            include_cpu_control_provider=True,
+            runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
+            plugin_requirement=WEBGPU_RUNTIME_REQUIREMENT,
+            geometry=RealizationGeometry(
+                max_tokens=PRODUCTION_RERANK_PAIR_TOTAL_TOKENS, floor_rows=1, max_rows=1,
                 bytes_per_row_token=512 << 10,
                 reference_ms_per_row=200,
             ),
@@ -849,9 +879,13 @@ def select_serving_realization(
 ) -> RerankRealization:
     """Select one release-fixed realization for the requested provider."""
 
+    from daecore.runtime_contracts import WEBGPU_PROVIDER, runtime_mode_for_provider
+
     for provider in providers or ():
         for realization in spec.realizations:
-            if realization.required_provider == provider:
+            backend = realization.backend or 'vulkan'
+            if (realization.required_provider == provider
+                    and (provider != WEBGPU_PROVIDER or backend == runtime_mode_for_provider(provider))):
                 return realization
     needed = ' or '.join(r.required_provider.removesuffix('ExecutionProvider') for r in spec.realizations)
     raise RerankerProviderUnavailable(f'the reranker needs {needed}, which this installation cannot run')
@@ -886,10 +920,9 @@ def _construct_registered(
         observed_version = str(getattr(ort, "__version__", "unknown"))
         expected_version = realization.runtime_requirement.rsplit("==", 1)[-1]
         if observed_version != expected_version:
-            provider_mode = {
-                "CUDAExecutionProvider": "cuda",
-                "WebGpuExecutionProvider": "vulkan",
-            }.get(realization.required_provider)
+            from daecore.runtime_contracts import runtime_mode_for_provider
+
+            provider_mode = runtime_mode_for_provider(realization.required_provider)
             repair = (
                 f"daecore setup --accelerator {provider_mode}"
                 if provider_mode is not None
@@ -924,6 +957,7 @@ def _construct_registered(
         required_provider=realization.required_provider,
         include_cpu_control_provider=realization.include_cpu_control_provider,
         geometry=realization.geometry,
+        pad_multiple_of_four=realization.pad_multiple_of_four,
     )
     required = realization.required_provider
     realized = list(result.session.get_providers())

@@ -29,7 +29,7 @@ def test_only_current_profiles_can_be_resolved():
     assert execution_profile.get_profile('earlier-release') is None
     assert execution_profile.FLOOR_PROFILE is CPU_PROFILE
     with pytest.raises(ValueError):
-        execution_profile.profile_for_mode('metal')
+        execution_profile.profile_for_mode('unregistered-accelerator')
 
 
 def test_update_preserves_the_recorded_accelerator_without_loading_old_models(tmp_path, monkeypatch):

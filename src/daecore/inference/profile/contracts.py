@@ -106,7 +106,7 @@ class ExecutionProfile:
     embedding_compatibility: EmbeddingCompatibilityContract
     supported_platforms: tuple[str, ...]
     supported_machines: tuple[str, ...]
-    gpu_requirement: str | None  # None | 'vulkan' | 'nvidia'
+    gpu_requirement: str | None  # None | 'vulkan' | 'nvidia' | 'apple'
 
     def placement(self, role: ModelRole) -> RolePlacement:
         for candidate in self.placements:

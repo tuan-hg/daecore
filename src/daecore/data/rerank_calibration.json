@@ -4,6 +4,21 @@
       "binding": {
         "model_sha256": "aa00304adf03c8bf8b49df659306dc7668024099b328924bc764d4c0de730864",
         "pipeline_sha256": "f2567eee049ea9413fd4c663a063c3f01a0c8760eceda85d31cbbf1a4c178bd4",
+        "runtime_sha256": "085f6564ad71370bbd9abcf59409762fe903e2de0cfb66c96b1b45e689e18007"
+      },
+      "coefficients": [
+        0.6329079927411754,
+        -5.435336717542194
+      ],
+      "data_sha256": "49c26d5a5553e2811b4883766247321cc476182c52f5965d055254a7e2a1edc1",
+      "policy": "relevance-threshold",
+      "policy_sha256": "77187fe8695066a690caf307b242634f926c24b0b02669799056febcf7df3c1d",
+      "schema": 3
+    },
+    {
+      "binding": {
+        "model_sha256": "aa00304adf03c8bf8b49df659306dc7668024099b328924bc764d4c0de730864",
+        "pipeline_sha256": "f2567eee049ea9413fd4c663a063c3f01a0c8760eceda85d31cbbf1a4c178bd4",
         "runtime_sha256": "8f94ce4b56ddf2fed6492a3759b03d34cf27231f1c8574b8bdfef939d7e3c4c9"
       },
       "coefficients": [

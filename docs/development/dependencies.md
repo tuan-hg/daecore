@@ -26,8 +26,8 @@ repository's security settings.
 
 **ONNX Runtime.** The runtime version is part of each reranker realization's
 serving identity, and that identity binds the packaged score mapping. A new
-runtime therefore needs new mappings, qualified on real hardware for the CUDA
-and Vulkan realizations, with their provider startup and fallback checked. The
+runtime therefore needs new mappings qualified by actual device execution for
+CUDA, Vulkan and Metal, with their provider startup and fallback checked. The
 pin in `pyproject.toml` and `ONNX_RUNTIME_VERSION` in
 `src/daecore/runtime_contracts.py` move together, with the new mappings. Two
 tests stop a bump that skips this:

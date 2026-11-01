@@ -23,23 +23,20 @@ from daecore.relay_support.environment import child_environment
 from daecore.runtime_contracts import (
     WEBGPU_PROVIDER,
     RuntimeInstallPlan,
+    provider_label,
     runtime_install_plan,
+    runtime_mode_for_provider,
 )
 from daecore.subprocesses import no_window_kwargs, python_command
 
-_ACCEL_PROVIDER_LABELS = {
-    WEBGPU_PROVIDER: "Vulkan",
-    "CUDAExecutionProvider": "CUDA",
-    "ROCMExecutionProvider": "ROCm",
-    "CoreMLExecutionProvider": "CoreML",
-}
+_ACCELERATED_PROVIDERS = frozenset({
+    WEBGPU_PROVIDER, "CUDAExecutionProvider", "ROCMExecutionProvider", "CoreMLExecutionProvider",
+})
 
 
 def accelerator_label(provider: str) -> str:
     """The operator-facing name of an execution provider."""
-    return _ACCEL_PROVIDER_LABELS.get(
-        provider, provider.removesuffix('ExecutionProvider'),
-    )
+    return provider_label(provider)
 
 
 @dataclass(frozen=True)
@@ -66,7 +63,7 @@ class AcceleratorStatus:
         # provider list; counting "anything != CPU" mislabels those as GPU
         # acceleration, which both prints a false "GPU ready" notice AND makes
         # `choose_runtime_install` skip the real CUDA or Vulkan install.
-        return tuple(p for p in self.providers if p in _ACCEL_PROVIDER_LABELS)
+        return tuple(p for p in self.providers if p in _ACCELERATED_PROVIDERS)
 
 # Subprocess-probe memo: a doctor pass asks for the provider list from
 # several checks, and each cold probe spawns an interpreter that imports
@@ -171,7 +168,7 @@ def _detect_shadowed_provider_package(
     """
     if import_error:
         return None
-    if any(p in _ACCEL_PROVIDER_LABELS for p in providers):
+    if any(p in _ACCELERATED_PROVIDERS for p in providers):
         return None
     from importlib import metadata
 
@@ -198,7 +195,7 @@ def accelerated_provider_names(providers) -> tuple[str, ...]:
     client) in the default provider list, so anything counting
     "provider != CPU" mislabels those as GPU acceleration.
     """
-    return tuple(p for p in providers if str(p) in _ACCEL_PROVIDER_LABELS)
+    return tuple(p for p in providers if str(p) in _ACCELERATED_PROVIDERS)
 
 
 def detect_accelerator_status() -> AcceleratorStatus:
@@ -247,10 +244,8 @@ def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | No
         # Without a record the mode a healthy accelerated runtime already
         # realizes is adopted — the same rule the updater applies — so an
         # installed Vulkan runtime on NVIDIA hardware is preserved.
-        realized_mode = {
-            "CUDAExecutionProvider": "cuda",
-            WEBGPU_PROVIDER: "vulkan",
-        }.get(realized or "")
+        realized_mode = (runtime_mode_for_provider(realized, platform=status.platform)
+                         if realized != 'CPUExecutionProvider' else None)
         requested = (
             realized_mode
             if realized_mode in execution_profile.supported_modes(snapshot)
@@ -328,6 +323,8 @@ def verify_runtime_provider(
         f"    'CUDAExecutionProvider', {WEBGPU_PROVIDER!r}, 'CPUExecutionProvider'",
         ") if provider in available), None)",
         "assert selected == target_provider, (available, target_provider)",
+        "from daecore.runtime_contracts import runtime_mode_for_provider",
+        f"assert runtime_mode_for_provider(selected) == {plan.provider_mode!r}, 'Native backend mismatch'",
         "preload = getattr(ort, 'preload_dlls', None)",
         "if target_provider == 'CUDAExecutionProvider' and callable(preload):",
         "    with contextlib.redirect_stdout(sys.stderr):",
@@ -427,7 +424,7 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
 
     def label(role):
         provider = profile.placement(role).provider
-        return _ACCEL_PROVIDER_LABELS.get(provider, "CPU") if provider else "off"
+        return provider_label(provider, mode=mode) if provider else "off"
 
     detail = f"Embedding: {label(ModelRole.CORPUS_EMBEDDING)}. "
     if requested_for_preparation():
@@ -484,11 +481,13 @@ def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
         )
     if status.accelerated_providers:
         labels = [
-            _ACCEL_PROVIDER_LABELS.get(provider, provider)
+            provider_label(provider, platform=status.platform)
             for provider in status.accelerated_providers
         ]
         ready = f"GPU acceleration ready ({', '.join(labels)})"
-        mode = "cuda" if "CUDAExecutionProvider" in status.accelerated_providers else "vulkan"
+        lead = ('CUDAExecutionProvider' if 'CUDAExecutionProvider' in status.accelerated_providers
+                else WEBGPU_PROVIDER)
+        mode = runtime_mode_for_provider(lead, platform=status.platform)
         return f"{ready}. {model_runtime_notice(mode, gpu_detail=status.gpu_hardware_detail)}"
     return None
 
