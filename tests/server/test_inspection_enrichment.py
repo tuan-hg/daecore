@@ -83,7 +83,9 @@ def test_optional_enrichment_failures_and_imports_need_no_success_fallback():
     for payload in ({'record': {'id': mem_ref()}},
                     {'occurrence': {'id': corp_ref(), 'corpus_date': '2026-01-01'}}):
         assert read_inspection_extras(payload, serving=serving) == InspectionExtras()
-    assert len(calls) == 2
+    # Passage dates already belong to the captured occurrence, so only memory
+    # creator enrichment attempts an optional read here.
+    assert len(calls) == 1
 
 
 def test_a_memory_saved_from_several_workspaces_names_them_even_when_other_reads_fail(monkeypatch):
@@ -105,36 +107,32 @@ def test_a_memory_saved_from_several_workspaces_names_them_even_when_other_reads
 
 @pytest.mark.parametrize('basis,expected', [('dated_in_document', 'dated_in_document'),
                                            ('last_committed', 'last_committed'), (None, 'unknown'), ('other', 'unknown')])
-def test_passage_basis_uses_the_read_only_index_and_shared_dating(monkeypatch, basis, expected):
-    from daecore.server.lifecycle import ServingContext
-    from daecore.storage.index import connections, generations
-    from daecore.storage.index.schema import CORPUS_DATE_BASIS_KEY
+def test_passage_date_basis_stays_with_its_captured_snapshot(native_text_searcher, basis, expected):
+    from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
+    from daecore.server.reply_views import inspection_view
+    from daecore.storage.index import chunk_projection
+    from tests._helpers.chunks import make_chunk, project_chunks
 
-    connections_opened = []
+    conn = native_text_searcher.conn
+    chunk = project_chunks([make_chunk('Captured date basis.', source_path='dated.md', workspace_id='a')])[0]
+    chunk.update(corpus_date='2026-01-01', metadata={CORPUS_DATE_BASIS_KEY: basis})
+    chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
+    conn.commit()
+    reference = conn.execute('SELECT id FROM chunks').fetchone()[0]
+    payload = inspect_evidence(reference, index_conn=conn, classifier_installed=False)
+    conn.execute('UPDATE chunks SET metadata=?', (json.dumps({CORPUS_DATE_BASIS_KEY: 'last_committed'}),))
+    conn.commit()
+    reopened = []
 
-    def open_index(path, *, allow_wal):
-        assert path == 'isolated-index' and allow_wal is True
-        conn = sqlite3.connect(':memory:')
-        conn.row_factory = sqlite3.Row
-        conn.execute('CREATE TABLE chunks (id TEXT, corpus_date TEXT, metadata TEXT)')
-        conn.execute('INSERT INTO chunks VALUES (?, ?, ?)', (corp_ref(), '2026-01-01', json.dumps({CORPUS_DATE_BASIS_KEY: basis})))
-        conn.commit()
-        conn.execute('PRAGMA query_only=ON')
-        connections_opened.append(conn)
-        return conn
+    def unexpected_read():
+        reopened.append(True)
+        raise AssertionError('date facts must not reopen the index')
 
-    monkeypatch.setattr(connections, 'open_db_readonly', open_index)
-    payload = {'occurrence': {'id': corp_ref(), 'corpus_date': '2026-01-01'}}
-    monkeypatch.setattr(generations, 'index_exists', lambda path: path == 'isolated-index')
-    serving = ServingContext(SimpleNamespace(index_path='isolated-index'))
-    before = copy.deepcopy(payload)
-    assert read_inspection_extras(payload, serving=serving) == InspectionExtras(corpus_date_basis=expected)
-    assert payload == before
-    with pytest.raises(sqlite3.ProgrammingError):
-        connections_opened[0].execute('SELECT 1')
-    payload['occurrence']['corpus_date'] = '2026-02-01'
-    assert read_inspection_extras(payload, serving=serving) == InspectionExtras()
-    serving.close()
+    extras = read_inspection_extras(payload, serving=SimpleNamespace(inspection_index=unexpected_read))
+    view = inspection_view({'tool': 'inspect', 'ok': True, 'outcome': 'served', 'duration_ms': 0,
+                            'inspection': payload}, include=frozenset(), extras=extras)
+    assert (view['recorded_at'], view['time_basis'], view['corpus_date_basis']) == ('2026-01-01', expected, expected)
+    assert not reopened
 
 
 def test_real_store_enrichment_preserves_the_shared_inspection(tmp_path, canonical_store_authority):

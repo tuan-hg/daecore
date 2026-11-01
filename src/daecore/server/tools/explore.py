@@ -109,7 +109,8 @@ def explore_link(
     Reading the reply: by default the walk follows deliberate links one hop
     both ways: citations, explicit links, and from a memory the other memories
     citing the same passage or section (`shared`). Each item appears once, on
-    one shortest path, with a short `id`, `kind`, `depth`, exact `content`
+    one shortest path, with a short `id`, `kind`, `depth`, `recorded_at` and
+    `time_basis`, exact `content`
     (`shortened` when cut), `via` (the ids from the root) and `links` (the hop
     that reached it). A citation carries its `status` (`current`, `modified` or
     `stale`) and `moved_to` when its file probably moved. Stale citations,

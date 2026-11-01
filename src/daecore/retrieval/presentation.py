@@ -89,8 +89,8 @@ class PresentedEvidence(MemoryReadFacts):
     workspace_id: NotRequired[str | None]
     source_path: NotRequired[str]
     section_path: NotRequired[str]
-    recorded_at: NotRequired[str]
-    time_basis: NotRequired[str]
+    recorded_at: str
+    time_basis: str
     first_recorded_at: NotRequired[str]
     annotations: NotRequired[PresentedAnnotations]
     # The stored score of a requested focus whose broader label names it.
@@ -203,7 +203,6 @@ def strict_roles(item: dict) -> list[str]:
 def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | None = None) -> PresentedEvidence:
     """One recall item's card; ``calendar`` shows its times (UTC by default)."""
     reference = evidence_reference(item)
-    kind = evidence_kind(reference)
     result: PresentedEvidence = {'rank': rank, 'id': reference, 'roles': evidence_roles(item)}
     if item.get('memory_revision') is not None:
         result['memory_revision'] = item['memory_revision']
@@ -242,20 +241,11 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
             result[field] = value
     if item.get('origin_workspace_ids'):
         result['origin_workspace_ids'] = list(item['origin_workspace_ids'])
-    if kind != 'corpus' and item.get('recorded_at'):
-        # A memory's times show under every focus, to the second: when it was
-        # saved (owned) or its text was written (imported). Corrections
-        # separately preserve when the owned claim was first recorded, shown
-        # when that second is earlier; instants compare before either is shown.
-        from daecore.time_utils import UTC_CALENDAR, parse_time
+    from daecore.evidence_dates import shown_date
+    from daecore.time_utils import UTC_CALENDAR
 
-        calendar = calendar or UTC_CALENDAR
-        recorded = parse_time(item['recorded_at'])
-        result['recorded_at'] = calendar.show(recorded)
-        result['time_basis'] = item['time_basis']
-        first = parse_time(item['first_recorded_at']) if item.get('first_recorded_at') else None
-        if first is not None and first.replace(microsecond=0) < recorded.replace(microsecond=0):
-            result['first_recorded_at'] = calendar.show(first)
+    calendar = calendar or UTC_CALENDAR
+    result.update(shown_date(item, calendar))
     return result
 
 
@@ -263,7 +253,7 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
 # source citation.
 # Correction and origin cues are required and never trimmed to fit.
 # Note text fills spare room after evidence; its disclosure header is required.
-OPTIONAL_METADATA = ('file_links', 'links', 'first_recorded_at', 'recorded_at', 'section_path', 'source_path')
+OPTIONAL_METADATA = ('file_links', 'links', 'section_path', 'source_path')
 
 
 def _broadly(item: dict, role: str) -> bool:

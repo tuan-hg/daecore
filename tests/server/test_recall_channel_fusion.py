@@ -744,6 +744,7 @@ def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypat
         'memory_id': _memory_ref(0),
         'kind': 'owned_memory',
         'text': 'memory note 0',
+        'recorded_at': '2026-01-01T00:00:00Z', 'time_basis': 'recorded',
         'score': 0.8,
         'score_kind': 'hybrid_fused',
         'rank': 1,

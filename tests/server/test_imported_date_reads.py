@@ -121,6 +121,8 @@ def test_pending_imports_use_the_same_date_filter(mirror):
     result = rendered(tools['recall']('Source clock', id_prefix=['imp_'],
                                      recorded_from='2026-09-05', recorded_to='2026-09-05'))
     assert [item['id'] for item in result.get('pending', [])] == [shown(record.id)], result
+    assert result['pending'][0]['recorded_at'] == '2026-09-05T10:00:00+00:00'
+    assert result['pending'][0]['time_basis'] == 'source_written'
     outside = rendered(tools['recall']('Source clock', id_prefix=['imp_'], recorded_from='2026-10-21'))
     assert not outside.get('pending')
 
@@ -146,6 +148,40 @@ def test_a_missing_source_stamp_is_not_presented_as_source_written(mirror):
     result = rendered(tools['browse'](filters={'id_prefix': ['imp_']}))
     assert result['items'][0]['recorded_at'] == '2026-10-21T00:00:00+00:00'
     assert result['items'][0]['time_basis'] == 'recorded'
+
+
+@pytest.mark.parametrize('surface', ['inspect', 'links', 'explore'])
+@pytest.mark.parametrize('source_stamp', [True, False])
+def test_inspection_and_link_reads_keep_the_imported_text_date(mirror, surface, source_stamp):
+    tools, _base, store, record = mirror
+    if not source_stamp:
+        record.metadata.pop(SOURCE_WRITTEN_AT_KEY)
+        set_exact_record_state(store, [record])
+    if surface == 'inspect':
+        item = rendered(tools['inspect'](id=record.id))
+    elif surface == 'links':
+        packet = rendered(tools['inspect'](id=record.id, links=True))
+        assert packet['outcome'] == 'served', packet
+        item = packet['inspection']['links']['root']
+    else:
+        packet = rendered(tools['explore_link'](root=record.id))
+        item = next(item for item in packet['items'] if item['id'] == shown(record.id))
+    assert item['recorded_at'] == ('2026-09-05T10:00:00+00:00' if source_stamp else '2026-10-21T00:00:00+00:00')
+    assert item['time_basis'] == ('source_written' if source_stamp else 'recorded')
+
+
+def test_recent_memory_content_date_is_separate_from_note_activity(mirror):
+    from tests._helpers.annotations import make_annotation
+
+    tools, _base, store, _record = mirror
+    at = datetime(2026, 9, 10, tzinfo=UTC)
+    record = store.remember('Owned date remains the save date after a note.', now=at).record
+    record.metadata['annotations'] = [make_annotation('A later observation.', at='2026-09-11T00:00:00Z')]
+    set_exact_record_state(store, [record])
+    item = next(item for item in rendered(tools['recent_context']())['items'] if item['id'] == shown(record.id))
+    assert item['recorded_at'] == '2026-09-10T00:00:00+00:00'
+    assert item['time_basis'] == 'recorded'
+    assert item['activity_at'] != item['recorded_at']
 
 
 def test_imported_openings_drop_blank_lines_in_browse_and_pending_recall(mirror):

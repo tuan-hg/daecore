@@ -199,8 +199,9 @@ def recall(
     of about 500 bytes; any cut is marked `shortened` with `original_chars`,
     and `inspect` reads the item whole. A memory's `memory_revision` goes
     straight into `correct_memory`, `annotate_memory` or `update_citations`
-    when it arrived whole; inspect a shortened one first. A memory shows
-    `recorded_at` (read per `time_basis`) and, as a replacement,
+    when it arrived whole; inspect a shortened one first. Every item keeps
+    `recorded_at` and `time_basis`: memory save or source-written time,
+    a passage's own or document date, else `first_indexed`. A replacement keeps
     `first_recorded_at`; `corrected` and `correction` name what it replaced
     and why; `annotations` counts its notes and shows dated ones that fit.
     `support` flags a citation whose source `changed`, is `gone` or probably
@@ -496,7 +497,8 @@ def recent_context(
     retirement carries its time and `reason` without the retired claim. A
     changed document carries its `title` and heading `outline` instead; git
     shows the exact change.
-    Memory items keep their correction, support and origin cues.
+    Every item keeps `recorded_at` and `time_basis` for its content, separately
+    from `activity_at`. Memory items keep their correction, support and origin cues.
 
     Refusals: `activity_changed` or a cursor error: start again without the
     cursor. A busy read is `retryable`: retry shortly. An unreadable entry

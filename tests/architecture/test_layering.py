@@ -107,6 +107,7 @@ ALLOWED: dict[str, set[str]] = {
         "config",
         "daemon",
         "doctor",
+        "evidence_dates",  # Shared captured-date meanings and calendar display.
         "home_activation",
         "memory",
         "package_build",
@@ -154,7 +155,7 @@ ALLOWED: dict[str, set[str]] = {
                   "request_deadline"},  # Caller expiry cannot become model degradation.
     # operations: guarded store writers require admitted operation authority.
     # chunking: native parsing shares the pure structural header-boundary validator.
-    "memory": {"assurance", "chunking", "operations", "storage", "workspace"},
+    "memory": {"assurance", "chunking", "evidence_dates", "operations", "storage", "workspace"},
     # Event continuity publishes its own bounded assurance provider.
     "observability": {"assurance"},
     # Read models compose persisted source state; observers never own syncing.
@@ -170,6 +171,7 @@ ALLOWED: dict[str, set[str]] = {
         "config",
         "document_extraction",  # Source resolution must propagate decoder faults, preserving membership.
         "file_watch",  # Build and daemon observers share native handle ownership.
+        "evidence_dates",  # Source observation and authored dates share one vocabulary.
         "inference",
         "memory",
         "observability",
@@ -183,6 +185,7 @@ ALLOWED: dict[str, set[str]] = {
         "classifier_installation",  # Select the advertised application at startup.
         "agent_use",  # Immutable capabilities select registration and request-local guidance.
         "enablement",  # Frozen reads revoke on the live operator kill switch.
+        "evidence_dates",  # Every read retains and renders the captured date facts.
         "file_watch",  # The same observer constructor serves live and build watchers.
         "operations",  # The frozen facade consumes the negotiated read capability.
         "config",
@@ -219,7 +222,7 @@ ALLOWED: dict[str, set[str]] = {
     "transfer": {"_atomic_file", "memory", "operations", "subprocesses", "operation_files"},
     # operations: canonical-store and recovery-artifact guards on writers.
     # Reader acquisition contributes to the shared content-free call timing collector.
-    "storage": {"_atomic_file", "assurance", "operations", "operation_files", "observability",
+    "storage": {"_atomic_file", "assurance", "evidence_dates", "operations", "operation_files", "observability",
                 "request_deadline"},  # Reader waits do not import their server caller.
     # Workspace identity reads git without a console window.
     "workspace": {"subprocesses"},

@@ -134,11 +134,6 @@ CHUNK_COLUMNS = (
 assert set(CHUNK_DIGEST_STORAGE) <= set(CHUNK_COLUMNS)
 CURRENT_CHUNK_COLUMNS = frozenset((*CHUNK_COLUMNS, *CHUNK_DIGEST_COLUMNS))
 
-# Where a passage's `corpus_date` came from, kept in its metadata outside index
-# identity. Every writer of the date writes its basis with it.
-CORPUS_DATE_BASIS_KEY = "corpus_date_basis"
-
-
 INGESTION_REPORTS_DDL = """
 CREATE TABLE IF NOT EXISTS ingestion_reports (
     workspace_id                  TEXT PRIMARY KEY,
@@ -488,7 +483,6 @@ __all__ = [
     "CHUNK_COLUMNS",
     "CHUNK_DIGEST_COLUMNS",
     "CHUNK_DIGEST_STORAGE",
-    "CORPUS_DATE_BASIS_KEY",
     "CURRENT_CHUNK_COLUMNS",
     "CorpusRevisionIdentity",
     "INGESTION_REPORT_ENTRIES_DDL",

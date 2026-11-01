@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from daecore.evidence_dates import ContentDate
 from daecore.memory.records.coordinates import Origin, normalize_origin_subtype
 
 IMPORTED_SOURCE_UID_KEY = '_daecore_source_uid'
@@ -59,6 +60,12 @@ def recorded_time(origin, created_at, metadata) -> tuple[str | None, str]:
             raise ValueError('imported source write time must name a valid timestamp with a UTC offset')
         return instant, 'source_written'
     return (format_time(created_at) if isinstance(created_at, datetime) else utc_instant(created_at)), 'recorded'
+
+
+def memory_date(origin, created_at, metadata) -> ContentDate:
+    """Use the memory owner's source-written or local-save date, never its activity clock."""
+    recorded_at, basis = recorded_time(origin, created_at, metadata)
+    return {'recorded_at': recorded_at, 'time_basis': basis}
 
 
 def mirrored_file(metadata: dict | None) -> tuple[str, str] | None:
@@ -136,6 +143,7 @@ __all__ = [
     "authored_origin",
     "correction_rights",
     "frame_length",
+    "memory_date",
     "mirrored_file",
     "mirrored_header_length",
     "recorded_time",

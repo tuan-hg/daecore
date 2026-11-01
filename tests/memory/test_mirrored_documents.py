@@ -54,6 +54,37 @@ def _sync(home, cfg):
     import_native_memory_sources(cfg, [discover_native_memory_sources(home)[0]])
 
 
+def test_whole_file_date_uses_the_matching_local_receipt_not_a_section_date(tmp_path, monkeypatch):
+    from daecore.memory.records.origin_rights import (
+        CONTENT_HASH_KEY,
+        IMPORTED_AT_KEY,
+        SOURCE_WRITTEN_AT_KEY,
+    )
+    from daecore.time_utils import utc_instant
+
+    home, cfg, note = _import(tmp_path, monkeypatch)
+    records = _records(cfg)
+    path = _index(tmp_path)
+    # A file may be visible after just one of its sections is projected.
+    _project(path, [records[-1]])
+    with closing(connections.open_db(path)) as conn:
+        first = conn.execute('SELECT input_sha256_bytes, recorded_at, time_basis FROM documents').fetchone()
+        assert bytes(first['input_sha256_bytes']).hex() == records[-1].metadata[CONTENT_HASH_KEY].removeprefix('sha256:')
+        assert first['recorded_at'] == utc_instant(records[-1].metadata[IMPORTED_AT_KEY])
+        assert first['time_basis'] == 'recorded'
+    old_section_time = records[0].metadata[SOURCE_WRITTEN_AT_KEY]
+    note.write_bytes(NOTE.replace('Beta context', 'Changed Beta context').encode())
+    _sync(home, cfg)
+    updated = _records(cfg)
+    assert updated[0].metadata[SOURCE_WRITTEN_AT_KEY] == old_section_time
+    _project(path, [updated[0]])
+    with closing(connections.open_db(path)) as conn:
+        changed = conn.execute('SELECT input_sha256_bytes, recorded_at, time_basis FROM documents').fetchone()
+        assert changed['input_sha256_bytes'] != first['input_sha256_bytes']
+        assert changed['recorded_at'] == utc_instant(updated[0].metadata[IMPORTED_AT_KEY])
+        assert changed['time_basis'] == 'recorded'
+
+
 def _many_files(tmp_path, monkeypatch):
     from daecore.memory.mirrored_documents import MAX_CACHED_FILES
 

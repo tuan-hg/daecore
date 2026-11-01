@@ -181,6 +181,56 @@ def test_a_filename_with_leading_spaces_keeps_its_identity_on_every_build_path(w
     assert _documents(cfg) == changed
 
 
+def test_whole_file_clock_tracks_prose_the_parser_does_not_emit(workspace):
+    cfg = _config(workspace)
+    path = workspace / 'docs' / 'dated.md'
+    body = '\n\n## 2026-01-01\n- TRAP (2026-01-01) Keep this bullet unchanged.\n'
+    path.write_text('Original prose.' + body, encoding='utf-8')
+    _build(cfg)
+    first, _ = _documents(cfg)['docs/dated.md']
+    with closing(connections.open_db(cfg.index_path)) as conn:
+        passage_before = tuple(conn.execute("SELECT id, updated_at FROM chunks WHERE source_path='docs/dated.md'").fetchone())
+    path.write_text('Replacement prose.' + body, encoding='utf-8')
+    delta.delta_update_for_file(cfg, path)
+    changed, text = _documents(cfg)['docs/dated.md']
+    assert text.startswith('Replacement prose.')
+    assert changed.input_sha256 != first.input_sha256
+    assert changed.first_indexed_at > first.first_indexed_at
+    assert changed.recorded_at == changed.first_indexed_at and changed.time_basis == 'first_indexed'
+    with closing(connections.open_db(cfg.index_path)) as conn:
+        assert tuple(conn.execute("SELECT id, updated_at FROM chunks WHERE source_path='docs/dated.md'").fetchone()) == passage_before
+    _build(cfg, cold=True)
+    assert _documents(cfg)['docs/dated.md'] == (changed, text)
+
+
+def test_whole_file_observation_survives_source_date_availability_changes(workspace):
+    import subprocess
+
+    cfg = _config(workspace)
+    path = workspace / 'docs' / 'guide.md'
+    for arguments in (['init'], ['add', str(path)],
+                      ['-c', 'commit.gpgsign=false', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                       'commit', '-m', 'Record the guide']):
+        subprocess.run(['git', '-C', str(workspace), *arguments], check=True, capture_output=True)
+    _build(cfg)
+    first, text = _documents(cfg)['docs/guide.md']
+    assert first.time_basis == 'last_committed'
+    # Simulate a workspace whose Git metadata becomes unavailable, retaining
+    # exactly the same source bytes and an independently dated index snapshot.
+    metadata_dir, parked = workspace / '.git', workspace / '.git-unavailable'
+    assert metadata_dir.resolve().parent == parked.resolve().parent == workspace.resolve()
+    metadata_dir.rename(parked)
+    try:
+        _build(cfg, cold=True)
+        unknown, _ = _documents(cfg)['docs/guide.md']
+        assert unknown.input_sha256 == first.input_sha256
+        assert (unknown.recorded_at, unknown.time_basis) == (first.first_indexed_at, 'first_indexed')
+    finally:
+        parked.rename(metadata_dir)
+    _build(cfg, cold=True)
+    assert _documents(cfg)['docs/guide.md'] == (first, text)
+
+
 @pytest.mark.parametrize('contract_key,old_value', [('resolver_contract_version', '1'),
                                                   ('chunking_contract_version', '0')])
 def test_changed_document_rules_require_a_whole_rebuild(workspace, contract_key, old_value) -> None:

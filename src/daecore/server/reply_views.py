@@ -15,10 +15,10 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 
+from daecore.evidence_dates import passage_basis
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS, MemoryDecisionFacts
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
 from daecore.retrieval.presentation import evidence_roles
-from daecore.server.reads.dating import passage_basis
 from daecore.server.reply_contracts import (
     BROWSE_DETAIL,
     ENVELOPE_FIELDS,
@@ -46,7 +46,9 @@ _SHOWN_TIMES = (
     *CORRECTION_TIME_PATHS, ('lineage', 'events', '[]', 'at'),
     *(('retirement', *path) for path in MEMORY_STATE_TIME_PATHS), ('adoption', 'at'),
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
-    ('date',), ('corpus_date',),
+    ('date',), ('corpus_date',), ('recorded_at',),
+    ('body_dates', '*', 'recorded_at'), ('context', 'parent', 'recorded_at'),
+    ('context', 'siblings', '[]', 'recorded_at'),
     ('citations', '[]', 'at'), ('notes', '[]', 'at'),
     *(('events', 'rows', '[]', *path) for path in EVENT_HEADER_TIME_PATHS),
     ('delivered_queries', 'rows', '[]', 'created_at'),
@@ -77,7 +79,6 @@ class InspectionExtras:
 
     creator_client: str | None = None
     creator_model: str | None = None
-    corpus_date_basis: str | None = None
     # The inspected item's workspace, by public name.
     workspace: str | None = None
     # The workspaces that saved a memory's exact text, by public name, when more than one did.
@@ -152,6 +153,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     record = payload['record']
     owned = record['id'].startswith('mem_')
     view = {**_non_null(record, ('id', 'memory_revision', 'content', 'created_at')),
+            'recorded_at': record['recorded_at'], 'time_basis': record['time_basis'],
             **origin_detail(extras.origin_workspaces, record['id'], full='provenance' in include),
             'roles': inspection_roles(payload)}
     view.update({key: value for key, value in payload.get('read_facts', {}).items()
@@ -195,6 +197,9 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     if 'bodies' in include and payload.get('memory_revisions'):
         view['memory_revisions'] = {key: value for key, value in payload['memory_revisions'].items()
                                     if key in payload.get('expanded_bodies', {})}
+    if 'bodies' in include and payload.get('body_dates'):
+        view['body_dates'] = {key: value for key, value in payload['body_dates'].items()
+                              if key in payload.get('expanded_bodies', {})}
     annotations = payload.get('annotations') or {}
     active = annotations.get('active', [])
     if active:
@@ -230,6 +235,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
 def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtras) -> dict:
     occurrence = payload['occurrence']
     view = _non_null(occurrence, ('id', 'content'))
+    view.update(recorded_at=occurrence['recorded_at'], time_basis=occurrence['time_basis'])
     if extras.workspace is not None:
         view['workspace'] = extras.workspace
     view.update(_non_null(occurrence, ('source_path', 'section_path', 'source_document')))
@@ -237,7 +243,7 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
     for key in ('date', 'corpus_date'):
         if occurrence.get(key) is not None:
             view[key] = occurrence[key]
-            basis = extras.corpus_date_basis if key == 'corpus_date' else passage_basis('date', None)
+            basis = occurrence.get('corpus_date_basis') if key == 'corpus_date' else passage_basis('date', None)
             if basis is not None:
                 view[key + '_basis'] = basis
     # When the index first saw this revision of the source; its other index
@@ -272,12 +278,12 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
     if 'document' in payload:
         document = payload['document']
         view = _non_null(document, ('id', 'source_path', 'section_path', 'source_document', 'content',
-                                    'offset_chars', 'original_chars', 'shortened'))
+                                    'offset_chars', 'original_chars', 'shortened', 'recorded_at', 'time_basis'))
         if extras.workspace is not None:
             view['workspace'] = extras.workspace
         if payload.get('continuation'):
             view['continuation'] = payload['continuation']
-        return _result(packet, view, DocumentPageView)
+        return _result(packet, shown_times(view, (('recorded_at',),), calendar), DocumentPageView)
     if 'record' in payload:
         return _result(packet, shown_times(_memory_view(payload, include, extras, calendar), _SHOWN_TIMES, calendar),
                        MemoryInspectionView)

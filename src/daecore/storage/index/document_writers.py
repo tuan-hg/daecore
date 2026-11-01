@@ -14,6 +14,7 @@ from daecore.documents.identity import document_id, heading_id, normalize_path
 from daecore.documents.outline import DocumentOutline
 from daecore.documents.record_units import encode_record_units
 from daecore.documents.resolution import LinkSource, fold_path, link_keys
+from daecore.evidence_dates import FIRST_INDEXED, TIME_BASES, source_time
 from daecore.storage.index.document_state import (
     DocumentOrigin,
     StoredFormat,
@@ -39,6 +40,11 @@ class IndexedDocument:
     # Full parser units precede both canonical sizing and passage projection.
     # Search fragments cannot prove that a written reference was absent.
     record_units: tuple[str, ...] | None = None
+    # Date facts belong to this whole input revision, independently of passage dates.
+    recorded_at: str | None = None
+    time_basis: str = FIRST_INDEXED
+    # Independent observation clock, retained when a source date takes precedence.
+    first_indexed_at: str | None = None
 
     @property
     def id(self) -> str:
@@ -136,10 +142,26 @@ def write_document(conn, document: IndexedDocument) -> bool:
     existing = conn.execute(
         'SELECT workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
         'text_sha256_bytes, origin, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, extraction_json, '
-        'record_units_ref_bytes '
+        'record_units_ref_bytes, recorded_at, time_basis, first_indexed_at '
         'FROM documents WHERE id = ?',
         (doc_id,),
     ).fetchone()
+    recorded_at, basis = document.recorded_at, document.time_basis
+    first_indexed_at = document.first_indexed_at
+    if first_indexed_at is None:
+        from daecore.time_utils import format_time, utc_now
+
+        first_indexed_at = str(existing[16]) if existing is not None and bytes(existing[4]) == input_digest else format_time(utc_now())
+    if recorded_at is None:
+        if existing is not None and bytes(existing[4]) == input_digest:
+            recorded_at, basis = str(existing[14]), str(existing[15])
+        else:
+            # This transaction really records these bytes locally. Upstream
+            # producers supply earlier captured provenance when it is known.
+            recorded_at = first_indexed_at
+    if (source_time(recorded_at) is None or source_time(first_indexed_at) is None
+            or len(first_indexed_at) == 10 or basis not in TIME_BASES):
+        raise ValueError('a document date must identify a valid captured day or UTC instant')
     if existing is not None and (
         existing[6] == document.origin
         and existing[0] == document.workspace_id
@@ -153,6 +175,8 @@ def write_document(conn, document: IndexedDocument) -> bool:
         and bytes(existing[4]) == input_digest
         and (bytes(existing[5]) if existing[5] is not None else None) == text_digest
         and (bytes(existing[13]) if existing[13] is not None else None) == units_digest
+        and existing[14] == recorded_at and existing[15] == basis
+        and existing[16] == first_indexed_at
     ):
         return False
     if text is not None and payloads(conn).stage(text) != text_digest:
@@ -176,6 +200,9 @@ def write_document(conn, document: IndexedDocument) -> bool:
         declared,
         extraction,
         units_digest,
+        recorded_at,
+        basis,
+        first_indexed_at,
     )
     # A plain update, never an upsert: an upsert's conflict handling would
     # override the retention trigger's, and a text withdrawn again while its
@@ -184,8 +211,9 @@ def write_document(conn, document: IndexedDocument) -> bool:
         conn.execute(
             'INSERT INTO documents(workspace_id, source_path, source_path_key, folder_key, file_name_key, file_stem_key, declared_name_key, '
             'origin, format, corpus_state, '
-            'input_sha256_bytes, text_sha256_bytes, text_length, declared_name, extraction_json, record_units_ref_bytes, id) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'input_sha256_bytes, text_sha256_bytes, text_length, declared_name, extraction_json, record_units_ref_bytes, '
+            'recorded_at, time_basis, first_indexed_at, id) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (*values, doc_id),
         )
     else:
@@ -193,7 +221,8 @@ def write_document(conn, document: IndexedDocument) -> bool:
             'UPDATE documents SET workspace_id = ?, source_path = ?, source_path_key = ?, folder_key = ?, '
             'file_name_key = ?, file_stem_key = ?, declared_name_key = ?, origin = ?, format = ?, '
             'corpus_state = ?, input_sha256_bytes = ?, text_sha256_bytes = ?, text_length = ?, '
-            'declared_name = ?, extraction_json = ?, record_units_ref_bytes = ? WHERE id = ?',
+            'declared_name = ?, extraction_json = ?, record_units_ref_bytes = ?, recorded_at = ?, time_basis = ?, '
+            'first_indexed_at = ? WHERE id = ?',
             (*values, doc_id),
         )
     if document.outline is None:

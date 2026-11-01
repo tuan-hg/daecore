@@ -6,6 +6,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import data
+from daecore.evidence_dates import date_label, shown_date
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
 
@@ -16,6 +17,9 @@ INSPECTION_TIMES = (
     *(('read_facts', *path) for path in CORRECTION_TIME_PATHS),
     ('lineage', 'events', '[]', 'at'),
     ('record', 'created_at'), ('record', 'first_recorded_at'), ('record', 'updated_at'),
+    ('record', 'recorded_at'), ('occurrence', 'recorded_at'), ('document', 'recorded_at'),
+    ('body_dates', '*', 'recorded_at'), ('context', 'parent', 'recorded_at'),
+    ('context', 'siblings', '[]', 'recorded_at'),
     ('record', 'invalid_at'), ('record', 'citations', '[]', 'at'),
     ('record', 'continuity', 'first_seen_at'), ('record', 'continuity', 'last_seen_at'),
     ('annotations', 'active', '[]', 'at'), ('annotations', 'active', '[]', 'citations', '[]', 'at'),
@@ -63,7 +67,8 @@ def _shown_payload(payload: dict) -> dict:
     from daecore.time_utils import calendar, shown_times
 
     local = calendar()
-    shown = shown_times(payload, tuple(('items', '[]', *path) for path in _ITEM_TIMES), local)
+    shown = shown_times(payload, tuple((field, '[]', *path) for field in ('items', 'pending')
+                                      for path in _ITEM_TIMES), local)
     if isinstance(payload.get('inspection'), dict):
         shown['inspection'] = _shown_inspection(payload['inspection'], local)
     shown.pop('schema_version')  # The daemon wire stamp is not the CLI contract.
@@ -137,8 +142,10 @@ _TYPE_PREFIXES = {'memory': ('mem_', 'imp_'), 'corpus': ('corp_',)}
 
 def _render_search(response, *, verbose: bool) -> None:
     from daecore.evidence_identity import abbreviate_many
+    from daecore.time_utils import calendar
     from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE, notice_cause
 
+    local = calendar()
     items = list(response.items)
     status = (response.selection or {}).get('status')
     dot = term.glyph('·', sys.stdout)
@@ -156,6 +163,7 @@ def _render_search(response, *, verbose: bool) -> None:
             # Keep operands on one emitted line; terminals may soft-wrap them.
             term.block('  ' + term.style(f"{int(item['rank'])}.", 'cyan', 'bold') + f' {label}', stream=sys.stdout, styled=True)
             term.paragraph(term.style(f'{kind} {dot} {estimate}', 'dim'), indent=4, stream=sys.stdout, styled=True)
+            term.paragraph(date_label(shown_date(item, local)), indent=4, stream=sys.stdout)
             location = item.get('source_path')
             section = item.get('section_path')
             if location:
@@ -169,6 +177,7 @@ def _render_search(response, *, verbose: bool) -> None:
         term.block('', stream=sys.stdout)
         term.paragraph('Memory awaiting indexing (unranked)', indent=2, stream=sys.stdout)
         term.block(f"    {pending['reference']}", stream=sys.stdout)
+        term.paragraph(date_label(shown_date(pending, local)), indent=4, stream=sys.stdout)
         term.excerpt(pending['excerpt'], max_lines=6,
                      inspect=f"daecore search --inspect {pending['reference']}", stream=sys.stdout)
     if status == 'low_confidence_best_available':

@@ -648,7 +648,8 @@ def _execute_search(
         ranking=ranking,
         channels=channels,
         selection=prefix.metadata(),
-        pending=[{'reference': item['memory_id'], 'excerpt': item['excerpt'], 'memory_revision': item['memory_revision']}
+        pending=[{'reference': item['memory_id'], 'excerpt': item['excerpt'], 'memory_revision': item['memory_revision'],
+                  'recorded_at': item['recorded_at'], 'time_basis': item['time_basis']}
                  for item in bundle['pending']],
         notices=notices,
     )

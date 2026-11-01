@@ -48,6 +48,7 @@ from daecore.documents.resolution import (
     link_keys,
     resolve_link,
 )
+from daecore.evidence_dates import TIME_BASES
 from daecore.evidence_identity import (
     MINIMUM_LOOKUP_LENGTH,
     AmbiguousEvidenceReference,
@@ -62,6 +63,7 @@ from daecore.storage.index.document_visibility import DocumentVisibility
 
 StoredFormat = Literal['markdown', 'text', 'records']
 DocumentOrigin = Literal['corpus', 'imported']
+_DATE_BASES_SQL = ', '.join(f"'{basis}'" for basis in sorted(TIME_BASES))
 
 _DOCUMENT_CHECK = sql_reference_check('id', EvidenceKind.DOCUMENT)
 _MEMBER_CHECK = sql_reference_check('memory_id', EvidenceKind.IMPORTED)
@@ -94,6 +96,9 @@ DOCUMENT_DDL = (
     origin TEXT NOT NULL CHECK (origin IN ('corpus', 'imported')),
     format TEXT NOT NULL CHECK (format IN ('markdown', 'text', 'records')),
     corpus_state TEXT NOT NULL CHECK (corpus_state = 'live'),
+    recorded_at TEXT NOT NULL CHECK (length(recorded_at) > 0),
+    time_basis TEXT NOT NULL CHECK (time_basis IN ({_DATE_BASES_SQL})),
+    first_indexed_at TEXT NOT NULL CHECK (length(first_indexed_at) > 0),
     {_digest_ddl('input_sha256_bytes')},
     {_digest_ddl('text_sha256_bytes', nullable=True)},
     {_digest_ddl('record_units_ref_bytes', nullable=True)},
@@ -336,6 +341,9 @@ class StoredDocument:
     text_sha256: str | None
     text_length: int | None
     declared_name: str | None
+    recorded_at: str
+    time_basis: str
+    first_indexed_at: str
     entries: tuple[OutlineEntry, ...]
     entry_ids: tuple[str, ...]
     anchors: tuple[OutlineAnchor, ...]
@@ -531,7 +539,8 @@ def read_document_by_id(
     with _one_snapshot(conn, protect_payloads=include_text):
         row = conn.execute(
             'SELECT id, workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
-            'text_sha256_bytes, text_length, declared_name, extraction_json FROM documents WHERE id = ?',
+            'text_sha256_bytes, text_length, declared_name, extraction_json, recorded_at, time_basis, first_indexed_at '
+            'FROM documents WHERE id = ?',
             (doc_id,),
         ).fetchone()
         if row is None:
@@ -563,6 +572,9 @@ def read_document_by_id(
         text_sha256=bytes(row[6]).hex() if row[6] is not None else None,
         text_length=int(row[7]) if row[7] is not None else None,
         declared_name=row[8],
+        recorded_at=str(row[10]),
+        time_basis=str(row[11]),
+        first_indexed_at=str(row[12]),
         entries=tuple(_entry_from_row(entry) for entry in entry_rows),
         entry_ids=tuple(str(entry['id']) for entry in entry_rows),
         anchors=anchors,
@@ -651,7 +663,7 @@ def document_payload_membership(conn):
     for row in conn.execute(
         'SELECT id, workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
         'text_sha256_bytes, text_length, declared_name, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, '
-        'extraction_json, record_units_ref_bytes '
+        'extraction_json, record_units_ref_bytes, recorded_at, time_basis, first_indexed_at '
         "FROM documents WHERE origin = 'corpus' ORDER BY id"
     ):
         doc_id = str(row[0])

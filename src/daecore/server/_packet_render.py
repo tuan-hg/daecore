@@ -22,7 +22,7 @@ _REFERENCE_FIELDS = frozenset({
 
 
 # Maps keyed by the ids of the records they describe.
-_REFERENCE_KEYED_FIELDS = frozenset({'expanded_bodies', 'bodies', 'notes_left', 'memory_revisions'})
+_REFERENCE_KEYED_FIELDS = frozenset({'expanded_bodies', 'bodies', 'body_dates', 'notes_left', 'memory_revisions'})
 
 
 @lru_cache(maxsize=1)

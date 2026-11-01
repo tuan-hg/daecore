@@ -47,7 +47,17 @@ and is disclosed through its state or notice. In particular, a missing support
 warning does not certify evidence as current when some citation checks failed.
 Source passages are indexed snapshots, not live file reads.
 
-Required correction, support and origin facts remain visible. When a reply has
+Each evidence item keeps `recorded_at` and `time_basis`, even when a reply is
+full. Owned memory uses its save date; an imported section uses its source-written
+date, or a labelled local recording date when that is unavailable. A passage uses
+its own date, its file's date, or when that revision was first indexed. File and
+heading views use the file date; imported whole files use a verified local
+recording of their exact bytes, labelled `recorded`. `first_indexed` is an
+observation date, not a claim about when a source was written. `recent_context`
+keeps the change's `activity_at` separately. Related inspection bodies retain
+their exact strings, with `body_dates` keyed by the same IDs.
+
+Required dates, correction, support and origin facts remain visible. When a reply has
 space, it can add whole notes, compact correction context, origin labels, selected
 browse text or nearby source context. Recall preserves its established allocation
 for evidence and note previews before admitting extras. Explicitly requested

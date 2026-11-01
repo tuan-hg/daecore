@@ -5,6 +5,7 @@ import json
 from typing import Any
 
 from daecore.documents.excerpts import unframed_text
+from daecore.evidence_dates import passage_basis
 from daecore.memory.canonical.query_projection import (
     padded_time_sql,
     records_phrase_query,
@@ -20,7 +21,6 @@ from daecore.server.reads.dating import (
     STORED_BASIS_SQL,
     dated_sql,
     day_placement,
-    passage_basis,
     sort_key_sql,
 )
 from daecore.storage.index.search_atoms import day_position

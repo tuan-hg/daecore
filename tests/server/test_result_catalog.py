@@ -93,7 +93,8 @@ def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unkno
     validators['fetch_stats'].validate(incomplete)
     assert not validators['fetch_stats'].is_valid({key: value for key, value in incomplete.items() if key != 'reason'})
     assert not validators['fetch_stats'].is_valid({**incomplete, 'totals': {'records': 3}})
-    link_page = {'root': {'id': 'mem_0123456789abcdef', 'kind': 'memory'}, 'items': [], 'cursor': None}
+    link_page = {'root': {'id': 'mem_0123456789abcdef', 'kind': 'memory',
+                          'recorded_at': None, 'time_basis': 'unknown'}, 'items': [], 'cursor': None}
     inspected = {**empty, 'inspection': {'kind': 'link_inspection', 'lane': 'links',
                                         'links': link_page}}
     validators['inspect'].validate(inspected)
@@ -101,15 +102,16 @@ def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unkno
         broken = deepcopy(inspected)
         del broken['inspection']['links'][field]
         assert not validators['inspect'].is_valid(broken), field
-    for field in ('id', 'kind'):
+    for field in ('id', 'kind', 'recorded_at', 'time_basis'):
         broken = deepcopy(inspected)
         del broken['inspection']['links']['root'][field]
         assert not validators['inspect'].is_valid(broken), field
     memory = {**empty, 'id': 'mem_0123456789abcdef', 'content': 'Exact saved wording.',
+              'recorded_at': '2026-01-01T00:00:00Z', 'time_basis': 'recorded',
               'current': True, 'created_at': '2026-01-01T00:00:00Z', 'memory_revision': 'mrv1_' + 'a' * 64,
               **({'labels': None} if installed else {})}
     validators['inspect'].validate(memory)
-    for field in ('current', 'created_at', 'memory_revision'):
+    for field in ('current', 'created_at', 'memory_revision', 'recorded_at', 'time_basis'):
         assert not validators['inspect'].is_valid({key: value for key, value in memory.items() if key != field}), field
     # A stripped memory cannot be mistaken for a valid corpus inspection.
     assert not validators['inspect'].is_valid({key: value for key, value in memory.items()

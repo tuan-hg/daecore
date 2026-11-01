@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 from daecore import term
+from daecore.evidence_dates import date_label
 from daecore.evidence_identity import EvidenceIdentityError, abbreviate
 
 
@@ -79,6 +80,7 @@ def render_inspection_markdown(payload: dict) -> str:
         lines += [
             f"- source: `{document['source_path']}` section=`{document['section_path']}`",
             f"- corpus_state: `{document['corpus_state']}`",
+            f'- {date_label(document)}',
             '', '## Indexed text', '', document['content'], '',
         ]
     elif lane in ('owned_memory', 'mirrored_memory'):
@@ -90,6 +92,7 @@ def render_inspection_markdown(payload: dict) -> str:
             + (f".{record['origin_subtype']}" if record.get('origin_subtype') else '')
             + f"` governance=`{record['governance']}`",
             *_label_lines(record),
+            f'- {date_label(record)}',
             '',
             '## Content',
             '',
@@ -197,7 +200,8 @@ def render_inspection_markdown(payload: dict) -> str:
         if payload.get('expanded_bodies'):
             lines += ['## Related bodies', '']
             for reference, content in payload['expanded_bodies'].items():
-                lines += [f'### {shown(reference)}', '', content, '']
+                dates = payload.get('body_dates', {}).get(reference, {})
+                lines += [f'### {shown(reference)}', '', date_label(dates), '', content, '']
         lines += [
             f"## Events ({events.get('total', 0)} retained; showing "
             f"{events.get('returned', 0)})",
@@ -223,6 +227,7 @@ def render_inspection_markdown(payload: dict) -> str:
             f"- passage_content_hash: "
             f"`{occurrence['identities'].get('passage_content_hash')}`",
             *_label_lines(occurrence),
+            f'- {date_label(occurrence)}',
             '',
             '## Current occurrence',
             '',
@@ -241,11 +246,12 @@ def render_inspection_markdown(payload: dict) -> str:
         if parent is not None or siblings:
             lines += ['', f"## Current source context ({term.count(len(siblings), 'sibling')})"]
             if parent is not None:
-                lines += ['', _context_preview(parent, 600)]
+                lines += ['', date_label(parent), '', _context_preview(parent, 600)]
             for sibling in siblings:
                 label = sibling.get('section_path') or sibling.get('passage_ordinal')
                 lines.append(
                     f"- `{shown(sibling.get('id'))}` ({label}): "
+                    f"{date_label(sibling)}; "
                     f"{_context_preview(sibling, 160)}"
                 )
     return '\n'.join(lines) + '\n'

@@ -503,6 +503,9 @@ def run_candidate_pipeline(
                     else None
                 ),
             )
+            from daecore.retrieval.document_projection import read_previous_document_dates
+
+            document_dates = read_previous_document_dates(serving) if serving is not None else {}
             for prepared in workspaces:
                 entry = prepared.entry
                 pcfg = prepared.config
@@ -534,6 +537,8 @@ def run_candidate_pipeline(
                         workspace_id=_workspace_id,
                         outcome=outcome,
                         projected_chunks=chunks,
+                        observed_at=projection_time,
+                        previous_dates=document_dates,
                     )
                     if document is not None:
                         _pending.append(document)

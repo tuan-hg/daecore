@@ -51,6 +51,9 @@ def test_inspect_keeps_root_and_context_from_one_snapshot(served, monkeypatch):
     result = rendered(tools['inspect'](id=root))
     assert changed and result['content'] == old_root
     assert [sibling['content'] for sibling in result['context']['siblings']] == [old_neighbor]
+    sibling = result['context']['siblings'][0]
+    assert sibling['recorded_at'] == result['recorded_at']
+    assert sibling['time_basis'] == 'first_indexed'
     current = rendered(tools['inspect'](id=changed[1]))
     assert current['content'] == new_root
     assert [sibling['content'] for sibling in current['context']['siblings']] == [new_neighbor]

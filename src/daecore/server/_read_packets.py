@@ -178,6 +178,7 @@ def _activity_item(row: dict, calendar: Calendar) -> dict:
         raise ValueError('chronology evidence requires its record id')
     item = {'id': identity, **{key: row[key] for key in ActivityItem.__annotations__
                                if key not in {'id', 'content', 'shortened'} and row.get(key) is not None}}
+    item.update(recorded_at=row['recorded_at'], time_basis=row['time_basis'])
     at = parse_time(item.get('activity_at'))
     if at is None:
         raise ValueError('chronology evidence requires its activity time')

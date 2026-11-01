@@ -527,6 +527,7 @@ def test_retrieval_refuses_other_response_versions(tmp_path, version):
 ], ids=['wrong-kind', 'oversize-utf8'])
 def test_pending_memory_retains_its_identity_and_content_bounds(tmp_path, reference, text):
     payload = _valid_search_payload(tmp_path)
-    payload['pending'] = [{'reference': reference, 'excerpt': text, 'memory_revision': 'mrv1_' + '0' * 64}]
+    payload['pending'] = [{'reference': reference, 'excerpt': text, 'memory_revision': 'mrv1_' + '0' * 64,
+                           'recorded_at': '2026-10-31T00:00:00Z', 'time_basis': 'recorded'}]
     with pytest.raises(RetrievalContractError):
         RetrievalResponse.from_payload(payload)

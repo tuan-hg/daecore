@@ -82,8 +82,11 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
         'items': items, 'notices': notices,
     }
     if bundle.get('pending'):
+        from daecore.evidence_dates import shown_date
+
         packet['pending'] = [
             {'id': item['memory_id'], 'content': item['excerpt'], 'memory_revision': item['memory_revision'],
+             **shown_date(item, calendar),
              **{key: item[key] for key in (*MemoryReadFacts.__annotations__, 'workspace_id', 'origin_workspace_ids')
                 if item.get(key) is not None},
              **({'shortened': True, 'original_chars': item['original_length']}
@@ -152,8 +155,6 @@ class _RecallFitter:
                     break
                 if field in item:
                     item.pop(field)
-                    if field == 'recorded_at':
-                        item.pop('time_basis', None)
                     changed = self.packet['metadata_omitted'] = True
                     self.point_to_inspection()
                     used = _recall_metadata_size(self.packet, self.view) + limits.DURATION_RESERVE_BYTES

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 
 import pytest
 
@@ -60,6 +61,27 @@ def _rows(conn, table: str, doc_id: str) -> int:
     return conn.execute(
         f'SELECT COUNT(*) FROM {table} WHERE document_id = ?', (doc_id,),
     ).fetchone()[0]
+
+
+def test_document_date_stays_bound_to_the_input_revision(conn, monkeypatch):
+    from datetime import UTC, datetime
+
+    from daecore.time_utils import parse_time
+
+    document = replace(_document(), recorded_at='2026-09-03', time_basis='dated_in_document')
+    assert _write(conn, document)
+    stored = documents.read_document_by_id(conn, document.id)
+    assert (stored.recorded_at, stored.time_basis) == ('2026-09-03', 'dated_in_document')
+    # A caller without better provenance must not renew the date on an unchanged write.
+    assert not _write(conn, replace(document, recorded_at=None, time_basis='first_indexed'))
+    assert documents.read_document_by_id(conn, document.id).recorded_at == '2026-09-03'
+    observed = datetime(2026, 10, 31, 12, tzinfo=UTC)
+    monkeypatch.setattr('daecore.time_utils.utc_now', lambda: observed)
+    changed = _document(MARKDOWN + '\nA new revision.\n')
+    assert _write(conn, changed)
+    after = documents.read_document_by_id(conn, changed.id)
+    assert after.id == stored.id and after.input_sha256 != stored.input_sha256
+    assert parse_time(after.recorded_at) == observed and after.time_basis == 'first_indexed'
 
 
 def test_a_document_round_trips_with_its_outline_anchors_and_text(conn) -> None:

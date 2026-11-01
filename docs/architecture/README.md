@@ -105,6 +105,12 @@ acquisition, retrieval stages and model admission use its shared timing collecto
 the tool guard carries that collector into its worker. Health reports the bounded
 process windows. Timings do not change storage, ranking or execution admission.
 
+Captured evidence dates share their vocabulary and calendar display in
+`evidence_dates`. That owner reads no storage or memory state. Memory's origin
+rules choose its source-written or save time; source projection keeps file and
+passage observation clocks bound to their own bytes. Readers carry those facts
+with their captured text instead of looking them up again while rendering.
+
 Disk admission shares one standard-library-only helper for free-space
 observations and requirements grouped by volume. Each operation owns its
 required bytes, safety margin and response to missing capacity information.

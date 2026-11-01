@@ -28,6 +28,7 @@ def atom(i, *roles):
         'chunk_id': corp_ref(str(i)), 'classifier_input_digest': input_digest(str(i)), 'channel': 'corpus', 'kind': 'source_projection',
         'text': f'Exact evidence {i}.\n\nUnchanged wording.', 'source_path': 'docs/source.md',
         'section_path': 'Operations / Recovery',
+        'recorded_at': '2026-09-03', 'time_basis': 'dated_in_document',
         'facet_posteriors': {role: .99999 if role in roles else .00001 for role in FOCUS_VALUES[1:]},
         'content_types': list(roles) or ['observation'],
         'classifier_version': CLASSIFIER_BUNDLE.classifier_version, 'tau_version': 'recall-leaning',
@@ -126,8 +127,9 @@ def test_a_classified_passage_without_the_role_is_neither_possible_nor_unlabeled
 
 def test_optional_fields_are_absent_in_the_published_schema_and_value():
     adapter = TypeAdapter(PresentedEvidence)
-    item = {'rank': 1, 'id': mem_ref('one'), 'roles': None}
-    assert set(adapter.json_schema()['required']) == {'rank', 'id', 'roles'}
+    item = {'rank': 1, 'id': mem_ref('one'), 'roles': None,
+            'recorded_at': '2026-09-03', 'time_basis': 'dated_in_document'}
+    assert set(adapter.json_schema()['required']) == {'rank', 'id', 'roles', 'recorded_at', 'time_basis'}
     assert adapter.validate_python(item) == item
 
 
@@ -144,6 +146,8 @@ def test_twenty_heavy_items_keep_evidence_and_one_reference_each_in_a_bounded_pa
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
     assert serialized_size(metadata) <= RECALL_METADATA_TARGET_BYTES
     assert serialized_size(packet) <= RESPONSE_BUDGET_BYTES
+    assert all((item['recorded_at'], item['time_basis']) == ('2026-09-03', 'dated_in_document')
+               for item in packet['items'])
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
     assert packaged(bundle)['inspection_hint'].count('inspect(id)') == 1
@@ -255,10 +259,11 @@ def test_a_memory_shows_its_times_under_every_focus(focus):
     assert (corrected['recorded_at'], corrected['first_recorded_at']) == ('2026-10-15T18:30:00Z',
                                                                           '2026-10-15T09:15:00Z')
     assert instant['recorded_at'] == '2026-10-15T18:30:00Z' and 'first_recorded_at' not in instant
-    assert 'recorded_at' not in source
+    assert source['recorded_at'] == '2026-09-03' and source['time_basis'] == 'dated_in_document'
 
 
-def test_a_tight_budget_drops_the_earlier_date_before_the_saved_one(monkeypatch):
+@pytest.mark.parametrize('metadata_budget', [0, 256, 1024])
+def test_a_tight_budget_keeps_both_saved_and_first_recorded_dates(monkeypatch, metadata_budget):
     items = []
     for i in range(20):
         item = atom(i)
@@ -266,17 +271,11 @@ def test_a_tight_budget_drops_the_earlier_date_before_the_saved_one(monkeypatch)
                     recorded_at='2026-10-08T00:00:00Z', time_basis='recorded', first_recorded_at='2026-07-16T00:00:00Z')
         items.append(item)
     bundle = compose(items)
-    # Shrink the allowance until it removes some, but not all, of the earlier dates.
-    for budget in range(RECALL_METADATA_TARGET_BYTES, 0, -25):
-        monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', budget)
-        shown_items = packaged(copy.deepcopy(bundle))['items']
-        earlier = ['first_recorded_at' in item for item in shown_items]
-        if any(earlier) and not all(earlier):
-            break
-    else:
-        pytest.fail('no allowance removed only some of the earlier dates')
-    # No item keeps when its claim was first recorded but loses when it was saved.
-    assert all('recorded_at' in item for item in shown_items)
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', metadata_budget)
+    packet = packaged(copy.deepcopy(bundle))
+    assert [item['id'] for item in packet['items']] == [shown(mem_ref(str(i))) for i in range(20)]
+    assert all((item['recorded_at'], item['time_basis'], item['first_recorded_at']) ==
+               ('2026-10-08T00:00:00Z', 'recorded', '2026-07-16T00:00:00Z') for item in packet['items'])
 
 
 @pytest.mark.parametrize('focus', FOCUS_VALUES)

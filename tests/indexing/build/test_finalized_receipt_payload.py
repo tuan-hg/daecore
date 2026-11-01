@@ -115,10 +115,13 @@ def _assessment(path: Path):
     )
 
 
-@pytest.mark.parametrize('target', ['parent', 'document', 'outline', 'anchor', 'link', 'parent_input', 'passage_input'])
+@pytest.mark.parametrize('target', ['parent', 'document', 'document_date', 'document_date_basis', 'document_observation',
+                                    'outline', 'anchor', 'link', 'parent_input', 'passage_input'])
 def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target) -> None:
     path = tmp_path / "candidate.db"
     parent_id, rowid = _finalized_candidate(path)
+    if target in {'document_date', 'document_date_basis', 'document_observation'}:
+        assert _assessment(path).compatibility is not CandidateCompatibility.REJECT
     conn = connections.open_db(path)
     try:
         if target == 'parent':
@@ -135,6 +138,9 @@ def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target
         else:
             statement = {
                 'document': "UPDATE documents SET declared_name = 'tampered', declared_name_key = 'tampered'",
+                'document_date': "UPDATE documents SET recorded_at = '2001-01-01'",
+                'document_date_basis': "UPDATE documents SET time_basis = 'last_committed'",
+                'document_observation': "UPDATE documents SET first_indexed_at = '2001-01-01T00:00:00Z'",
                 'outline': "UPDATE document_outline SET title = 'tampered' WHERE ordinal = 1",
                 'anchor': "UPDATE document_anchors SET name = 'tampered'",
                 'link': "UPDATE document_links SET written = 'tampered'",

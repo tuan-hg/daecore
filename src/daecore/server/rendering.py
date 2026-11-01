@@ -110,7 +110,9 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
 
     paths = (*CORRECTION_TIME_PATHS, *(('items', '[]', *path) for path in CORRECTION_TIME_PATHS),
              *(('pending', '[]', *path) for path in CORRECTION_TIME_PATHS),
-             ('lineage', 'events', '[]', 'at'))
+             ('lineage', 'events', '[]', 'at'), ('recorded_at',),
+             ('items', '[]', 'recorded_at'), ('pending', '[]', 'recorded_at'),
+             ('inspection', 'links', 'of', 'recorded_at'))
     body = shown_times(body, paths, view.calendar or UTC_CALENDAR)
     line = _evidence_line(packet)
     if line is not None:

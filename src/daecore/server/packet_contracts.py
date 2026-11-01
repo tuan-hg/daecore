@@ -1,6 +1,7 @@
 """Internal packet types, common outcomes and the fixed reply limits."""
 from typing import Any, Literal, NotRequired, TypedDict
 
+from daecore.evidence_dates import ContentDate
 from daecore.memory.citation_upkeep import CitationBacklog, CitationRepair
 from daecore.memory.read_facts import MemoryReadFacts
 from daecore.retrieval.presentation import (
@@ -108,6 +109,9 @@ class PendingEvidence(MemoryReadFacts):
     id: str
     memory_revision: str
     content: str
+    recorded_at: str
+    time_basis: str
+    first_recorded_at: NotRequired[str]
     shortened: NotRequired[bool]
     original_chars: NotRequired[int]
     workspace_id: NotRequired[str | None]
@@ -237,6 +241,8 @@ ExploreLink = TypedDict('ExploreLink', {
 
 class ExploreItem(MemoryReadFacts):
     id: str
+    recorded_at: str | None
+    time_basis: str
     memory_revision: NotRequired[str]
     kind: str
     depth: int
@@ -572,6 +578,7 @@ class InspectionPayload(TypedDict, total=False):
     lineage_note: str
     source_note: str
     expanded_bodies: dict[str, str]
+    body_dates: dict[str, ContentDate]
     continuation: str
     context: dict[str, Any]
     links: dict[str, Any]
@@ -593,6 +600,8 @@ class ActivityItem(MemoryReadFacts):
     changed document carries its ``title`` and heading ``outline`` instead."""
 
     id: str
+    recorded_at: str | None
+    time_basis: str
     memory_revision: NotRequired[str]
     activity_at: str
     activity_kind: str

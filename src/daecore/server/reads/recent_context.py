@@ -11,7 +11,7 @@ from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreInteg
 from daecore.memory.canonical.query_projection import padded_time_sql, succession_join_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
 from daecore.memory.records.annotations import active_annotations
-from daecore.memory.records.origin_rights import mirrored_header_length
+from daecore.memory.records.origin_rights import memory_date, mirrored_header_length
 from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged
 from daecore.retrieval.selection import ChunkSelection
@@ -92,12 +92,14 @@ def _corpus_activity(conn, workspace_ids, after):
             "AND prior.memory_id IS NULL AND prior.corpus_state='live' "
             'AND prior.invalid_at IS NULL) '
             'ORDER BY c.updated_at DESC, c.id DESC LIMIT ?) '
-            'SELECT c.id, c.source_path, c.workspace_id, page.activity_at '
-            'FROM page JOIN chunks c ON c.id=page.id',
+            'SELECT c.id, c.source_path, c.workspace_id, d.recorded_at, d.time_basis, page.activity_at '
+            'FROM page JOIN chunks c ON c.id=page.id '
+            "JOIN documents d ON d.workspace_id=c.workspace_id AND d.source_path=c.source_path AND d.origin='corpus'",
             (*allowed.parameters, *resume_params, ACTIVITY_LIMIT + 1),
         ).fetchall())
     rows.sort(key=lambda row: (row['activity_at'], row['id']), reverse=True)
     return [{'reference': row['id'], 'source_path': row['source_path'], 'workspace_id': row['workspace_id'],
+             'recorded_at': row['recorded_at'], 'time_basis': row['time_basis'],
              'activity_at': row['activity_at'], 'activity_kind': 'source_changed', 'kind': 'source_projection',
              **_outline(conn, row['workspace_id'], row['source_path'])}
             for row in rows[:ACTIVITY_LIMIT + 1]]
@@ -253,6 +255,7 @@ def _memory_activity(reader, consent, after, *, memory_read):
             if not record.is_owned:
                 source_path = (record.metadata or {}).get('_daecore_source_path')
             items.append({'reference': record.id,
+                          **memory_date(record.origin, record.created_at, record.metadata),
                           **memory_read.facts(observation),
                           'memory_revision': observation.memory_revision,
                           'kind': 'owned_memory' if record.is_owned else 'source_projection',

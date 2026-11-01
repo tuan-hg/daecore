@@ -55,14 +55,15 @@ class CapturedSources:
         from daecore.retrieval.projection import CorpusProjector
         from daecore.time_utils import format_time, utc_now
 
-        projector = CorpusProjector(updated_at=format_time(utc_now()))
+        observed_at = format_time(utc_now())
+        projector = CorpusProjector(updated_at=observed_at)
         for item in self.workspaces:
             discovery.validated_source_snapshots(item.config)
             documents = deque()
 
             def projected(_source, _path, outcome, chunks, *, workspace=item.entry.workspace_id, collected=documents):
                 document = document_for_file(workspace_id=workspace, outcome=outcome,
-                                              projected_chunks=chunks)
+                                              projected_chunks=chunks, observed_at=observed_at)
                 if document is not None:
                     collected.append(document)
 

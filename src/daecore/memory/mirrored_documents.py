@@ -25,7 +25,12 @@ from daecore.documents.identity import document_id
 from daecore.documents.outline import DocumentOutline, outline_document
 from daecore.documents.text import normalize_document_text
 from daecore.file_read import lexical_path, read_bounded_regular
-from daecore.memory.records.origin_rights import CONTENT_HASH_KEY, SOURCE_PATH_KEY, mirrored_file
+from daecore.memory.records.origin_rights import (
+    CONTENT_HASH_KEY,
+    IMPORTED_AT_KEY,
+    SOURCE_PATH_KEY,
+    mirrored_file,
+)
 from daecore.storage.index.document_state import document_input_digest
 from daecore.storage.index.document_writers import (
     IndexedDocument,
@@ -59,7 +64,14 @@ class MirroredFile:
     def document_id(self) -> str:
         return document_id(self.scope, self.path)
 
-    def document(self) -> IndexedDocument:
+    def document(self, record=None) -> IndexedDocument:
+        from daecore.time_utils import utc_instant
+
+        # A matching import receipt witnesses these whole-file bytes locally;
+        # section source-written times cannot date the whole file.
+        metadata = (record.metadata or {}) if record is not None else {}
+        at = (utc_instant(metadata.get(IMPORTED_AT_KEY))
+              if record is not None and mirrored_digest(record) == self.digest else None)
         return IndexedDocument(
             workspace_id=self.scope,
             source_path=self.path,
@@ -67,6 +79,8 @@ class MirroredFile:
             input_sha256=self.digest,
             outline=self.outline,
             origin='imported',
+            recorded_at=at,
+            time_basis='recorded',
         )
 
 
@@ -143,7 +157,7 @@ def project_mirrored_record(conn, record: Any) -> None:
         if mirrored is None:
             set_document_member(conn, record.id, None)
             return
-        write_document(conn, mirrored.document())
+        write_document(conn, mirrored.document(record))
         clear_document_members(conn, doc_id)
     set_document_member(conn, record.id, doc_id)
 
@@ -216,7 +230,7 @@ class MirroredDocumentPass:
         mirrored = self._files.of(record)
         if mirrored is None:
             return
-        write_document(conn, mirrored.document())
+        write_document(conn, mirrored.document(record))
         self._written[mirrored.document_id] = mirrored.digest
         set_document_member(conn, record.id, mirrored.document_id)
 

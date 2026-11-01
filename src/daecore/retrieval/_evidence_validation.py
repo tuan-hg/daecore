@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from daecore.evidence_dates import MEMORY_TIME_BASES, TIME_BASES
+
 from ._contract_primitives import (
     ITEM_KEYS,
     PROVENANCE_KEYS,
@@ -34,8 +36,11 @@ def validate_pending(pending: tuple[dict, ...]) -> None:
     if len(pending) > 1:
         raise RetrievalContractError('only one pending write may accompany recall')
     for item in pending:
-        exact_keys(item, frozenset({'reference', 'excerpt', 'memory_revision'}), field='pending write')
+        exact_keys(item, frozenset({'reference', 'excerpt', 'memory_revision', 'recorded_at', 'time_basis'}),
+                   field='pending write')
         validate_memory_revision(item['memory_revision'], field='pending write')
+        if not isinstance(item['recorded_at'], str) or item['time_basis'] not in MEMORY_TIME_BASES:
+            raise RetrievalContractError('pending write requires its captured memory date')
         try:
             identity = parse_canonical(item['reference'])
         except ValueError as exc:
@@ -148,8 +153,8 @@ def _item_disclosure(item):
 def _item_dates_and_origins(item):
     nullable_string(item['created_at'], field='created_at')
     nullable_string(item['recorded_at'], field='recorded_at')
-    if item['time_basis'] not in (None, 'recorded', 'source_written'):
-        raise RetrievalContractError('memory time basis must be recorded, source_written or null')
+    if item['time_basis'] is not None and item['time_basis'] not in TIME_BASES:
+        raise RetrievalContractError('retrieval time basis must identify its stored date source')
     origins = item['origin_workspace_ids']
     if origins is not None and (
         not isinstance(origins, list) or len(origins) < 2 or len(set(origins)) != len(origins)

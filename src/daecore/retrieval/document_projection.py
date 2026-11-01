@@ -9,13 +9,35 @@ records the same document for the same bytes.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
 from daecore.documents.identity import normalize_path
 from daecore.documents.outline import outline_document
 from daecore.documents.text import normalize_document_text
+from daecore.evidence_dates import source_date
 from daecore.storage.index.document_writers import IndexedDocument
+
+
+@dataclass(frozen=True)
+class PreviousDocumentDate:
+    input_sha256: str
+    first_indexed_at: str
+
+
+def read_previous_document_dates(conn) -> dict[tuple[str, str], PreviousDocumentDate]:
+    """Carry verified whole-file observation dates into a rebuild, independently of passages.
+
+    The predecessor before document dates has no such evidence. Its passage
+    timestamps cannot date bytes its parser did not include in those passages.
+    """
+    columns = {str(row[1]) for row in conn.execute('PRAGMA table_xinfo(documents)')}
+    if 'first_indexed_at' not in columns:
+        return {}
+    return {(row[0], row[1]): PreviousDocumentDate(bytes(row[2]).hex(), row[3])
+            for row in conn.execute('SELECT workspace_id, source_path, input_sha256_bytes, first_indexed_at FROM documents '
+                                    "WHERE origin='corpus'")}
 
 
 def document_for_file(
@@ -23,6 +45,8 @@ def document_for_file(
     workspace_id: str,
     outcome,
     projected_chunks: list[dict],
+    observed_at: str,
+    previous_dates: dict[tuple[str, str], PreviousDocumentDate] | None = None,
 ) -> IndexedDocument | None:
     """The document for one file's projected passages; None when it has none.
 
@@ -54,6 +78,12 @@ def document_for_file(
         if text is not None
         else None
     )
+    # File dates are shared across its passages, but their first-seen clock
+    # describes parser output, which may omit text the document still shows.
+    previous = (previous_dates or {}).get((str(workspace_id), source_path))
+    first_indexed_at = (previous.first_indexed_at if previous is not None and previous.input_sha256 == input_sha256
+                        else observed_at)
+    dates = source_date({**projected_chunks[0], 'updated_at': first_indexed_at}, document=True)
     return IndexedDocument(
         workspace_id=str(workspace_id),
         source_path=source_path,
@@ -62,7 +92,10 @@ def document_for_file(
         outline=outline,
         extraction=extraction,
         record_units=tuple(chunk['content'] for chunk in outcome.chunks) if outline is None else None,
+        recorded_at=dates['recorded_at'],
+        time_basis=dates['time_basis'],
+        first_indexed_at=first_indexed_at,
     )
 
 
-__all__ = ['document_for_file']
+__all__ = ['document_for_file', 'read_previous_document_dates']

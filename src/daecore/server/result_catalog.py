@@ -13,6 +13,7 @@ from typing import get_type_hints
 
 from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI
 from daecore.agent_use.features import AgentFeatures
+from daecore.evidence_dates import ContentDate
 from daecore.server import packets
 from daecore.server.reply_contracts import (
     CLASSIFIER_ONLY_PATHS,
@@ -153,8 +154,9 @@ def _success(tool, packet_type, view_type=None, *, reference=None, features):
             inspection['properties']['links'] = {
                 'type': 'object', 'required': ['of', 'items', 'continuation'],
                 'properties': {
-                    'of': {'type': 'object', 'required': ['id', 'kind'],
-                           'properties': {'id': {'type': 'string'}, 'kind': {'type': 'string'}}},
+                    'of': {'type': 'object', 'required': ['id', 'kind', 'recorded_at', 'time_basis'],
+                           'properties': {'id': {'type': 'string'}, 'kind': {'type': 'string'},
+                                          **result_schema(ContentDate)['properties']}},
                     'items': {'type': 'array', 'items': {'type': 'object'}},
                     'continuation': {'anyOf': [{'type': 'string'}, {'type': 'null'}]},
                 },

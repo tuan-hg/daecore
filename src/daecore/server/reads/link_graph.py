@@ -31,11 +31,12 @@ from typing import Any
 from daecore.documents.locators import locate_citation, passage_span
 from daecore.documents.outline import OutlineEntry
 from daecore.documents.resolution import LinkSource, VisibleDocument, resolve_fragment, resolve_link
+from daecore.evidence_dates import ContentDate, source_date
 from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
 from daecore.memory.index_projection import current_memory_link_page, link_revisions
 from daecore.memory.policy import record_is_consented
 from daecore.memory.records.citations import cites_document, record_citations
-from daecore.memory.records.origin_rights import mirrored_header_length
+from daecore.memory.records.origin_rights import memory_date, mirrored_header_length
 from daecore.memory.records.schema import MemoryRecord
 from daecore.server.reads.link_walks import (
     Expanded,
@@ -84,6 +85,7 @@ class _Document:
     item: str
     visible: VisibleDocument
     entry: OutlineEntry | None
+    dates: ContentDate
     span: tuple[int, int] | None = None
 
     def holds(self, start: int) -> bool:
@@ -149,7 +151,7 @@ class IndexGraph:
         self._documents: dict[str, _Document | None] = {}
         self._stored: dict[str, StoredDocument | None] = {}
         self._texts: dict[str, bytes | None] = {}
-        self._passages: dict[str, tuple[str, str]] = {}
+        self._passages: dict[str, tuple[str, str, ContentDate]] = {}
         self._passage_bounds: dict[str, tuple[int, int] | None] = {}
         self._links_revision: int | None = None
 
@@ -190,20 +192,21 @@ class IndexGraph:
                 holder = self._document(self._passage(item))
             except WalkRootError:
                 return None
-            return replace(holder, item=item, span=self._passage_bounds.get(item)) if holder is not None else None
+            return (replace(holder, item=item, span=self._passage_bounds.get(item), dates=self._passages[item][2])
+                    if holder is not None else None)
         row = self._conn.execute(
             'SELECT document_id, ordinal FROM document_outline WHERE id = ?', (item,),
         ).fetchone()
         file_id, ordinal = (str(row[0]), int(row[1])) if row is not None else (item, 0)
         placed = self._conn.execute(
-            'SELECT workspace_id, source_path FROM documents WHERE id = ?', (file_id,),
+            'SELECT workspace_id, source_path, recorded_at, time_basis FROM documents WHERE id = ?', (file_id,),
         ).fetchone()
         visible = self._view.document(str(placed[0]), str(placed[1])) if placed is not None else None
         if visible is None or visible.id != file_id:
             return None
         heading = self._view.outline_entry(visible, ordinal) if ordinal else None
         entry = heading[0] if heading is not None else None
-        return _Document(item, visible, entry)
+        return _Document(item, visible, entry, {'recorded_at': placed[2], 'time_basis': placed[3]})
 
     def _text(self, file_id: str) -> StoredDocument | None:
         if file_id not in self._stored:
@@ -323,7 +326,7 @@ class IndexGraph:
         stored = self._text(visible.id)
         outline = stored.outline() if stored is not None else None
         body = rows[0]['content'][rows[0]['header_length']:]
-        self._passages[passage] = (passage, body)
+        self._passages[passage] = (passage, body, source_date(rows[0]))
         self._passage_bounds[passage] = passage_span(outline, body) if outline is not None else None
         if outline is None:
             return visible.id
@@ -753,6 +756,8 @@ class IndexGraph:
         shown: dict[str, Any] = {'id': item, 'kind': kind}
         if kind == 'memory' and self._visible(item) is not None:
             shown['memory_revision'] = self._observations[item].memory_revision
+            record = self._visible(item)
+            shown.update(memory_date(record.origin, record.created_at, record.metadata))
         if kind == 'memory' and item.startswith('mem_'):
             from daecore.memory.records.citations import citations_revision_for
 
@@ -761,6 +766,7 @@ class IndexGraph:
                 shown['citations_revision'] = citations_revision_for(record)
         document = self._document(item) if kind == 'document' else None
         if document is not None:
+            shown.update(document.dates)
             shown['file'] = document.visible.path
             if document.entry is not None:
                 shown['heading'] = list(document.entry.path)
@@ -777,6 +783,7 @@ class IndexGraph:
             record = self._record(reached.item)
             if record is not None:
                 shown['memory_revision'] = self._observations[reached.item].memory_revision
+                shown.update(memory_date(record.origin, record.created_at, record.metadata))
                 shown.update(self._memory_read.facts(self._observations[reached.item]))
             text, cut = excerpt(record.content if record is not None else '')
             if record is not None and not record.is_current:
@@ -795,6 +802,7 @@ class IndexGraph:
         document = self._document(reached.item)
         if document is None:
             return '', False
+        shown.update(document.dates)
         shown['workspace_id'] = document.visible.workspace_id
         shown['file'] = document.visible.path
         if document.entry is not None:

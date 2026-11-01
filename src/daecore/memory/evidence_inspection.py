@@ -24,6 +24,7 @@ from enum import Enum
 from typing import Any
 
 from daecore.classifier_inputs import input_digest, memory_input
+from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY, passage_basis, source_date
 from daecore.memory.correction import first_recorded_at
 from daecore.memory.correction_state import retirement_review
 from daecore.memory.records.citations import citations_revision_for
@@ -41,6 +42,7 @@ from daecore.memory.records.lifecycle import (
     derive_lifecycle,
     stamp_lifecycle,
 )
+from daecore.memory.records.origin_rights import memory_date
 from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.database import DB_ERRORS, is_database_interruption
 from daecore.time_utils import format_time, utc_now
@@ -239,6 +241,7 @@ def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | 
 def _record_payload(record: MemoryRecord, *, show=None) -> dict[str, Any]:
     """Exact per-revision record evidence, typed by axis; ``show`` renders times in its sentences."""
     return {
+        **memory_date(record.origin, record.created_at, record.metadata),
         'id': record.id,
         'incarnation_id': record.incarnation_id,
         'revision_identity': record.correction_revision_identity,
@@ -424,16 +427,22 @@ def _inspect_store_record(
             # Bodies stay exact for correction and audit diffing. The CLI reads
             # them whole; the MCP adapter pages this fresh set by body identity.
             bodies: dict[str, str] = {}
+            body_dates = {}
             revisions: dict[str, str] = {}
             for identity in store.predecessor_ids(record.id, after='', limit=count, consent=consent):
                 observed = store.observe_record(identity)
                 if observed is not None:
                     bodies[identity] = observed.record.content
+                    body_dates[identity] = memory_date(observed.record.origin, observed.record.created_at,
+                                                       observed.record.metadata)
                     revisions[identity] = observed.memory_revision
             if successor is not None:
                 bodies[successor.record.id] = successor.record.content
+                body_dates[successor.record.id] = memory_date(successor.record.origin, successor.record.created_at,
+                                                              successor.record.metadata)
                 revisions[successor.record.id] = successor.memory_revision
             payload['expanded_bodies'] = dict(sorted(bodies.items()))
+            payload['body_dates'] = body_dates
             payload['memory_revisions'] = revisions
     else:
         # Mirrored records (imported): the external source owns any history,
@@ -520,19 +529,19 @@ def _read_corpus_context(index_conn, row) -> dict[str, Any]:
     chunk_id = str(row['id'])
     if parent_id and str(parent_id) != chunk_id:
         parent = index_conn.execute(
-            'SELECT content_ref FROM chunk_parents WHERE id = ?',
+            'SELECT content_ref, date, corpus_date, metadata, updated_at FROM chunk_parents WHERE id = ?',
             (str(parent_id),),
         ).fetchone()
         if parent is not None and (shown := _shown_text(
                 read_texts(index_conn, [parent['content_ref']])[0], _PARENT_EXCERPT_CHARS)):
-            context['parent'] = shown
+            context['parent'] = {**shown, **source_date(parent)}
         # Surrounding, not leading: order by distance from THIS occurrence's
         # ordinal so a passage deep in a long parent gets its neighbours, then
         # restore reading order for presentation. Ordering by ordinal alone
         # would hand back the parent's opening passages every time.
         ordinal = _row_get(row, 'passage_ordinal')
         siblings = index_conn.execute(
-            'SELECT id, passage_ordinal, content_ref FROM chunks '
+            'SELECT id, passage_ordinal, content_ref, date, corpus_date, metadata, updated_at FROM chunks '
             'WHERE parent_id = ? AND workspace_id IS ? AND source_uid_bytes IS ? '
             'AND id != ? AND memory_id IS NULL '
             'ORDER BY (passage_ordinal IS NULL), '
@@ -551,6 +560,7 @@ def _read_corpus_context(index_conn, row) -> dict[str, Any]:
                 'id': str(sibling['id']),
                 'passage_ordinal': _row_get(sibling, 'passage_ordinal'),
                 **_shown_text(sibling['content'], _CONTEXT_EXCERPT_CHARS),
+                **source_date(sibling),
             }
             for sibling in siblings
         ]
@@ -564,7 +574,7 @@ def _read_corpus_context(index_conn, row) -> dict[str, Any]:
         # document position rather than returning the document's opening.
         target_rowid = _row_get(row, 'rowid') or 0
         neighbors = index_conn.execute(
-            'SELECT rowid, id, section_path, content_ref FROM chunks '
+            'SELECT rowid, id, section_path, content_ref, date, corpus_date, metadata, updated_at FROM chunks '
             'WHERE source_path = ? AND workspace_id IS ? AND source_uid_bytes IS ? '
             'AND id != ? AND memory_id IS NULL '
             'ORDER BY ABS(rowid - ?), rowid LIMIT ?',
@@ -576,6 +586,7 @@ def _read_corpus_context(index_conn, row) -> dict[str, Any]:
                 'id': str(neighbor['id']),
                 'section_path': _row_get(neighbor, 'section_path'),
                 **_shown_text(neighbor['content'], _CONTEXT_EXCERPT_CHARS),
+                **source_date(neighbor),
             }
             for neighbor in neighbors
         ]
@@ -595,12 +606,15 @@ def _inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
         metadata = json.loads(_row_get(row, 'metadata') or '{}')
     except (ValueError, TypeError):
         metadata = {}
+    if not isinstance(metadata, dict):
+        metadata = {}
     source_document = metadata.get('source_document') if isinstance(metadata, dict) else None
     return {
         'kind': 'evidence_inspection',
         'id': str(row['id']),
         'lane': 'source_projection',
         'occurrence': {
+            **source_date({**dict(row), 'metadata': metadata}),
             'id': str(row['id']),
             'content': row['content'],
             'source': _row_get(row, 'source'),
@@ -617,6 +631,7 @@ def _inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
             # source's current revision was first seen.
             'date': _row_get(row, 'date'),
             'corpus_date': _row_get(row, 'corpus_date'),
+            'corpus_date_basis': passage_basis('corpus_date', metadata.get(CORPUS_DATE_BASIS_KEY)),
             'created_at': _row_epoch_time(row, 'created_at'),
             'updated_at': _row_instant(row, 'updated_at'),
             **(_label_payload(store, bytes(row['classifier_input_digest']), contract=contract)
@@ -676,6 +691,7 @@ def _inspect_document(conn, reference: str) -> dict[str, Any]:
         'id': reference, 'workspace_id': stored.workspace_id, 'source_path': stored.source_path,
         'section_path': ' > '.join(entry.path), 'corpus_state': stored.corpus_state,
         'content': content, 'text_revision': stored.text_sha256,
+        'recorded_at': stored.recorded_at, 'time_basis': stored.time_basis,
     }
     if stored.extraction is not None:
         document['source_document'] = {key: value for key, value in stored.extraction.items() if key != 'sections'}

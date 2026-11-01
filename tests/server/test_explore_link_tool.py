@@ -455,9 +455,12 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
     from daecore.memory.records.citations import citations_revision_for
 
     stored = tool.store.get(record.id)
+    from daecore.time_utils import format_time
+
     assert page['of'] == {'id': shown(record.id), 'kind': 'memory',
                           'memory_revision': tool.store.observe(record.id).memory_revision,
-                          'citations_revision': citations_revision_for(stored)}
+                          'citations_revision': citations_revision_for(stored),
+                          'recorded_at': format_time(stored.created_at), 'time_basis': 'recorded'}
     assert page['continuation'] is None
     rows = {(row['type'], row.get('item'), row.get('status'), row.get('reason')) for row in page['items']}
     assert ('cites', shown(INSTALL), 'current', None) in rows

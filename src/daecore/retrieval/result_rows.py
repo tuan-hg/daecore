@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from itertools import batched
 
+from daecore.evidence_dates import source_date
 from daecore.memory.records.coordinates import governance
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index.schema import drop_digest_storage
@@ -132,6 +133,7 @@ class SearchResultRows:
         except ValueError:
             row_governance = None
         return {
+            **source_date(row),
             'chunk_id': row['id'],
             'search_text_id': row['text_sha256'],
             'provenance': row['provenance'],

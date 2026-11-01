@@ -676,7 +676,8 @@ cursor, with every other argument unchanged.
 Reading the reply: by default the walk follows deliberate links one hop
 both ways: citations, explicit links, and from a memory the other memories
 citing the same passage or section (`shared`). Each item appears once, on
-one shortest path, with a short `id`, `kind`, `depth`, exact `content`
+one shortest path, with a short `id`, `kind`, `depth`, `recorded_at` and
+`time_basis`, exact `content`
 (`shortened` when cut), `via` (the ids from the root) and `links` (the hop
 that reached it). A citation carries its `status` (`current`, `modified` or
 `stale`) and `moved_to` when its file probably moved. Stale citations,
@@ -1176,7 +1177,9 @@ for a memory's author and origin, ["provenance", "events"]; for where a
 passage occurs in its source, ["occurrence"]. Follow
 `cursor` until none is returned, keeping `include` unchanged: events,
 lineage and bodies share one cursor, and bodies page up to 32 whole
-records toward 24,000 bytes. links=true lists every link one item holds,
+records toward 24,000 bytes, with dates in `body_dates` keyed by the same ids.
+Every evidence item keeps `recorded_at` and `time_basis`.
+links=true lists every link one item holds,
 followed or not, with citation status, unavailable reasons and repairs;
 `explore_link` walks resolved links up to 3 hops.
 
@@ -1342,8 +1345,9 @@ Reading the reply: items 1 to 10 arrive whole and 11 to 20 as excerpts
 of about 500 bytes; any cut is marked `shortened` with `original_chars`,
 and `inspect` reads the item whole. A memory's `memory_revision` goes
 straight into `correct_memory`, `annotate_memory` or `update_citations`
-when it arrived whole; inspect a shortened one first. A memory shows
-`recorded_at` (read per `time_basis`) and, as a replacement,
+when it arrived whole; inspect a shortened one first. Every item keeps
+`recorded_at` and `time_basis`: memory save or source-written time,
+a passage's own or document date, else `first_indexed`. A replacement keeps
 `first_recorded_at`; `corrected` and `correction` name what it replaced
 and why; `annotations` counts its notes and shows dated ones that fit.
 `support` flags a citation whose source `changed`, is `gone` or probably
@@ -1483,7 +1487,8 @@ instead of its own words, and a withdrawn note leaves no entry. A
 retirement carries its time and `reason` without the retired claim. A
 changed document carries its `title` and heading `outline` instead; git
 shows the exact change.
-Memory items keep their correction, support and origin cues.
+Every item keeps `recorded_at` and `time_basis` for its content, separately
+from `activity_at`. Memory items keep their correction, support and origin cues.
 
 Refusals: `activity_changed` or a cursor error: start again without the
 cursor. A busy read is `retryable`: retry shortly. An unreadable entry

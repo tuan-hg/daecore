@@ -544,12 +544,17 @@ def _project_file(
     projection = geometry.project(canonical_chunks)
     passages = projection.passages
     overflow_parents = projection.overflow_parents
-    from daecore.retrieval.document_projection import document_for_file
+    from daecore.retrieval.document_projection import (
+        document_for_file,
+        read_previous_document_dates,
+    )
 
     document = document_for_file(
         workspace_id=resolved_workspace_id,
         outcome=parse_outcome,
         projected_chunks=canonical_chunks,
+        observed_at=projection_time,
+        previous_dates=read_previous_document_dates(conn),
     )
     return passages, overflow_parents, document
 

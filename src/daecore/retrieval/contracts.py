@@ -15,7 +15,8 @@ from . import _response_validation as response_rules
 from ._contract_primitives import REQUEST_KEYS, RetrievalContractError, exact_keys
 from ._request_validation import normalize_request
 
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 8
+# Corpus results now carry date bases older readers do not understand.
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 9
 RetrievalMode = Literal['search', 'inspect']
 
 

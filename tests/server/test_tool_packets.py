@@ -696,7 +696,8 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
               'Parent excerpt', 'Neighbor excerpt']
     payload = {
         'kind': 'evidence_inspection', 'id': reference, 'lane': lane,
-        field: {'id': reference, 'content': bodies[0], 'workspace_id': 'one'},
+        field: {'id': reference, 'content': bodies[0], 'workspace_id': 'one',
+                'recorded_at': '2026-01-01T00:00:00Z', 'time_basis': 'recorded' if field == 'record' else 'first_indexed'},
         'expanded_bodies': {related: bodies[1]},
         'context': {'parent': {'content': bodies[2]}, 'siblings': [{'id': sibling, 'content': bodies[3]}]},
     }
@@ -857,6 +858,7 @@ def _corpus_item() -> dict:
         'id': corp_ref('packet'), 'chunk_id': corp_ref('packet'), 'title': 'Corpus failure',
         'source_path': 'docs/failure.md', 'text': 'The deployment failed because the index was stale.',
         'score': 0.8, 'origin': 'declared', 'corpus_state': 'live',
+        'recorded_at': '2026-01-01', 'time_basis': 'dated_in_document',
     }
 
 
@@ -1003,7 +1005,8 @@ def test_activity_internal_fields_cannot_expand_or_break_the_public_contract():
 
     row = {'reference': mem_ref('future'), 'kind': 'owned_memory', 'text': 'evidence', 'excerpt': 'evidence',
            'timeline_at': '2026-09-01', 'activity_at': '2026-09-01T02:30:00.250000Z', 'activity_kind': 'created',
-           'time_basis': 'created_at', 'time_precision': 'day', 'truncated': False,
+           'recorded_at': '2026-09-01T02:30:00.250000Z', 'time_basis': 'recorded',
+           'time_precision': 'instant', 'truncated': False,
            'future_internal_diagnostic': {'private': object()}, 'memory_id': mem_ref('duplicate'),
            'content': 'producer alias must not replace evidence', 'shortened': True}
     packet = activity_packet({'items': [row]}, duration_ms=0)
@@ -1019,7 +1022,8 @@ def test_activity_times_show_in_the_request_calendar():
     from daecore.server.packets import activity_packet
     from daecore.time_utils import LocalCalendar
 
-    row = {'reference': mem_ref('evening'), 'activity_at': '2026-09-01T02:30:00.250000Z', 'activity_kind': 'created'}
+    row = {'reference': mem_ref('evening'), 'activity_at': '2026-09-01T02:30:00.250000Z', 'activity_kind': 'created',
+           'recorded_at': '2026-09-01T02:30:00.250000Z', 'time_basis': 'recorded'}
     local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     # Saved in the evening of August 31 there, to the second.
     assert activity_packet({'items': [row]}, duration_ms=0, calendar=local)['items'][0]['activity_at'] == (
@@ -1182,6 +1186,7 @@ def test_recent_context_packets_on_every_branch(harness, monkeypatch):
     item = {'reference': mem_ref('recent'), 'memory_id': mem_ref('recent'), 'kind': 'owned_memory',
             'origin': 'authored', 'origin_subtype': None, 'workspace_id': None, 'source_path': None,
             'activity_at': '2026-09-09T00:00:00.000000Z', 'activity_kind': 'created',
+            'recorded_at': '2026-09-09T00:00:00.000000Z', 'time_basis': 'recorded',
             'excerpt': 'a recent decision', 'truncated': False}
     outcomes = {'page': {'items': [item], 'degradations': []}}
 
@@ -1328,7 +1333,8 @@ def test_response_clocks_are_isolated_and_serialized_evidence_is_exact():
     def package() -> RecallPacket:
         return PendingToolResult({**envelope('recall', outcome='served', duration_ms=0),
                             'returned': 1, 'notices': [],
-                            'items': [{'id': mem_ref('wire'), 'rank': 1, 'roles': None, 'content': passage}]})
+                            'items': [{'id': mem_ref('wire'), 'rank': 1, 'roles': None, 'content': passage,
+                                       'recorded_at': '2026-09-09T00:00:00Z', 'time_basis': 'recorded'}]})
 
     # Return annotations in this file are postponed; bind this local test type.
     package.__annotations__['return'] = RecallPacket
@@ -1459,7 +1465,10 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
         for field in OPTIONAL_METADATA:
             entry.pop(field, None)
     stripped['metadata_omitted'] = True
-    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', packets.serialized_size(stripped) + 20)
+    # An omission header can cost more than a short note; do not assume that
+    # removing a block predicts the final rendered metadata size. This soft
+    # target leaves no allowance for optional previews, while required facts stay.
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 0)
 
     trimmed = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
 

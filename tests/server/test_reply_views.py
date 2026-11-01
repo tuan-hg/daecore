@@ -92,6 +92,8 @@ def passage_packet():
         'occurrence': {'id': corp_ref('passage'), 'content': 'Title\nHeading\nThe whole passage.',
                        'source_path': 'docs/a.md', 'section_path': 'Heading', 'workspace_root': 'C:/work',
                        'date': '2026-01-01', 'corpus_date': '2025-12-31',
+                       'recorded_at': '2026-01-01', 'time_basis': 'dated_in_document',
+                       'corpus_date_basis': 'last_committed',
                        'created_at': '2026-03-01T00:00:00+00:00', 'updated_at': _AT.isoformat(),
                        'workspace_id': 'ws-a', 'origin': 'authored', 'governance': 'source',
                        'corpus_state': 'live', 'parent_id': None, 'passage_ordinal': 0, 'passage_count': 1,
@@ -109,7 +111,7 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(creator_client='Codex'))
     assert set(result) == {
         'tool', 'ok', 'outcome', 'duration_ms', 'notices', 'id', 'content', 'created_by', 'created_at',
-        'memory_revision',
+        'memory_revision', 'recorded_at', 'time_basis',
         'tier', 'lifecycle', 'roles', 'citations', 'citations_revision', 'notes', 'current', 'correction', 'corrected', 'more',
     }
     assert result['content'] == 'The stored memory, in full.'
@@ -382,7 +384,7 @@ def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creato
 def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     packet = passage_packet()
     result = inspection_view(packet, include=frozenset({'occurrence', 'scores'}),
-                             extras=InspectionExtras(corpus_date_basis='last_committed'))
+                             extras=InspectionExtras())
     assert result['content'] == packet['inspection']['occurrence']['content']
     assert result['occurrence']['workspace_root'] == 'C:/work' and 'workspace_root' not in result
     assert result['source_path'] == 'docs/a.md'
@@ -394,7 +396,7 @@ def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     assert not {'declared_types', 'declared_by', 'content_type', 'facet_confidence'} & result['scores'].keys()
     packet['inspection']['occurrence']['workspace_root'] = None
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
-    assert 'workspace_root' not in result and 'corpus_date_basis' not in result
+    assert 'workspace_root' not in result and result['corpus_date_basis'] == 'last_committed'
 
 
 def test_event_projection_preserves_unknown_payloads_and_names_held_citations():

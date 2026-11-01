@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal, TypedDict, get_args
 
+from daecore.evidence_dates import ContentDate
 from daecore.memory.read_facts import MemoryDecisionFacts
 
 ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
@@ -304,6 +305,8 @@ class _EvidenceView(TypedDict):
     id: str
     content: str
     roles: list[str] | None
+    recorded_at: str | None
+    time_basis: str
 
 
 class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
@@ -335,6 +338,7 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     lifecycle_details: dict[str, Any]
     hashes: dict[str, Any]
     bodies: dict[str, str]
+    body_dates: dict[str, ContentDate]
     continuation: str
     provenance: dict[str, Any]
     more: list[str]
@@ -359,6 +363,8 @@ class PassageInspectionView(_EvidenceView, total=False):
 
 class DocumentInspectionView(TypedDict):
     id: str
+    recorded_at: str
+    time_basis: str
     source_path: str
     section_path: str
     content: str

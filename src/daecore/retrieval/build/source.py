@@ -9,10 +9,10 @@ from pathlib import Path
 
 from daecore.classifier_inputs import input_digest, section_input
 from daecore.config import Config
+from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
 from daecore.file_read import open_checked_regular
 from daecore.retrieval.build.discovery import paths_for_source
 from daecore.retrieval.corpus_date import GitState, parse_frontmatter, resolve_corpus_date
-from daecore.storage.index.schema import CORPUS_DATE_BASIS_KEY
 
 
 def logical_windows(chunks: list[dict], *, max_groups: int):

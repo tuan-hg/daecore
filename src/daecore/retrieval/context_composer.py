@@ -18,9 +18,9 @@ from daecore.memory.records.annotations import annotation_previews
 from daecore.memory.records.coordinates import Origin, governance
 from daecore.memory.records.origin_rights import (
     PARSER_SECTION_PATH_KEY,
+    memory_date,
     mirrored_file,
     mirrored_header_length,
-    recorded_time,
 )
 from daecore.memory.search import MemorySearchHit
 from daecore.observability.timings import stage
@@ -110,7 +110,6 @@ def _memory_item(
         raise ValueError('a served memory hit must carry its snapshot read facts')
     score_kind = _hit_score_kind(hit)
     lifecycle = _lifecycle_payload(record, now=now)
-    recorded_at, time_basis = recorded_time(record.origin, record.created_at, record.metadata)
     item = {
         'channel': 'generated_memory',
         'kind': 'owned_memory' if record.is_owned else 'source_projection',
@@ -122,8 +121,7 @@ def _memory_item(
         'created_at': (
             record.created_at.isoformat() if record.created_at else None
         ),
-        'recorded_at': recorded_at,
-        'time_basis': time_basis,
+        **memory_date(record.origin, record.created_at, record.metadata),
         # The earliest date corrections carried from the memories it replaced.
         'first_recorded_at': (
             first_recorded_at(record).isoformat() if record.is_owned and record.created_at else None
@@ -244,6 +242,8 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
         'governance': result.get('governance'),
         'corpus_state': result.get('corpus_state'),
         'corpus_date': result.get('corpus_date'),
+        'recorded_at': result.get('recorded_at'),
+        'time_basis': result.get('time_basis'),
         'text': exact_text,
         'header_length': result.get('header_length') or 0,
         'source': result.get('source'),

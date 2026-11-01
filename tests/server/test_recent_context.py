@@ -36,7 +36,11 @@ def recent(native_text_searcher, tmp_path, monkeypatch):
 
 def _source(searcher, path, text, at, *, workspace='a'):
     from daecore.storage.index import chunk_projection
+    from daecore.storage.index.document_state import read_document
+    from tests._helpers.chunks import write_source_document
 
+    if read_document(searcher.conn, workspace, path) is None:
+        write_source_document(searcher.conn, workspace_id=workspace, source_path=path, text=text)
     chunk = project_chunks([make_chunk(text, source_path=path, workspace_id=workspace)])[0]
     chunk['updated_at'] = at.isoformat().replace('+00:00', 'Z')
     rowid = chunk_projection.insert_chunk(searcher.conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)

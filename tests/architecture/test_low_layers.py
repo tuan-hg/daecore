@@ -44,6 +44,7 @@ MODULE_LEVEL = {
         'daecore.documents.locators',
         'daecore.documents.outline',
         'daecore.evidence_identity',
+        'daecore.evidence_dates',  # Shared date shape; it loads no memory or storage owner.
         'daecore.schema_versions',
         'daecore.time_utils',
     }),

@@ -161,7 +161,7 @@ class InspectionPager:
                 pending.pop('bodies', None)
             continuation()
             too_large = serialized_size(result.packet, result.view,
-                                        fields=('bodies', 'memory_revisions', 'continuation'),
+                                        fields=('bodies', 'body_dates', 'memory_revisions', 'continuation'),
                                         automatic=False) > INSPECTION_BUDGET_BYTES
             if too_large and len(selected) > 1:
                 del selected[key]

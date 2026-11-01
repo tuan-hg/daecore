@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from typing import NotRequired, TypedDict
 
+from daecore.evidence_dates import shown_time
 from daecore.memory.filtering import Filters
 from daecore.server.reads.exact import ExactPrefix, ExactRequest, continuation_for
 from daecore.storage.index.text_match import excerpt
-from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
+from daecore.time_utils import UTC_CALENDAR, Calendar
 
 
 class FullText(TypedDict):
@@ -27,16 +28,6 @@ class BrowseReadPage(TypedDict):
 
 def browse_request(filters: Filters, *, order: str = 'newest_first') -> ExactRequest:
     return ExactRequest(filters, order)
-
-
-def _shown_time(value: str | None, precision: str, calendar: Calendar) -> str | None:
-    """A date known only to the day shows as that day; any other time as ``calendar`` shows it."""
-    if value is None:
-        return None
-    if precision == 'day':
-        return value[:10]
-    parsed = parse_time(value)
-    return calendar.show(parsed) if parsed is not None else value
 
 
 def _empty_next(filters: Filters, *, cursor: str | None, degraded: bool) -> str:
@@ -68,7 +59,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
     for match in prefix.matches:
         facts = match.facts
         text, shortened = excerpt(match.body, match.first_span, 240)
-        item = {'id': match.id, 'recorded_at': _shown_time(facts.recorded_at, facts.time_precision, calendar),
+        item = {'id': match.id, 'recorded_at': shown_time(facts.recorded_at, facts.time_precision, calendar),
                 'time_basis': facts.time_basis, 'time_precision': facts.time_precision, 'current': facts.current,
                 'roles': list(facts.roles) if facts.roles is not None else None,
                 'content_types': list(facts.content_types) if facts.content_types is not None else None,
@@ -90,7 +81,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
                             lifecycle=facts.lifecycle, tier=facts.tier)
             # A retired revision says when it stopped being current and what replaced it.
             if not facts.current:
-                item.update(invalid_at=_shown_time(facts.invalid_at, 'instant', calendar),
+                item.update(invalid_at=shown_time(facts.invalid_at, 'instant', calendar),
                             replaced_by=((facts.memory_facts or {}).get('correction') or {}).get('replaced_by'))
         items.append(item)
     page: BrowseReadPage = {

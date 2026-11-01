@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
+from daecore.evidence_dates import DATED_IN_DOCUMENT, LAST_COMMITTED
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import executable_path, no_window_kwargs
@@ -55,10 +56,6 @@ _BODY_MARKER_RE = re.compile(
 )
 # The design docs' status block: `> **Date:** 2026-10-06`.
 _DATE_HEADER_RE = re.compile(r"(?im)^\s*(?:>\s*)?\*\*Date:\*\*\s*(\d{4}-\d{2}-\d{2})")
-
-# Where a document's date came from, stored beside it on every passage.
-DATED_IN_DOCUMENT = 'dated_in_document'
-LAST_COMMITTED = 'last_committed'
 
 # Git fallback timeout. A hung `git log` must never stall a rebuild; a few
 # seconds is ample for a single-file last-commit lookup on any real repo.

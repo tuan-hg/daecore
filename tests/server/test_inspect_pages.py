@@ -133,6 +133,12 @@ def test_every_related_body_is_reachable_past_the_first_32(served):
     bodies = {key: value for page, _ in pages for key, value in page['bodies'].items()}
     assert bodies == {shown(record.id): record.content for record in targets}
     assert sum(len(page['bodies']) for page, _ in pages) == len(bodies)
+    by_id = {shown(record.id): record for record in targets}
+    for page, _ in pages:
+        assert page['body_dates'].keys() == page['bodies'].keys()
+        for identity, dates in page['body_dates'].items():
+            assert dates['time_basis'] == 'recorded'
+            assert dates['recorded_at'] == by_id[identity].created_at.replace(microsecond=0).isoformat()
 
 
 def test_an_oversized_body_is_whole_and_alone(served):

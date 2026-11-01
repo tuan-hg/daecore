@@ -107,7 +107,9 @@ def inspect(
     passage occurs in its source, ["occurrence"]. Follow
     `cursor` until none is returned, keeping `include` unchanged: events,
     lineage and bodies share one cursor, and bodies page up to 32 whole
-    records toward 24,000 bytes. links=true lists every link one item holds,
+    records toward 24,000 bytes, with dates in `body_dates` keyed by the same ids.
+    Every evidence item keeps `recorded_at` and `time_basis`.
+    links=true lists every link one item holds,
     followed or not, with citation status, unavailable reasons and repairs;
     `explore_link` walks resolved links up to 3 hops.
 

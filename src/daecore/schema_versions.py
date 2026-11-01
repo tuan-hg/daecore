@@ -49,7 +49,8 @@
 # ingestion reports; served reads that interpret them check it.
 # Index schema 34 removes redundant per-row projection and geometry stamps.
 # Geometry compatibility remains an index-wide contract.
-INDEX_SCHEMA_VERSION = 34
+# Index schema 35 binds each document's required date to its captured file revision.
+INDEX_SCHEMA_VERSION = 35
 MEMORY_SCHEMA_VERSION = 21
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

@@ -452,8 +452,12 @@ def _project_workspace_corpus(
         pcfg.sources,
     )
     from daecore.documents.identity import normalize_path
-    from daecore.retrieval.document_projection import document_for_file
+    from daecore.retrieval.document_projection import (
+        document_for_file,
+        read_previous_document_dates,
+    )
 
+    document_dates = read_previous_document_dates(conn)
     files: dict[tuple[str, str], list[dict]] = {}
     for chunk in raw:
         files.setdefault(
@@ -468,6 +472,8 @@ def _project_workspace_corpus(
             workspace_id=workspace_id,
             outcome=(parse_outcomes or {}).get((source_name, source_path)),
             projected_chunks=file_chunks,
+            observed_at=projection_time,
+            previous_dates=document_dates,
         )
         if document is not None:
             documents[source_path] = document

@@ -10,14 +10,13 @@ import logging
 
 from daecore import read_posture
 from daecore.server.reads.attribution import read_creators
-from daecore.server.reads.dating import STORED_BASIS_SQL, passage_basis
 from daecore.server.reply_views import InspectionExtras
 
 _LOG = logging.getLogger(__name__)
 
 
 def read_inspection_extras(payload: dict, *, serving) -> InspectionExtras:
-    """Best-effort creator, document-date basis and workspace names for a successful inspection.
+    """Best-effort creator and workspace names for a successful inspection.
 
     ``serving`` is the current ServingContext. Ordinary failures return empty
     extras, preserving the successful primary read. Imported memories need no
@@ -54,17 +53,6 @@ def read_inspection_extras(payload: dict, *, serving) -> InspectionExtras:
                     creator = read_creators(reader, [record['id']]).get(record['id'], {})
                     return InspectionExtras(creator_client=_known(creator.get('client')),
                                             creator_model=_known(creator.get('model')), **names_shown)
-        if occurrence is not None and occurrence.get('corpus_date') is not None:
-            with serving.inspection_index() as conn:
-                if conn is None:
-                    return InspectionExtras(**names_shown)
-                row = conn.execute(
-                    f'SELECT corpus_date, {STORED_BASIS_SQL.format(alias="c")} AS stored_basis '
-                    'FROM chunks c WHERE c.id = ?', (occurrence['id'],),
-                ).fetchone()
-                if row is not None and row['corpus_date'] == occurrence['corpus_date']:
-                    return InspectionExtras(corpus_date_basis=passage_basis('corpus_date', row['stored_basis']),
-                                            **names_shown)
     except Exception:  # noqa: BLE001 -- optional MCP enrichment cannot retract the primary evidence
         if not read_posture.active():
             _LOG.debug('inspection enrichment unavailable', exc_info=True)

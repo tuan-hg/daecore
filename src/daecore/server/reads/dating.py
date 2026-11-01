@@ -13,12 +13,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
 
-from daecore.retrieval.corpus_date import DATED_IN_DOCUMENT, LAST_COMMITTED
-from daecore.storage.index.schema import CORPUS_DATE_BASIS_KEY
+from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
 from daecore.time_utils import UTC_CALENDAR, Calendar
-
-FIRST_INDEXED = 'first_indexed'
-UNKNOWN = 'unknown'
 
 # The sort position of an undated passage: below every date when the newest
 # come first, above every date when the oldest do. A continuation can stop on
@@ -32,19 +28,6 @@ STORED_BASIS_SQL = "json_extract({alias}.metadata, '$." + CORPUS_DATE_BASIS_KEY 
 
 # The function a read registers so a date known only to the day sorts at its local midnight.
 _LOCAL_MIDNIGHT = 'daecore_local_midnight'
-
-
-def passage_basis(timeline_basis: str, stored_basis: object) -> str:
-    """The label for a passage's date, from the column that dated it.
-
-    A document date stamped before its basis was recorded reads `unknown`
-    until the passage is indexed again; it still sorts and filters as a date.
-    """
-    if timeline_basis == 'date':
-        return DATED_IN_DOCUMENT
-    if timeline_basis == 'corpus_date':
-        return stored_basis if stored_basis in (DATED_IN_DOCUMENT, LAST_COMMITTED) else UNKNOWN
-    return FIRST_INDEXED
 
 
 def dated_sql(alias: str) -> str:
@@ -86,5 +69,5 @@ def _placed(calendar: Calendar, stored: str) -> str:
     return calendar.place(date.fromisoformat(stored[:10]))
 
 
-__all__ = ['FIRST_INDEXED', 'STORED_BASIS_SQL', 'UNDATED_NEWEST_FIRST', 'UNDATED_OLDEST_FIRST',
-           'UNDATED_POSITIONS', 'UNKNOWN', 'dated_sql', 'day_placement', 'passage_basis', 'sort_key_sql']
+__all__ = ['STORED_BASIS_SQL', 'UNDATED_NEWEST_FIRST', 'UNDATED_OLDEST_FIRST',
+           'UNDATED_POSITIONS', 'dated_sql', 'day_placement', 'sort_key_sql']

@@ -214,17 +214,24 @@ def _evening(monkeypatch):
 
 
 def test_json_search_shows_its_times_in_local_time(monkeypatch, capsys) -> None:
+    from dataclasses import replace
+
     _evening(monkeypatch)
 
     def served(request):
         response = _search_response(request)
         response.items[0].update(recorded_at='2026-10-22T02:52:00.123456Z', created_at='2026-10-22T02:52:00+00:00')
-        return response
+        return replace(response, pending=({'reference': 'imp_' + 'b' * 64, 'excerpt': 'Source text.',
+                                           'memory_revision': ABSENT_REVISION, 'recorded_at': '2026-10-22T02:52:00Z',
+                                           'time_basis': 'source_written'},))
 
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', served)
     assert cmd_search(_args(json=True)) == 0
-    item = json.loads(capsys.readouterr().out)['items'][0]
+    payload = json.loads(capsys.readouterr().out)
+    item = payload['items'][0]
     assert item['recorded_at'] == item['created_at'] == '2026-10-21T21:52:00-05:00'
+    assert payload['pending'][0]['recorded_at'] == item['recorded_at']
+    assert payload['pending'][0]['time_basis'] == 'source_written'
 
 
 def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_authority, monkeypatch, capsys):
@@ -260,7 +267,7 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     evening = '2026-10-21T21:52:00-05:00'
     assert cmd_search(_args(query=None, inspect=record.id, json=True)) == 0
     shown = json.loads(capsys.readouterr().out)['inspection']
-    assert shown['record']['created_at'] == shown['events']['rows'][0]['created_at'] == evening
+    assert shown['record']['recorded_at'] == shown['record']['created_at'] == shown['events']['rows'][0]['created_at'] == evening
     canceled = next(row for row in shown['events']['rows'] if row['event_type'] == 'canceled_correction')
     assert canceled['metadata']['canceled_at'] == '2026-10-21T21:52:01-05:00'
     assert 'first seen 2026-10-01T07:00:00-05:00, last seen 2026-10-02T07:00:00-05:00' in (
@@ -272,6 +279,7 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     assert cmd_search(_args(query=None, inspect=record.id)) == 0
     rendered = capsys.readouterr().out
     assert f'- `{evening}` `created`' in rendered and 'first seen 2026-10-01T07:00:00-05:00' in rendered
+    assert f'recorded: {evening}' in rendered
 
 
 def test_available_correction_details_use_the_same_local_date_as_the_required_summary(
@@ -313,6 +321,7 @@ def test_a_passage_inspection_shows_a_source_timestamp_in_local_time(monkeypatch
             'source': 'docs', 'source_path': 'docs/guide.md', 'section_path': 'Guide', 'corpus_state': 'live',
             'workspace_id': 'ws', 'identities': {}, 'content_types': [], 'classifier_version': None,
             'content': 'The passage.', 'date': '2026-10-22T02:52:00Z', 'corpus_date': '2026-10-21',
+            'recorded_at': '2026-10-22T02:52:00Z', 'time_basis': 'dated_in_document',
         },
     }
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
@@ -321,6 +330,26 @@ def test_a_passage_inspection_shows_a_source_timestamp_in_local_time(monkeypatch
     occurrence = json.loads(capsys.readouterr().out)['inspection']['occurrence']
     # The timestamp is stored only as its UTC instant; the date known only to the day stays as written.
     assert (occurrence['date'], occurrence['corpus_date']) == ('2026-10-21T21:52:00-05:00', '2026-10-21')
+    assert occurrence['recorded_at'] == occurrence['date']
+
+
+def test_nested_inspection_dates_use_the_same_calendar_and_preserve_days(monkeypatch, capsys):
+    _evening(monkeypatch)
+    at = '2026-10-22T02:52:00Z'
+    date = {'recorded_at': at, 'time_basis': 'recorded'}
+    reference = 'doc_' + 'a' * 64
+    payload = {'kind': 'evidence_inspection', 'id': reference, 'lane': 'source_document',
+               'document': {**date, 'content': 'Retained file text.'}, 'body_dates': {'mem_example': date},
+               'context': {'parent': date, 'siblings': [date, {'recorded_at': '2026-10-22', 'time_basis': 'dated_in_document'}]}}
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
+                        lambda request: RetrievalResponse.success_inspection(request, payload))
+    assert cmd_search(_args(query=None, inspect=reference, json=True)) == 0
+    result = json.loads(capsys.readouterr().out)['inspection']
+    assert {result['document']['recorded_at'], result['body_dates']['mem_example']['recorded_at'],
+            result['context']['parent']['recorded_at'], result['context']['siblings'][0]['recorded_at']} == {
+                '2026-10-21T21:52:00-05:00'}
+    assert result['context']['siblings'][1]['recorded_at'] == '2026-10-22'
+    assert payload['document']['recorded_at'] == at
 
 
 @pytest.mark.parametrize(
@@ -472,7 +501,8 @@ def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
         response = _search_response(request)
         return replace(response, items=({**response.items[0], 'excerpt': body, 'original_length': len(body)},),
                        pending=({'reference': pending_reference, 'excerpt': 'Pending content.',
-                                 'memory_revision': 'mrv1_' + '0' * 64},))
+                                 'memory_revision': 'mrv1_' + '0' * 64,
+                                 'recorded_at': '2026-10-22T02:52:00Z', 'time_basis': 'source_written'},))
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
     monkeypatch.setenv('NO_COLOR', '1')
     for tty in (False, True):
@@ -559,6 +589,7 @@ def test_pending_unranked_memory_and_notices_precede_the_closing_count(monkeypat
         response = _search_response(request)
         return replace(response, items=(), pending=({'reference': 'mem_'+'b'*64,
                        'memory_revision': 'mrv1_' + '0' * 64,
+                       'recorded_at': '2026-10-22T02:52:00Z', 'time_basis': 'recorded',
                        'excerpt': 'Saved but not searchable yet.'},),
                        selection={'policy': 'relevance-threshold', 'status': 'no_candidates',
                                   'depth': 0, 'calibration_id': None, 'estimated_precision': None},
