@@ -265,7 +265,9 @@ def _classify_current_pointer(runtime_root: Path) -> tuple[Path | None, str | No
         return None, None
     try:
         resolved = Path(target).resolve()
-        if resolved == pointer.resolve():
+        # Resolve the containing directory, never the pointer itself: a valid
+        # POSIX symlink necessarily resolves to its selected runtime.
+        if resolved == pointer.parent.resolve() / pointer.name:
             return target, (
                 "the runtime pointer targets itself; run `daecore doctor` "
                 "before updating"
@@ -276,7 +278,7 @@ def _classify_current_pointer(runtime_root: Path) -> tuple[Path | None, str | No
             f"the runtime pointer targets {target}, outside the managed "
             "runtime directory; run `daecore doctor` before updating"
         )
-    except OSError:
+    except (OSError, RuntimeError):
         return target, (
             "the runtime pointer could not be resolved; run `daecore doctor` "
             "before updating"

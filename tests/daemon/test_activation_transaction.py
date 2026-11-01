@@ -228,3 +228,37 @@ def _write_pointer_for_test(target: Path) -> None:
     """Seed the runtime pointer directly; tests own their starting state."""
     current = _runtime_root() / "current"
     current.write_text(str(target))
+
+
+@pytest.mark.parametrize('kind', ['text', 'symlink'])
+@pytest.mark.parametrize('state', ['current', 'missing', 'self', 'foreign'])
+def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_path, monkeypatch):
+    from daecore.daemon import update_transaction
+
+    root = _runtime_root()
+    pointer = root / 'current'
+    target = (pointer if state == 'self' else tmp_path / 'foreign'
+              if state == 'foreign' else root / 'daecore-1.0.0')
+    if state == 'current':
+        target.mkdir()
+    if kind == 'text':
+        pointer.write_text(str(target), encoding='utf-8')
+    else:
+        try:
+            pointer.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            if os.name == 'nt' and getattr(exc, 'winerror', None) == 1314:
+                pytest.skip('this Windows account lacks symbolic-link permission; macOS runs this case')
+            raise
+    monkeypatch.setattr(update_transaction, 'verify_protocol', lambda candidate: None)
+    monkeypatch.setattr(update_transaction, 'prepare_request', lambda *a, **k: 'a' * 32)
+    monkeypatch.setattr(update_transaction, 'dispatch', lambda **k:
+                        switching.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
+    seams = _Seams()
+    result = _run(_request(), seams)
+    if state in ('current', 'missing'):
+        assert result.status == 'committed'
+        assert any(call[0] == 'install' for call in seams.calls)
+    else:
+        assert result.status == 'refused-state'
+        assert not seams.calls
