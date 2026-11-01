@@ -13,12 +13,12 @@ from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import corr_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.read_facts import correction_facts, uncorrected_facts
-from tests._helpers.recall_packet import packaged, rendered_size
+from tests._helpers.recall_packet import packaged, rendered_size, with_recording_dates
 from tests._helpers.records import make_record
 
 
 def _bundle(items, focus='general'):
-    return composer.compose_context_bundle('What is the decision?', items, selection={
+    return composer.compose_context_bundle('What is the decision?', with_recording_dates(items), selection={
         'policy': 'relevance-threshold', 'status': 'confident', 'depth': len(items),
         'calibration_id': 'a' * 64, 'estimated_precision': .8,
     }, focus=focus)

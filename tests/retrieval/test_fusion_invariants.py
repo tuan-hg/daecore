@@ -221,8 +221,12 @@ class ToResultContractTests(unittest.TestCase):
             'workspace_id',
             # Per-document temporal stamp — nullable, surfaced for date order.
             'corpus_date',
+            # Reader-facing content date, including an honest basis.
+            'recorded_at', 'time_basis',
         }
         self.assertEqual(set(result.keys()), expected_keys)
+        self.assertEqual(result['recorded_at'], '2025-01-15')
+        self.assertEqual(result['time_basis'], 'dated_in_document')
 
     def test_provenance_columns_default_none_and_pass_through(self) -> None:
         s = self._searcher()

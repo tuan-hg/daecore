@@ -1,14 +1,25 @@
 """Names use applied workspace policy and never block daemon readiness."""
 from __future__ import annotations
 
+import shutil
 import threading
+from contextlib import closing
 from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from daecore.config import SourceConfig, UpdatesConfig, load_authority, resolve_workspace_policy
 from daecore.daemon import name_observation
+from daecore.memory.name_state import (
+    ABSENCE_SECONDS,
+    assertion_basis,
+    current_targets,
+    missing_workspaces,
+)
+from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
@@ -16,6 +27,7 @@ from daecore.storage.index.connections import open_db_readonly
 from daecore.storage.index.name_inventory import decode_tokens, inventory_files, read_scan
 from daecore.workspace.registry import Registry, WorkspaceEntry, register_workspace, save_registry
 from tests._authority_fixtures import write_authority
+from tests._helpers.git import run_git
 from tests.retrieval._workspace_manifest_support import persist_workspace_manifest
 
 
@@ -34,7 +46,7 @@ def installed_workspace(tmp_path, monkeypatch, absorb_authority):
     index = persist_workspace_manifest(root, entry.workspace_id,
                                        (SourceConfig(name='docs', path='docs', files=('*.md',)),),
                                        ignore_sha256=policy.policy_hash)
-    yield SimpleNamespace(index_path=index, embedder_model='test'), home, entry
+    yield SimpleNamespace(index_path=index, embedder_model='test', memory_root=home / 'memory', repo_root=root), home, entry
 
 
 def run(config, **options):
@@ -93,7 +105,7 @@ def test_cancelled_observation_is_unknown(installed_workspace):
     assert not run(config, stop_event=stop)[0].complete
 
 
-def test_each_scheduler_boot_binds_its_own_completed_scan(installed_workspace):
+def test_scheduler_callbacks_in_one_process_share_its_proved_epoch(installed_workspace):
     config, _, entry = installed_workspace
     identities = []
     for _ in range(2):
@@ -105,7 +117,52 @@ def test_each_scheduler_boot_binds_its_own_completed_scan(installed_workspace):
             identities.append(read_scan(conn, entry.workspace_id).boot_id)
         finally:
             conn.close()
-    assert len(set(identities)) == 2
+    assert identities == [name_observation.current_observation_epoch()] * 2
+
+
+@pytest.mark.parametrize('change', ['delete', 'exact_move'])
+def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(installed_workspace, canonical_store_authority, change):
+    from daecore.retrieval.name_history import reconcile_name_history
+    from daecore.workspace.registry import load_registry
+
+    config, _, entry = installed_workspace
+    instant = datetime(2026, 10, 20, tzinfo=UTC)
+    root = Path(entry.root_path)
+    if change == 'exact_move':
+        if shutil.which('git') is None:
+            pytest.skip('git is not installed')
+        run_git(root, 'init', '-q')
+        run_git(root, 'add', 'code.py')
+        run_git(root, 'commit', '-qm', 'Initial contents')
+    with closing(MemoryStore(config)) as store:
+        record = store.remember('Use `code.py`.', now=instant).record
+        target, = current_targets(record, store.subject_events_for_record(record.id))
+        basis = assertion_basis(record, store.subject_events_for_record(record.id))
+
+        def observe(at):
+            with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+                registry = load_registry()
+                scans = name_observation.observe_names(config, boot_id='integration-boot', registry=registry,
+                                                       clock=lambda: instant.timestamp() + at)
+                assert scans[0].complete
+                reconcile_name_history(store, config, scans, registry=registry, boot_id='integration-boot')
+            rows = store.name_histories((record.id,))[(record.id, basis.identity, target.key)].values()
+            return missing_workspaces(rows, workspace_ids=(entry.workspace_id,),
+                                      boot_id='integration-boot', recheck_after=basis.recheck_after)
+
+        assert not observe(1)
+        path = root / 'code.py'
+        if change == 'exact_move':
+            path.rename(root / 'new.py')
+            run_git(root, 'add', '-A', '--', 'code.py', 'new.py')
+            run_git(root, 'commit', '-qm', 'Move code')
+        else:
+            path.unlink()
+        assert not observe(100)
+        flagged, = observe(100 + ABSENCE_SECONDS)
+        assert flagged.moved_to == ('new.py' if change == 'exact_move' else None)
+        path.write_text('code_only_name', encoding='utf-8')
+        assert not observe(200 + ABSENCE_SECONDS)
 
 
 def test_long_name_scan_runs_after_startup_on_the_worker(monkeypatch, tmp_path):

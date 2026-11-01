@@ -9,6 +9,7 @@ from daecore.server.lifecycle import get_context
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.memory_store import store_config
+from tests._helpers.recall_packet import with_recording_dates
 from tests._helpers.search_membership import memory_store_stub
 
 
@@ -213,10 +214,10 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     pending = 'A pending memory with its final qualification.\n' * 100
     binding = CalibrationBinding('a' * 64, 'b' * 64, 'c' * 64)
     calibration = Calibration(binding=binding, data_sha256='d' * 64, coefficients=(1., 0.))
-    results = RecallCorpusResults([
+    results = RecallCorpusResults(with_recording_dates([
         {'chunk_id': corp_ref(f'whole-cli-{i}'), 'text': f'Passage {i}.\n' + text,
          'score': 2., 'rerank_score': 2., 'fused_rank': i + 1} for i in range(12)
-    ], calibration_binding=binding)
+    ]), calibration_binding=binding)
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', lambda _binding: calibration)
     monkeypatch.setattr(get_context(), 'config', _config)
     monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
@@ -225,8 +226,8 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     monkeypatch.setattr(service, 'search_channels', lambda *_a, **_kw: (results, [], {}))
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
     monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context', lambda *_a, **_kw: {
-        'items': [], 'pending': [{'memory_id': mem_ref('pending-cli'), 'text': pending,
-                                 'memory_revision': ABSENT_REVISION}],
+        'items': [], 'pending': with_recording_dates([{'memory_id': mem_ref('pending-cli'), 'text': pending,
+                                                       'memory_revision': ABSENT_REVISION}]),
         'attempted': True, 'ranking_pipeline': 'memory_hybrid', 'degraded': False, 'degradation_reason': None,
     })
     request = RetrievalRequest.search('query')

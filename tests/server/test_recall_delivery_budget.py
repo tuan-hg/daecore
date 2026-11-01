@@ -9,6 +9,7 @@ import pytest
 from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES, compose_context_bundle
 from daecore.server.packets import PendingToolResult, recall_delivery_size, recall_packet
 from tests._helpers.evidence_ids import corp_ref, shown
+from tests._helpers.recall_packet import with_recording_date, with_recording_dates
 
 
 @pytest.mark.parametrize('unit', [
@@ -17,9 +18,9 @@ from tests._helpers.evidence_ids import corp_ref, shown
     '\u5f15\u7528\u306e\u4f4d\u7f6e \u2014 gi\u1eef nguy\u00ean kho\u1ea3ng tr\u1eafng. ',
 ])
 def test_twenty_selected_passages_fit_the_actual_escaped_sdk_envelope(unit):
-    atoms = [dict(chunk_id=corp_ref(str(i)), text=f'BEGIN_{i:02d} ' + unit * 300,
+    atoms = with_recording_dates([dict(chunk_id=corp_ref(str(i)), text=f'BEGIN_{i:02d} ' + unit * 300,
                   source_path=f'fixture/file {i:02d}.md', section_path='Evidence', selection_confident=True)
-             for i in range(20)]
+             for i in range(20)])
     atoms[0]['text'] = 'Short evidence stays complete.\n'
     originals = copy.deepcopy(atoms)
     bundle = compose_context_bundle('query', atoms, selection={'status': 'confident', 'depth': 20})
@@ -56,7 +57,7 @@ def test_whole_evidence_near_inner_limit_is_shortened_for_the_outer_envelope():
     # A body below the old ceiling can exceed the host limit after its quotes
     # and backslashes are escaped. No character/token multiplier is involved.
     text = '"qualified" \\exact\tline\n' * 1100
-    atom = dict(chunk_id=corp_ref('escaped'), text=text, selection_confident=True)
+    atom = with_recording_date(dict(chunk_id=corp_ref('escaped'), text=text, selection_confident=True))
     bundle = compose_context_bundle('q', [atom], selection={'status': 'confident', 'depth': 1}, bounded=False)
     assert bundle['items'][0]['excerpt'] == text
     packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
@@ -70,7 +71,7 @@ def test_whole_evidence_near_inner_limit_is_shortened_for_the_outer_envelope():
 
 def test_elapsed_time_does_not_change_returned_evidence():
     text = 'x' * 50_000
-    atom = dict(chunk_id=corp_ref('duration'), text=text, selection_confident=True)
+    atom = with_recording_date(dict(chunk_id=corp_ref('duration'), text=text, selection_confident=True))
     bundle = compose_context_bundle('q', [atom], selection={'status': 'confident', 'depth': 1}, bounded=False)
     before = copy.deepcopy(bundle)
     expected = None
@@ -96,9 +97,9 @@ def test_elapsed_time_does_not_change_returned_evidence():
 def test_a_maximal_next_line_comes_out_of_the_evidence_never_past_the_bound():
     from daecore.server.recall_handoff import recall_next
 
-    atoms = [dict(chunk_id=corp_ref(str(i)), text=f'BEGIN_{i:02d} ' + 'unconfirmed evidence words ' * 300,
+    atoms = with_recording_dates([dict(chunk_id=corp_ref(str(i)), text=f'BEGIN_{i:02d} ' + 'unconfirmed evidence words ' * 300,
                   source_path=f'fixture/file {i:02d}.md', section_path='Evidence', selection_confident=False)
-             for i in range(20)]
+             for i in range(20)])
     bundle = compose_context_bundle('query', atoms, selection={'status': 'low_confidence_best_available',
                                                                'depth': 20})
     line = recall_next(' '.join(f'setting_{i:02d}.limit_name' for i in range(40)),

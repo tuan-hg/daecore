@@ -18,6 +18,7 @@ from daecore.storage.index.text_match import (
 )
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_revisions import observation_fixture
+from tests._helpers.recall_packet import with_recording_dates
 from tests._helpers.records import make_record
 
 
@@ -70,8 +71,9 @@ def test_neighbor_openings_use_whole_words_inside_the_rendered_byte_bound():
 
 def test_activity_packet_does_not_recut_a_word_at_its_character_limit():
     body = 'longwordxx ' * 100
-    packet = activity_packet({'items': [{'reference': mem_ref('activity'), 'activity_at': '2026-10-21T00:00:00Z',
-                                         'activity_kind': 'created', 'excerpt': body}]}, duration_ms=0)
+    packet = activity_packet({'items': with_recording_dates([
+        {'reference': mem_ref('activity'), 'activity_at': '2026-10-21T00:00:00Z',
+         'activity_kind': 'created', 'excerpt': body}])}, duration_ms=0)
     item = packet['items'][0]
     assert len(item['content']) <= 800 and item['content'].endswith('longwordxx')
     assert item['shortened'] is True

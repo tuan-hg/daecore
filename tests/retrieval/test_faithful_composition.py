@@ -13,17 +13,17 @@ from daecore.server import packet_contracts
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.read_facts import uncorrected_facts
-from tests._helpers.recall_packet import packaged, rendered_size
+from tests._helpers.recall_packet import packaged, rendered_size, with_recording_dates
 
 
 def _item(index, text):
-    return {
+    return with_recording_dates([{
         'chunk_id': corp_ref(str(index)),
         'search_text_id': hashlib.sha256(text.encode()).hexdigest(),
         'kind': 'source_projection', 'origin': 'corpus', 'channel': 'corpus',
         'text': text, 'source_path': 'docs/source.md', 'usefulness_probability': .8,
         'selection_confident': True,
-    }
+    }])[0]
 
 
 def _compose(items, **kwargs):
@@ -162,7 +162,7 @@ def test_unbroken_passages_keep_nonempty_exact_prefixes_within_the_budget(monkey
 
 def test_pending_write_is_one_unranked_sidecar_and_cannot_evict_evidence():
     items = [_item(index, f'ranked passage {index}') for index in range(20)]
-    pending = [{'memory_id': mem_ref(str(index)), 'text': f'pending {index} ' * 500} for index in range(3)]
+    pending = with_recording_dates([{'memory_id': mem_ref(str(index)), 'text': f'pending {index} ' * 500} for index in range(3)])
     bundle = _compose(items, memory_context={'pending': pending})
     assert len(bundle['items']) == 20
     assert len(bundle['pending']) == 1
@@ -175,7 +175,8 @@ def test_pending_write_is_one_unranked_sidecar_and_cannot_evict_evidence():
 
 @pytest.mark.parametrize('text', ['A whole pending memory.', 'A pending memory needs its full qualification. ' * 100])
 def test_pending_previews_disclose_only_actual_shortening(text):
-    pending = {'memory_id': mem_ref('pending'), 'kind': 'owned_memory', 'text': text, 'memory_revision': ABSENT_REVISION}
+    pending, = with_recording_dates([{'memory_id': mem_ref('pending'), 'kind': 'owned_memory',
+                                      'text': text, 'memory_revision': ABSENT_REVISION}])
     bundle = _compose([], memory_context={'pending': [pending]})
     before = copy.deepcopy(bundle)
     packet = packaged(bundle)

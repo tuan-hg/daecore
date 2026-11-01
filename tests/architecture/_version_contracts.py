@@ -544,6 +544,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/inference/profile/registry.py:COMPATIBILITY_CONTRACTS':
         'compatibility registry',
     'src/daecore/memory/canonical/_facet_labels.py:LABEL_REVISION_KEY': 'field name',
+    'src/daecore/memory/canonical/_name_history.py:_REVISION_KEY': 'field name for the consumed observation concurrency counter',
     'src/daecore/memory/canonical/_rows.py:_RECORD_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_ACTIVITY_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_QUERY_REVISION_KEY': 'field name',

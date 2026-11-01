@@ -307,6 +307,9 @@ _ACTIVITY_REVISION_KEY = 'activity_event_revision'
 
 
 def write_record(conn, record, payload, *, state_revision: int, project_citations=True):
+    from daecore.memory.canonical._name_history import replace_body
+
+    replace_body(conn, record)
     rowid = conn.execute(_RECORD_INSERT_SQL, record_row(record, payload=payload, state_revision=state_revision)).fetchone()[0]
     write_record_query(conn, rowid, record.id, payload)
     if project_citations:

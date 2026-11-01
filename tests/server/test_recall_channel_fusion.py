@@ -200,7 +200,7 @@ def _fused_searcher(path, store, *, corpus=6, memory=6, corpus_sources=('docs',)
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
     from daecore.storage.index import chunk_projection, connections
-    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
     from tests._helpers.records import commit_test_records, make_record
 
     conn = connections.open_db(path)
@@ -212,6 +212,7 @@ def _fused_searcher(path, store, *, corpus=6, memory=6, corpus_sources=('docs',)
             source_path=f'{source}/{i}.md', title=f'C{i}', workspace_id='ws-test',
         )], source_name=source)[0]
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0, 0.0, 0.0], now_epoch=1)
+        write_source_document(conn, workspace_id=chunk['workspace_id'], source_path=chunk['source_path'], text=chunk['content'])
     records = [make_record(
         _memory_text(i),
     ) for i in range(memory)]

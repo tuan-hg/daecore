@@ -9,18 +9,18 @@ from daecore.retrieval.context_composer import (
 )
 from daecore.retrieval.prefix_selection import select_prefix
 from tests._helpers.evidence_ids import mem_ref
-from tests._helpers.recall_packet import packaged
+from tests._helpers.recall_packet import packaged, with_recording_dates
 
 
 def _memory_context(text: str) -> dict:
     return {
-        'items': [{
+        'items': with_recording_dates([{
             'memory_id': mem_ref('abc'),
             'tier': 'long',
             'attention': 'active',
             'score': 1.25,
             'text': text,
-        }],
+        }]),
         'filtered_total': 0,
         'filtered_reasons': {},
     }

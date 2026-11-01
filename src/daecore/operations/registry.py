@@ -804,6 +804,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             if name == "daemon-scheduler"
             else _claims(
                 (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.CANONICAL_STORE, Effect.MUTATE),
                 (Authority.INDEX_GENERATION, Effect.REPLACE),
             )
             if name == "name-observation"

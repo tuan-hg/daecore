@@ -9,11 +9,11 @@ from daecore.memory.records.annotations import MORE_NOTES_HINT
 from daecore.retrieval import context_composer as composer
 from daecore.server import packets
 from tests._helpers.evidence_ids import mem_ref
-from tests._helpers.recall_packet import packaged, rendered_size
+from tests._helpers.recall_packet import packaged, rendered_size, with_recording_dates
 
 
 def _bundle(items):
-    return composer.compose_context_bundle('What is the decision?', items, selection={
+    return composer.compose_context_bundle('What is the decision?', with_recording_dates(items), selection={
         'policy': 'relevance-threshold', 'status': 'confident', 'depth': len(items),
         'calibration_id': 'a' * 64, 'estimated_precision': .8,
     }, focus='general')

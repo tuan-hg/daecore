@@ -1,0 +1,188 @@
+"""Assertion identity and conservative name absence, without storage or I/O."""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, replace
+
+from daecore.memory.records.contracts import (
+    ASSERTION_EVENT_TYPES,
+    MemoryEventType,
+    latest_arrival_index,
+)
+from daecore.memory.records.correction_effects import canceled_assertion_ids
+from daecore.memory.records.origin_rights import recorded_time
+from daecore.memory.records.schema import parse_time
+from daecore.named_references import NamedReference, extract_names
+
+ABSENCE_SECONDS = 24 * 60 * 60
+
+
+@dataclass(frozen=True, slots=True)
+class AssertionBasis:
+    identity: str
+    asserted_at: float
+    recheck_after: float
+    content_digest: str
+
+
+def assertion_basis(record, events) -> AssertionBasis:
+    """Bind text to its current authored assertion, preserving an undone one.
+
+    Arrival separates foreign event history from this installation's later
+    assertions. Its receipt changes the local binding, not the original save
+    date. A note or label contributes neither an assertion nor a new date.
+    """
+    written, _basis = recorded_time(record.origin, record.created_at, record.metadata)
+    asserted_at = parse_time(written).timestamp()
+    arrival = latest_arrival_index(events)
+    local = events[arrival + 1:] if arrival is not None else events
+    cancelled = canceled_assertion_ids(events)
+    assertions = [event for event in local if event.event_type in ASSERTION_EVENT_TYPES
+                  and event.event_id not in cancelled]
+    anchor = assertions[-1] if assertions else None
+    if anchor is not None:
+        asserted_at = anchor.created_at.timestamp()
+    recheck_after = max([asserted_at, *(
+        event.created_at.timestamp() for event in local
+        if event.event_type in {MemoryEventType.CORRECTION_REVERTED, MemoryEventType.HOLD_RELEASED}
+    )])
+    if arrival is not None:
+        recheck_after = max(recheck_after, events[arrival].created_at.timestamp())
+    digest = hashlib.sha256(record.content.encode('utf-8')).hexdigest()
+    identity = hashlib.sha256(json.dumps((record.incarnation_id, digest, written,
+                                          events[arrival].event_id if arrival is not None else None,
+                                          anchor.event_id if anchor is not None else None),
+                                         separators=(',', ':')).encode()).hexdigest()
+    return AssertionBasis(identity, asserted_at, recheck_after, digest)
+
+
+@dataclass(frozen=True, slots=True)
+class NameTarget:
+    record_id: str
+    incarnation_id: str
+    assertion_id: str
+    asserted_at: float
+    content_digest: str
+    reference: NamedReference
+
+    @property
+    def key(self) -> str:
+        return hashlib.sha256(json.dumps((self.reference.value, sorted(self.reference.kinds)),
+                                         ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def current_targets(record, events) -> tuple[NameTarget, ...]:
+    basis = assertion_basis(record, events)
+    return tuple(NameTarget(record.id, record.incarnation_id, basis.identity, basis.asserted_at,
+                            basis.content_digest, reference) for reference in extract_names(record.content))
+
+
+@dataclass(frozen=True, slots=True)
+class NameObservation:
+    workspace_id: str
+    scan_id: str
+    boot_id: str
+    started_at: float
+    finished_at: float
+    coverage_hash: str | None
+    present: bool | None
+    witness_path: str | None = None
+    git_witness: str | None = None
+    moved_to: str | None = None
+    provenance: str = 'scan'
+
+
+@dataclass(frozen=True, slots=True)
+class NameHistory:
+    workspace_id: str
+    state: str
+    coverage_hash: str | None
+    first_seen: float | None
+    last_seen: float | None
+    missing_since: float | None
+    checked_start: float
+    checked_finish: float
+    scan_id: str
+    boot_id: str
+    witness_path: str | None = None
+    git_witness: str | None = None
+    moved_to: str | None = None
+    first_seen_basis: str | None = None
+    missing_basis: str | None = None
+    checked_basis: str = 'scan'
+
+
+@dataclass(frozen=True, slots=True)
+class NameCapture:
+    targets: tuple[NameTarget, ...]
+    histories: dict[tuple[str, str, str], dict[str, NameHistory]]
+    erasure_generation: int
+    history_revision: int
+
+
+def advance_history(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float) -> NameHistory:
+    """Unknown coverage resets absence without inventing a new presence proof."""
+    first = None if previous is None else previous.first_seen
+    last = None if previous is None else previous.last_seen
+    coverage = None if previous is None else previous.coverage_hash
+    path = None if previous is None else previous.witness_path
+    witness = None if previous is None else previous.git_witness
+    first_basis = None if previous is None else previous.first_seen_basis
+    missing, moved = None, None
+    missing_basis = None
+    known = (observation.present is not None and observation.coverage_hash is not None
+             and observation.started_at > asserted_at and observation.finished_at >= observation.started_at
+             and (previous is None or observation.started_at >= previous.checked_start)
+             and (last is None or observation.started_at >= last))
+    state = 'unknown'
+    if known and observation.present:
+        state, coverage = 'present', observation.coverage_hash
+        first_basis = observation.provenance if first is None else first_basis
+        first = observation.started_at if first is None else first
+        last = observation.finished_at
+        path, witness = observation.witness_path, observation.git_witness
+    elif known:
+        # An initial complete scan can establish an absence baseline even in
+        # a workspace that never held this name. A narrower later scope is
+        # unknown until that scope returns or this workspace sees it again.
+        coverage = observation.coverage_hash if coverage is None else coverage
+        if coverage == observation.coverage_hash:
+            state = 'absent'
+            missing = (previous.missing_since if previous is not None and previous.state == 'absent'
+                       and previous.missing_since is not None else observation.finished_at)
+            missing_basis = (previous.missing_basis if previous is not None and previous.missing_since == missing
+                             else observation.provenance)
+            moved = observation.moved_to
+    return NameHistory(observation.workspace_id, state, coverage, first, last, missing,
+                       observation.started_at, observation.finished_at, observation.scan_id,
+                       observation.boot_id, path, witness, moved, first_basis, missing_basis, observation.provenance)
+
+
+def advance_round(previous: dict[str, NameHistory], observations, *, asserted_at: float) -> dict[str, NameHistory]:
+    """Presence anywhere ends the installation-wide missing interval."""
+    updated = {item.workspace_id: advance_history(previous.get(item.workspace_id), item, asserted_at=asserted_at)
+               for item in observations}
+    if any(item.state == 'present' for item in updated.values()):
+        updated = {key: replace(item, missing_since=None, missing_basis=None, moved_to=None) for key, item in updated.items()}
+    return updated
+
+
+def missing_workspaces(history, *, workspace_ids, boot_id: str | None, recheck_after: float):
+    """A flag needs all current workspaces known absent for at least 24 hours."""
+    ids = frozenset(workspace_ids)
+    if not ids or not boot_id:
+        return ()
+    rows = {row.workspace_id: row for row in history if row.workspace_id in ids}
+    if set(rows) != ids or any(row.state != 'absent' or row.missing_since is None
+                               or row.boot_id != boot_id or row.checked_start <= recheck_after for row in rows.values()):
+        return ()
+    since = max(row.missing_since for row in rows.values())
+    confirmed = min(row.checked_start for row in rows.values())
+    if confirmed - since < ABSENCE_SECONDS:
+        return ()
+    return tuple(sorted((row for row in rows.values() if row.first_seen is not None), key=lambda row: row.workspace_id))
+
+
+__all__ = ['ABSENCE_SECONDS', 'AssertionBasis', 'assertion_basis', 'NameTarget', 'current_targets',
+           'NameObservation', 'NameHistory', 'NameCapture', 'advance_history', 'advance_round', 'missing_workspaces']

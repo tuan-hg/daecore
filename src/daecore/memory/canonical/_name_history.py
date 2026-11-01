@@ -1,0 +1,137 @@
+"""Name history row access inside the canonical backend's owned snapshots."""
+from __future__ import annotations
+
+import hashlib
+from collections import defaultdict
+from dataclasses import astuple, fields
+
+from daecore.memory.canonical._revisions import next_revision
+from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+from daecore.memory.name_state import NameHistory, NameTarget, advance_round, current_targets
+from daecore.named_references import NamedReference
+
+_HISTORY_COLUMNS = tuple(field.name for field in fields(NameHistory))
+_REVISION_KEY = 'name_history_revision'
+
+
+def revision(conn) -> int:
+    row = conn.execute('SELECT value FROM runtime_state WHERE key=?', (_REVISION_KEY,)).fetchone()
+    if row is None:
+        return 0
+    value = row[0]
+    if not isinstance(value, str) or not value.isascii() or not value.isdigit() or str(int(value)) != value:
+        raise MemoryStoreIntegrityError('name history revision is malformed')
+    return next_revision(int(value), changed=False)
+
+
+def _advance_revision(conn) -> None:
+    value = next_revision(revision(conn) or None, changed=True)
+    conn.execute('INSERT INTO runtime_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                 (_REVISION_KEY, str(value)))
+
+
+def remove_records(conn, record_ids) -> None:
+    """Erase all assertions' observations, including rows of an absent record."""
+    ids = tuple(set(record_ids))
+    changed = 0
+    for offset in range(0, len(ids), 400):
+        batch = ids[offset:offset + 400]
+        marks = ','.join('?' for _ in batch)
+        for table in ('name_observations', 'name_targets'):
+            changed += conn.execute(f'DELETE FROM {table} WHERE record_id IN ({marks})', batch).rowcount
+    if changed:
+        _advance_revision(conn)
+
+
+def replace_body(conn, record) -> None:
+    """A new imported body or privacy rewrite cannot retain old textual names."""
+    row = conn.execute('SELECT incarnation_id,content FROM records WHERE id=?', (record.id,)).fetchone()
+    if row is not None and (row[0] != record.incarnation_id or row[1] != record.content):
+        remove_records(conn, (record.id,))
+
+
+def invalidate(conn) -> int:
+    """A failed observation round supplies no current absence evidence."""
+    cursor = conn.execute("UPDATE name_observations SET state='unknown',missing_since=NULL,missing_basis=NULL,moved_to=NULL "
+                          "WHERE state<>'unknown' OR missing_since IS NOT NULL OR moved_to IS NOT NULL")
+    if cursor.rowcount:
+        _advance_revision(conn)
+    return cursor.rowcount
+
+
+def read_targets(conn, *, cancelled=None):
+    for row in conn.execute('SELECT record_id,incarnation_id,assertion_id,asserted_at,content_digest,'
+                            'value,kinds,name_key FROM name_targets ORDER BY record_id,assertion_id,name_key'):
+        if cancelled is not None and cancelled():
+            raise InterruptedError('name target capture cancelled')
+        target = NameTarget(*row[:5], NamedReference(row[5], frozenset(row[6].split(','))))
+        if target.key != row[7]:
+            raise MemoryStoreIntegrityError('a stored name target has a mismatched identity')
+        yield target
+
+
+def histories(conn, record_ids):
+    """All retained assertion histories, grouped without rereading source files."""
+    result = defaultdict(dict)
+    ids = tuple(dict.fromkeys(record_ids))
+    for offset in range(0, len(ids), 400):
+        batch = ids[offset:offset + 400]
+        marks = ','.join('?' for _ in batch)
+        for row in conn.execute(f'SELECT record_id,assertion_id,name_key,{",".join(_HISTORY_COLUMNS)} '
+                                f'FROM name_observations WHERE record_id IN ({marks})', batch):
+            history = NameHistory(*row[3:])
+            result[(row[0], row[1], row[2])][history.workspace_id] = history
+    return dict(result)
+
+
+def apply_round(conn, targets, observations, *, record_reader, event_reader, cancelled=None) -> int:
+    """Commit captured evidence only while its record instance/text still exists.
+
+    Previously tracked assertions keep their evidence through later assertions
+    and undo. A newly captured assertion that changed before this transaction
+    cannot start history under an obsolete binding.
+    """
+    targets = tuple(targets)
+    by_record = defaultdict(list)
+    for target in targets:
+        by_record[target.record_id].append(target)
+    old = histories(conn, by_record)
+    existing = {(target.record_id, target.assertion_id, target.key): target for target in read_targets(conn, cancelled=cancelled)}
+    changed = 0
+    for record_id, selected in by_record.items():
+        if cancelled is not None and cancelled():
+            raise InterruptedError('name history publication cancelled')
+        record = record_reader(record_id)
+        if record is None:
+            continue
+        digest = hashlib.sha256(record.content.encode('utf-8')).hexdigest()
+        current = {(target.record_id, target.assertion_id, target.key): target
+                   for target in current_targets(record, event_reader(record_id))}
+        for target in selected:
+            key = (record_id, target.assertion_id, target.key)
+            received = observations.get(target, ())
+            if not received:
+                continue
+            if (target.incarnation_id != record.incarnation_id or target.content_digest != digest
+                    or target != existing.get(key, current.get(key))):
+                continue
+            if key not in existing:
+                conn.execute('INSERT INTO name_targets VALUES(?,?,?,?,?,?,?,?)',
+                             (record_id, target.incarnation_id, target.assertion_id, target.asserted_at,
+                              target.content_digest, target.key, target.reference.value, ','.join(sorted(target.reference.kinds))))
+                existing[key] = target
+            previous = old.get(key, {})
+            updated = advance_round(previous, received, asserted_at=target.asserted_at)
+            for workspace_id, history in updated.items():
+                if previous.get(workspace_id) == history:
+                    continue
+                conn.execute('INSERT INTO name_observations(record_id,assertion_id,name_key,'
+                             + ','.join(_HISTORY_COLUMNS) + ') VALUES('
+                             + ','.join('?' for _ in range(3 + len(_HISTORY_COLUMNS))) + ') '
+                             'ON CONFLICT(record_id,assertion_id,name_key,workspace_id) DO UPDATE SET '
+                             + ','.join(f'{column}=excluded.{column}' for column in _HISTORY_COLUMNS[1:]),
+                             (*key, *astuple(history)))
+                changed += 1
+    if changed:
+        _advance_revision(conn)
+    return changed

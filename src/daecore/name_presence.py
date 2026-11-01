@@ -73,11 +73,13 @@ class NameMatcher:
     """
 
     def __init__(self, references):
+        self._references = {}
         self._filenames = set()
         self._paths: dict = {}
         self._identifiers: dict[int, set[str]] = {}
         self._flags = set()
         for reference in references:
+            self._references.setdefault(reference.value, set()).add(reference)
             for kind in reference.kinds:
                 if kind == 'filename':
                     self._filenames.add(reference.value)
@@ -93,27 +95,37 @@ class NameMatcher:
 
     def in_file(self, path: str, tokens=()) -> frozenset[str]:
         """Names witnessed by one eligible absolute or workspace-relative path."""
+        return frozenset(reference.value for reference in self.matching_references(path, tokens))
+
+    def matching_references(self, path: str, tokens=()):
+        """Keep distinct interpretations of the same spelling across memories.
+
+        A filename-only mention must not inherit the proof of a code-only
+        mention elsewhere. Within one memory extraction already groups the
+        interpretations of each distinct spelling.
+        """
         parts = PurePosixPath(path.replace('\\', '/')).parts
-        found = {parts[-1]} & self._filenames if parts else set()
+        found = {parts[-1]: {'filename'}} if parts and parts[-1] in self._filenames else {}
         node = self._paths
         for part in reversed(parts):
             node = node.get(part)
             if node is None:
                 break
             if None in node:
-                found.add(node[None])
+                found.setdefault(node[None], set()).add('path')
         for token in tokens:
             if token.startswith('--'):
                 if token in self._flags:
-                    found.add(token)
+                    found.setdefault(token, set()).add('flag')
                 continue
             words = token.split('.')
             for size, candidates in self._identifiers.items():
                 for start in range(len(words) - size + 1):
                     value = '.'.join(words[start:start + size])
                     if value in candidates:
-                        found.add(value)
-        return frozenset(found)
+                        found.setdefault(value, set()).add('identifier')
+        return frozenset(reference for value, kinds in found.items() for reference in self._references[value]
+                         if kinds & reference.kinds)
 
 
 __all__ = ['MAX_CODE_BYTES', 'CODE_SUFFIXES', 'CODE_FILENAMES', 'code_file', 'code_tokens',

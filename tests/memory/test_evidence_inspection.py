@@ -461,7 +461,8 @@ def test_corpus_inspection_hydrates_parent_and_passage_siblings(_index_conn):
 
     payload = inspect_evidence(first_id, index_conn=conn)
 
-    assert payload['context']['parent'] == {'content': 'the retained canonical parent body'}
+    assert payload['context']['parent'] == {'content': 'the retained canonical parent body',
+                                            'recorded_at': None, 'time_basis': 'unknown'}
     assert [s['id'] for s in payload['context']['siblings']] == [second_id]
 
 
@@ -483,10 +484,12 @@ def test_cut_context_says_so_with_its_original_length(_index_conn):
     context = inspect_evidence(first_id, index_conn=conn)['context']
 
     assert context['parent'] == {'content': ('parent words ' * 92).rstrip(),
-                                 'shortened': True, 'original_chars': len(parent_text)}
+                                 'shortened': True, 'original_chars': len(parent_text),
+                                 'recorded_at': None, 'time_basis': 'unknown'}
     (sibling,) = context['siblings']
     assert sibling['content'] == 'sibling words ' * 28 + 'sibling'
     assert (sibling['shortened'], sibling['original_chars']) == (True, len(sibling_text))
+    assert sibling['recorded_at'] is None and sibling['time_basis'] == 'unknown'
 
 
 @pytest.mark.parametrize('parented', [True, False])

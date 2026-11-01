@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from daecore.memory.canonical import (
     _facet_labels,
+    _name_history,
     _returns,
     _rows,
 )
@@ -322,6 +323,7 @@ def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureComm
         if not batch:
             continue
         placeholders = ','.join('?' for _ in batch)
+        _name_history.remove_records(conn, batch)
         # Select in SQLite before removing the events: history length must
         # never expand a bounded record batch into an unbounded parameter list.
         conn.execute(

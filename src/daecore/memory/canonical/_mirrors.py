@@ -7,6 +7,7 @@ from contextlib import closing
 from daecore.evidence_identity import EvidenceKind
 from daecore.memory.canonical import (
     _erasure,
+    _name_history,
     _returns,
     _rows,
 )
@@ -131,6 +132,7 @@ def remove(conn, record_ids):
     for offset in range(0, len(ordered), 400):
         batch = ordered[offset:offset + 400]
         placeholders = ','.join('?' for _ in batch)
+        _name_history.remove_records(conn, batch)
         conn.execute(
             "DELETE FROM durable_reference_index WHERE owner_kind = 'event' "
             'AND owner_id IN (SELECT event_id FROM events '

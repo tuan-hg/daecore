@@ -17,6 +17,7 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.rendering import EVIDENCE_LINE
 from tests._helpers.evidence_ids import mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION, observation_fixture
+from tests._helpers.recall_packet import with_recording_dates
 from tests._helpers.search_membership import StoreReaderStub, memory_store_stub
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 from tests._server_test_helpers import text_of as _text  # noqa: E402
@@ -174,7 +175,7 @@ class RecallSurfaceTests(unittest.TestCase):
     def test_recall_renders_memory_items_in_the_flat_packet(self):
         from unittest.mock import patch
         server, _ = configured_server(_BASIC_TOML)
-        items = [
+        items = with_recording_dates([
             {
                 'memory_id': mem_ref('m-abc'),
                 'memory_revision': ABSENT_REVISION,
@@ -184,7 +185,7 @@ class RecallSurfaceTests(unittest.TestCase):
                 'score': 0.91,
                 'score_kind': 'hybrid_fused',
             },
-        ]
+        ])
         fake_context = {'items': items, 'filtered_total': 0,
                         'filtered_reasons': {}}
 
@@ -301,7 +302,7 @@ class RecallSurfaceTests(unittest.TestCase):
 
         server, _ = configured_server(_BASIC_TOML)
         fake_context = {
-            'items': [
+            'items': with_recording_dates([
                 {'memory_id': mem_ref('m-top'), 'kind': 'owned_memory',
                  'memory_revision': ABSENT_REVISION,
                  'text': 'delivered item', 'score': 0.9,
@@ -310,7 +311,7 @@ class RecallSurfaceTests(unittest.TestCase):
                  'memory_revision': ABSENT_REVISION,
                  'text': 'second delivered item', 'score': 0.4,
                  'score_kind': 'hybrid_fused', 'rank': 2},
-            ],
+            ]),
             'ranking_pipeline': 'memory_hybrid',
             'score_kind': 'hybrid_fused',
             'degraded': False,
@@ -360,12 +361,12 @@ class RecallSurfaceTests(unittest.TestCase):
 
         server, _ = configured_server(_BASIC_TOML)
         fake_context = {
-            'items': [
+            'items': with_recording_dates([
                 {'memory_id': mem_ref('m-top'), 'kind': 'owned_memory',
                  'memory_revision': ABSENT_REVISION,
                  'text': 'delivered item', 'score': 0.9,
                  'score_kind': 'bm25', 'rank': 1},
-            ],
+            ]),
             'ranking_pipeline': 'memory_hybrid',
             'score_kind': 'hybrid_fused',
             'degraded': False,
@@ -424,7 +425,8 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertEqual(json.loads(body)['pending'][0]['content'], marker_like.content)
         self.assertNotIn('code', json.loads(body))
         self.assertNotIn('items', json.loads(body))
-        self.assertEqual(set(json.loads(body)['pending'][0]), {'id', 'memory_revision', 'content', 'current'})
+        self.assertEqual(set(json.loads(body)['pending'][0]),
+                         {'id', 'memory_revision', 'content', 'current', 'recorded_at', 'time_basis'})
         self.assertEqual(json.loads(body)['evidence_policy'], EVIDENCE_LINE)
 
     def test_recall_logs_delivered_count_and_focus_to_query_log(self):

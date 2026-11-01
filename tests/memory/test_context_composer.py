@@ -24,7 +24,7 @@ from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
 from tests._helpers.read_facts import observed_facts, uncorrected_facts
-from tests._helpers.recall_packet import packaged
+from tests._helpers.recall_packet import packaged, with_recording_dates
 from tests._helpers.records import make_record
 
 # Every test runs under the registered production capability for the surfaces
@@ -67,6 +67,8 @@ def _compose_fixture(query, corpus, memory, **kwargs):
     from daecore.retrieval.context_composer import context_items
     from daecore.retrieval.prefix_selection import select_prefix
 
+    corpus = with_recording_dates(corpus)
+    memory = {**memory, 'items': with_recording_dates(memory.get('items', []))}
     selected = select_prefix(context_items(corpus, memory), calibration=None, binding=None, healthy=True)
     return compose_context_bundle(query, selected.items, selection=selected.metadata(), memory_context=memory, **kwargs)
 

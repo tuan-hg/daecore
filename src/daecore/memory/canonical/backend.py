@@ -47,6 +47,7 @@ from daecore.memory.canonical import (
     _erasure,
     _facet_labels,
     _mirrors,
+    _name_history,
     _projection,
     _returns,
     _rows,
@@ -1550,13 +1551,13 @@ class SqlcipherBackend:
         )
 
     @contextmanager
-    def _projection_transaction(self):
+    def _worker_transaction(self):
         """Own a worker write without ever committing a request's transaction."""
         if current_invocation(self) is not None:
-            raise RuntimeError('projection bookkeeping requires an independent worker connection')
+            raise RuntimeError('worker bookkeeping requires an independent connection')
         conn = self._connection()
         if conn.in_transaction:
-            raise RuntimeError('projection connection already has an active transaction')
+            raise RuntimeError('worker connection already has an active transaction')
         try:
             conn.execute('BEGIN IMMEDIATE')
             yield conn
@@ -1567,18 +1568,18 @@ class SqlcipherBackend:
                 if conn.in_transaction:
                     raise RuntimeError('rollback left an active transaction')
             except BaseException as cleanup_error:  # noqa: BLE001 - the original failure is raised with this one noted
-                error.add_note(f'projection rollback failed: {cleanup_error}')
+                error.add_note(f'worker rollback failed: {cleanup_error}')
                 with self._conn_lock:
                     self._conn = None
                     try:
                         conn.close()
                     except BaseException as close_error:  # noqa: BLE001 - the original failure is raised with this one noted
-                        error.add_note(f'projection connection close failed: {close_error}')
+                        error.add_note(f'worker connection close failed: {close_error}')
             raise
 
     @_requires_store_effect(Effect.MUTATE)
     def complete_projection(self, seq: int) -> None:
-        with self._projection_transaction() as conn:
+        with self._worker_transaction() as conn:
             conn.execute('DELETE FROM projection_outbox WHERE seq = ?', (seq,))
 
     def is_record_held(self, record_id: str) -> bool:
@@ -1587,6 +1588,33 @@ class SqlcipherBackend:
             'SELECT 1 FROM record_holds WHERE record_id = ?', (record_id,),
         ).fetchone()
         return row is not None
+
+    def name_targets(self, *, cancelled=None):
+        return tuple(_name_history.read_targets(self._connection(), cancelled=cancelled))
+
+    def name_histories(self, record_ids):
+        return _name_history.histories(self._connection(), record_ids)
+
+    def name_history_revision(self):
+        return _name_history.revision(self._connection())
+
+    @_requires_store_effect(Effect.MUTATE)
+    def invalidate_name_observations(self, *, history_revision: int) -> int | None:
+        with self._worker_transaction() as conn:
+            if _name_history.revision(conn) != history_revision:
+                return None
+            return _name_history.invalidate(conn)
+
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_name_observations(self, targets, observations, *, erasure_generation: int,
+                                 history_revision: int, cancelled=None) -> int | None:
+        """Write machine-local observations without changing record or query revisions."""
+        with self._worker_transaction() as conn:
+            if (self.erasure_generation_floor(connection=conn) != erasure_generation
+                    or _name_history.revision(conn) != history_revision):
+                return None
+            return _name_history.apply_round(conn, targets, observations, record_reader=self.get_record,
+                                             event_reader=self.subject_events_for_record, cancelled=cancelled)
 
     # ------------------------------------------------------------------
     # Classifier labels, keyed by the exact text they describe
@@ -1675,7 +1703,7 @@ class SqlcipherBackend:
         *,
         spend_attempt: bool = True,
     ) -> None:
-        with self._projection_transaction() as conn:
+        with self._worker_transaction() as conn:
             return _projection.record_failure(conn, seq, error, spend_attempt=spend_attempt)
 
     def pending_projection_observations(self, *, limit: int | None = None) -> list[ObservedMemory]:

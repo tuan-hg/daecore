@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from daecore.retrieval import corpus_date as cd
+from tests._helpers.git import run_git as _git
 
 
 @pytest.mark.parametrize('mechanism', ['fsmonitor', 'filter'])
@@ -522,17 +523,6 @@ def test_date_maps_are_bounded_across_heads_but_owned_by_each_ingest(monkeypatch
         # A new ingest at the same HEAD shares the retained map without another walk.
         assert cd.resolve_corpus_date('a.md', '', {}, repo_root=tmp_path)[0] == expected
         assert walks == [f'head-{i}' for i in range(20)]
-
-
-def _git(cwd, *args, date=None):
-    import os
-
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
-    if date is not None:
-        env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
-    subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, env=env, check=True,
-                   capture_output=True, text=True)
 
 
 _real_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")

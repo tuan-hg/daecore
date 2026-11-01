@@ -1,8 +1,8 @@
 """Hourly workspace-name observations on the existing scheduler worker."""
 from __future__ import annotations
 
+import os
 import time
-import uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -11,24 +11,90 @@ from daecore import exception_text
 NAME_SCAN_INTERVAL = 3600.0
 
 
+def observation_epoch(pid: int, start_token: str | None) -> str | None:
+    """Encode the caller's verified process identity; this performs no probe."""
+    return (f'{pid}:{start_token}' if type(pid) is int and pid > 0 and isinstance(start_token, str)
+            and start_token and start_token == start_token.strip() else None)
+
+
+def current_observation_epoch() -> str | None:
+    from daecore.relay_support.identity import process_start_token
+
+    pid = os.getpid()
+    return observation_epoch(pid, process_start_token(pid))
+
+
 def name_observation_task(config, *, stop_event=None):
     """A boot-bound callback; constructing it never walks a workspace."""
-    boot_id = uuid.uuid4().hex
+    boot_id = current_observation_epoch() or ''
 
     def run():
-        results = observe_names(config, boot_id=boot_id, stop_event=stop_event)
-        # Known lost coverage stays unknown until the ordinary hourly pass.
-        # One offline workspace must not rescan every healthy workspace at
-        # five-minute intervals. Only an index still being built retries soon.
-        return 300.0 if results is None else None
+        from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+        from daecore.retrieval.name_history import reconcile_name_history
+        from daecore.workspace.registry import load_registry
+
+        try:
+            store = MemoryStore(config, create=False)
+        except StoreNotProvisionedError:
+            store = None
+        capture = None
+        try:
+            cancelled = _cancellation_probe(stop_event)
+            capture = store.capture_name_targets(cancelled=cancelled) if store is not None else None
+            registry = load_registry()
+            results = observe_names(config, boot_id=boot_id, registry=registry, cancelled=cancelled)
+            if results is None:
+                if store is not None:
+                    store.invalidate_name_observations(capture)
+                return 300.0
+            if store is not None and reconcile_name_history(
+                store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
+            ) is None:
+                return 300.0  # A newer publication or erasure won; capture again.
+            # Known lost coverage stays unknown until the ordinary hourly
+            # pass; one offline workspace cannot accelerate healthy scans.
+            return None
+        except Exception as error:
+            if store is not None and capture is not None:
+                try:
+                    store.invalidate_name_observations(capture)
+                except Exception as cleanup_error:  # noqa: BLE001 - preserve the original failure and its cleanup failure
+                    error.add_note(f'name observations could not be invalidated: {cleanup_error}')
+            raise
+        finally:
+            if store is not None:
+                store.close()
 
     return run
 
 
-def observe_names(config, *, boot_id: str, stop_event=None):
+def _cancellation_probe(stop_event):
+    from daecore.daemon.quiescence import get_quiescence_controller
+    from daecore.storage.index import generations
+
+    next_check, blocked = 0.0, False
+
+    def cancelled():
+        nonlocal next_check, blocked
+        if stop_event is not None and stop_event.is_set():
+            return True
+        now = time.monotonic()
+        if now >= next_check:
+            snapshot = get_quiescence_controller().snapshot()
+            blocked = snapshot.requested or snapshot.durable_blocked
+            try:
+                blocked = blocked or generations.manual_build_priority_requested_by_other()
+            except generations.BuildPriorityFenceError:
+                blocked = True
+            next_check = now + 0.25
+        return blocked
+
+    return cancelled
+
+
+def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cancelled=None, clock=time.time):
     """Observe registered coverage under its last published discovery policy."""
     from daecore.config import load_authority, resolve_workspace_policy
-    from daecore.daemon.quiescence import get_quiescence_controller
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.retrieval.name_scan import scan_workspace, unavailable_workspace
@@ -48,25 +114,10 @@ def observe_names(config, *, boot_id: str, stop_event=None):
         return None
     base = Path(config.index_path)
     opened_path = resolve_index_path(base)
-    registry = load_registry()
+    registry = load_registry() if registry is None else registry
     authority = load_authority('ordinary')
     entries = () if registry is None else registry.workspaces
-    next_check, blocked = 0.0, False
-
-    def cancelled():
-        nonlocal next_check, blocked
-        if stop_event is not None and stop_event.is_set():
-            return True
-        now = time.monotonic()
-        if now >= next_check:
-            snapshot = get_quiescence_controller().snapshot()
-            blocked = snapshot.requested or snapshot.durable_blocked
-            try:
-                blocked = blocked or generations.manual_build_priority_requested_by_other()
-            except generations.BuildPriorityFenceError:
-                blocked = True
-            next_check = now + 0.25
-        return blocked
+    cancelled = cancelled or _cancellation_probe(stop_event)
 
     results = []
     with closing(open_db(opened_path)) as conn:
@@ -78,7 +129,7 @@ def observe_names(config, *, boot_id: str, stop_event=None):
                 with conn:
                     remove_workspace_inventory(conn, workspace_id)
                 results.append(unavailable_workspace(conn, workspace_id=workspace_id, policy_hash='',
-                                                     root_identity='', boot_id=boot_id, error='workspace removed'))
+                                                     root_identity='', boot_id=boot_id, error='workspace removed', clock=clock))
         for entry in entries:
             policy = None
             try:
@@ -95,7 +146,7 @@ def observe_names(config, *, boot_id: str, stop_event=None):
                 results.append(unavailable_workspace(conn, workspace_id=entry.workspace_id,
                                                      policy_hash='' if policy is None else policy.policy_hash,
                                                      root_identity=entry.root_identity, boot_id=boot_id,
-                                                     error=exception_text.type_name(exc)))
+                                                     error=exception_text.type_name(exc), clock=clock))
                 continue
 
             def current(entry=entry, policy=policy):
@@ -110,9 +161,9 @@ def observe_names(config, *, boot_id: str, stop_event=None):
                 declared_sources=tuple(source for source in applied.sources if source.origin == 'declared'),
                 ignore_patterns=applied.ignore_patterns,
                 discovery_enabled=not policy.sources or policy.cascade,
-                expected_root_identity=entry.root_identity, cancelled=cancelled, verify_current=current,
+                expected_root_identity=entry.root_identity, cancelled=cancelled, verify_current=current, clock=clock,
             ))
     return tuple(results)
 
 
-__all__ = ['NAME_SCAN_INTERVAL', 'name_observation_task', 'observe_names']
+__all__ = ['NAME_SCAN_INTERVAL', 'name_observation_task', 'observe_names', 'observation_epoch', 'current_observation_epoch']

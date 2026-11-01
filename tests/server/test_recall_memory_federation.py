@@ -17,11 +17,12 @@ from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.memory_store import store_config
 from tests._helpers.read_facts import observed_facts
+from tests._helpers.recall_packet import with_recording_date
 from tests._server_test_helpers import text_of as _text
 
 
 def _corpus_item() -> dict:
-    return {
+    return with_recording_date({
         "id": corp_ref("federation"),
         "chunk_id": corp_ref("federation"),
         "title": "Corpus failure",
@@ -30,11 +31,11 @@ def _corpus_item() -> dict:
         "score": 0.8,
         "origin": "declared",
         "corpus_state": "live",
-    }
+    })
 
 
 def _memory_item(*, memory_id: str, content_type: str) -> dict:
-    return {
+    return with_recording_date({
         "memory_id": memory_id,
         "memory_revision": ABSENT_REVISION,
         "tier": "long",
@@ -46,7 +47,7 @@ def _memory_item(*, memory_id: str, content_type: str) -> dict:
         "score_kind": "hybrid",
         "origin": "authored",
         "content_types": [content_type],
-    }
+    })
 
 
 @pytest.fixture

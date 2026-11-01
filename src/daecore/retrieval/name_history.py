@@ -1,0 +1,128 @@
+"""Compose captured memory assertions with completed workspace inventories."""
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from contextlib import closing
+from pathlib import Path
+
+from daecore.config import load_authority, resolve_workspace_policy
+from daecore.file_read import lexical_path
+from daecore.memory.name_state import NameObservation
+from daecore.name_presence import NameMatcher
+from daecore.retrieval.corpus_date import GitState
+from daecore.retrieval.name_moves import NameMoves
+from daecore.storage.database import DB_ERRORS
+from daecore.storage.index.connections import open_db_readonly
+from daecore.storage.index.name_inventory import decode_tokens, inventory_files, read_scan
+from daecore.storage.index.pointer import resolve_index_path
+
+
+def reconcile_name_history(store, config, scans, *, registry, boot_id: str, cancelled=None, capture=None):
+    """No filesystem walk or store writer lock spans the matching work.
+
+    The registry captured before scanning still owns the source paths. Any
+    changed registry, policy, root or scan makes that coverage unknown before
+    observations can influence memory support.
+    """
+    from daecore.workspace.filesystem import root_identity
+    from daecore.workspace.registry import load_registry
+
+    capture = capture or store.capture_name_targets(cancelled=cancelled)
+    references = frozenset(target.reference for target in capture.targets)
+    if not references:
+        return 0
+    matcher = NameMatcher(references)
+    observations = {target: [] for target in capture.targets}
+    now = time.time()
+    unknown_id = 'unavailable-' + uuid.uuid4().hex
+    old_workspaces = {workspace for history in capture.histories.values() for workspace in history}
+    by_workspace = {scan.workspace_id: scan for scan in scans}
+    entries = {} if registry is None else {entry.workspace_id: entry for entry in registry.workspaces}
+    current_registry = load_registry()
+    same_registry = current_registry == registry
+    authority = load_authority('ordinary')
+
+    def check_cancelled():
+        if cancelled is not None and cancelled():
+            raise InterruptedError('name history observation cancelled')
+
+    opened_path = resolve_index_path(config.index_path)
+    validated = []
+    with (closing(open_db_readonly(opened_path, allow_wal=True, metadata_only=True,
+                                   require_current_schema=True)) as connection,
+          closing(GitState(deadline=time.monotonic() + 30, cancelled=cancelled)) as git):
+        moves = NameMoves(git)
+        connection.execute('BEGIN')
+        for workspace_id in sorted(old_workspaces | set(entries) | set(by_workspace)):
+            check_cancelled()
+            scan, entry = by_workspace.get(workspace_id), entries.get(workspace_id)
+            eligible = (same_registry and scan is not None and scan.complete and scan.boot_id == boot_id and entry is not None
+                        and not entry.disabled and entry.availability == 'available')
+            matched, eligible_paths = {}, set()
+            if eligible:
+                try:
+                    eligible = (resolve_workspace_policy(authority, workspace_id).policy_hash == scan.policy_hash
+                                and root_identity(Path(entry.root_path)) == scan.root_identity
+                                and read_scan(connection, workspace_id) == scan)
+                    if eligible:
+                        root = lexical_path(entry.root_path)
+                        resolved_root = lexical_path(root.resolve())
+                        for item in inventory_files(connection, scan):
+                            check_cancelled()
+                            physical = lexical_path(json.loads(item.signature)[1])
+                            # Inventory producer already checked containment;
+                            # malformed cached identity cannot supply a witness.
+                            actual = physical.relative_to(resolved_root).as_posix()
+                            eligible_paths.add(actual)
+                            path = (root / item.path).as_posix()
+                            path_matches = matcher.matching_references(path)
+                            all_matches = matcher.matching_references(path, decode_tokens(item.tokens))
+                            for reference in all_matches:
+                                # None means present as code, or several distinct
+                                # physical path witnesses: neither can name one move.
+                                witness = actual if reference in path_matches else None
+                                if reference not in matched:
+                                    matched[reference] = witness
+                                elif matched[reference] != witness:
+                                    matched[reference] = None
+                except (OSError, ValueError, IndexError, *DB_ERRORS):
+                    eligible = False
+            if eligible:
+                validated.append((entry, scan))
+            for target in capture.targets:
+                reference = target.reference
+                witness, moved_to = None, None
+                if eligible:
+                    path = matched.get(reference)
+                    if path is not None:
+                        witness = moves.witness(resolved_root, path)
+                    elif reference not in matched:
+                        previous = capture.histories.get((target.record_id, target.assertion_id, target.key), {}).get(workspace_id)
+                        if previous is not None:
+                            moved_to = moves.moved_to(resolved_root, previous.git_witness, eligible_paths=eligible_paths)
+                observations[target].append(NameObservation(
+                    workspace_id, scan.scan_id if scan is not None else unknown_id, scan.boot_id if scan is not None else boot_id,
+                    scan.started_at if scan is not None else now,
+                    (scan.finished_at or scan.started_at) if scan is not None else now,
+                    scan.coverage_hash if eligible else None,
+                    reference in matched if eligible else None,
+                    witness_path=matched.get(reference) if eligible else None,
+                    git_witness=witness, moved_to=moved_to,
+                ))
+        connection.rollback()
+    check_cancelled()
+    current = load_authority('ordinary')
+    try:
+        valid = (load_registry() == registry and resolve_index_path(config.index_path) == opened_path
+                 and all(resolve_workspace_policy(current, entry.workspace_id).policy_hash == scan.policy_hash
+                         and root_identity(Path(entry.root_path)) == scan.root_identity for entry, scan in validated))
+    except (OSError, ValueError):
+        valid = False
+    if not valid:
+        return store.invalidate_name_observations(capture)
+    return store.commit_name_observations(capture, observations, cancelled=cancelled)
+
+
+__all__ = ['reconcile_name_history']

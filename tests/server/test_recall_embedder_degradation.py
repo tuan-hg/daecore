@@ -23,12 +23,13 @@ from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.model_queue import busy_model_queue
+from tests._helpers.recall_packet import with_recording_date
 from tests._helpers.search_membership import memory_store_stub
 from tests._server_test_helpers import text_of as _text
 
 
 def _corpus_item() -> dict:
-    return {
+    return with_recording_date({
         "id": corp_ref("embedder-degradation"),
         "chunk_id": corp_ref("embedder-degradation"),
         "title": "Rollback runbook",
@@ -37,7 +38,7 @@ def _corpus_item() -> dict:
         "score": 0.4,
         "origin": "declared",
         "corpus_state": "live",
-    }
+    })
 
 
 def _empty_memory() -> dict:

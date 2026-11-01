@@ -15,6 +15,19 @@ from daecore.server.packets import (
 )
 
 
+def with_recording_date(item):
+    """Give a hand-built presentation fixture the date real producers supply.
+
+    Apply before composition, never to its output. Explicit values (including
+    invalid ones) survive so packet validation still detects producer defects.
+    """
+    return {'recorded_at': '2026-10-20T00:00:00Z', 'time_basis': 'recorded', **item}
+
+
+def with_recording_dates(items):
+    return [with_recording_date(item) for item in items]
+
+
 def packaged(bundle, *, calendar=None):
     """The recall reply an agent receives for ``bundle``, its times shown by ``calendar``, after
     checking it is the exact rendering of a valid internal packet within the delivery bound."""

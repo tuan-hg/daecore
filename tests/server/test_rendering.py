@@ -8,11 +8,16 @@ import pytest
 
 from daecore.server.packets import envelope, reply_body
 from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE, ReplyView, render
+from tests._helpers.recall_packet import with_recording_date
 
 _WORKSPACE = ReplyView(workspace=('ws-test', 'test'))
 
 
 def _served(tool, **fields):
+    if tool == 'inspect' and fields['inspection']['kind'] == 'evidence_inspection':
+        inspection = fields['inspection']
+        body = 'record' if inspection['lane'] == 'owned_memory' else 'occurrence'
+        fields['inspection'] = {**inspection, body: with_recording_date(inspection[body])}
     return {**envelope(tool, outcome='served', duration_ms=12.5), **fields}
 
 

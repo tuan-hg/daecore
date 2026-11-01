@@ -582,6 +582,42 @@ class MemoryStore:
             now=now,
         )
 
+    def capture_name_targets(self, *, cancelled=None):
+        """Capture current assertions and retained local name histories together."""
+        from daecore.memory.name_state import NameCapture, current_targets
+
+        with self._observation_snapshot() as reader:
+            generation = reader.erasure_generation_floor()
+            history_revision = reader.name_history_revision()
+            targets = {(target.record_id, target.assertion_id, target.key): target
+                       for target in reader.name_targets(cancelled=cancelled)}
+            for batch in reader.iter_record_batches(batch_size=256):
+                events = reader.subject_events_for_records(record.id for record in batch)
+                for record in batch:
+                    if cancelled is not None and cancelled():
+                        raise InterruptedError('name target capture cancelled')
+                    targets.update(((target.record_id, target.assertion_id, target.key), target)
+                                   for target in current_targets(record, events[record.id]))
+            values = tuple(targets.values())
+            histories = reader.name_histories(target.record_id for target in values)
+            return NameCapture(values, histories, generation, history_revision)
+
+    def name_histories(self, record_ids):
+        with self._observation_snapshot() as reader:
+            return reader.name_histories(record_ids)
+
+    @_canonical_store_mutation
+    def commit_name_observations(self, capture, observations, *, cancelled=None) -> int | None:
+        with self._locked():
+            return self._backend.commit_name_observations(capture.targets, observations,
+                                                         erasure_generation=capture.erasure_generation,
+                                                         history_revision=capture.history_revision, cancelled=cancelled)
+
+    @_canonical_store_mutation
+    def invalidate_name_observations(self, capture) -> int | None:
+        with self._locked():
+            return self._backend.invalidate_name_observations(history_revision=capture.history_revision)
+
     # Classifier labels: derived results keyed by the exact text they describe.
 
     def facet_labels(self, digests: Iterable[bytes], *, contract: str):

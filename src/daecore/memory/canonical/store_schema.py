@@ -17,6 +17,7 @@ from daecore.evidence_identity import (
     sql_reference_check,
 )
 from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL
+from daecore.memory.canonical.name_schema import NAME_HISTORY_TABLES
 from daecore.memory.canonical.query_projection import (
     EVENT_ACTIVITY_DDL,
     QUERY_DDL,
@@ -45,7 +46,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 26 keeps no query text in delivered-query occurrences.
 # Store 27 requires the payload-21 notes, which no event records.
 # Store 28 uses runtime identity alone for held-record revalidation.
-ENCRYPTED_SCHEMA_VERSION = 28
+# Store 29 retains assertion-bound, machine-local name observations.
+ENCRYPTED_SCHEMA_VERSION = 29
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -472,6 +474,7 @@ CURRENT_DDL = (
     RUNTIME_STATE_DDL,
     FACET_LABELS_DDL,
     FACET_LABEL_ATTEMPTS_DDL,
+    *NAME_HISTORY_TABLES.values(),
     *INVOCATION_TABLES.values(),
     *QUERY_DDL,
 )
@@ -518,6 +521,7 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "runtime_state",
         "facet_labels",
         "facet_label_attempts",
+        *NAME_HISTORY_TABLES,
         *INVOCATION_TABLES,
         *QUERY_TABLES,
     }
@@ -683,6 +687,7 @@ def validate_encrypted_schema(conn: Any) -> None:
     # the defense behind it, so a store stamped current cannot smuggle one
     # unconstrained identity table past a records-only comparison.
     checked_contracts = (
+        *((name, ddl.replace('IF NOT EXISTS ', '', 1)) for name, ddl in NAME_HISTORY_TABLES.items()),
         *((name, ddl.replace('IF NOT EXISTS ', '', 1)) for name, ddl in INVOCATION_TABLES.items()),
         ("records", records_ddl(if_not_exists=False)),
         ("events", events_ddl(if_not_exists=False)),

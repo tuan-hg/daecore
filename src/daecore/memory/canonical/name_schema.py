@@ -1,0 +1,56 @@
+"""Canonical, machine-local name observations; transfer never carries them."""
+from daecore.evidence_identity import EvidenceKind, sql_reference_check
+
+_RECORD_CHECK = sql_reference_check('record_id', (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
+
+
+def _digest(column):
+    return f"length({column})=64 AND {column} NOT GLOB '*[^0-9a-f]*'"
+
+
+def _time(column, *, nullable=False):
+    valid = f"typeof({column}) IN ('integer','real') AND {column} BETWEEN -62135596800 AND 253402300800"
+    return f"{column} REAL {' ' if nullable else 'NOT NULL '}CHECK ({column} IS NULL OR ({valid}))"
+
+
+NAME_HISTORY_TABLES = {
+    'name_targets': f"""CREATE TABLE IF NOT EXISTS name_targets (
+        record_id TEXT NOT NULL CHECK ({_RECORD_CHECK}),
+        incarnation_id TEXT NOT NULL CHECK (length(incarnation_id)>0),
+        assertion_id TEXT NOT NULL CHECK ({_digest('assertion_id')}),
+        {_time('asserted_at')},
+        content_digest TEXT NOT NULL CHECK ({_digest('content_digest')}),
+        name_key TEXT NOT NULL CHECK ({_digest('name_key')}),
+        value TEXT NOT NULL CHECK (length(value)>0),
+        kinds TEXT NOT NULL CHECK (kinds IN ('path','filename','identifier','flag','filename,identifier')),
+        PRIMARY KEY (record_id, assertion_id, name_key)
+    ) WITHOUT ROWID""",
+    'name_observations': f"""CREATE TABLE IF NOT EXISTS name_observations (
+        record_id TEXT NOT NULL CHECK ({_RECORD_CHECK}),
+        assertion_id TEXT NOT NULL CHECK ({_digest('assertion_id')}),
+        name_key TEXT NOT NULL CHECK ({_digest('name_key')}),
+        workspace_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('present','absent','unknown')),
+        coverage_hash TEXT CHECK (coverage_hash IS NULL OR ({_digest('coverage_hash')})),
+        {_time('first_seen', nullable=True)}, {_time('last_seen', nullable=True)}, {_time('missing_since', nullable=True)},
+        {_time('checked_start')}, {_time('checked_finish')},
+        scan_id TEXT NOT NULL, boot_id TEXT NOT NULL,
+        witness_path TEXT, git_witness TEXT CHECK (git_witness IS NULL OR json_valid(git_witness)),
+        moved_to TEXT,
+        first_seen_basis TEXT CHECK (first_seen_basis IN ('scan','git')),
+        missing_basis TEXT CHECK (missing_basis IN ('scan','git')),
+        checked_basis TEXT NOT NULL CHECK (checked_basis IN ('scan','git')),
+        CHECK (checked_finish >= checked_start),
+        CHECK ((first_seen IS NULL) = (last_seen IS NULL)),
+        CHECK ((first_seen IS NULL) = (first_seen_basis IS NULL)),
+        CHECK ((missing_since IS NULL) = (missing_basis IS NULL)),
+        CHECK (first_seen IS NULL OR first_seen <= last_seen),
+        CHECK (state <> 'present' OR (first_seen IS NOT NULL AND missing_since IS NULL)),
+        CHECK (state <> 'unknown' OR (missing_since IS NULL AND moved_to IS NULL)),
+        CHECK (missing_since IS NULL OR (state='absent' AND missing_since <= checked_finish
+                                        AND (last_seen IS NULL OR missing_since >= last_seen))),
+        PRIMARY KEY (record_id, assertion_id, name_key, workspace_id)
+    ) WITHOUT ROWID""",
+}
+
+__all__ = ['NAME_HISTORY_TABLES']

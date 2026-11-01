@@ -1,0 +1,32 @@
+"""A device transfer leaves machine-local name observations at the source."""
+from contextlib import closing
+
+from daecore.config import load_config
+from daecore.memory.name_state import ABSENCE_SECONDS, NameObservation
+from daecore.memory.store import MemoryStore
+from daecore.operations.contract import Initiator
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from daecore.operations.runtime import operation_scope
+
+
+def test_transfer_moves_memory_but_leaves_name_history_behind(homes):
+    homes.seed_source(imported=False, owned=0)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
+            record = store.remember('Use `old.py`.').record
+            at = record.created_at.timestamp()
+            for offset, present in ((1, True), (100, False), (101 + ABSENCE_SECONDS, False)):
+                capture = store.capture_name_targets()
+                observed = NameObservation('source-workspace', f'scan-{offset}', 'source-process',
+                                           at + offset, at + offset + 1, 'a' * 64, present)
+                store.commit_name_observations(capture, {target: (observed,) for target in capture.targets})
+        before = store.name_histories((record.id,))
+        assert before
+    homes.prepare_destination()
+    outcome, sent = homes.receive()
+    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        assert store.get(record.id).content == record.content
+        assert store.backend.name_targets() == () and store.name_histories((record.id,)) == {}
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        assert store.name_histories((record.id,)) == before

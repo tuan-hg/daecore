@@ -30,6 +30,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
@@ -140,7 +141,7 @@ def _date_from_body(content: str | None) -> str | None:
     return (leading_instant(content[m.start(1):]) or m.group(1)) if m else None
 
 
-def _git_probe(start: Path) -> tuple[Path, str] | None:
+def _git_probe(start: Path, *, budget=None) -> tuple[Path, str] | None:
     """The top level and HEAD of the repository git finds from ``start``.
 
     The probe doubles as the repo-presence check: outside a work tree (or
@@ -155,7 +156,7 @@ def _git_probe(start: Path) -> tuple[Path, str] | None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=_GIT_TIMEOUT_SECONDS,
+            timeout=_GIT_TIMEOUT_SECONDS if budget is None else budget(_GIT_TIMEOUT_SECONDS),
             check=True,
             **no_window_kwargs(),
         )
@@ -257,7 +258,7 @@ def _repository_start(path: Path, boundary: Path) -> Path:
     return boundary
 
 
-def _git_inspection(root: Path, head: str, resources: ExitStack):
+def _git_inspection(root: Path, head: str, resources: ExitStack, *, budget=None):
     """Read Git objects and status without source-controlled executable settings.
 
     Retain only built-in checkout conversions. The private control directory
@@ -266,10 +267,15 @@ def _git_inspection(root: Path, head: str, resources: ExitStack):
     """
     options = dict(cwd=str(root), capture_output=True, text=True, encoding='utf-8',
                    errors='replace', timeout=_GIT_TIMEOUT_SECONDS, **no_window_kwargs())
+    def remaining(limit):
+        return limit if budget is None else budget(limit)
+
+    options['timeout'] = remaining(_GIT_TIMEOUT_SECONDS)
     paths = subprocess.run([executable_path('git'), 'rev-parse', '--path-format=absolute', '--git-path', 'objects',
                             '--git-path', 'index'], env=child_environment(), check=True, **options).stdout.splitlines()
     if len(paths) != 2:
         raise OSError('unsupported Git inspection settings')
+    options['timeout'] = remaining(_GIT_TIMEOUT_SECONDS)
     settings = subprocess.run([executable_path('git'), 'config', '--null', '--get-regexp',
                                r'^core\.(autocrlf|eol|filemode|ignorecase|symlinks)$'],
                               env=child_environment(), check=False, **options)
@@ -300,11 +306,11 @@ def _git_inspection(root: Path, head: str, resources: ExitStack):
     # would change valid POSIX filenames and can collapse distinct paths.
     raw_options = {key: value for key, value in options.items() if key not in {'text', 'encoding', 'errors'}}
 
-    def inspect(arguments: list[str], *, timeout: float):
+    def inspect(arguments: list[str], *, timeout: float, stdin=None):
         result = subprocess.run(
             [executable_path('git'), '--no-optional-locks', f'--git-dir={control}', f'--work-tree={root}',
              *arguments],
-            env=environment, check=True, **dict(raw_options, timeout=timeout, **no_window_kwargs()),
+            env=environment, check=True, stdin=stdin, **dict(raw_options, timeout=remaining(timeout), **no_window_kwargs()),
         )
         # Keep undecodable filename bytes distinct from valid Unicode paths.
         result.stdout = result.stdout.decode('utf-8', errors='surrogateescape')
@@ -353,19 +359,19 @@ class _Repository:
         return _git_repo_dates(self.top, self.head, self.inspect)
 
 
-def _read_repository(start: Path, resources: ExitStack) -> _Repository | None:
-    probe = _git_probe(start)
+def _read_repository(start: Path, resources: ExitStack, *, budget=None) -> _Repository | None:
+    probe = _git_probe(start, budget=budget)
     if probe is None:
         return None
     top, head = probe
     try:
-        inspect = _git_inspection(top, head, resources)
+        inspect = _git_inspection(top, head, resources, budget=budget)
     except Exception:  # noqa: BLE001 - an unreadable repository never vouches for a commit date
         return None
     # The working tree is read before HEAD: a commit landing in between leaves
     # the files it touched uncommitted, never vouched for by an older HEAD.
     uncommitted = _uncommitted_paths(inspect)
-    probe = _git_probe(start) if uncommitted is not None else None
+    probe = _git_probe(start, budget=budget) if uncommitted is not None else None
     if probe is None or probe[0] != top:
         return None
     _, head = probe
@@ -382,9 +388,18 @@ class GitState:
     sanitized Git control directories.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, deadline: float | None = None, cancelled=None) -> None:
         self._repositories: dict[Path, _Repository | None] = {}
         self._resources = ExitStack()
+        self._deadline, self._cancelled = deadline, cancelled
+
+    def _budget(self, limit: float) -> float:
+        if self._cancelled is not None and self._cancelled():
+            raise InterruptedError('Git inspection cancelled')
+        remaining = limit if self._deadline is None else min(limit, self._deadline - time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError('Git inspection deadline reached')
+        return remaining
 
     def close(self) -> None:
         try:
@@ -397,8 +412,16 @@ class GitState:
 
     def repository(self, start: Path) -> _Repository | None:
         if start not in self._repositories:
-            self._repositories[start] = _read_repository(start, self._resources)
+            self._repositories[start] = _read_repository(start, self._resources, budget=self._budget)
         return self._repositories[start]
+
+    def repository_for(self, path: Path, *, boundary: Path) -> _Repository | None:
+        """Use the nearest owning repository, including nested repositories."""
+        return self.repository(_repository_start(path, boundary))
+
+    def unchanged(self, repository: _Repository) -> bool:
+        """Whether the real repository still has the captured top level and HEAD."""
+        return _git_probe(repository.top, budget=self._budget) == (repository.top, repository.head)
 
 
 def _git_commit_date(

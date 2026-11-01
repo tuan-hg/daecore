@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests._helpers.evidence_ids import mem_ref, shown
+from tests._helpers.recall_packet import with_recording_date
 from tests._helpers.replies import rendered, shown_packet
 from tests.server.test_recall_support import served as served
 
@@ -44,7 +45,7 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
         lambda _request, *, show=None, lineage_after=None: SimpleNamespace(
             response=SimpleNamespace(inspection={'id': identity, 'kind': 'evidence_inspection',
                                                  'lane': 'owned_memory',
-                                                 'record': {'id': identity, 'content': 'A memory.'}}),
+                                                 'record': with_recording_date({'id': identity, 'content': 'A memory.'})}),
         ),
     )
     monkeypatch.setattr(
@@ -59,7 +60,7 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
     # The served record carries its own id; the envelope does not repeat it.
     assert packet['ok'] is True and 'requested_id' not in packet and 'id' not in packet
     assert packet['inspection'] == {'kind': 'evidence_inspection', 'lane': 'owned_memory',
-                                    'record': {'id': shown(identity), 'content': 'A memory.'}}
+                                    'record': with_recording_date({'id': shown(identity), 'content': 'A memory.'})}
     assert len(result.content) == 1 and result.structured_content is None
     # The request middleware writes the call's one row; the body only reports
     # what it read.
