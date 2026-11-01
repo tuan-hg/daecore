@@ -480,6 +480,72 @@ def rebind_citation_entry(entry: dict[str, Any], *, source_record: Any) -> dict[
 # --------------------------------------------------------------------------
 
 
+def _valid_citation_quote(quote):
+    return type(quote) is str and bool(quote.strip()) and len(quote) <= CITATION_QUOTE_MAX_CHARS
+
+
+def _valid_byte_span(span):
+    if not isinstance(span, list) or len(span) != 2:
+        return False
+    if any(type(value) is not int or value < 0 for value in span):
+        return False
+    return span[0] < span[1]
+
+
+def _valid_record_binding(binding):
+    if not isinstance(binding, dict) or set(binding) != _RECORD_BINDING_FIELDS:
+        return False
+    return all(isinstance(value, str) and bool(value) for value in binding.values())
+
+
+def _validate_quoted_span(quote, span, *, quote_key, span_key):
+    if quote is None:
+        if span is not None:
+            raise ValueError(f'{span_key} requires {quote_key}')
+        return
+    if not _valid_citation_quote(quote):
+        raise ValueError(f'{quote_key} must be non-empty text of at most {CITATION_QUOTE_MAX_CHARS} characters')
+    if not _valid_byte_span(span):
+        raise ValueError(f'{span_key} must be a half-open byte span [start, end]')
+
+
+def _validate_target_binding(entry, target):
+    binding = entry['target_binding']
+    if target.kind is EvidenceKind.MEMORY:
+        if not _valid_record_binding(binding):
+            raise ValueError('citation target_binding does not match the target kind')
+        return
+    # Every other target is a document, bound by its locator.
+    try:
+        locator_from_binding(binding, quote=entry['target_quote'], span=entry['target_span'])
+    except ValueError as exc:
+        raise ValueError(f'citation target_binding is not a document locator: {exc}') from exc
+
+
+def _require_citation_time(at):
+    parsed_at = parse_time(at) if isinstance(at, str) and at else None
+    if parsed_at is None or format_time(parsed_at) != at:
+        raise ValueError('citation timestamp must use the canonical UTC format')
+
+
+def _validate_citation_entry(entry, record_id):
+    if not isinstance(entry, dict) or set(entry) != CITATION_ENTRY_FIELDS:
+        raise ValueError(
+            'citation entry must contain exactly edge_id, target_id, target_binding, '
+            'source_quote, source_span, target_quote, target_span, and at'
+        )
+    require_canonical_kind(entry['edge_id'], EvidenceKind.EDGE, operation='durable citation storage')
+    target = require_canonical_kind(
+        entry['target_id'], _CITED_KINDS, operation='durable citation storage',
+    )
+    if record_id is not None and target.text == record_id:
+        raise ValueError('a citation cannot target its own record')
+    for quote_key, span_key in (('source_quote', 'source_span'), ('target_quote', 'target_span')):
+        _validate_quoted_span(entry[quote_key], entry[span_key], quote_key=quote_key, span_key=span_key)
+    _validate_target_binding(entry, target)
+    _require_citation_time(entry['at'])
+
+
 def validate_citation_entries(raw: object, *, record_id: str | None) -> list[dict[str, Any]]:
     """Enforce the closed citation entry shape wherever it is durably embedded.
 
@@ -492,47 +558,7 @@ def validate_citation_entries(raw: object, *, record_id: str | None) -> list[dic
         raise ValueError(f'citations must contain at most {CITATIONS_PER_RECORD_MAX} entries')
     edge_ids: set[str] = set()
     for entry in raw:
-        if not isinstance(entry, dict) or set(entry) != CITATION_ENTRY_FIELDS:
-            raise ValueError(
-                'citation entry must contain exactly edge_id, target_id, target_binding, '
-                'source_quote, source_span, target_quote, target_span, and at'
-            )
-        require_canonical_kind(entry['edge_id'], EvidenceKind.EDGE, operation='durable citation storage')
-        target = require_canonical_kind(
-            entry['target_id'], _CITED_KINDS, operation='durable citation storage',
-        )
-        if record_id is not None and target.text == record_id:
-            raise ValueError('a citation cannot target its own record')
-        for quote_key, span_key in (('source_quote', 'source_span'), ('target_quote', 'target_span')):
-            quote, span = entry[quote_key], entry[span_key]
-            if quote is None:
-                if span is not None:
-                    raise ValueError(f'{span_key} requires {quote_key}')
-                continue
-            if type(quote) is not str or not quote.strip() or len(quote) > CITATION_QUOTE_MAX_CHARS:
-                raise ValueError(f'{quote_key} must be non-empty text of at most {CITATION_QUOTE_MAX_CHARS} characters')
-            if (
-                not isinstance(span, list) or len(span) != 2
-                or any(type(value) is not int or value < 0 for value in span)
-                or span[0] >= span[1]
-            ):
-                raise ValueError(f'{span_key} must be a half-open byte span [start, end]')
-        binding = entry['target_binding']
-        if target.kind is EvidenceKind.MEMORY:
-            if not isinstance(binding, dict) or set(binding) != _RECORD_BINDING_FIELDS or any(
-                not isinstance(value, str) or not value for value in binding.values()
-            ):
-                raise ValueError('citation target_binding does not match the target kind')
-        else:
-            # Every other target is a document, bound by its locator.
-            try:
-                locator_from_binding(binding, quote=entry['target_quote'], span=entry['target_span'])
-            except ValueError as exc:
-                raise ValueError(f'citation target_binding is not a document locator: {exc}') from exc
-        at = entry['at']
-        parsed_at = parse_time(at) if isinstance(at, str) and at else None
-        if parsed_at is None or format_time(parsed_at) != at:
-            raise ValueError('citation timestamp must use the canonical UTC format')
+        _validate_citation_entry(entry, record_id)
         if entry['edge_id'] in edge_ids:
             raise ValueError('one citation edge cannot appear more than once on a record')
         edge_ids.add(entry['edge_id'])
@@ -671,54 +697,150 @@ def _same_assertion(first: dict[str, Any], second: dict[str, Any]) -> bool:
     }
 
 
-def _chained_citation_events(events: list[Any], *, incarnation_id: str) -> tuple[list[Any], str, bool]:
-    """Order ``citations_changed`` events by following their token chain.
+class _CitationHistory:
+    """Own a record's ordered citation history and the proofs built from it.
 
-    Each event names the token it advanced from, so the chain, not the
-    clock, orders the history. Returns ``(ordered, revision, consistent)``;
-    ``consistent`` is false when an event does not chain from the token
-    before it, when two events claim the same predecessor, or when an
-    event carries no usable token.
+    Ordinary reduction tolerates incomplete additions and reports a broken
+    chain. Inversion consumes checked deltas, and proves the current state only
+    when canceling the selected effects can change materialized assertions.
+    Those two policies share ordering and delta application, not validation.
     """
 
-    by_previous: dict[Any, list[Any]] = {}
-    total = 0
-    for event in events:
-        if event.event_type is not MemoryEventType.CITATIONS_CHANGED:
-            continue
-        total += 1
-        by_previous.setdefault((event.metadata or {}).get('previous_revision'), []).append(event)
-    ordered: list[Any] = []
-    revision = initial_citations_revision(incarnation_id)
-    consistent = True
-    while True:
-        candidates = by_previous.pop(revision, [])
+    def __init__(self, events, incarnation_id):
+        self._events = events
+        self._incarnation_id = incarnation_id
+        self._order()
+
+    def _order(self):
+        self._by_previous = {}
+        total = 0
+        for event in self._events:
+            if event.event_type is not MemoryEventType.CITATIONS_CHANGED:
+                continue
+            total += 1
+            self._by_previous.setdefault((event.metadata or {}).get('previous_revision'), []).append(event)
+        self._ordered = []
+        self._revision = initial_citations_revision(self._incarnation_id)
+        self._consistent = True
+        while (event := self._next_event()) is not None:
+            self._ordered.append(event)
+            next_token = (event.metadata or {}).get('revision')
+            if not is_revision_token(next_token):
+                self._consistent = False
+                break
+            self._revision = next_token
+        if len(self._ordered) != total:
+            self._consistent = False
+
+    def _next_event(self):
+        candidates = self._by_previous.pop(self._revision, [])
         if not candidates:
-            break
+            return None
         if len(candidates) > 1:
-            consistent = False
+            self._consistent = False
             candidates.sort(key=lambda event: (event.created_at, event.event_id))
-        event = candidates[0]
-        ordered.append(event)
-        next_token = (event.metadata or {}).get('revision')
-        if not is_revision_token(next_token):
-            consistent = False
-            break
-        revision = next_token
-    if len(ordered) != total:
-        consistent = False
-    return ordered, revision, consistent
+        return candidates[0]
+
+    @staticmethod
+    def _apply(entries, added, removed):
+        for edge in removed:
+            entries.pop(edge, None)
+        entries.update(added)
+
+    def _replay(self):
+        entries = {}
+        for event in self._ordered:
+            metadata = event.metadata or {}
+            added = {entry['edge_id']: dict(entry) for entry in metadata.get('added') or []
+                     if isinstance(entry, dict) and isinstance(entry.get('edge_id'), str)}
+            self._apply(entries, added, (str(edge) for edge in metadata.get('removed') or []))
+        return list(entries.values())
+
+    def reduced(self):
+        return self._replay(), self._revision, self._consistent
+
+    def _require_effects(self, record, effect_ids):
+        if not self._consistent or not effect_ids <= {event.event_id for event in self._ordered}:
+            self._refuse_inverse(record)
+
+    @staticmethod
+    def _refuse_inverse(record):
+        raise CitationRevertConflict(
+            f'the citation history of {record.id} does not replay to its current set; '
+            'the correction cannot be undone safely',
+        )
+
+    def _scope(self, effect_ids):
+        touched, material = set(), False
+        for event in self._ordered:
+            if event.event_id in effect_ids:
+                touched.update(entry['edge_id'] for entry in event.metadata['added'])
+                touched.update(event.metadata['removed'])
+                touched.update(event.metadata['reasserted'])
+                material |= bool(event.metadata['added'] or event.metadata['removed'])
+        return touched, material
+
+    def _needs_replay(self, touched, material, canceled):
+        if material:
+            return True
+        for event in self._ordered:
+            if event.event_id not in canceled:
+                continue
+            changed = {entry['edge_id'] for entry in event.metadata['added']} | set(event.metadata['removed'])
+            if touched & changed:
+                return True
+        return False
+
+    def _require_current(self, record):
+        if self._revision != citations_revision_for(record):
+            self._refuse_inverse(record)
+        if not citations_match(self._replay(), record.citations):
+            self._refuse_inverse(record)
+
+    def _canceled_operations(self):
+        return {event.metadata['correction_id'] for event in self._events
+                if event.event_type is MemoryEventType.CORRECTION_REVERTED and 'canceled_citations' in event.metadata}
+
+    def _surviving_assertions(self, canceled):
+        self._canceled = canceled
+        self._canceled_owners = self._canceled_operations()
+        self._actual, self._desired = {}, {}
+        for event in self._ordered:
+            self._apply_inverse_event(event)
+        return self._actual, self._desired
+
+    def _apply_inverse_event(self, event):
+        metadata = event.metadata
+        added = {entry['edge_id']: entry for entry in metadata['added']}
+        self._apply(self._actual, added, metadata['removed'])
+        if event.event_id in self._canceled:
+            return
+        if metadata['operation'] == 'revert' and metadata.get('correction_id') in self._canceled_owners:
+            return
+        self._apply(self._desired, added, metadata['removed'])
+        for edge in metadata['reasserted']:
+            if edge not in self._actual:
+                raise CitationRevertConflict('an independent citation assertion has no retained binding')
+            self._desired[edge] = self._actual[edge]
+
+    def inverse(self, record, effect_ids):
+        from daecore.memory.records.correction_effects import canceled_citation_ids
+
+        self._require_effects(record, effect_ids)
+        canceled = canceled_citation_ids(self._events)
+        touched, material = self._scope(effect_ids)
+        if not self._needs_replay(touched, material, canceled):
+            return [], []
+        self._require_current(record)
+        actual, desired = self._surviving_assertions(canceled | effect_ids)
+        restore = [desired[edge] for edge in sorted(touched) if edge in desired and desired[edge] != actual.get(edge)]
+        remove = sorted(edge for edge in touched if edge in actual and edge not in desired)
+        return restore, remove
 
 
 def reduce_citations(events: list[Any], *, incarnation_id: str) -> tuple[list[dict[str, Any]], str, bool]:
-    """Replay ``citations_changed`` events into the set and token they define.
-
-    Returns ``(entries, revision, consistent)``; ``consistent`` is false when a
-    retained event does not chain from the previous token, which a checkpoint
-    validator reports as an integrity fault rather than repairing silently.
-    """
-    ordered, revision, consistent = _chained_citation_events(events, incarnation_id=incarnation_id)
-    return _replay_ordered(ordered), revision, consistent
+    """Reduce the retained chain, reporting inconsistency without repairing it."""
+    return _CitationHistory(events, incarnation_id).reduced()
 
 
 def citations_match(first: list[dict[str, Any]], second: list[dict[str, Any]]) -> bool:
@@ -728,81 +850,11 @@ def citations_match(first: list[dict[str, Any]], second: list[dict[str, Any]]) -
     )
 
 
-def _replay_ordered(ordered: list[Any]) -> list[dict[str, Any]]:
-    """The citation set a chain-ordered event list defines."""
-    entries: dict[str, dict[str, Any]] = {}
-    for event in ordered:
-        metadata = event.metadata or {}
-        for edge_id in metadata.get('removed') or []:
-            entries.pop(str(edge_id), None)
-        for entry in metadata.get('added') or []:
-            if isinstance(entry, dict) and isinstance(entry.get('edge_id'), str):
-                entries[entry['edge_id']] = dict(entry)
-    return list(entries.values())
-
-
 def correction_citation_inverse(record: Any, events: list[Any], *, effect_ids: frozenset[str]) -> tuple[list, list[str]]:
-    """Undo owned additions and locator refreshes while preserving later assertions.
-
-    The full retained chain proves the current materialized set. Cancellation
-    changes assertion ownership, not historical event bytes or revision tokens.
-    Its materialized inverse is appended as another checked citation delta.
-    """
+    """Undo correction-owned effects while retaining independent assertions."""
     if not effect_ids:
         return [], []
-    from daecore.memory.records.correction_effects import canceled_citation_ids
-
-    ordered, revision, consistent = _chained_citation_events(events, incarnation_id=str(record.incarnation_id))
-    if not consistent or not effect_ids <= {event.event_id for event in ordered}:
-        raise CitationRevertConflict(
-            f'the citation history of {record.id} does not replay to its current set; '
-            'the correction cannot be undone safely',
-        )
-    canceled = canceled_citation_ids(events)
-    touched = set()
-    material = False
-    for event in ordered:
-        if event.event_id in effect_ids:
-            touched.update(entry['edge_id'] for entry in event.metadata['added'])
-            touched.update(event.metadata['removed'])
-            touched.update(event.metadata['reasserted'])
-            material |= bool(event.metadata['added'] or event.metadata['removed'])
-    if not material and not any(
-        event.event_id in canceled and touched & ({entry['edge_id'] for entry in event.metadata['added']}
-                                                 | set(event.metadata['removed'])) for event in ordered
-    ):
-        # A pure reassertion with no canceled predecessor to uncover changes
-        # ownership only. Unrelated materialized divergence is not repaired here.
-        return [], []
-    if revision != citations_revision_for(record) or not citations_match(_replay_ordered(ordered), record.citations):
-        raise CitationRevertConflict(f'the citation history of {record.id} does not replay to its current set; '
-                                   'the correction cannot be undone safely')
-    canceled_operations = {event.metadata['correction_id'] for event in events
-                           if event.event_type is MemoryEventType.CORRECTION_REVERTED
-                           and 'canceled_citations' in event.metadata}
-    canceled = canceled | effect_ids
-    actual, desired = {}, {}
-    for event in ordered:
-        metadata = event.metadata
-        added = {entry['edge_id']: entry for entry in metadata['added']}
-        for edge in metadata['removed']:
-            actual.pop(edge, None)
-        actual.update(added)
-        if (event.event_id in canceled or metadata['operation'] == 'revert'
-                and metadata.get('correction_id') in canceled_operations):
-            continue
-        for edge in metadata['removed']:
-            desired.pop(edge, None)
-        desired.update(added)
-        for edge in metadata['reasserted']:
-            if edge not in actual:
-                raise CitationRevertConflict('an independent citation assertion has no retained binding')
-            # Independent reassertion preserves the binding it actually observed,
-            # even if a now-canceled operation introduced or refreshed that edge.
-            desired[edge] = actual[edge]
-    restore = [desired[edge] for edge in sorted(touched) if edge in desired and desired[edge] != actual.get(edge)]
-    remove = sorted(edge for edge in touched if edge in actual and edge not in desired)
-    return restore, remove
+    return _CitationHistory(events, str(record.incarnation_id)).inverse(record, effect_ids)
 
 
 def citation_deltas_from(events: list[Any], *, previous_revision: str) -> list[Any]:
