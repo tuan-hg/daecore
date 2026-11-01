@@ -35,6 +35,7 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/relay_support/__init__.py': b'"""Relay sources."""\n',
     'daecore/relay_support/diagnostics.py': b'def stderr_note(message):\n    return None\n',
     'daecore/relay_support/protocol.py': b'RELAY_PROTOCOL_VERSION = 1\n',
+    'daecore/relay_support/pinned_http.py': b'class HttpAttempt: pass\n',
     'daecore/relay_support/identity.py': b'def tcp_alive():\n    return False\n',
     'daecore/relay_support/startup_files.py': b'def boot_log_path(home):\n    return None\n',
     'daecore/relay_support/spawn_process.py': b'def process_status():\n    return None\n',
