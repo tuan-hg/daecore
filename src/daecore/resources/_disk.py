@@ -159,7 +159,8 @@ def measure(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pa
             entries += 1
             try:
                 info = path.lstat()
-                if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                is_link = stat.S_ISLNK(info.st_mode)
+                if getattr(info, 'st_file_attributes', 0) & 0x400 or (is_link and path == root):
                     issues.add('linked entries excluded')
                     continue
                 identity = (info.st_dev, info.st_ino)
@@ -189,7 +190,11 @@ def measure(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pa
                                 continue  # measured on that root's own turn
                             stack.append((Path(child.path), owners | owners_at[key] if key in owners_at else owners))
                     continue
-                if not stat.S_ISREG(info.st_mode):
+                # POSIX environments contain interpreter and runtime-selector
+                # links. Account for the link object from lstat, never its
+                # target. Explicit linked roots and Windows reparse points
+                # still cannot establish coverage of their requested trees.
+                if not stat.S_ISREG(info.st_mode) and not is_link:
                     issues.add('nonregular entries excluded')
                     continue
                 key = _key(path)
