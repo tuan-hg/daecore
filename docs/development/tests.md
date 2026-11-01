@@ -308,7 +308,7 @@ parents intentionally have none.
 
 **Record hardware and interruption coverage.**
 
-`--accelerator cpu|cuda|vulkan` states the expected candidate mode (default
+`--accelerator cpu|cuda|vulkan|metal` states the expected candidate mode (default
 CPU), which the predecessor runs too.
 A pass does not establish untested hardware. `--update-crash-at` can
 interrupt checkpoint, index synchronization, runtime selection, data verification,
@@ -351,9 +351,40 @@ cannot establish physical retirement or a complete storage observation.
 
 `--profile release` retains the full cold lifecycle and measurement contract.
 It bypasses the reusable model cache, refuses the weak encryption fallback,
-and on Windows requires a read-back of the sandbox's DPAPI-sealed key. Your
-OS keychain is disabled for every profile. Release is not a
-routine local gate.
+and on Windows requires a read-back of the sandbox's DPAPI-sealed key.
+`--accelerator` also selects this lane's expected runtime. The Metal lane
+checks both automatic and explicit selection through public setup and status.
+Both Metal release and update runs require an indexed search to consume the
+measured relevance mapping packaged for the active installed runtime. A missing
+mapping or an unconfirmed result cannot pass that check.
+Release is not a routine local gate.
+
+Successful restore qualification follows workspace registration and index
+publication, so restored records have a supported projection target. Memory
+readback after lifecycle changes waits for a delivered structured result within
+a bounded deadline; temporary warm-up responses cannot pass the check.
+Normal and interrupted restore drills wait for the demand-lived daemon's idle
+exit before approving a plan. A new write between approval and replacement still
+invalidates that plan; the verifier does not bypass this refusal.
+
+Release qualification also runs public uninstall, requires the encrypted
+memory bundle and unrelated host settings to survive, then uses complete setup
+and exact memory inspection to prove the retained record is still decryptable.
+Host wiring must be restored and the orphan manifest consumed. Adoption uses
+complete setup: skipping steps deliberately retains the uninstall fence.
+After proving the old configuration was removed, the verifier supplies its
+isolated port again before re-setup. It does not restore old runtime or workspace
+state to manufacture adoption.
+
+The OS keychain is disabled by default. On a disposable GitHub-hosted Mac,
+`--macos-keychain` creates an owned keychain and makes it the sandbox home's
+only user search keychain and default. Its security commands use the same
+redirected `HOME` as the installed children; keychain preferences follow that
+home. Every child uses the native macOS backend with weak encryption disabled.
+The receipt requires strong-key readback, restoration of the sandbox preferences
+and removal of the owned keychain, with the final state checked before sealing.
+This option refuses other hosts. A keychain
+path environment variable alone does not isolate the current macOS backend.
 
 #### Isolation and cleanup
 
@@ -388,9 +419,10 @@ from that reaper.
 
 The receipt lists its closed required-step set and cannot pass when one is
 missing. Its default filename includes the run id; an explicitly reused path is
-locked for the run and a concurrent owner is refused. A failed child keeps a
-bounded local transcript under the tooling root, outside `dist/`; a clean run
-has no transcript. Harness defects and product defects discovered by this
+locked for the run and a concurrent owner is refused. A failed child writes its
+local transcript immediately under the tooling root, outside `dist/`, so a later
+hang cannot erase the earlier failure. A clean run has no transcript.
+Harness defects and product defects discovered by this
 boundary are fixed and committed separately.
 
 When work is intentionally deferred, record the owning subsystem and the exact

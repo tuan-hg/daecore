@@ -1072,7 +1072,7 @@ def _managed_baseline(tmp_path, monkeypatch, *, payload='d' * 64, fingerprint='f
     return managed
 
 
-@pytest.mark.parametrize('accelerator', ['cpu', 'cuda', 'vulkan'])
+@pytest.mark.parametrize('accelerator', ['cpu', 'cuda', 'vulkan', 'metal'])
 def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     tmp_path,
     monkeypatch,
@@ -1167,9 +1167,9 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     assert calls[0] == ('key_custody',)
     assert calls[1] == ('setup', '--accelerator', accelerator)
     assert calls[2] == ('setup', '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor')
-    # Only the profile change reinstalls installed bytes by path; every
-    # update still resolves the dependency through the pin.
-    assert unpinned == [calls[1]]
+    # Both forms of same-release setup can activate installed bytes; every
+    # source update still resolves the dependency through the pin.
+    assert unpinned == [calls[1], calls[2]]
     # Every baseline, not only an accelerated one, updates itself into a
     # managed runtime before any state exists.
     assert calls[3] == ('update', '--source', str(tmp_path / 'source'))
@@ -1597,10 +1597,11 @@ def test_enable_is_followed_by_a_real_demand_before_listener_proof(
 
         def run(self, *args, **kwargs):
             calls.append(args)
+            output = json.dumps({'ok': True, 'items': [{'channel': 'memory', 'excerpt': 'zarvintel'}]})
             return runner.Outcome(
                 command=("daecore", *args),
                 returncode=0,
-                stdout="{}",
+                stdout=output if args[0] == 'search' else '{}',
                 stderr="",
                 duration_ms=1.0,
                 accept=kwargs.get("accept", (0,)),
@@ -1683,11 +1684,14 @@ def test_enable_is_followed_by_a_real_demand_before_listener_proof(
     assert "(recall)" in cold[0]["notes"]
 
 
-def test_release_install_selects_the_wheel_owned_cpu_profile(
+@pytest.mark.parametrize('mode', ['cpu', 'metal'])
+def test_release_bootstraps_before_selecting_the_wheel_owned_profile(
     tmp_path,
     verify_installation,
+    mode,
 ) -> None:
     calls: list[tuple[str, ...]] = []
+    records = []
 
     class StopAfterInstall(Exception):
         pass
@@ -1697,12 +1701,16 @@ def test_release_install_selects_the_wheel_owned_cpu_profile(
 
         def run(self, *args, **kwargs):
             calls.append(args)
-            if args == ("setup", "--yes", "--host", "codex"):
+            if args == ('status',):
                 raise StopAfterInstall
+            status = {'daemon': {'execution_profile': {
+                'mode': mode,
+                'requested_mode': mode if ('setup', '--accelerator', mode) in calls else 'auto',
+            }}}
             return runner.Outcome(
                 command=("daecore", *args),
                 returncode=0,
-                stdout="0.2.0",
+                stdout=json.dumps(status) if args == ('status', '--json') else '0.2.0',
                 stderr="",
                 duration_ms=1.0,
                 accept=kwargs.get("accept", (0,)),
@@ -1711,15 +1719,18 @@ def test_release_install_selects_the_wheel_owned_cpu_profile(
         def step(self, *_args, **_kwargs):
             return None
 
+        def record(self, name, **fields):
+            records.append((name, fields['status']))
+
     with pytest.raises(StopAfterInstall):
         verify_installation._exercise_lifecycle(
-            Drive(), SimpleNamespace(repeats=1),
+            Drive(), SimpleNamespace(repeats=1, accelerator=mode),
         )
 
-    assert calls[-2] == ("setup", "--accelerator", "cpu")
-    assert calls[-1] == (
-        "setup", "--yes", "--host", "codex",
-    )
+    setup_calls = [call for call in calls if call[0] == 'setup']
+    assert setup_calls == [('setup', '--yes', '--host', 'codex'), ('setup', '--accelerator', mode)]
+    if mode == 'metal':
+        assert records == [('metal_auto_selection', STATUS_PASSED), ('metal_explicit_selection', STATUS_PASSED)]
 
 
 class _QuickDrive:

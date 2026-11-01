@@ -204,8 +204,10 @@ def owned_daemon_health(sandbox: Sandbox) -> dict[str, object] | None:
         pid = record.get('pid')
         port = record.get('port')
         fingerprint = record.get('runtime_fingerprint')
-        python = Path(str(record.get('python_executable') or '')).resolve()
-        python.relative_to(sandbox.root.resolve())
+        # POSIX venv executables link to a shared base Python. Ownership is
+        # the environment directory; following the executable would erase it.
+        python = Path(str(record.get('python_executable') or ''))
+        python.parent.resolve().relative_to(sandbox.root.resolve())
         if (
             record.get('schema') != PIDFILE_SCHEMA
             or record.get('state') != 'running'
@@ -238,7 +240,7 @@ def owned_daemon_health(sandbox: Sandbox) -> dict[str, object] | None:
         'pid_matches_health': True,
         'fingerprint_matches_health': True,
         'port_matches_sandbox': True,
-        'python_inside_sandbox': True,
+        'python_environment_inside_sandbox': True,
     }
 
 

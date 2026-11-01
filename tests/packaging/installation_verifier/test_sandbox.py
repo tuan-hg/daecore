@@ -588,13 +588,23 @@ def test_cleanup_refuses_a_forged_sentinel_outside_the_sandbox_base(
     assert precious.read_text(encoding='utf-8') == 'operator data'
 
 
+@pytest.mark.parametrize('shared_binary', [False, True])
 def test_running_daemon_proof_matches_pidfile_health_and_sandbox_python(
     box,
     monkeypatch,
+    shared_binary,
 ) -> None:
     python = box.root / 'runtime' / 'python.exe'
     python.parent.mkdir()
-    python.touch()
+    if shared_binary:
+        try:
+            python.symlink_to(sys.executable)
+        except OSError as exc:
+            if os.name == 'nt' and getattr(exc, 'winerror', None) == 1314:
+                pytest.skip('this Windows account cannot create the POSIX interpreter link')
+            raise
+    else:
+        python.touch()
     (box.home / 'daemon.pid').write_text(
         json.dumps({
             'schema': 3,
@@ -631,7 +641,7 @@ def test_running_daemon_proof_matches_pidfile_health_and_sandbox_python(
         'pid_matches_health': True,
         'fingerprint_matches_health': True,
         'port_matches_sandbox': True,
-        'python_inside_sandbox': True,
+        'python_environment_inside_sandbox': True,
     }
 
 

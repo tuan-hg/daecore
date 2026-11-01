@@ -305,6 +305,72 @@ def memory_search_readback(
     }
 
 
+def record_memory_readback(drive: runner.Runner, *, name: str, token: str, failure_detail: str) -> bool:
+    """Record delivered memory, including the bounded startup/projection wait."""
+    outcome, found, evidence = memory_search_readback(drive, token=token)
+    if not found:
+        drive.retain_for_diagnosis(outcome)
+    drive.record(name, status=STATUS_PASSED if found else STATUS_FAILED,
+                 detail='indexed search delivered the committed memory marker' if found else failure_detail,
+                 data=evidence, duration_ms=evidence['waited_ms'])
+    return found
+
+
+def record_relevance_mapping(
+    drive: runner.Runner, *, mode: str, token: str,
+    deadline_sec: float = PROJECTION_POLL_DEADLINE_SEC,
+) -> bool:
+    """Require a real search to consume its installed runtime's measured mapping."""
+    active = drive.active_runtime_python()
+    probe = drive.probe_python(
+        f'mode = {mode!r}\n'
+        'import json\n'
+        'from importlib.resources import files\n'
+        'from daecore.model_ids import RERANKER_MODEL_ID\n'
+        'from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS\n'
+        'from daecore.retrieval.prefix_selection import CalibrationCatalog\n'
+        'spec = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]\n'
+        'realization = next(r for r in spec.realizations if r.realization.startswith(mode + "-"))\n'
+        'runtime_sha = spec.serving_identity(realization)["sha256"]\n'
+        'catalog = CalibrationCatalog.from_payload(json.loads(files("daecore").joinpath("data/rerank_calibration.json").read_text()))\n'
+        'matches = [c for c in catalog.calibrations if c.binding.runtime_sha256 == runtime_sha\n'
+        '           and c.binding.model_sha256 == spec.managed_bundle().manifest_sha256]\n'
+        'assert len(matches) == 1, "the installed runtime has no unique measured relevance mapping"\n'
+        'print(json.dumps({"calibration_id": matches[0].identity, "runtime_sha256": runtime_sha}))\n',
+        python=active,
+    ) if active is not None else None
+    expected = _search_payload(probe) if probe is not None and probe.ok else None
+    identifier = expected.get('calibration_id') if isinstance(expected, dict) else None
+    if not isinstance(identifier, str) or _SHA256.fullmatch(identifier) is None:
+        if probe is not None:
+            drive.retain_for_diagnosis(probe)
+        drive.record('qualified_relevance_mapping', status=STATUS_FAILED,
+                     detail='the active installed runtime could not identify its measured relevance mapping')
+        return False
+
+    def mapped(outcome):
+        payload = _search_payload(outcome) or {}
+        selection = payload.get('selection') or {}
+        return (_names_memory(outcome, token)
+                and selection.get('calibration_id') == identifier
+                and selection.get('status') in ('confident', 'low_confidence_best_available'))
+
+    outcome, waited = poll_until(
+        lambda: drive.run('search', token, '--type', 'memory', '--json', timeout=120),
+        mapped, retryable=_search_is_transient, deadline_sec=deadline_sec,
+    )
+    passed = mapped(outcome)
+    if not passed:
+        drive.retain_for_diagnosis(outcome)
+    payload = _search_payload(outcome) or {}
+    drive.record('qualified_relevance_mapping', status=STATUS_PASSED if passed else STATUS_FAILED,
+                 detail='indexed search consumed the installed runtime-specific relevance mapping' if passed
+                 else 'indexed search did not consume its installed measured mapping',
+                 data={**expected, 'selection': payload.get('selection'), **waited,
+                       **outcome.receipt_evidence()}, duration_ms=waited['waited_ms'])
+    return passed
+
+
 def _doctor_checks(payload: object) -> tuple[dict[str, object], ...] | None:
     """Validate the closed public Doctor envelope and return its checks."""
     # The supervisor has admitted its source support before driving commands.
@@ -838,6 +904,40 @@ def record_unauthenticated_route_sweep(
     return passed
 
 
+def setup_installed(
+    drive: runner.Runner, *options: str, timeout: float = 2400,
+    accept: tuple[int, ...] = (0,),
+) -> runner.Outcome:
+    """Run setup against the already verified installed dependency bytes."""
+    # Initial installation took the pinned dependency bytes. Setup reconstructs
+    # and checks the installed wheels, then reinstalls them by path. Repeating
+    # the external pin would name a second URL for the same package.
+    return drive.run('setup', *options, timeout=timeout, accept=accept, pin_dependencies=False)
+
+
+def restore_checkpoint(
+    drive: runner.Runner, checkpoint: Path, *, crash_at: str | None = None,
+) -> runner.Outcome:
+    """Plan a restore after the demand-lived daemon has finished its writes."""
+    import psutil
+
+    # Restore binds approval to the exact canonical state. The release profile
+    # permits ordinary idle shutdown, so wait for that exit before planning;
+    # never disable the home or bypass the changed-state refusal.
+    identity = sandbox.owned_daemon_health(drive.box)
+    if identity is not None:
+        try:
+            psutil.Process(identity['pid']).wait(timeout=75)
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.TimeoutExpired as exc:
+            raise RuntimeError('sandbox daemon did not become idle before restore planning') from exc
+    if _port_settles(drive.box.port, expected=False):
+        raise RuntimeError('sandbox daemon port did not become idle before restore planning')
+    return drive.run('memory', 'restore', str(checkpoint), '--yes', timeout=1200,
+                     crash_at=crash_at, accept=(97,) if crash_at else (0,))
+
+
 def _seed_update_baseline(
     drive: runner.Runner, *, token: str, baseline_manifest: Path,
     accelerator: str = 'cpu',
@@ -867,17 +967,13 @@ def _seed_update_baseline(
     drive.step('baseline_key_custody', custody, proof='the predecessor initialized and resolved its key before checkpoints')
     if not custody.ok:
         return None
-    # The pipx install already took the pinned dependency bytes. Setup rebuilds
-    # the installed wheels and reinstalls them by path, checking every file
-    # against the installed one, so the pin adds nothing here and would name a
-    # second file for the same package, which the installer refuses.
-    profiled = drive.run('setup', '--accelerator', accelerator, timeout=2400, pin_dependencies=False)
+    profiled = setup_installed(drive, '--accelerator', accelerator)
     drive.step('baseline_execution_profile', profiled,
                proof=f'the predecessor prepared and verified its {accelerator} runtime')
     if not profiled.ok:
         return None
-    installed = drive.run(
-        'setup', '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor',
+    installed = setup_installed(
+        drive, '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor',
         timeout=2400,
         accept=(0, 4),
     )
@@ -1084,11 +1180,92 @@ def _seed_update_baseline(
     return managed if daemon_running else None
 
 
+def _exact_memory_matches(payload: dict, reference: object, content: str) -> bool:
+    inspection = payload.get('inspection') or {}
+    record = inspection.get('record') or {}
+    return bool(isinstance(reference, str) and reference and payload.get('ok') is True
+                and inspection.get('id') == reference and record.get('id') == reference
+                and record.get('content') == content)
+
+
+def exercise_removal(drive: runner.Runner) -> bool:
+    """Remove an installed system, then adopt its retained memory through setup."""
+    content = 'The archivellis marker survives uninstall and later setup.'
+    written = drive.run('remember', content, '--json')
+    reference = (_search_payload(written) or {}).get('memory_id')
+    drive.step('removal_memory_seed', written, proof='a synthetic memory was committed before removal')
+    if not written.ok or not isinstance(reference, str) or not reference:
+        drive.record('uninstall_retains_memory_bundle', status=STATUS_FAILED,
+                     detail='no committed memory identity was available for the retention proof')
+        return False
+
+    config = drive.box.profile / 'codex' / 'config.toml'
+    agents = drive.box.profile / 'codex' / 'AGENTS.md'
+    # Both are synthetic user content inside this run's isolated host files.
+    # They must survive removal and subsequent managed-template refresh.
+    foreign_note = 'Verifier sample user instruction: retain this paragraph.'
+    config.write_text('daecore_verifier_foreign = "retained"\n' + config.read_text(encoding='utf-8'),
+                      encoding='utf-8')
+    agents.write_text(foreign_note + '\n\n' + agents.read_text(encoding='utf-8'), encoding='utf-8')
+
+    def foreign_content_survived() -> bool:
+        try:
+            return (tomllib.loads(config.read_text(encoding='utf-8')).get('daecore_verifier_foreign') == 'retained'
+                    and foreign_note in agents.read_text(encoding='utf-8'))
+        except (OSError, tomllib.TOMLDecodeError):
+            return False
+
+    removed = drive.run('uninstall', '--yes', timeout=300)
+    manifest = drive.box.home / 'orphaned.json'
+    evidence = {
+        'manifest_retained': manifest.is_file(),
+        'encrypted_store_retained': any((drive.box.home / 'projects').glob('*/store.enc')),
+        'key_identity_retained': (drive.box.home / '.keystore' / 'home-id.json').is_file(),
+        'runtime_removed': not (drive.box.home / 'runtime').exists(),
+        'authority_removed': not (drive.box.home / 'daecore.toml').exists(),
+        'mcp_unwired': not _codex_mcp_server(drive),
+        'instructions_unwired': not agents.exists() or 'daecore-setup:begin' not in agents.read_text(encoding='utf-8'),
+        'foreign_host_content_retained': foreign_content_survived(),
+        'daemon_stopped': not _port_settles(drive.box.port, expected=False),
+    }
+    retained = removed.ok and all(evidence.values())
+    if not retained:
+        drive.retain_for_diagnosis(removed)
+    drive.record('uninstall_retains_memory_bundle', status=STATUS_PASSED if retained else STATUS_FAILED,
+                 detail='uninstall left the encrypted bundle and unrelated host content' if retained
+                 else 'uninstall did not establish the required retained bundle and removal state',
+                 data={**evidence, **removed.receipt_evidence()}, duration_ms=removed.duration_ms)
+    if not retained:
+        return False
+
+    # Uninstall correctly removed the old authority. Re-establish only this
+    # verifier's isolated port before the fresh setup; retain no old runtime,
+    # workspace configuration or readiness evidence.
+    sandbox.write_product_authority(drive.box)
+    # Skipped steps deliberately retain the orphan marker and uninstall fence.
+    # Completed adoption therefore requires the complete public setup path.
+    adopted = setup_installed(drive, '--yes', '--host', 'codex')
+    host_ready = _record_host_setup(drive, name='adopted_host_setup', installed=adopted,
+                                    proof='normal setup rewired the retained home')
+    inspected = drive.run('search', '--inspect', reference, '--json') if host_ready else adopted
+    body_matches = inspected.ok and _exact_memory_matches(_search_payload(inspected) or {}, reference, content)
+    adopted_ok = (host_ready and body_matches and not manifest.exists() and foreign_content_survived())
+    if not adopted_ok:
+        drive.retain_for_diagnosis(inspected)
+    drive.record('setup_adopts_retained_memory', status=STATUS_PASSED if adopted_ok else STATUS_FAILED,
+                 detail='setup adopted the bundle and exact inspection decrypted the original memory' if adopted_ok
+                 else 'the retained memory or host content did not survive normal re-setup',
+                 data={'exact_body_returned': body_matches, 'orphan_manifest_consumed': not manifest.exists(),
+                       'foreign_host_content_retained': foreign_content_survived(),
+                       **inspected.receipt_evidence()}, duration_ms=inspected.duration_ms)
+    return adopted_ok
+
+
 def exercise_quick(drive: runner.Runner) -> bool:
     """Prove the fast installed boundary without downloading or loading models."""
     runner.workspace_seed(drive.box.workspace)
-    setup = drive.run(
-        "setup",
+    setup = setup_installed(
+        drive,
         "--yes",
         "--host",
         "codex",
@@ -1139,10 +1316,7 @@ def exercise_quick(drive: runner.Runner) -> bool:
     memory = (drive.run('search', '--inspect', reference, '--json')
               if isinstance(reference, str) and reference else remembered)
     payload = _search_payload(memory) or {}
-    inspection = payload.get('inspection') or {}
-    record = inspection.get('record') or {}
-    memory_found = (payload.get('ok') is True and inspection.get('id') == reference
-                    and record.get('id') == reference and record.get('content') == content)
+    memory_found = _exact_memory_matches(payload, reference, content)
     memory_evidence = {**memory.receipt_evidence(operation='search --inspect'),
                        'response_ok': payload.get('ok'), 'exact_body_returned': memory_found}
     memory_ok = remembered.ok and memory_found
@@ -2293,8 +2467,13 @@ def _exercise_forward_update(
 
 __all__ = [
     "exercise_quick",
+    "exercise_removal",
     "exercise_update",
     "installed_package_digests",
     "published_index_chunks",
     "record_baseline_matches_installed_runtime",
+    "record_memory_readback",
+    "record_relevance_mapping",
+    "restore_checkpoint",
+    "setup_installed",
 ]

@@ -98,6 +98,8 @@ _PROFILES = {
             "first_mcp_recall",
             "unauthenticated_routes_refused",
             "doctor_provisioned",
+            "uninstall_retains_memory_bundle",
+            "setup_adopts_retained_memory",
             "no_daemon_left_listening",
         ),
         use_model_blob_cache=False,

@@ -26,9 +26,10 @@ update, as installed, then forces a rollback at every switch boundary before
 the update's decision and requires that runtime to be selected again and to
 serve unchanged state. Its child environments are built from an allow-list
 rather than inherited, its state lives under one sentinel-marked root, and it
-blocks the operator's OS keychain. Quick and update may use the explicit weak
-development fallback; release does not, and on Windows must read the redirected
-DPAPI-sealed backend back successfully.
+blocks the operator's OS keychain. The explicit ``--macos-keychain`` lane is
+restricted to a disposable GitHub-hosted Mac and restores its sandbox preferences
+after using an owned keychain. Quick and update may otherwise use the explicit
+weak development fallback; release requires strong-key readback.
 """
 from __future__ import annotations
 
@@ -312,8 +313,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         '--accelerator', choices=runtime_modes(), default='cpu',
-        help='Expected candidate mode after normal update (default: cpu).',
+        help='Expected mode for release or update qualification (default: cpu).',
     )
+    parser.add_argument('--macos-keychain', action='store_true',
+                        help='Use an isolated strong keychain on a disposable GitHub-hosted Mac.')
     parser.add_argument(
         '--repeats',
         type=_positive_int,
@@ -325,8 +328,12 @@ def main(argv: list[str] | None = None) -> int:
     profile = profiles.resolve(args.profile)
     if args.update_crash_at and profile.name != profiles.UPDATE:
         parser.error('--update-crash-at requires --profile update')
-    if args.accelerator != 'cpu' and profile.name != profiles.UPDATE:
-        parser.error('--accelerator requires --profile update for accelerated qualification')
+    if args.accelerator != 'cpu' and profile.name not in (profiles.UPDATE, profiles.RELEASE):
+        parser.error('--accelerator requires --profile update or release for accelerated qualification')
+    if args.macos_keychain:
+        from installation_verifier.keychain import require_disposable_mac
+
+        require_disposable_mac()
     args.measurement_obligations = profile.measurements
     if profile.requires_baseline and args.baseline_manifest is None:
         parser.error('--profile update requires --baseline-manifest')
@@ -383,7 +390,14 @@ def main(argv: list[str] | None = None) -> int:
         receipt = Receipt(
             path=args.receipt.resolve(),
             profile=args.profile,
-            required_scenarios=profile.scenarios + (('candidate_update_interrupted',) if args.update_crash_at else ()),
+            required_scenarios=(profile.scenarios
+                                + (('candidate_update_interrupted',) if args.update_crash_at else ())
+                                + (('macos_keychain_isolated', 'macos_keychain_roundtrip', 'macos_keychain_restored')
+                                   if args.macos_keychain else ())
+                                + (('daecore_install', 'metal_auto_selection', 'metal_explicit_selection')
+                                   if profile.name == profiles.RELEASE and args.accelerator == 'metal' else ())
+                                + (('qualified_relevance_mapping',)
+                                   if profile.name in (profiles.RELEASE, profiles.UPDATE) and args.accelerator == 'metal' else ())),
             run_id=box.run_id,
             started_at=runner.utc_stamp(),
             roles={
@@ -437,8 +451,9 @@ def main(argv: list[str] | None = None) -> int:
     drive = runner.Runner(
         box,
         receipt,
-        allow_weak_encryption=profile.allow_weak_encryption,
+        allow_weak_encryption=profile.allow_weak_encryption and not args.macos_keychain,
     )
+    drive.failure_transcript_path = tooling.diagnostic_path(tooling_root, box.run_id)
     _say(f'sandbox: {box.root}')
     _say(f'receipt: {args.receipt}')
 
@@ -452,6 +467,13 @@ def main(argv: list[str] | None = None) -> int:
         if Path(launch.__file__).resolve() != expected_support:
             raise RuntimeError('test support was imported from a different source tree')
         drive.test_admission = test_launch.enter_context(launch.activate(box.root.parent))
+        if args.macos_keychain:
+            from installation_verifier.keychain import DisposableKeychain
+
+            drive.macos_keychain = DisposableKeychain(box.root, environment=drive.child_environment())
+            test_launch.callback(drive.macos_keychain.close)
+            drive.record('macos_keychain_isolated', status=STATUS_PASSED,
+                         detail='owned keychain is the exclusive sandbox default and search list')
         drive.bind_dependency_wheels(
             args.baseline_dependency_wheel or args.dependency_wheel,
             artifact_role='baseline' if args.baseline_dependency_wheel else 'candidate',
@@ -461,6 +483,8 @@ def main(argv: list[str] | None = None) -> int:
             receipt.environment_policy(
                 ambient_daecore_variables_dropped=leaked,
                 key_storage=(
+                    'strong backend required; disposable macOS keychain'
+                    if args.macos_keychain else
                     'strong backend required; operator keychain blocked'
                     if not profile.allow_weak_encryption
                     else 'weak fallback allowed; operator keychain blocked'
@@ -516,6 +540,25 @@ def main(argv: list[str] | None = None) -> int:
                 expected_version=str(install_payload['package']['version'])
             )
             drive.prove_not_shadowed(artifact_role=installed_role, expected_python=args.python_version)
+            if args.macos_keychain:
+                # Distinguish native keychain access from later daemon/relay
+                # startup. This synthetic credential never provisions a product key.
+                probe = (
+                    "import keyring, secrets\n"
+                    "service = 'daecore-installation-verifier'\n"
+                    "account = secrets.token_hex(16)\n"
+                    "value = secrets.token_hex(32)\n"
+                    "keyring.set_password(service, account, value)\n"
+                    "assert keyring.get_password(service, account) == value\n"
+                    "keyring.delete_password(service, account)\n"
+                    "assert keyring.get_password(service, account) is None\n"
+                    "print('native macOS keychain roundtrip passed')\n"
+                )
+                checked = drive.probe_python(probe, timeout=20)
+                drive.step('macos_keychain_roundtrip', checked,
+                           proof='installed Python stored, read and removed an isolated native credential')
+                if not checked.ok:
+                    raise RuntimeError('installed Python could not use the isolated native keychain')
             if profile.name != profiles.UPDATE:
                 drive.prove_payload_equivalence(
                     manifest,
@@ -544,9 +587,15 @@ def main(argv: list[str] | None = None) -> int:
                     candidate_manifest=manifest,
                     candidate_payload=payload,
                 )
+                if cacheable and args.accelerator == 'metal':
+                    cacheable = scenarios.record_relevance_mapping(drive, mode='metal', token='promotaris')
             else:
                 index_published = _exercise_lifecycle(drive, args)
                 _measure_envelope(drive, args, index_published=index_published)
+                if index_published and args.accelerator == 'metal':
+                    scenarios.record_relevance_mapping(drive, mode='metal', token='zarvintel')
+                if index_published:
+                    scenarios.exercise_removal(drive)
                 cacheable = False
     except BaseException as exc:
         # The traceback goes to a console nobody keeps. Without this the
@@ -644,25 +693,24 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
         'version', version, proof='the installed runtime reported its version'
     )
 
-    # Bootstrap. Recorded as degraded rather than fatal because a failure here
-    # must not hide everything downstream — the whole point of installing is to
-    # find out which later steps still work.
-    # The qualification lane explicitly pins CPU through the troubleshooting
-    # route; ordinary first use selects its profile automatically.
-    profile = drive.run('setup', '--accelerator', 'cpu', timeout=2400)
-    drive.step('cpu_profile_setup', profile, proof='same-release CPU runtime prepared and verified')
-    if not profile.ok:
-        return False
-    install = drive.run(
-        'setup', '--yes', '--host', 'codex',
-        timeout=2400,
-    )
+    # Follow normal first-run setup: it provisions the installation's key before
+    # any profile transition can seal a recovery checkpoint. Mac qualification
+    # first proves automatic selection, then the explicit same-release choice.
+    expected_mode = getattr(args, 'accelerator', 'cpu')
+    install = scenarios.setup_installed(drive, '--yes', '--host', 'codex')
     drive.step(
-        'daecore_install',
-        install,
-        required=False,
+        'daecore_install', install, required=expected_mode == 'metal',
         proof='full setup completed',
     )
+    if expected_mode == 'metal' and (not install.ok or not _record_metal_selection(drive, 'auto')):
+        return False
+    profile = scenarios.setup_installed(drive, '--accelerator', expected_mode)
+    drive.step('execution_profile_setup', profile,
+               proof=f'same-release {expected_mode} runtime prepared and verified')
+    if not profile.ok:
+        return False
+    if expected_mode == 'metal' and not _record_metal_selection(drive, 'metal'):
+        return False
 
     status = drive.run('status')
     drive.step('status', status, proof='status read the sandbox home')
@@ -685,19 +733,8 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
             detail='remember exited zero but provisioned no store',
         )
 
-    listing = drive.run('search', 'zarvintel', '--type', 'memory')
-    drive.step(
-        'memory_read_back',
-        listing,
-        required=False,
-        proof='the written memory is readable through the public surface',
-    )
-    drive.assert_names(
-        'memory_read_back_content',
-        listing,
-        'zarvintel',
-        why='the memory just written is not in what the listing returned',
-    )
+    scenarios.record_memory_readback(drive, name='memory_read_back_content', token='zarvintel',
+                                    failure_detail='the committed memory was not delivered within the startup and projection deadline')
     if getattr(args, 'profile', None) == profiles.RELEASE:
         _exercise_platform_key_storage(drive)
 
@@ -731,30 +768,6 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
             ),
         )
         return False
-    if not _exercise_custody(drive):
-        # This drill deliberately tore a restore. If the operator's own
-        # recovery did not settle it, every verb after this one meets that
-        # barrier, and recording those as product failures would blame the
-        # product for the harness's leftovers.
-        drive.receipt.open_claim(
-            name='post_recovery_operations',
-            status=STATUS_NOT_RUN,
-            reason=(
-                'the interrupted-restore drill left a maintenance barrier that '
-                'recovery did not clear, so intake, refresh, and the lifecycle '
-                'verbs would only observe that barrier'
-            ),
-        )
-        drive.receipt.open_claim(
-            name='index_build_and_recall',
-            status=STATUS_NOT_RUN,
-            reason=(
-                'intake was not attempted behind the uncleared barrier; '
-                'see post_recovery_operations'
-            ),
-        )
-        return False
-
     free_mb = runner.free_memory_mb()
     drive.receipt.environment_policy(free_memory_mb_at_measurement=free_mb)
     # The product's own residency gate knows the active provider, reserves, and
@@ -793,6 +806,15 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
             status=STATUS_NOT_RUN,
             reason='public add and refresh did not yield a readable index',
         )
+
+    # Restore requires registered projection targets. Qualify a successful
+    # restore only after ordinary intake established that supported state.
+    if index_published and not _exercise_custody(drive):
+        drive.receipt.open_claim(
+            name='post_recovery_operations', status=STATUS_NOT_RUN,
+            reason='interrupted restore left a maintenance barrier; later lifecycle and measurement work was not driven',
+        )
+        return False
 
     # These follow intake rather than sitting with the other lifecycle verbs:
     # sync has nothing to reconcile and forget nothing to refuse until a
@@ -833,8 +855,25 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     return index_published
 
 
+def _record_metal_selection(drive: runner.Runner, requested: str) -> bool:
+    # Public status is the same boundary the installed operator reads.
+    status = drive.run('status', '--json', timeout=120)
+    payload = _json_object(status)
+    observed = ((payload.get('daemon') or {}).get('execution_profile') or {}) if isinstance(payload, dict) else {}
+    passed = status.ok and observed.get('mode') == 'metal' and observed.get('requested_mode') == requested
+    drive.record('metal_auto_selection' if requested == 'auto' else 'metal_explicit_selection',
+                 status=STATUS_PASSED if passed else STATUS_FAILED,
+                 detail='public status confirms Metal and its requested mode' if passed
+                 else 'public status did not confirm the selected Metal mode',
+                 data={'mode': observed.get('mode'), 'requested_mode': observed.get('requested_mode'),
+                       **status.receipt_evidence(operation='profile_status')})
+    return passed
+
+
 def _exercise_platform_key_storage(drive: runner.Runner) -> bool:
     """Read a strong backend back without creating or exposing key bytes."""
+    from daecore.security.key_material import ProviderId
+
     outcome, payload = drive.probe_key_storage()
     backend = payload.get('backend') if isinstance(payload, dict) else None
     key_present = (
@@ -842,9 +881,9 @@ def _exercise_platform_key_storage(drive: runner.Runner) -> bool:
     )
     sealed = drive.box.home / '.keystore' / 'windows-dpapi.sealed'
     platform_proof = (
-        backend == 'windows-dpapi' and sealed.is_file()
+        backend == ProviderId.WINDOWS_DPAPI.value and sealed.is_file()
         if sys.platform == 'win32'
-        else backend == 'os_keychain'
+        else backend == ProviderId.OS_KEYCHAIN.value
     )
     passed = bool(outcome.ok and key_present and platform_proof)
     if not passed:
@@ -882,14 +921,14 @@ def _exercise_update_provenance(drive: runner.Runner) -> bool:
     # failed and does not belong in the transcript of ones that did.
     attempted = drive.run('update', timeout=600, accept=(2,))
     output = (attempted.stdout + attempted.stderr).casefold()
-    provenance_refusal = attempted.returncode == 2 and all(
-        marker in output
-        for marker in (
-            'this runtime was installed from ',
-            'not from a package index',
-            'pass --source <local-tree>',
-        )
-    )
+    # Current source has two planning-time refusals: a recorded artifact origin
+    # after profile activation, and direct installation metadata before it.
+    recorded_origin = ('this runtime came from an exact artifact; '
+                       'pass --source <local-tree> to choose an update source') in output
+    direct_origin = all(marker in output for marker in (
+        'this runtime was installed from ', 'not from a package index', 'pass --source <local-tree>',
+    ))
+    provenance_refusal = attempted.returncode == 2 and (recorded_origin or direct_origin)
     if not provenance_refusal:
         drive.retain_for_diagnosis(attempted)
     drive.record(
@@ -1068,15 +1107,10 @@ def _exercise_daemon_lifecycle(
                 COLD_START_MEASUREMENTS,
                 'requires a published index; see index_build_and_recall',
             )
-        demand = drive.run(
-            'search', 'zarvintel', '--type', 'memory', '--json', timeout=900,
+        demand_ok = scenarios.record_memory_readback(
+            drive, name='daemon_demand_after_enable', token='zarvintel',
+            failure_detail='the memory was not delivered after the kill switch was lifted',
         )
-        drive.step(
-            'daemon_demand_after_enable',
-            demand,
-            proof='a daemon-backed read served after the kill switch was lifted',
-        )
-        demand_ok = demand.accepted
     restored_listening = (
         listening('daemon_listening_after_restore', expected=True)
         if demand_ok
@@ -1182,12 +1216,8 @@ def _exercise_forget(drive: runner.Runner) -> None:
         ),
         data=attempted.receipt_evidence(),
     )
-    drive.assert_names(
-        'memory_survives_a_refused_forget',
-        drive.run('search', 'zarvintel', '--type', 'memory'),
-        'zarvintel',
-        why='a refused forget still removed the memory it named',
-    )
+    scenarios.record_memory_readback(drive, name='memory_survives_a_refused_forget', token='zarvintel',
+                                    failure_detail='the memory was not delivered after a refused forget')
     after_refusal = drive.run('forget', 'status', '--json')
     after_payload = _json_object(after_refusal)
     no_request = bool(
@@ -1228,7 +1258,7 @@ def _exercise_custody(drive: runner.Runner) -> bool:
     drive.step(
         'checkpoint_create',
         backup,
-        required=False,
+        required=True,
         proof='a canonical checkpoint directory was written',
         data={'checkpoint_written': made},
     )
@@ -1241,44 +1271,29 @@ def _exercise_custody(drive: runner.Runner) -> bool:
         )
 
     if made:
-        restore = drive.run(
-            'memory', 'restore', str(checkpoint_dir), '--yes',
-            timeout=1200,
-        )
+        restore = scenarios.restore_checkpoint(drive, checkpoint_dir)
         store_present = drive.store_provisioned()
         drive.step(
             'checkpoint_restore',
             restore,
-            required=False,
+            required=True,
             proof='the checkpoint restored over the live sandbox home',
             data={'store_present_after_restore': store_present},
         )
         if restore.ok and not store_present:
-            # A refusal that rolls back is a pass for this step; a restore that
-            # reports success over an empty home is the failure the step exists
-            # to catch, and recording it only as data would not catch it.
+            # A successful exit must also leave a real store. Failed restores
+            # remain failures even when rollback preserves the predecessor.
             drive.retain_for_diagnosis(restore)
             drive.record(
                 'checkpoint_restore_readback',
                 status=STATUS_FAILED,
                 detail='restore exited zero but left no store behind',
             )
-        after = drive.run('search', 'zarvintel', '--type', 'memory')
-        drive.step(
-            'post_restore_read',
-            after,
-            required=False,
-            proof='memory is readable after the restore',
-        )
         # A restore that refused and rolled back must leave the pre-restore
         # memory in place; one that silently emptied the store would otherwise
         # exit zero here with nothing to show.
-        drive.assert_names(
-            'post_restore_content',
-            after,
-            'zarvintel',
-            why='the restore left a readable store without the memory it held',
-        )
+        scenarios.record_memory_readback(drive, name='post_restore_content', token='zarvintel',
+                                        failure_detail='the restored or rolled-back home did not deliver its original memory')
 
     if not made:
         return True
@@ -1343,12 +1358,7 @@ def _exercise_interrupted_restore(
     """
     # The crash is the drill, so its exit is the expected answer here and
     # does not belong in a transcript of children that failed.
-    torn = drive.run(
-        'memory', 'restore', str(checkpoint), '--yes',
-        timeout=1200,
-        crash_at='restore-meta-replaced',
-        accept=(97,),
-    )
+    torn = scenarios.restore_checkpoint(drive, checkpoint, crash_at='restore-meta-replaced')
     drive.record(
         'restore_interrupted_at_the_torn_boundary',
         status=STATUS_PASSED if torn.returncode == 97 else STATUS_NOT_RUN,
@@ -1418,12 +1428,8 @@ def _exercise_interrupted_restore(
     )
     # The read-back that matters: the pre-checkpoint memory exists on both
     # valid sides, and the post-recovery marker proves the new write landed.
-    drive.assert_names(
-        'recovered_home_holds_governed_state',
-        drive.run('search', 'zarvintel', '--type', 'memory'),
-        'zarvintel',
-        why='recovery left a readable home without the memory both sides hold',
-    )
+    scenarios.record_memory_readback(drive, name='recovered_home_holds_governed_state', token='zarvintel',
+                                    failure_detail='recovery did not return the memory both valid sides hold')
     if rollback_token is None:
         drive.receipt.open_claim(
             name='interrupted_restore_side_consistency',
@@ -1431,21 +1437,10 @@ def _exercise_interrupted_restore(
             reason='no post-checkpoint memory exists to identify the rollback side',
         )
     else:
-        drive.assert_names(
-            'recovered_home_matches_rollback_side',
-            drive.run('search', rollback_token, '--type', 'memory'),
-            rollback_token,
-            why=(
-                'automatic restore recovery did not preserve the post-checkpoint '
-                'memory from the proved predecessor side'
-            ),
-        )
-    drive.assert_names(
-        'post_recovery_write_is_readable',
-        drive.run('search', 'autorestalis', '--type', 'memory'),
-        'autorestalis',
-        why='the write that triggered recovery was not durable afterward',
-    )
+        scenarios.record_memory_readback(drive, name='recovered_home_matches_rollback_side', token=rollback_token,
+                                        failure_detail='restore recovery did not return the post-checkpoint predecessor memory')
+    scenarios.record_memory_readback(drive, name='post_recovery_write_is_readable', token='autorestalis',
+                                    failure_detail='the write that triggered recovery was not delivered afterward')
     settled = drive.run('status', '--json')
     posture = _json_object(settled)
     maintenance = (
@@ -1652,6 +1647,16 @@ def _finish(
                  'stop it before reusing this host'
         ),
     )
+    if getattr(drive, 'macos_keychain', None) is not None:
+        try:
+            drive.macos_keychain.close()
+        except RuntimeError as exc:
+            args.keep_sandbox = True
+            sandbox.retain(box)
+            drive.record('macos_keychain_restored', status=STATUS_FAILED, detail=str(exc))
+        else:
+            drive.record('macos_keychain_restored', status=STATUS_PASSED,
+                         detail='original default and search list restored; owned keychain removed')
     if publish_model_cache:
         if listening or tooling_root is None:
             drive.record(

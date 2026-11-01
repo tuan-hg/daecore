@@ -2,10 +2,48 @@
 import json
 from types import SimpleNamespace
 
+import psutil
 import pytest
 from installation_verifier import runner, scenarios
 
 from tests._helpers.status import status_snapshot
+
+
+@pytest.mark.parametrize('crash_at', [None, 'restore-meta-replaced'])
+@pytest.mark.parametrize('defect', [None, 'running-process', 'open-port'])
+def test_restore_waits_for_owned_daemon_exit_before_approving_a_plan(tmp_path, monkeypatch, crash_at, defect):
+    events = []
+    box = SimpleNamespace(port=49200)
+    monkeypatch.setattr(scenarios.sandbox, 'owned_daemon_health', lambda _box: {'pid': 123})
+    monkeypatch.setattr(scenarios.sandbox, 'port_in_use', lambda _port: defect == 'open-port')
+    ticks = iter((0.0, 100.0))
+    monkeypatch.setattr(scenarios.time, 'monotonic', lambda: next(ticks))
+
+    class Process:
+        def wait(self, *, timeout):
+            assert timeout == 75
+            if defect == 'running-process':
+                raise psutil.TimeoutExpired(timeout, pid=123)
+            events.append('exited')
+
+    monkeypatch.setattr(psutil, 'Process', lambda pid: Process())
+
+    def run(*args, **kwargs):
+        assert events == ['exited'], 'restore planning raced the previous daemon'
+        assert args == ('memory', 'restore', str(tmp_path / 'checkpoint'), '--yes')
+        assert kwargs['crash_at'] == crash_at
+        assert kwargs['accept'] == ((97,) if crash_at else (0,))
+        events.append('restore')
+        return runner.Outcome(args, 97 if crash_at else 0, '', '', 1, kwargs['accept'])
+
+    drive = SimpleNamespace(box=box, run=run)
+    if defect:
+        with pytest.raises(RuntimeError, match='idle'):
+            scenarios.restore_checkpoint(drive, tmp_path / 'checkpoint', crash_at=crash_at)
+        assert 'restore' not in events
+    else:
+        assert scenarios.restore_checkpoint(drive, tmp_path / 'checkpoint', crash_at=crash_at).accepted
+        assert events == ['exited', 'restore']
 
 
 def _published_status():
@@ -72,6 +110,11 @@ def test_only_the_exact_update_provenance_refusal_allows_later_claims(
     assert verify_installation._exercise_update_provenance(exact) is True
     assert exact.retained == []
 
+    recorded = Drive(outcome(2, 'this runtime came from an exact artifact; '
+                              'pass --source <local-tree> to choose an update source'))
+    assert verify_installation._exercise_update_provenance(recorded) is True
+    assert recorded.retained == []
+
     unrelated_usage = Drive(outcome(2, 'invalid option; see --source in help'))
     assert verify_installation._exercise_update_provenance(unrelated_usage) is False
     assert unrelated_usage.retained == [unrelated_usage.outcome]
@@ -79,6 +122,37 @@ def test_only_the_exact_update_provenance_refusal_allows_later_claims(
     malformed = Drive(outcome(1, 'update failed after starting'))
     assert verify_installation._exercise_update_provenance(malformed) is False
     assert malformed.retained == [malformed.outcome]
+
+
+@pytest.mark.parametrize('defect', [None, 'wrong-mapping', 'unavailable', 'no-memory', 'missing-package-mapping'])
+def test_relevance_proof_requires_the_installed_mapping_and_a_delivered_result(defect):
+    records = {}
+    expected = 'a' * 64
+
+    class Drive:
+        def active_runtime_python(self):
+            return 'installed-python'
+
+        def probe_python(self, script, **kwargs):
+            assert kwargs['python'] == 'installed-python'
+            payload = {} if defect == 'missing-package-mapping' else {'calibration_id': expected, 'runtime_sha256': 'b' * 64}
+            return runner.Outcome(('probe',), 0, json.dumps(payload), '', 1.0)
+
+        def run(self, *args, **kwargs):
+            assert args == ('search', 'marker', '--type', 'memory', '--json')
+            payload = {'ok': True, 'items': [] if defect == 'no-memory' else [{'channel': 'memory', 'excerpt': 'marker'}],
+                       'selection': {'status': 'calibration_unavailable' if defect == 'unavailable' else 'low_confidence_best_available',
+                                     'calibration_id': 'c' * 64 if defect == 'wrong-mapping' else expected}}
+            return runner.Outcome(args, 0, json.dumps(payload), '', 1.0)
+
+        def record(self, name, **fields):
+            records[name] = fields
+
+        def retain_for_diagnosis(self, outcome):
+            pass
+
+    assert scenarios.record_relevance_mapping(Drive(), mode='metal', token='marker', deadline_sec=0) is (defect is None)
+    assert records['qualified_relevance_mapping']['status'] == ('passed' if defect is None else 'failed')
 
 
 def test_the_sync_check_reads_the_policy_from_the_sources_report(verify_installation) -> None:
@@ -114,10 +188,16 @@ def test_the_sync_check_reads_the_policy_from_the_sources_report(verify_installa
     assert len(empty.retained) == 1
 
 
+@pytest.mark.parametrize('platform', ['win32', 'darwin'])
 def test_release_key_storage_requires_a_readable_strong_backend(
     tmp_path,
     verify_installation,
+    monkeypatch,
+    platform,
 ) -> None:
+    from daecore.security.key_material import ProviderId
+
+    monkeypatch.setattr(verify_installation, 'sys', SimpleNamespace(platform=platform))
     home = tmp_path / 'home'
     if verify_installation.sys.platform == 'win32':
         sealed = home / '.keystore' / 'windows-dpapi.sealed'
@@ -145,11 +225,11 @@ def test_release_key_storage_requires_a_readable_strong_backend(
             self.rows.append((name, fields))
 
     strong = Drive(
-        'windows-dpapi'
+        ProviderId.WINDOWS_DPAPI.value
         if verify_installation.sys.platform == 'win32'
-        else 'os_keychain'
+        else ProviderId.OS_KEYCHAIN.value
     )
-    weak = Drive('machine_derived')
+    weak = Drive(ProviderId.MACHINE_DERIVED.value)
 
     assert verify_installation._exercise_platform_key_storage(strong) is True
     assert verify_installation._exercise_platform_key_storage(weak) is False
@@ -197,6 +277,10 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
                 )
             if args == ('status', '--json'):
                 return runner.Outcome(args, 0, json.dumps(_published_status()), '', 1.0)
+            if args == ('search', 'zarvintel', '--type', 'memory', '--json'):
+                return runner.Outcome(args, 0, json.dumps({'ok': True, 'items': [
+                    {'channel': 'memory', 'excerpt': 'zarvintel'},
+                ]}), '', 1.0)
             return runner.Outcome(args, 0, 'zarvintel', '', 1.0)
 
         def step(self, name, *_args, **_kwargs):
@@ -215,7 +299,7 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
             return True
 
     monkeypatch.setattr(
-        verify_installation, '_exercise_custody', lambda _drive: True,
+        verify_installation, '_exercise_custody', lambda _drive: events.append(('custody',)) or True,
     )
 
     def daemon_lifecycle(_drive, _args, *, index_published):
@@ -244,6 +328,12 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
         Drive(), SimpleNamespace(repeats=1),
     ) is True
 
+    # Profile transitions seal a checkpoint and therefore require the key
+    # custody that normal first-run setup establishes.
+    bootstrap = events.index(('run', ('setup', '--yes', '--host', 'codex')))
+    transition = events.index(('run', ('setup', '--accelerator', 'cpu')))
+    assert bootstrap < transition
+
     # The lifecycle lane learns whether an index was published so it can
     # decide what the cold recall may bank.
     daemon_index = events.index(('daemon_lifecycle', True))
@@ -254,6 +344,7 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
     assert len(doctor_runs) == 2
     intake_index = events.index(('run', ('add', '--yes')))
     assert doctor_runs[0] < intake_index < daemon_index < doctor_runs[1]
+    assert intake_index < events.index(('custody',)) < daemon_index
     assert [event[1] for event in events if event[0] == 'step' and event[1].startswith('doctor')] == [
         'doctor_before_intake', 'doctor_provisioned',
     ]

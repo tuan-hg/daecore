@@ -168,7 +168,7 @@ def test_dependency_wheels_are_captured_and_bound_for_both_installers(box, tmp_p
 
     monkeypatch.setattr(runner.subprocess, 'run', child)
     drive.run('update')
-    drive.run('setup', '--accelerator', 'cpu', pin_dependencies=False)
+    scenarios.setup_installed(drive, '--accelerator', 'cpu')
     constraint = box.root / 'candidate-dependencies' / 'constraints.txt'
     assert observed[0]['PIP_CONSTRAINT'] == observed[0]['UV_CONSTRAINT'] == constraint.as_uri()
     # A command that reinstalls the installed bytes by path runs without the pin.
@@ -1012,6 +1012,30 @@ def test_a_clean_run_writes_no_failure_transcript(box, tmp_path) -> None:
     drive = runner.Runner(box, _receipt(tmp_path, roles=box.roles()))
 
     assert drive.write_failure_transcript(tmp_path / 'r.transcript.txt') is None
+
+
+@pytest.mark.parametrize('timeout', [False, True])
+def test_child_failure_is_durable_before_verifier_finalization(box, tmp_path, monkeypatch, timeout):
+    import subprocess
+
+    def child(*args, **kwargs):
+        if timeout:
+            raise subprocess.TimeoutExpired(args[0], 1, output=b'partial output', stderr=b'native failure')
+        return SimpleNamespace(returncode=1, stdout='partial output', stderr='native failure')
+
+    monkeypatch.setattr(runner.subprocess, 'run', child)
+    drive = runner.Runner(box, SimpleNamespace())
+    target = tmp_path / 'immediate-diagnosis.txt'
+    drive.failure_transcript_path = target
+    outcome = drive.run('--version', timeout=1)
+    assert outcome.returncode == (124 if timeout else 1)
+    # No _finish or final receipt is needed: a killed later command cannot
+    # erase this completed child's diagnostic output.
+    saved = target.read_text(encoding='utf-8')
+    assert 'partial output' in saved and 'native failure' in saved
+    assert ('timed out after 1s' in saved) is timeout
+    drive.retain_for_diagnosis(outcome)
+    assert target.read_text(encoding='utf-8').count('command :') == 1
     assert not (tmp_path / 'r.transcript.txt').exists()
 
 
@@ -1062,6 +1086,8 @@ def test_interrupted_restore_proves_the_registered_rollback_side(
     verify_installation,
     tmp_path,
 ) -> None:
+    from types import SimpleNamespace
+
     checked = []
     status_payloads = iter((
         {
@@ -1086,6 +1112,7 @@ def test_interrupted_restore_proves_the_registered_rollback_side(
 
     class FakeDrive:
         receipt = FakeReceipt()
+        box = SimpleNamespace(home=tmp_path, port=0)
 
         def run(self, *args, **kwargs):
             if args[:2] == ('memory', 'restore'):
@@ -1098,16 +1125,14 @@ def test_interrupted_restore_proves_the_registered_rollback_side(
                     tuple(args), 0, json.dumps(next(status_payloads)), '', 1.0,
                 )
             if args[0] == 'search':
-                return runner.Outcome(tuple(args), 0, args[1], '', 1.0)
+                checked.append(('search', args[1]))
+                return runner.Outcome(tuple(args), 0, json.dumps({'ok': True, 'items': [
+                    {'channel': 'memory', 'excerpt': args[1]},
+                ]}), '', 1.0)
             return runner.Outcome(tuple(args), 0, 'remembered', '', 1.0)
 
-        def assert_names(self, name, outcome, expected, **_kwargs):
-            assert outcome.accepted
-            assert expected in outcome.stdout
-            checked.append((name, expected))
-
-        def record(self, *_args, **_kwargs):
-            return None
+        def record(self, name, **fields):
+            checked.append((name, fields['status']))
 
         def retain_for_diagnosis(self, outcome):
             raise AssertionError(f'unexpected failure: {outcome}')
@@ -1120,7 +1145,8 @@ def test_interrupted_restore_proves_the_registered_rollback_side(
     restore_args = next(value for kind, value in checked if kind == 'restore_args')
     assert '--yes' in restore_args
     assert '--force' not in restore_args
-    assert ('recovered_home_matches_rollback_side', 'quolvane') in checked
+    assert ('recovered_home_matches_rollback_side', receipt.STATUS_PASSED) in checked
+    assert ('search', 'quolvane') in checked
     assert ('claim', 'interrupted_restore_side_consistency') not in checked
 
 
@@ -1149,14 +1175,13 @@ def test_forget_safety_check_parses_pretty_json_instead_of_matching_whitespace(
                     accept=kwargs.get('accept', (0,)),
                 )
             if args[:2] == ('search', 'zarvintel'):
-                return runner.Outcome(tuple(args), 0, 'zarvintel', '', 1.0)
+                return runner.Outcome(tuple(args), 0, json.dumps({'ok': True, 'items': [
+                    {'channel': 'memory', 'excerpt': 'zarvintel'},
+                ]}), '', 1.0)
             raise AssertionError(args)
 
         def record(self, name, **fields):
             recorded[name] = fields
-
-        def assert_names(self, _name, outcome, token, **_kwargs):
-            assert outcome.accepted and token in outcome.stdout
 
         def retain_for_diagnosis(self, outcome):
             raise AssertionError(f'unexpected failure: {outcome}')

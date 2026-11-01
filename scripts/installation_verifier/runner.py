@@ -178,6 +178,8 @@ class Runner:
         self.box = box
         self.receipt = receipt
         self.allow_weak_encryption = allow_weak_encryption
+        self.macos_keychain = None
+        self.failure_transcript_path: Path | None = None
         self.test_admission = dict(test_admission or {})
         self._dependency_constraint: Path | None = None
         # Every child that did not exit zero, kept whole. The receipt records
@@ -278,8 +280,9 @@ class Runner:
             returncode, out, err = done.returncode, done.stdout, done.stderr
         except subprocess.TimeoutExpired as exc:
             returncode = 124
-            out = exc.stdout or ''
-            err = f'timed out after {timeout}s'
+            out, err = (value.decode('utf-8', errors='replace') if isinstance(value, bytes) else value or ''
+                        for value in (exc.stdout, exc.stderr))
+            err += f'\ntimed out after {timeout}s'
         outcome = Outcome(
             command=command,
             returncode=returncode,
@@ -289,7 +292,7 @@ class Runner:
             accept=accept,
         )
         if not outcome.accepted:
-            self.failures.append(outcome)
+            self.retain_for_diagnosis(outcome)
         return outcome
 
     def child_environment(
@@ -301,6 +304,10 @@ class Runner:
             self.box,
             allow_weak_encryption=self.allow_weak_encryption,
         )
+        if self.macos_keychain is not None:
+            if self.allow_weak_encryption:
+                raise RuntimeError('macOS keychain qualification cannot allow weak encryption')
+            env['PYTHON_KEYRING_BACKEND'] = self.macos_keychain.child_backend()
         if pin_dependencies and self._dependency_constraint is not None:
             # File URLs preserve paths containing spaces in both installers.
             constraint = self._dependency_constraint.as_uri()
@@ -877,6 +884,8 @@ class Runner:
         """
         if outcome not in self.failures:
             self.failures.append(outcome)
+        if self.failure_transcript_path is not None:
+            self.write_failure_transcript(self.failure_transcript_path)
 
     def assert_names(
         self,
@@ -941,6 +950,8 @@ class Runner:
         if not text:
             return False
         self.attachments.append((label, text))
+        if self.failure_transcript_path is not None:
+            self.write_failure_transcript(self.failure_transcript_path)
         return True
 
     def write_failure_transcript(self, path: Path) -> str | None:
