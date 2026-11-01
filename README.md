@@ -103,8 +103,10 @@ call Daecore's `health` tool. Then follow the
 to confirm that saved information is available in another session or agent.
 
 Setup works from any directory. Adding that directory's documents is a separate
-choice. Linux and macOS currently have portability checks, without full
-operational support. See [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions).
+choice. Apple Silicon has a Metal profile with hosted installation and model
+checks; Linux has portability checks. Windows remains the launch support target.
+See [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions)
+for the Mac environment tested and its remaining limits.
 
 <details open>
 <summary>Let an agent handle setup</summary>

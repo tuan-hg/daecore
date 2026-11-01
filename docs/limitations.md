@@ -96,14 +96,27 @@ not promise physical-media sanitization. The full boundaries are on
 
 ## Supported operating conditions
 
-Windows 11 x64 is the supported platform. Linux and macOS receive automated
-build and installation checks; their full operating behavior and performance
+Windows 11 x64 remains the launch support target. Linux receives automated
+build and installation checks; its full operating behavior and performance
 are not qualified.
+
+Apple Silicon has a Metal execution profile. Hosted qualification covers
+macOS 15 on ARM64 with uv-managed Python 3.12: automatic and explicit profile
+selection, strong key storage, installed memory and document retrieval,
+checkpoint restore, daemon lifecycle, update and rollback, recovery after
+interruption, and retained memory after uninstall and setup. Model checks
+compare CPU and Metal at varied and maximum input
+lengths.
+
+These headless hosted checks do not establish physical-Mac performance,
+desktop login or sleep behavior, an unfamiliar person's setup experience,
+or other macOS and Python combinations. Intel Macs have no Metal profile.
 
 On macOS, Daecore needs a Python whose SQLite module can load extensions,
 because the keyword index loads the compiled core as one. uv's own Python
 builds can; the python.org installer's cannot. To have uv use its own build,
-install with `uv tool install --managed-python --python 3.13 daecore`.
+install with `uv tool install --managed-python --python 3.12 daecore` to select
+the interpreter used in the hosted qualification.
 
 The encrypted stores require a verified local filesystem and usable key storage.
 A cloud-synced or network home can be refused. Changing `DAECORE_HOME` selects a

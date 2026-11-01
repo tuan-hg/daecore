@@ -13,7 +13,7 @@ Retrieval and model inference run on your machine. Connected agents receive the 
 
 | Requirement | What to check |
 |---|---|
-| Windows 11 x64 | This is the supported platform. Linux and macOS have [portability checks](limitations.md#supported-operating-conditions), without full operational qualification. |
+| Windows 11 x64 | This is the launch support target. Apple Silicon Metal has [hosted qualification limits](limitations.md#supported-operating-conditions); Linux has portability checks. |
 | Python `>=3.12,<3.15` | Both packages require this range. The installer can supply Python 3.13 without changing the system default. |
 | uv or pipx | Choose one persistent tool installer. The pipx route uses version 1.12 or later for automatic Python downloads. |
 | Local storage | Keep Daecore's home outside cloud-sync folders and network drives. Allow space for runtime packages, models, indexes and checkpoints. |
