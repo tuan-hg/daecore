@@ -1,7 +1,11 @@
 """Encrypted snapshot and corpus-only label reads; no inference is performed."""
+import time
+from contextlib import nullcontext
+
 import pytest
 
 from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.request_deadline import RequestDeadline, bind_deadline
 from daecore.server.reads.exact import fetch_stats
 from daecore.server.reads.pagination import PageError
 from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label, put_label
@@ -33,18 +37,31 @@ def test_corpus_display_filter_and_count_hide_older_contracts(exact_population):
     assert [item['id'] for item in selected['items']] == [ids['current']]
 
 
-def test_label_write_between_snapshots_refuses_mixed_counts(exact_population, monkeypatch):
+@pytest.mark.parametrize('timed', [False, True])
+def test_label_write_between_snapshots_never_mixes_counts(exact_population, monkeypatch, timed):
     searcher, backend, deps = exact_population
     record = make_record('concurrent label input')
     commit_test_records(backend, [record])
     add_passage(searcher, 'a.md', record.content, '2026-10-23')
     original = SqlcipherBackend.attach_query_snapshot
+    changed = []
+    query_revision, record_revision = backend.query_revision(), backend.record_revision()
 
     def race(reader, connection, **kwargs):
-        put_label(backend, record, label('decision'))
+        if not changed:
+            put_label(backend, record, label('decision'))
+            changed.append(True)
         return original(reader, connection, **kwargs)
 
     monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', race)
-    with pytest.raises(PageError) as failure:
-        fetch_stats(words(None), **deps, include=frozenset({'labels'}))
-    assert failure.value.code == 'snapshot_changed'
+    with bind_deadline(RequestDeadline(time.perf_counter(), 5)) if timed else nullcontext():
+        if timed:
+            result = fetch_stats(words(None), **deps, include=frozenset({'labels'}))
+            stable = fetch_stats(words(None), **deps, include=frozenset({'labels'}))
+            assert result['complete'] and result['totals'] == stable['totals']
+            assert result['labels'] == stable['labels']
+        else:
+            with pytest.raises(PageError) as failure:
+                fetch_stats(words(None), **deps, include=frozenset({'labels'}))
+            assert failure.value.code == 'snapshot_changed'
+    assert backend.query_revision() == query_revision and backend.record_revision() == record_revision

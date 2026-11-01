@@ -215,8 +215,17 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
         for field in ('totals', 'citations', 'labels', 'attribution'):
             assert packet[field] == baseline[field]
     else:
-        expected_code = 'cursor_stale' if surface == 'browse' else 'snapshot_changed'
-        assert packet['ok'] is False and packet['code'] == expected_code and packet['retryable'] is True
+        # The whole timed read restarts; it must agree with a later stable
+        # read, not mix the new citation predicate with the old metadata.
+        stable = _call(tool, filters=filters, workspaces='all', include=reports if surface != 'browse' else None)
+        assert packet['ok'] and stable['ok']
+        if surface == 'browse':
+            assert [item['id'] for item in packet['items']] == [shown(memory)]
+            assert packet['items'] == stable['items']
+        else:
+            assert packet['complete'] is True and packet['totals']['records'] == 1
+            for field in ('totals', 'citations', 'labels', 'attribution', 'links'):
+                assert packet[field] == stable[field]
     fresh = _call(tool, filters=filters, workspaces='all')
     assert fresh['ok'], fresh
     if surface == 'browse':
@@ -464,12 +473,18 @@ def test_optional_link_counts_do_not_hide_a_population_change(served, graph, mon
     attempted = []
 
     def changed(reader, conn, **kwargs):
-        served.store.remember('A newly eligible memory changes the population being counted.')
+        served.store.remember(f'A newly eligible memory changes the population being counted: {len(attempted)}.')
         attempted.append(True)
         return attach(reader, conn, **kwargs)
 
     monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', changed)
     packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['links'])
-    assert attempted == [True]
-    assert not packet['ok'] and packet['code'] == 'snapshot_changed'
+    # Repeated changes still refuse rather than publish mixed or partial counts.
+    assert len(attempted) > 1
     assert 'totals' not in packet
+    if packet['ok']:
+        # The final snapshot can remain stable while its shared count budget
+        # expires; that is an explicit incomplete report, never a guessed count.
+        assert packet['complete'] is False and 'time budget' in packet['reason']
+    else:
+        assert packet['code'] == 'snapshot_changed' and packet['retryable'] is True

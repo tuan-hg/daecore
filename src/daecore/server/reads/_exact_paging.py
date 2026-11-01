@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import time
-from contextlib import ExitStack
 from dataclasses import fields
 
 from daecore.memory.filtering import plain_filter, requires_labels
@@ -13,7 +12,7 @@ from daecore.time_utils import UTC_CALENDAR, Calendar
 
 from . import _exact_statistics as statistics
 from ._exact_population import corpus_match, corpus_rows, memory_match, memory_rows
-from ._exact_snapshot import Needs, Snapshot, Sources, read_instant
+from ._exact_snapshot import Needs, Sources, read_instant, read_snapshot
 from ._exact_types import (
     DEFAULT_PAGE_LIMITS,
     Continuation,
@@ -113,6 +112,8 @@ class _Lane:
         consumed = 0
         for row, entry in self.source.project(rows):
             consumed += 1
+            if self.confirming:
+                self.confirmations += 1
             self.after = Position(str(row['recorded_key']), str(row['id']))
             if entry is not None:
                 self.entries.append(entry)
@@ -131,9 +132,6 @@ class _Lane:
             # Only a batch read to its end can show that the lane holds no more rows.
             self.exhausted = consumed == len(rows) and len(rows) < size
             self.batch = min(self.batch * 2, self.LARGEST_BATCH)
-        if self.confirming:
-            self.confirmations += examined
-        return examined
 
 
 def _request_binding(request, selection):
@@ -167,6 +165,20 @@ class _PageRead:
         # One position past the page shows whether another page follows.
         self.positions = limits.max_positions + 1
         self.lanes: list[_Lane] = []
+        self.confirmations = {'memory': 0, 'corpus': 0}
+
+    def _scan_lane(self, lane, allowance):
+        before = lane.confirmations
+        try:
+            lane.scan(allowance)
+        finally:
+            # Invalidated attempts consumed real confirmation work too.
+            used = lane.confirmations - before
+            self.remaining -= used
+            self.confirmations[lane.source.name] += used
+
+    def may_retry(self):
+        return self.query is None or self.remaining >= max(1, len(self.lanes))
 
     def scan(self, snapshot, stack):
         if self.decoded and self.decoded['state'] != snapshot.state:
@@ -176,12 +188,10 @@ class _PageRead:
         self._open_lanes(snapshot, matcher)
         for index, lane in enumerate(self.lanes):
             allowance = self.remaining // (len(self.lanes) - index) if self.query else self.positions
-            examined = lane.scan(allowance)
-            if self.query:
-                self.remaining -= examined
+            self._scan_lane(lane, allowance)
         if self.query:
             for lane in self.lanes:
-                self.remaining -= lane.scan(self.remaining)
+                self._scan_lane(lane, self.remaining)
 
     def _open_lanes(self, snapshot, matcher):
         filters = self.request.population
@@ -208,8 +218,7 @@ class _PageRead:
                          key=lambda entry: entry.position, reverse=order == 'newest_first')
         shown = entries[:self.limits.max_positions]
         resume = shown[-1].position if len(entries) > self.limits.max_positions else frontier
-        confirmations = {lane.source.name: lane.confirmations for lane in self.lanes}
-        work = ScanWork(confirmations.get('memory', 0), confirmations.get('corpus', 0),
+        work = ScanWork(self.confirmations['memory'], self.confirmations['corpus'],
                         bool(self.query and self.remaining == 0 and unfinished))
         return ExactPage(
             self.request, tuple(self.selection.workspace_ids),
@@ -238,18 +247,24 @@ def read_exact_page(request: ExactRequest, *, sources: Sources,
     filters = request.population
     needs = Needs(memory=filters.wants_memory, corpus=filters.wants_corpus, links=filters.links is not None,
                   labels=requires_labels(filters), support=True)
+    totals_deadline = None
+
+    def scan(snapshot, stack):
+        nonlocal totals_deadline
+        read.scan(snapshot, stack)
+        totals = None
+        if count_totals:
+            if totals_deadline is None:
+                totals_deadline = time.monotonic() + statistics.DEFAULT_STATS_LIMITS.seconds
+            counted = statistics.count_population(
+                snapshot, filters, sources.selection, now_text=read.now_text,
+                deadline=totals_deadline,
+            )
+            totals = counted.totals if counted.complete else {'complete': False, 'reason': counted.reason}
+        return snapshot, totals
+
     try:
-        with ExitStack() as stack:
-            snapshot = Snapshot(sources, stack, needs)
-            read.scan(snapshot, stack)
-            totals = None
-            if count_totals:
-                counted = statistics.count_population(
-                    snapshot, filters, sources.selection, now_text=read.now_text,
-                    deadline=time.monotonic() + statistics.DEFAULT_STATS_LIMITS.seconds,
-                )
-                totals = counted.totals if counted.complete else {'complete': False, 'reason': counted.reason}
-            snapshot.recheck()
+        snapshot, totals = read_snapshot(sources, needs, scan, retry=cursor is None, may_retry=read.may_retry)
         return read.finish(snapshot, totals)
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise PageError('cursor_stale', 'data changed during the read; restart without a cursor') from exc

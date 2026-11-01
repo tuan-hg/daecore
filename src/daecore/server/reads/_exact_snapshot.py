@@ -1,6 +1,7 @@
 """Coordinated exact-read leases, enrichment and revision binding."""
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from daecore import file_probe, read_posture
 from daecore.memory.filtering import (
     Filters,
 )
+from daecore.request_deadline import current_deadline
 from daecore.server.reads.pagination import (
     PageError,
     access_binding,
@@ -35,6 +37,47 @@ class Needs:
     links: bool = False
     labels: bool = False
     support: bool = False
+
+
+def read_snapshot(sources: Sources, needs: Needs, read, *, retry=True, may_retry=None):
+    """Retry changed data under the original request and the read's own limits.
+
+    Every failed attempt closes both leases before waiting. Access changes and
+    cursor validation are PageErrors, deliberately outside this retry set. A
+    direct reader without a request deadline keeps the ordinary explicit retry.
+    """
+    from daecore.inference.roles.classifier import current_contract
+    from daecore.memory.canonical.errors import MemoryQueryChanged
+    from daecore.retrieval.searcher import RetrievalDataChanged
+
+    request = current_deadline()
+    if request is not None:
+        request.check()
+    # Selection and filters were compiled for this policy. A retry may refresh
+    # data, but must not adopt a different access or classifier contract, even
+    # when construction of the first snapshot fails before returning a handle.
+    binding = (current_contract(), access_binding(sources.policy_snapshot())) if retry and request is not None else None
+    while True:
+        if request is not None:
+            request.check()
+        try:
+            with ExitStack() as stack:
+                snapshot = Snapshot(sources, stack, needs)
+                snapshot.recheck(binding=binding)
+                result = read(snapshot, stack)
+                snapshot.recheck()
+            if request is not None:
+                request.check()
+            return result
+        except (MemoryQueryChanged, RetrievalDataChanged):
+            if request is not None:
+                request.check()
+            if not retry or request is None or (may_retry is not None and not may_retry()):
+                raise
+            time.sleep(request.wait_seconds(0.01))
+            request.check()
+            if may_retry is not None and not may_retry():
+                raise
 
 
 class Snapshot:
@@ -155,10 +198,12 @@ class Snapshot:
         return {entry['workspace_id']: entry['root_path'] for entry in self.policy['registry']['workspaces']
                 if entry.get('root_path')}
 
-    def recheck(self) -> None:
+    def recheck(self, *, binding=None) -> None:
         from daecore.inference.roles.classifier import current_contract
 
-        if current_contract() != self.contract or access_binding(self._policy_snapshot()) != self._access or (
+        if (binding is not None and binding != (self.contract, self._access)) or (
+            current_contract() != self.contract or access_binding(self._policy_snapshot()) != self._access
+        ) or (
             (self._memory_backend is not None and file_probe.path_exists(self._memory_backend.store_path)) != self._present
         ):
             raise PageError('cursor_stale', 'metadata or access changed; restart without a cursor')

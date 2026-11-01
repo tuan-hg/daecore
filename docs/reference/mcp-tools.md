@@ -188,13 +188,13 @@ A `cursor` means more may remain, even after a short or empty page. No
 cursor ends the scan; its notices name what it could not read, and nothing
 outside the selection was searched.
 
-Refusals: an unknown filter key or value, order or section fails
-validation (`invalid_arguments`), naming the accepted values. A
-broken filter rule (`invalid_filter`) or a repeated section
-(`invalid_request`): fix what the message names. A changed selection's
-cursor (`invalid_cursor`, `cursor_stale`): start again without it. A changed
-reader generation (`retrieval_changed`) is `retryable`: retry shortly. An empty listing's
-`next` suggests filter changes.
+Refusals: invalid keys, values, order or sections (`invalid_arguments`),
+broken filter rules (`invalid_filter`) or repeated sections
+(`invalid_request`): fix what the message names. A mismatched or stale
+cursor (`invalid_cursor`, `cursor_stale`): restart without it. First-page
+data conflicts retry within the original deadline and confirmation limit;
+access changes refuse. A retired reader (`retrieval_changed`): retry
+shortly. Empty listings' `next` suggests filter changes.
 ```
 
 <details>
@@ -824,7 +824,9 @@ dimension (`invalid_group`) or more than two (`group_cardinality`): fix
 `group_by`; more buckets than a reply holds
 (`group_cardinality`): narrow the filters; a repeated report
 (`invalid_request`) or a broken filter rule (`invalid_filter`): fix what
-the message names; `snapshot_changed` or a busy read: retry. Read-only: no
+the message names. Data conflicts retry within the original deadline and
+aggregate time budget; if `snapshot_changed` or `retrieval_changed` remains,
+retry. Read-only: no
 lifecycle credit.
 ```
 

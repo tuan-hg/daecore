@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,9 +41,9 @@ from ._exact_population import (
 )
 from ._exact_snapshot import (
     Needs,
-    Snapshot,
     Sources,
     read_instant,
+    read_snapshot,
 )
 from ._exact_types import (
     _CONTRIBUTOR_DIMENSIONS,
@@ -542,24 +542,27 @@ def fetch_stats(filters: Filters, *, sources: Sources,
     needs = Needs(corpus=filters.wants_corpus, memory=filters.wants_memory, links=filters.links is not None,
                   labels=requires_labels(filters) or bool(set(include) & {'classification', 'labels'})
                          or bool(set(group_by) & {'label', 'strict_label'}))
+    deadline = started + limits.seconds
+
+    def count_snapshot(snapshot, _stack):
+        count = count_population(snapshot, filters, selection, now_text=read_instant(), deadline=deadline,
+                                 group_by=group_by, include=include, limits=limits, clock=clock)
+        spent = clock() - started
+        # Links can read the declared index even for a memory-only population.
+        # Exhausting the remaining time omits only this optional report.
+        links = None
+        if count.complete and 'links' in include:
+            links, missing = _link_counts(
+                sources.searcher, snapshot, filters, selection, count.facts, deadline=deadline,
+                confirmed_ids=count.confirmed_ids, clock=clock,
+            )
+            if missing is not None:
+                snapshot.degradations.append(missing)
+        return snapshot, count, links, spent
+
     try:
-        with ExitStack() as stack:
-            snapshot = Snapshot(sources, stack, needs)
-            deadline = started + limits.seconds
-            count = count_population(snapshot, filters, selection, now_text=read_instant(), deadline=deadline,
-                                     group_by=group_by, include=include, limits=limits, clock=clock)
-            spent = clock() - started
-            # Links can read the declared index even for a memory-only population.
-            # Exhausting the remaining time omits only this optional report.
-            links = None
-            if count.complete and 'links' in include:
-                links, missing = _link_counts(
-                    sources.searcher, snapshot, filters, selection, count.facts, deadline=deadline,
-                    confirmed_ids=count.confirmed_ids, clock=clock,
-                )
-                if missing is not None:
-                    snapshot.degradations.append(missing)
-            snapshot.recheck()
+        snapshot, count, links, spent = read_snapshot(sources, needs, count_snapshot,
+                                                    may_retry=lambda: clock() < deadline)
         return _stats_result(
             snapshot, filters, selection, count, group_by=group_by, include=include,
             links=links, spent=spent, limits=limits, clock=clock,

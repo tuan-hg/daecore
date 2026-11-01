@@ -56,7 +56,11 @@ class SearchResults(list):
 
 
 class RetrievalStateChanged(RuntimeError):
-    """Canonical projection changed repeatedly while retrieval was in flight."""
+    """Data, access, or reader ownership changed while retrieval was in flight."""
+
+
+class RetrievalDataChanged(RetrievalStateChanged):
+    """Withdrawn evidence invalidated a snapshot that can be read again."""
 
 
 @dataclass(eq=False)
@@ -325,10 +329,10 @@ class SemanticSearcher:
         # and access changes retain their separate cross-database checks.
         if changed is not None:
             raise changed
-        if not frozen and withdrawals != after_withdrawals:
-            raise RetrievalStateChanged('searchable evidence was withdrawn during retrieval')
         if not frozen and readers is not self.__dict__.get('_query_readers'):
             raise RetrievalStateChanged('the search index closed or reloaded during retrieval')
+        if not frozen and withdrawals != after_withdrawals:
+            raise RetrievalDataChanged('searchable evidence was withdrawn during retrieval')
 
     def __init__(
         self,
