@@ -89,3 +89,62 @@ def test_disconnected_root_stops_its_emitter_on_the_next_tick(native):
     assert len(observers) == 1
     snap = watchers.snapshot()['native_memory']
     assert snap['watch_count'] == snap['requested_watch_count'] == 1
+
+
+def test_shutdown_during_native_scheduling_keeps_the_captured_coverage(native, monkeypatch):
+    import threading
+
+    watchers, routes, sources, observers = native
+    routes.append(sources[0])
+    watchers.reconcile_native_coverage()
+    scheduled, release = threading.Event(), threading.Event()
+    schedule = PollingObserver.schedule
+    errors = []
+
+    def paused(observer, handler, path, **kwargs):
+        result = schedule(observer, handler, path, **kwargs)
+        scheduled.set()
+        assert release.wait(5)
+        return result
+
+    def reconcile():
+        try:
+            watchers.reconcile_native_coverage()
+        except BaseException as exc:  # noqa: BLE001 - assert every worker failure in the calling thread
+            errors.append(exc)
+
+    monkeypatch.setattr(PollingObserver, 'schedule', paused)
+    routes[:] = sources
+    worker = threading.Thread(target=reconcile)
+    worker.start()
+    try:
+        assert scheduled.wait(5)
+        watchers.close(timeout=2)
+        assert not observers[0].is_alive() and not observers[0].emitters
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert errors == []
+
+
+def test_native_start_receipt_keeps_its_original_requested_coverage(native, monkeypatch):
+    watchers, routes, sources, _observers = native
+    routes.append(sources[0])
+    published = watchers._native_published
+
+    def refresh_before_receipt(started):
+        # The native coverage tick can run after publication, without taking
+        # the startup lock. Exercise that window with real OS watch changes.
+        routes[:] = sources
+        watchers.reconcile_native_coverage()
+        published(started)
+
+    monkeypatch.setattr(watchers, '_native_published', refresh_before_receipt)
+    watchers.reconcile_native_coverage()
+    events = [json.loads(line) for line in query_log.reindex_log_path().read_text(encoding='utf-8').splitlines()]
+    receipt = next(row for row in events if row['kind'] == 'native_watcher_started')
+    assert receipt['requested_watch_count'] == 1
+    assert receipt['watch_count'] == 2  # The original watch map now includes the added root.
+    current = watchers.snapshot()['native_memory']
+    assert current['watch_count'] == current['requested_watch_count'] == 2
