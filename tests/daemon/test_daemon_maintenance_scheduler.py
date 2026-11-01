@@ -37,7 +37,7 @@ def test_emergency_stop_disables_automatic_artifact_cleanup(monkeypatch, tmp_pat
 
     scheduler = _stop_scheduler(monkeypatch, tmp_path)
 
-    assert set(scheduler._registered) == {'resource_observation'}
+    assert set(scheduler._registered) == {'resource_observation', 'name_observation'}
     assert recorded_task(tmp_path / 'scheduler_state.json', 'artifact_prune') is None
 
 

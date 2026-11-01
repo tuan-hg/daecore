@@ -66,6 +66,17 @@ def _meta_layout_fault(cur: sqlite3.Cursor) -> str | None:
     return None
 
 
+def _derived_layout_faults(conn) -> list[str]:
+    """The same derived tables are required by serving and drift checks."""
+    from daecore.storage.index.document_state import document_schema_faults
+    from daecore.storage.index.name_inventory import name_inventory_faults
+    from daecore.storage.index.payloads import retention_schema_faults
+    from daecore.storage.index.search_atoms import search_schema_faults
+
+    return (search_schema_faults(conn) + retention_schema_faults(conn)
+            + document_schema_faults(conn) + name_inventory_faults(conn))
+
+
 def verify_schema(
     conn: sqlite3.Connection,
     embed_dim: int = EMBED_DIM,
@@ -136,15 +147,7 @@ def verify_schema(
             'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.'
         )
 
-    from daecore.storage.index.document_state import document_schema_faults
-    from daecore.storage.index.payloads import retention_schema_faults
-    from daecore.storage.index.search_atoms import search_schema_faults
-
-    search_faults = (
-        search_schema_faults(conn)
-        + retention_schema_faults(conn)
-        + document_schema_faults(conn)
-    )
+    search_faults = _derived_layout_faults(conn)
     if search_faults:
         raise SchemaMismatchError(
             f'Index shared-text layout is incomplete ({", ".join(search_faults)}). '
@@ -323,15 +326,7 @@ def check_version_drift(
             f"unexpected={unexpected_parent_columns}); refusing the incomplete "
             "layout. Run `daecore refresh --all` to rebuild.",
         )
-    from daecore.storage.index.document_state import document_schema_faults
-    from daecore.storage.index.payloads import retention_schema_faults
-    from daecore.storage.index.search_atoms import search_schema_faults
-
-    search_faults = (
-        search_schema_faults(conn)
-        + retention_schema_faults(conn)
-        + document_schema_faults(conn)
-    )
+    search_faults = _derived_layout_faults(conn)
     if search_faults:
         return DriftReport(
             'schema-search-ownership',

@@ -212,6 +212,8 @@ def walk_files(
     should_descend: Callable[[str], bool] | None = None,
     directory_prune_reason: Callable[[str], str | None] | None = None,
     keep_file: Callable[[str], bool] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    preserve_aliases: bool = False,
 ) -> TraversalResult:
     """Walk files below ``root`` with deterministic ordering and a receipt.
 
@@ -224,6 +226,9 @@ def walk_files(
     receives each visited file's relative path and decides whether the result
     holds it; every visited file still counts toward ``files_seen`` and the
     safety limits, so a caller that needs few files holds only those.
+    ``cancelled`` interrupts enumeration with an incomplete receipt. Name
+    inventories use ``preserve_aliases`` to keep each eligible lexical path;
+    that mode prunes ancestor cycles instead of every repeated directory.
     """
 
     limits = limits or TraversalLimits.production()
@@ -239,7 +244,7 @@ def walk_files(
     # Each entry: physical path, path below the root, depth, and whether the
     # folder may resolve elsewhere. Folders below a checked folder stay inside
     # it unless they are links themselves, so only the root and links resolve.
-    stack: list[tuple[str, str, int, bool]] = [(str(root_physical), '', 0, True)]
+    stack = [(str(root_physical), '', 0, True, frozenset())]
     visited_dirs: set[tuple[int, int] | str] = set()
     visited_files: set[tuple[int, int] | str] = set()
     files: list[TraversedFile] = []
@@ -248,8 +253,18 @@ def walk_files(
     files_seen = 0
     error: str | None = None
 
+    def stopped(rel_path: str) -> bool:
+        nonlocal error
+        if cancelled is None or not cancelled():
+            return False
+        error = 'TraversalCancelled'
+        issues.append(TraversalIssue(_report_path(rel_path), 'traversal cancelled', True))
+        return True
+
     while stack:
-        current_physical, current_rel, current_depth, may_lead_elsewhere = stack.pop()
+        current_physical, current_rel, current_depth, may_lead_elsewhere, ancestors = stack.pop()
+        if stopped(current_rel):
+            break
         if may_lead_elsewhere and not _resolves_within(current_physical, boundary):
             issues.append(TraversalIssue(
                 rel_path=_report_path(current_rel),
@@ -259,9 +274,15 @@ def walk_files(
             continue
 
         directory_identity = _identity(current_physical)
-        if directory_identity in visited_dirs:
+        if preserve_aliases and directory_identity in ancestors:
+            issues.append(TraversalIssue(_report_path(current_rel), 'directory alias cycle', False))
             continue
-        visited_dirs.add(directory_identity)
+        if not preserve_aliases and directory_identity in visited_dirs:
+            continue
+        if preserve_aliases:
+            ancestors = ancestors | {directory_identity}
+        else:
+            visited_dirs.add(directory_identity)
         directories_seen += 1
         if directories_seen > limits.directories:
             error = 'TraversalDirectoryLimitExceeded'
@@ -278,6 +299,8 @@ def walk_files(
             with os.scandir(current_physical) as iterator:
                 entries = []
                 for entry in iterator:
+                    if stopped(current_rel):
+                        break
                     if len(entries) >= limits.files + limits.directories:
                         error = 'TraversalEntryLimitExceeded'
                         break
@@ -287,7 +310,7 @@ def walk_files(
                         error = 'TraversalNameEncodingError'
                         break
                     entries.append(entry)
-                if error in {'TraversalEntryLimitExceeded', 'TraversalNameEncodingError'}:
+                if error in {'TraversalEntryLimitExceeded', 'TraversalNameEncodingError', 'TraversalCancelled'}:
                     issues.append(TraversalIssue(
                         rel_path=_report_path(current_rel),
                         reason=error, affects_completeness=True,
@@ -303,9 +326,11 @@ def walk_files(
             ))
             continue
 
-        child_directories: list[tuple[str, str, int, bool]] = []
+        child_directories = []
         for entry in entries:
             entry_rel = f'{current_rel}/{entry.name}' if current_rel else entry.name
+            if stopped(entry_rel):
+                break
             try:
                 is_directory = entry.is_dir(follow_symlinks=True)
                 is_file = (
@@ -358,6 +383,7 @@ def walk_files(
                             entry_rel,
                             current_depth + 1,
                             _leads_elsewhere(entry),
+                            ancestors,
                         ))
                 continue
             if not is_file:
@@ -375,15 +401,16 @@ def walk_files(
 
             if keep_file is not None and not keep_file(entry_rel):
                 continue
-            file_identity = _resolved_path_identity(entry.path)
-            if file_identity in visited_files:
-                continue
-            visited_files.add(file_identity)
+            if not preserve_aliases:
+                file_identity = _resolved_path_identity(entry.path)
+                if file_identity in visited_files:
+                    continue
+                visited_files.add(file_identity)
             files.append(TraversedFile(path=usable_path(entry.path), rel_path=entry_rel))
 
         # The stack is LIFO; reverse to visit the sorted first directory first.
         stack.extend(reversed(child_directories))
-        if error == 'TraversalFileLimitExceeded':
+        if error in {'TraversalFileLimitExceeded', 'TraversalCancelled'}:
             break
 
     files.sort(key=lambda item: item.rel_path)

@@ -8,13 +8,13 @@ import pytest
 from daecore.inference.profile import ModelRole, profile_for_mode
 from daecore.retrieval.searcher import embedding_compatibility_evidence
 from daecore.storage.index import chunk_projection, connections, errors, metadata, profiles, schema
-from daecore.storage.index.document_state import init_document_schema
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
 from tests._helpers.execution_profile import (
     stamp_active_embedding_execution,
     stamp_embedding_execution,
     write_execution_profile,
 )
+from tests.storage._read_layout import initialize_auxiliary_tables
 
 _DIM = 768
 _MODEL = 'baseline-model'
@@ -66,18 +66,13 @@ def _build(conn, *, version=None, with_vec=True, with_lexical=True,
     ''')
     if with_parents:
         conn.execute(f'CREATE TABLE chunk_parents ({col_defs})')
-    from daecore.storage.index.search_atoms import code_table_ddl, init_search_schema
+    from daecore.storage.index.search_atoms import code_table_ddl
     from tests._helpers.chunks import VECTOR_REFERENCE_DDL
 
     conn.execute(VECTOR_REFERENCE_DDL)
     for statement in code_table_ddl(_DIM):
         conn.execute(statement)
-    init_search_schema(conn)
-    init_document_schema(conn)
-    from daecore.storage.index.payloads import initialize_retention
-
-    if with_parents and 'content_ref_bytes' not in omit_columns:
-        initialize_retention(conn)
+    initialize_auxiliary_tables(conn, retain_payloads=with_parents and 'content_ref_bytes' not in omit_columns)
     if not with_vec:
         conn.execute('DROP TABLE vec_chunks')
     metadata.set_meta(conn, 'schema_version', version)

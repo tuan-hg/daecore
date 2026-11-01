@@ -11,9 +11,9 @@ from daecore.storage.index import (
     profiles,
     schema,
 )
-from daecore.storage.index.document_state import init_document_schema
-from daecore.storage.index.search_atoms import code_table_ddl, init_search_schema
+from daecore.storage.index.search_atoms import code_table_ddl
 from tests._helpers.chunks import VECTOR_REFERENCE_DDL
+from tests.storage._read_layout import initialize_auxiliary_tables
 
 
 @pytest.fixture(autouse=True)
@@ -104,12 +104,7 @@ class VerifySchemaTests:
             {'; '.join(code_table_ddl(768))};
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
-        init_search_schema(self.conn)
-        init_document_schema(self.conn)
-        from daecore.storage.index.payloads import initialize_retention
-
-        if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunk_parents'").fetchone():
-            initialize_retention(self.conn)
+        initialize_auxiliary_tables(self.conn)
         metadata.set_meta(self.conn, 'schema_version', version)
         metadata.set_meta(self.conn, 'embedder_dim', '768')
         self.conn.commit()
@@ -215,12 +210,7 @@ class EmbedderMismatchTests:
             {'; '.join(code_table_ddl(768))};
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
-        init_search_schema(self.conn)
-        init_document_schema(self.conn)
-        from daecore.storage.index.payloads import initialize_retention
-
-        if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='chunk_parents'").fetchone():
-            initialize_retention(self.conn)
+        initialize_auxiliary_tables(self.conn)
         metadata.set_meta(self.conn, 'schema_version', str(schema.SCHEMA_VERSION))
         metadata.set_meta(self.conn, 'embedder_dim', '768')
         metadata.set_meta(self.conn, 'embedder_model', 'daecore/bge-base-lora')
@@ -255,11 +245,7 @@ class EmbedderMismatchTests:
             {'; '.join(code_table_ddl(768))};
             CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
-        init_search_schema(c2)
-        init_document_schema(c2)
-        from daecore.storage.index.payloads import initialize_retention
-
-        initialize_retention(c2)
+        initialize_auxiliary_tables(c2)
         metadata.set_meta(c2, 'schema_version', str(schema.SCHEMA_VERSION))
         metadata.set_meta(c2, 'embedder_dim', '768')
         c2.commit()

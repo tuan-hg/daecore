@@ -58,6 +58,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "http:/retrieval",
             "job:artifact-prune",
             "job:daemon-scheduler",
+            "job:name-observation",
             "job:mcp-tool-execution",
             "job:release-notice",
         ),

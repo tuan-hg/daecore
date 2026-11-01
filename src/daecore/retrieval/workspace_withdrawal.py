@@ -11,6 +11,7 @@ from typing import Any
 
 from daecore.storage.index import connections, generations, metadata, pointer
 from daecore.storage.index.document_writers import replace_workspace_documents
+from daecore.storage.index.name_inventory import remove_workspace_inventory
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,7 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
                 conn.execute('DELETE FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,))
                 conn.execute('DELETE FROM chunk_parents WHERE workspace_id = ?', (workspace_id,))
                 replace_workspace_documents(conn, workspace_id, ())
+                remove_workspace_inventory(conn, workspace_id)
                 conn.execute('DELETE FROM ingestion_reports WHERE workspace_id = ?', (workspace_id,))
                 metadata.delete_meta(conn, ws_source_manifest_key(workspace_id))
                 metadata.delete_meta(conn, ws_discovery_inventory_key(workspace_id))

@@ -91,38 +91,16 @@ def _reject_intrinsic_source_anchor(anchor: Path, repo_root: Path) -> None:
         )
 
 
-def _walk_declared(root: Path, *, repo_root: Path, should_descend: Callable[[str], bool]):
-    """Run the shared traversal and fail closed for declared sources."""
+def visit_source_files(source_path: str, files: Sequence[str], repo_root: Path,
+                       visitor: Callable[[Path], None], *,
+                       cancelled: Callable[[], bool] | None = None,
+                       preserve_aliases: bool = False) -> None:
+    """Visit declared members under the parser's shared membership rules.
 
-    result = walk_files(
-        root,
-        recursive=True,
-        skip_dirs=INTRINSIC_SKIP_DIRS,
-        containment_root=repo_root,
-        should_descend=should_descend,
-    )
-    outside = next(
-        (
-            issue
-            for issue in result.report.issues
-            if issue.reason.startswith("resolves outside traversal boundary")
-        ),
-        None,
-    )
-    if outside is not None:
-        raise ValueError(
-            f"source path resolves outside repo_root: {outside.rel_path}"
-        )
-    if not result.report.complete:
-        raise TraversalIncompleteError(result.report)
-    return result.files
-
-
-def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> list[Path]:
-    """Resolve a declared source's `path` and `files` into a sorted list of files.
-
-    Centralized here so every parser sees the same resolution semantics.
-    Every produced path is checked against `_ensure_within_repo`.
+    Every visited path is checked for containment and intrinsic exclusions.
+    A failed visit or traversal raises; earlier visits do not prove complete
+    coverage. The visitor keeps lexical names; `expand_paths` resolves and
+    deduplicates them for the document parser.
 
     `path` names one file or one folder relative to `repo_root`. A file is the
     source's only member and lists no `files`. A folder must list them, and
@@ -131,21 +109,31 @@ def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> lis
     path again, and a matched folder takes everything inside it. The walk
     enters only the folders a line can reach.
     """
-    out: list[Path] = []
     sp = Path(source_path).expanduser()
     if not sp.is_absolute():
         sp = repo_root / sp
     # Enforce repo-root containment BEFORE any filesystem walk so a
     # malicious `path = "/etc"` can't even get a directory listing.
-    sp = _ensure_within_repo(sp, repo_root)
-    _reject_intrinsic_source_anchor(sp, repo_root)
+    contained_anchor = _ensure_within_repo(sp, repo_root)
+    _reject_intrinsic_source_anchor(contained_anchor, repo_root)
+    if not preserve_aliases:
+        sp = contained_anchor
+
+    def visit(path: Path) -> None:
+        if cancelled is not None and cancelled():
+            raise InterruptedError('declared source visit cancelled')
+        contained = _ensure_within_repo(path, repo_root)
+        rel_parts = PurePosixPath(logical_relative_path(contained, repo_root)).parts
+        if not set(rel_parts[:-1]) & INTRINSIC_SKIP_DIRS:
+            visitor(path)
+
     if file_probe.path_is_file(os.fspath(physical_path(sp))):
         if files:
             raise ValueError(
                 f"source path {source_path!r} is a file; `files` selects "
                 "inside a folder only"
             )
-        out.append(sp)
+        visit(sp)
     elif file_probe.path_is_dir(os.fspath(physical_path(sp))):
         if not files:
             raise ValueError(
@@ -158,33 +146,42 @@ def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> lis
         # A path the lines match, alone or through a folder above it, is
         # taken: exactly the paths git would ignore.
         taken = IgnoreRules((lines,))
-        for item in _walk_declared(
+        def keep_file(relative: str) -> bool:
+            if taken.is_ignored(relative):
+                visit(sp / relative)
+            return False
+
+        result = walk_files(
             sp,
-            repo_root=repo_root,
+            recursive=True,
+            skip_dirs=INTRINSIC_SKIP_DIRS,
+            containment_root=repo_root,
             should_descend=lambda folder: (
                 taken.is_ignored(folder, is_dir=True)
                 or lines.may_match_inside(folder)
             ),
-        ):
-            if taken.is_ignored(item.rel_path):
-                out.append(item.path)
-    # Final containment pass — covers symlinks/junctions inside repo_root
-    # that could resolve outside. Files that resolve into an intrinsic tree
-    # (a symlink into `.git/`) drop structurally, the same way non-regular
-    # files do.
+            keep_file=keep_file,
+            cancelled=cancelled,
+            preserve_aliases=preserve_aliases,
+        )
+        outside = next((issue for issue in result.report.issues
+                        if issue.reason.startswith('resolves outside traversal boundary')), None)
+        if outside is not None:
+            raise ValueError(f'source path resolves outside repo_root: {outside.rel_path}')
+        if not result.report.complete:
+            raise TraversalIncompleteError(result.report)
+
+
+def expand_paths(source_path: str, files: Sequence[str], repo_root: Path) -> list[Path]:
+    """Return sorted, resolved, unique members of a declared source."""
     contained_by_identity: dict[str, Path] = {}
-    for path in out:
+
+    def collect(path: Path) -> None:
         contained = _ensure_within_repo(path, repo_root)
-        try:
-            rel_parts = PurePosixPath(
-                logical_relative_path(contained, repo_root)
-            ).parts
-        except (OSError, ValueError):
-            continue
-        if set(rel_parts[:-1]) & INTRINSIC_SKIP_DIRS:
-            continue
         identity = os.path.normcase(str(resolved_logical_path(contained)))
         contained_by_identity[identity] = contained
+
+    visit_source_files(source_path, files, repo_root, collect)
     return sorted(
         contained_by_identity.values(),
         key=lambda path: os.path.normcase(str(resolved_logical_path(path))),
@@ -202,5 +199,5 @@ __all__ = [
     'ChunkDict', 'ParseDisposition', 'Parser', 'source_text_overrides', 'extract_source_document',
     'ExtractionOutcome', 'resolve_source_path', 'held_source_text', 'read_source_text',
     'open_source_text', 'relpath', 'register', 'get', 'names', 'PARSER_CONTRACT_VERSION',
-    'expand_paths', 'auto', 'builtin',
+    'expand_paths', 'visit_source_files', 'auto', 'builtin',
 ]

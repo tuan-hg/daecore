@@ -712,7 +712,38 @@ class WorkspaceIgnore(_FolderChecks):
         self._patterns: dict[bool, IgnoreRules] = {}
         self._excluded_folders: dict[str, bool] = {}
         self._read: dict[str, tuple[bool, str | None]] = {}
+        self._repositories: dict[str, _Repository] = {}
         self._folders: dict[str, _FolderRules] = {'': self._root_rules()}
+
+    def coverage_inputs(self) -> tuple:
+        """The effective comparison rules and ignore inputs this walk used.
+
+        Repository settings include nested repositories and plain Git config
+        includes. Capturing the resulting case/exclude decisions avoids
+        treating a configuration-driven narrowing as a file deletion.
+        """
+        root = self._folders['']
+        repositories = tuple((str(item.top), str(item.common_dir), item.ignore_case,
+                              None if item.excludes_file is None else str(item.excludes_file))
+                             for _key, item in sorted(self._repositories.items()))
+        return (root.ignore_case, None if root.repository is None else str(root.repository.top),
+                repositories, self.ignore_files())
+
+    def coverage_unchanged(self) -> bool:
+        """Recheck observed ignore bytes and effective Git comparison settings."""
+        for path, in_tree, digest in self.ignore_files():
+            if ignore_file_digest(Path(path), in_tree=in_tree) != digest:
+                return False
+        current_root = WorkspaceIgnore(self._root)._folders['']
+        original_root = self._folders['']
+        if (current_root.repository != original_root.repository
+                or current_root.ignore_case != original_root.ignore_case):
+            return False
+        for repository in self._repositories.values():
+            git_dir = _git_dir(repository.top)
+            if git_dir is None or _repository(repository.top, git_dir) != repository:
+                return False
+        return True
 
     def ignore_files(self) -> tuple[tuple[str, bool, str | None], ...]:
         """Each ignore file this instance consulted: path, in-tree flag and digest.
@@ -765,6 +796,7 @@ class WorkspaceIgnore(_FolderChecks):
         return None if data is None else data.decode('utf-8', 'surrogateescape')
 
     def _repository_lists(self, repository: _Repository) -> list[PatternList]:
+        self._repositories[str(repository.top)] = repository
         lists = []
         for path in (repository.excludes_file, repository.common_dir / 'info' / 'exclude'):
             if path is None:

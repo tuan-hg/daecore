@@ -37,6 +37,7 @@ _INDEX_MUTATION_UNITS = frozenset({
     "automatic-index-build",
     "live-reindex-watcher",
     "workspace-lifecycle",
+    "name-observation",
 })
 
 

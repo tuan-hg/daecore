@@ -1,0 +1,200 @@
+"""Encrypted, rebuildable file-name observations, separate from search rows.
+
+Short cache transactions may survive an interrupted scan. Only a completed
+scan exposes an inventory to history consumers; cached partial work never
+proves that a name disappeared.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import uuid
+import zlib
+from dataclasses import dataclass
+
+from daecore.operations.context import require_operation_authority
+from daecore.operations.contract import Authority, Effect
+from daecore.sqlite_identity import sql_contract_tokens
+
+_MAX_TOKEN_BYTES = 4 * 1024 * 1024
+NAME_INVENTORY_DDL = (
+    """CREATE TABLE IF NOT EXISTS name_scans (
+        workspace_id TEXT PRIMARY KEY, scan_id TEXT NOT NULL, boot_id TEXT NOT NULL,
+        policy_hash TEXT NOT NULL, root_identity TEXT NOT NULL,
+        started_at REAL NOT NULL CHECK (started_at >= 0),
+        finished_at REAL CHECK (finished_at >= started_at),
+        complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+        coverage_hash TEXT, error TEXT, files_seen INTEGER NOT NULL DEFAULT 0,
+        files_read INTEGER NOT NULL DEFAULT 0,
+        CHECK (complete = 0 OR (finished_at IS NOT NULL AND coverage_hash IS NOT NULL AND error IS NULL))
+    )""",
+    """CREATE TABLE IF NOT EXISTS name_files (
+        workspace_id TEXT NOT NULL REFERENCES name_scans(workspace_id) ON DELETE CASCADE,
+        path TEXT NOT NULL, scan_id TEXT NOT NULL, signature TEXT NOT NULL,
+        code_state TEXT NOT NULL CHECK (code_state IN ('tokens', 'not_code', 'oversized', 'binary')),
+        content_digest TEXT, tokens BLOB NOT NULL,
+        PRIMARY KEY(workspace_id, path)
+    ) WITHOUT ROWID""",
+)
+
+
+def init_name_inventory(conn) -> None:
+    for statement in NAME_INVENTORY_DDL:
+        conn.execute(statement)
+
+
+def name_inventory_faults(conn) -> list[str]:
+    faults = []
+    for statement in NAME_INVENTORY_DDL:
+        name = re.search(r'EXISTS (\w+)', statement).group(1)
+        row = conn.execute('SELECT sql FROM sqlite_master WHERE name=?', (name,)).fetchone()
+        expected = statement.replace(' IF NOT EXISTS', '')
+        if row is None or sql_contract_tokens(row[0]) != sql_contract_tokens(expected):
+            faults.append(name)
+    return faults
+
+
+def encode_tokens(tokens) -> bytes:
+    data = json.dumps(sorted(set(tokens)), ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    if len(data) > _MAX_TOKEN_BYTES:
+        raise ValueError('name inventory tokens exceed their byte limit')
+    return zlib.compress(data)
+
+
+def decode_tokens(data: bytes) -> tuple[str, ...]:
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(data, _MAX_TOKEN_BYTES + 1)
+    if len(raw) > _MAX_TOKEN_BYTES or not decoder.eof or decoder.unused_data:
+        raise ValueError('name inventory tokens are incomplete or oversized')
+    tokens = json.loads(raw)
+    if not isinstance(tokens, list) or any(not isinstance(item, str) or not item for item in tokens):
+        raise ValueError('name inventory tokens are invalid')
+    return tuple(tokens)
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryFile:
+    path: str
+    signature: str
+    code_state: str
+    content_digest: str | None
+    tokens: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class NameScan:
+    workspace_id: str
+    scan_id: str
+    boot_id: str
+    policy_hash: str
+    root_identity: str
+    started_at: float
+    finished_at: float | None
+    complete: bool
+    coverage_hash: str | None
+    error: str | None
+    files_seen: int
+    files_read: int
+
+
+def read_scan(conn, workspace_id: str) -> NameScan | None:
+    row = conn.execute('SELECT workspace_id,scan_id,boot_id,policy_hash,root_identity,started_at,finished_at,'
+                       'complete,coverage_hash,error,files_seen,files_read FROM name_scans WHERE workspace_id=?',
+                       (workspace_id,)).fetchone()
+    return None if row is None else NameScan(*row[:7], bool(row[7]), *row[8:])
+
+
+def remove_workspace_inventory(conn, workspace_id: str) -> None:
+    """Withdraw one derived inventory in the caller's publication transaction."""
+    require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
+    conn.execute('DELETE FROM name_scans WHERE workspace_id=?', (workspace_id,))
+
+
+def inventory_files(conn, scan: NameScan):
+    """Read files from a completed scan in the caller's single read snapshot."""
+    if not conn.in_transaction:
+        raise ValueError('name inventory reads require one transaction snapshot')
+    if not scan.complete or read_scan(conn, scan.workspace_id) != scan:
+        raise ValueError('name inventory scan is incomplete or changed')
+    for row in conn.execute('SELECT path,signature,code_state,content_digest,tokens FROM name_files '
+                            'WHERE workspace_id=? AND scan_id=? ORDER BY path', (scan.workspace_id, scan.scan_id)):
+        yield InventoryFile(*row)
+
+
+class InventoryWriter:
+    """One background scan; disk work happens between bounded cache commits."""
+
+    def __init__(self, conn, workspace_id: str, *, started_at: float, boot_id: str,
+                 policy_hash: str, root_identity: str):
+        require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
+        if conn.in_transaction:
+            raise ValueError('name scan writer requires its own connection')
+        if not math.isfinite(started_at) or started_at < 0:
+            raise ValueError('invalid name scan start time')
+        self.conn, self.workspace_id = conn, workspace_id
+        self.scan_id, self.started_at = uuid.uuid4().hex, started_at
+        self._pending: dict[str, InventoryFile] = {}
+        with conn:
+            conn.execute('INSERT INTO name_scans(workspace_id,scan_id,boot_id,policy_hash,root_identity,started_at,complete) '
+                         'VALUES(?,?,?,?,?,?,0) ON CONFLICT(workspace_id) DO UPDATE SET '
+                         'scan_id=excluded.scan_id,boot_id=excluded.boot_id,policy_hash=excluded.policy_hash,'
+                         'root_identity=excluded.root_identity,started_at=excluded.started_at,finished_at=NULL,'
+                         'complete=0,coverage_hash=NULL,error=NULL,files_seen=0,files_read=0',
+                         (workspace_id, self.scan_id, boot_id, policy_hash, root_identity, started_at))
+
+    def cached(self, path: str) -> InventoryFile | None:
+        pending = self._pending.get(path)
+        if pending is not None:
+            return pending
+        row = self.conn.execute('SELECT path,signature,code_state,content_digest,tokens FROM name_files '
+                                'WHERE workspace_id=? AND path=?', (self.workspace_id, path)).fetchone()
+        return None if row is None else InventoryFile(*row)
+
+    def put(self, item: InventoryFile) -> None:
+        self._pending[item.path] = item
+        if len(self._pending) >= 128:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self._pending:
+            return
+        require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
+        with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            current = read_scan(self.conn, self.workspace_id)
+            if current is None or current.scan_id != self.scan_id:
+                raise ValueError('another name scan replaced this attempt')
+            self.conn.executemany('INSERT INTO name_files VALUES(?,?,?,?,?,?,?) '
+                                  'ON CONFLICT(workspace_id,path) DO UPDATE SET scan_id=excluded.scan_id,'
+                                  'signature=excluded.signature,code_state=excluded.code_state,'
+                                  'content_digest=excluded.content_digest,tokens=excluded.tokens',
+                                  [(self.workspace_id, item.path, self.scan_id, item.signature,
+                                    item.code_state, item.content_digest, item.tokens) for item in self._pending.values()])
+        self._pending.clear()
+
+    def finish(self, *, finished_at: float, coverage_hash: str | None, error: str | None,
+               files_read: int) -> NameScan:
+        self.flush()
+        if not math.isfinite(finished_at) or finished_at < self.started_at:
+            error, coverage_hash, finished_at = 'clock moved backwards', None, self.started_at
+        complete = error is None and coverage_hash is not None
+        require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
+        with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            current = read_scan(self.conn, self.workspace_id)
+            if current is None or current.scan_id != self.scan_id:
+                raise ValueError('another name scan replaced this attempt')
+            if complete:
+                self.conn.execute('DELETE FROM name_files WHERE workspace_id=? AND scan_id<>?',
+                                  (self.workspace_id, self.scan_id))
+            count = self.conn.execute('SELECT count(*) FROM name_files WHERE workspace_id=? AND scan_id=?',
+                                      (self.workspace_id, self.scan_id)).fetchone()[0]
+            self.conn.execute('UPDATE name_scans SET finished_at=?,complete=?,coverage_hash=?,error=?,'
+                              'files_seen=?,files_read=? WHERE workspace_id=?',
+                              (finished_at, int(complete), coverage_hash, error, count, files_read, self.workspace_id))
+        return read_scan(self.conn, self.workspace_id)
+
+
+__all__ = ['init_name_inventory', 'name_inventory_faults', 'encode_tokens', 'decode_tokens',
+           'InventoryFile', 'NameScan', 'read_scan', 'inventory_files', 'InventoryWriter', 'remove_workspace_inventory']

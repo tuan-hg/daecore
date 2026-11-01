@@ -50,7 +50,8 @@ _INDEX = re.compile(rf'(?<![\w/\\])({_QUALIFIED})\[')
 _ATTRIBUTE = re.compile(rf'(?<=[)\]}}])\.({_QUALIFIED})')
 _CODE_REFERENCES = (_CALL, _INDEX, _ATTRIBUTE)
 _FILE = re.compile(r'(?:[^/\\\s]+\.[A-Za-z][A-Za-z0-9_]{0,15}|\.[A-Za-z][A-Za-z0-9_-]*)\Z')
-_FLAG = re.compile(r'(?<![\w-])--[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?(?![\w-]|\.[A-Za-z0-9_])')
+LONG_FLAG_PATTERN = r'(?<![\w-])--[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?(?![\w-]|\.[A-Za-z0-9_])'
+_FLAG = re.compile(LONG_FLAG_PATTERN)
 _WORD = re.compile(r'(?<![\w/\\@.-])\w[\w-]*(?:\.\w[\w-]*)*(?![\w/\\@-])')
 _HIDDEN_FILE = re.compile(r'(?<![\w./\\])\.[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*(?![\w/\\])')
 # Consume a whole path-bearing token before classifying it. A glob or a
@@ -218,4 +219,4 @@ def extract_names(text: str) -> tuple[NamedReference, ...]:
     return tuple(NamedReference(value, frozenset(kinds)) for value, kinds in sorted(found.items()))
 
 
-__all__ = ['NameKind', 'NamedReference', 'extract_names']
+__all__ = ['NameKind', 'NamedReference', 'LONG_FLAG_PATTERN', 'extract_names']

@@ -13,6 +13,7 @@ from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.storage.index.document_state import document_schema_faults, init_document_schema
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.model_policy import EMBED_DIM
+from daecore.storage.index.name_inventory import init_name_inventory, name_inventory_faults
 from daecore.storage.index.schema import (
     CHUNK_COLUMNS,
     CHUNK_DIGEST_COLUMNS,
@@ -153,6 +154,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         or any(chunk_column_diff(cur, 'chunk_parents'))
         or bool(search_schema_faults(conn))
         or bool(document_schema_faults(conn))
+        or bool(name_inventory_faults(conn))
     )
     if needs_rebuild:
         raise SchemaMismatchError(
@@ -191,6 +193,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
 
     init_search_schema(conn)
     init_document_schema(conn)
+    init_name_inventory(conn)
     from daecore.storage.index.payloads import initialize_retention
 
     initialize_retention(conn)

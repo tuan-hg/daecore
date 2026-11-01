@@ -93,6 +93,7 @@ LAYERS = {
             'daecore.daemon.database_observation',
             'daecore.daemon.scheduler',
             'daecore.daemon.resource_observation',
+            'daecore.daemon.name_observation',
             'daecore.daemon.serve',
             'daecore.daemon.services',
             'daecore.daemon.ticket_auth',

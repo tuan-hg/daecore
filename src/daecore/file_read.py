@@ -117,7 +117,8 @@ def _open_readonly(path: Path) -> int:
     return descriptor
 
 
-def _stamp(info: os.stat_result) -> tuple[int, int, int, int]:
+def regular_file_stamp(info: os.stat_result) -> tuple[int, int, int, int]:
+    """Identity and content-change metadata shared by reads and file caches."""
     # Windows path stat and handle stat differ in their ctime interpretation.
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
@@ -143,7 +144,7 @@ def open_checked_regular(path: Path | str, *, max_bytes: int | None = None, root
                 if max_bytes is not None and opened.st_size > max_bytes:
                     raise OSError('input exceeds its byte limit')
                 yield fd
-                if _stamp(os.fstat(fd)) != _stamp(opened):
+                if regular_file_stamp(os.fstat(fd)) != regular_file_stamp(opened):
                     raise FileChangedError('input changed while it was read')
         except Exception as exc:
             if os.name == 'nt':
@@ -161,10 +162,11 @@ def open_checked_regular(path: Path | str, *, max_bytes: int | None = None, root
     try:
         opened = os.fstat(fd)
         _require_regular(opened)
-        if _stamp(before) != _stamp(opened):
+        if regular_file_stamp(before) != regular_file_stamp(opened):
             raise FileChangedError('input changed while it was opened')
         yield fd
-        if _stamp(os.fstat(fd)) != _stamp(opened) or _stamp(target.lstat()) != _stamp(opened):
+        if (regular_file_stamp(os.fstat(fd)) != regular_file_stamp(opened)
+                or regular_file_stamp(target.lstat()) != regular_file_stamp(opened)):
             raise FileChangedError('input changed while it was read')
     finally:
         os.close(fd)
@@ -184,8 +186,15 @@ def _bounded_chunks(fd: int, max_bytes: int):
 
 def read_bounded_regular(path: Path | str, *, max_bytes: int, root: Path | None = None) -> bytes:
     """Read at most a fixed budget and reject replacement or growth during read."""
+    return read_regular_observation(path, max_bytes=max_bytes, root=root)[0]
+
+
+def read_regular_observation(path: Path | str, *, max_bytes: int, root: Path | None = None):
+    """Bind bounded bytes to the metadata of the actual opened file."""
     with open_checked_regular(path, max_bytes=max_bytes, root=root) as fd:
-        return b''.join(_bounded_chunks(fd, max_bytes))
+        stamp = regular_file_stamp(os.fstat(fd))
+        data = b''.join(_bounded_chunks(fd, max_bytes))
+    return data, stamp
 
 
 def copy_bounded_regular(source: Path | str, target: Path | str, *, max_bytes: int,
@@ -209,5 +218,5 @@ def copy_bounded_regular(source: Path | str, target: Path | str, *, max_bytes: i
     return digest.hexdigest()
 
 
-__all__ = ['FileChangedError', 'lexical_path', 'open_checked_regular',
-           'read_bounded_regular', 'copy_bounded_regular']
+__all__ = ['FileChangedError', 'lexical_path', 'regular_file_stamp', 'open_checked_regular',
+           'read_bounded_regular', 'read_regular_observation', 'copy_bounded_regular']

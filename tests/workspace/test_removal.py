@@ -1,5 +1,6 @@
 """Real encrypted withdrawal and configuration-journal recovery boundaries."""
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -53,7 +54,14 @@ def installation(tmp_path, monkeypatch):
 
 
 def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(installation):
+    from daecore.retrieval.name_scan import scan_workspace
+
     first, second, base, memory = installation
+    (Path(second.root_path) / 'code.py').write_text('other_workspace_name', encoding='utf-8')
+    with closing(connections.open_db(base, encryption_key=KEY)) as conn:
+        for entry in (first, second):
+            assert scan_workspace(conn, root=Path(entry.root_path), workspace_id=entry.workspace_id,
+                                  policy_hash='policy', boot_id='test').complete
     before = base.parent / 'retained.db'
     connections.snapshot_index_copy(base, before)
     pending = request_removal(first)
@@ -72,6 +80,8 @@ def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(i
         verify_payloads(conn)
         assert conn.execute('SELECT count(*) FROM search_atoms').fetchone()[0] == 2
         assert [row[0] for row in conn.execute('SELECT workspace_id FROM documents')] == [second.workspace_id]
+        assert [row[0] for row in conn.execute('SELECT workspace_id FROM name_scans')] == [second.workspace_id]
+        assert [tuple(row) for row in conn.execute('SELECT workspace_id,path FROM name_files')] == [(second.workspace_id, 'code.py')]
     with closing(connections.open_db_readonly(before, encryption_key=KEY, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
         assert conn.execute('SELECT count(*) FROM documents').fetchone()[0] == 2

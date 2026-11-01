@@ -44,6 +44,7 @@ def start_scheduler(
                                     incremental database reclamation using the
                                     same cleanup owners.
       ``resource_observation``    — dated hardware and disk evidence for status.
+      ``name_observation``        — completed workspace file/code-name scans.
 
     ``DAECORE_ARTIFACT_PRUNE_DISABLED`` is the emergency stop for
     ``artifact_prune``. There is no memory decay sweep: owned-memory attention
@@ -153,6 +154,11 @@ def start_scheduler(
 
     scheduler.register('resource_observation', REFRESH_SECONDS,
                        _admitted_task('daemon-scheduler', resource_observation_task(config, checkpoint_observer=observe_managed)))
+
+    from daecore.daemon.name_observation import NAME_SCAN_INTERVAL, name_observation_task
+
+    scheduler.register('name_observation', NAME_SCAN_INTERVAL,
+                       _admitted_task('name-observation', name_observation_task(config, stop_event=stop_event)))
 
     _loop_cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
 

@@ -136,7 +136,7 @@ BACKGROUND_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "projection-outbox", "cli-activation-drift-capture",
         "release-notice", "artifact-prune", "memory-store-initialize",
         "workspace-availability", "workspace-lifecycle", "facet-labeler",
-        "classifier-installation",
+        "classifier-installation", "name-observation",
         # Completed response writes record canonical history under their own
         # admitted operation, after the read-only tool scope has ended.
         "recall-return",
@@ -802,6 +802,11 @@ def _build_registry() -> dict[str, OperationDescriptor]:
                 (Authority.CONFIGURATION, Effect.OBSERVE),
             )
             if name == "daemon-scheduler"
+            else _claims(
+                (Authority.CONFIGURATION, Effect.OBSERVE),
+                (Authority.INDEX_GENERATION, Effect.REPLACE),
+            )
+            if name == "name-observation"
             else _claims(
                 (Authority.CONFIGURATION, Effect.MUTATE),
             )

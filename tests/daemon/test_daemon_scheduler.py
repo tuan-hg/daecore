@@ -413,7 +413,7 @@ class DaemonCommandSchedulerWiringTests:
         stop = threading.Event()
         stop.set()
         scheduler = daemon_services.start_scheduler(config=cfg, stop_event=stop)
-        assert set(scheduler._registered) == {'resource_observation'}
+        assert set(scheduler._registered) == {'resource_observation', 'name_observation'}
         assert not (tmp_path / 'scheduler_state.json').exists()
 
     def test_start_scheduler_registers_passive_release_refresh(

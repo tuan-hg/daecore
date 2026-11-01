@@ -111,6 +111,14 @@ rules choose its source-written or save time; source projection keeps file and
 passage observation clocks bound to their own bytes. Readers carry those facts
 with their captured text instead of looking them up again while rendering.
 
+Workspace name observations reuse discovery's traversal and ignore rules and
+the parser's declared-source membership. The scheduler invokes `retrieval.name_scan`
+in the background; `storage.index.name_inventory` owns its encrypted file cache
+and completion records. `name_presence` owns code-file eligibility and exact
+matching, while `named_references` extracts candidates from written memory.
+Incomplete scans supply no absence evidence. These observations do not change
+search ranking or memory lifecycle.
+
 Disk admission shares one standard-library-only helper for free-space
 observations and requirements grouped by volume. Each operation owns its
 required bytes, safety margin and response to missing capacity information.
