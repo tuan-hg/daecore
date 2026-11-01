@@ -271,7 +271,8 @@ def _memory_activity(reader, consent, after, *, memory_read):
             cursor.close()
 
 
-def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snapshot, cursor=None):
+def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snapshot, cursor=None,
+                            open_names_index=None):
     """Return a bounded current view and refuse a mixed read after mutation.
 
     Source observation stamps survive unchanged rebuilds. Memory ordering uses
@@ -330,10 +331,14 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
             if reader is not None:
                 from daecore.memory.policy import record_is_consented
                 from daecore.memory.read_facts import MemoryRead
+                from daecore.retrieval.name_history import current_name_support
                 from daecore.server.reads.links import support_view
 
+                names_index = searcher.conn if index_state is not None else (
+                    stack.enter_context(open_names_index()) if open_names_index is not None else None)
                 memory_read = MemoryRead(reader, citations=support_view(
                     searcher.conn if index_state is not None else None, selection.workspace_ids, policy),
+                    names=current_name_support(reader, names_index),
                     admit=lambda record: record_is_consented(record, policy['consent']))
                 memory, unreadable, stale = _memory_activity(reader, policy['consent'], after, memory_read=memory_read)
                 if unreadable:

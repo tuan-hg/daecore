@@ -102,7 +102,6 @@ class PresentedEvidence(MemoryReadFacts):
     # The workspaces that saved a memory's exact text, when more than one did;
     # the reply names them publicly.
     origin_workspace_ids: NotRequired[list[str]]
-    # What happened to the memory's cited support: changed, gone or moved.
     # Connections an agent can investigate, by type (cites, links_to) and
     # direction (out, in, both): a memory's own; for a passage, the links
     # its file writes.
@@ -251,7 +250,8 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
 
 # Removal order sacrifices connection and secondary labels before the primary
 # source citation.
-# Correction and origin cues are required and never trimmed to fit.
+# Correction, support (including names), origin cues and dates are required
+# and never trimmed to fit.
 # Note text fills spare room after evidence; its disclosure header is required.
 OPTIONAL_METADATA = ('file_links', 'links', 'section_path', 'source_path')
 

@@ -283,7 +283,7 @@ Show which memories need attention and how memory is made up
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `-v, --verbose` | List every memory that needs attention |
+| `-v, --verbose` | List every memory with citations to recheck |
 | `--json` | Emit a JSON result |
 
 ```bash

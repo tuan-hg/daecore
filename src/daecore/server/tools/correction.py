@@ -159,16 +159,15 @@ def correct_memory(
     (`update_citations`), or imported `imp_` memory and `corp_` passages,
     which change at their source. Nothing is erased: targets stay retained
     for inspection and history, linked to their replacement.
+    A correction clears the targets' missing-name warnings; its replacement
+    starts a new observation history. A note alone does not clear a warning.
 
-    Effective use: read each target's current text first: a recall or browse
-    item that arrived whole gives its id and revision; inspect a shortened
-    one. Merge only memories that state one fact: similar headings or
-    neighboring passages are not duplicates, and independent decisions stay
-    separate; workspace origins may differ. A target's notes stay with it,
-    so fold what still holds into `new_content` or add a note to the
-    replacement. Exact wording of a retained memory reuses it, with its dated
-    context, as a new decision; if a later memory replaced that one, the
-    later memory must be a target.
+    Effective use: read each target whole and keep its revision. Merge only
+    one fact; similar headings or nearby passages are not duplicates. Keep
+    independent decisions separate; workspace origins may differ. Target
+    notes stay on the target: carry valid context into the replacement or
+    a new note. Exact retained wording reuses that memory as a new decision
+    with its dated context; any later replacement must also be a target.
 
     Arguments: `operation` (required): `replace`, `retire` or `merge`, never
     inferred. `targets` (required): owned `mem_` memories, each `id` with the

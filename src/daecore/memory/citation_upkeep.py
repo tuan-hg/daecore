@@ -13,8 +13,6 @@ from typing import Literal, NotRequired, TypedDict
 from daecore.memory.records.citations import citations_revision_for, cites_document
 
 SUPPORT_PRIORITY = ('gone', 'changed', 'moved')
-# Why nothing was read: the memories a forget erases are never shown first.
-_ERASURE_OWED = 'a forget is due but not yet applied; Daecore applies it before its next search or save'
 
 
 class CitationRepair(TypedDict):
@@ -207,7 +205,7 @@ def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemo
     """
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids
-    from daecore.storage.index import connections
+    from daecore.memory.support_reads import upkeep_snapshot
     from daecore.workspace.registry import load_registry_cached
 
     consent = consent_state()
@@ -216,33 +214,12 @@ def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemo
                         *(entry.workspace_id for entry in registry.workspaces if not entry.disabled)))
     roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
     found: list[FlaggedMemory] = []
-    applied = _applied_erasure(config, store)
-    with store.backend.query_snapshot() as reader:
-        conn = connections.open_db_readonly(index_path, allow_wal=True, require_current_schema=True, metadata_only=True)
-        try:
-            conn.execute('BEGIN')
-            counts = citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
-                                      consent=consent, flagged=found, observe=reader.observe_record)
-        finally:
-            try:
-                conn.rollback()
-            finally:
-                conn.close()
-    # A forget applied while the snapshot was open may have erased a memory it read.
-    if _applied_erasure(config, store) != applied:
-        raise RuntimeError(_ERASURE_OWED)
+    with upkeep_snapshot(store, index_path, config=config) as (reader, conn):
+        counts = citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
+                                  consent=consent, flagged=found, observe=reader.observe_record)
     if flagged is not None:
         flagged.extend(sorted(found, key=lambda item: (SUPPORT_PRIORITY.index(item['status']), item['id'])))
     return counts
-
-
-def _applied_erasure(config, store) -> int:
-    """How many erasures the store has applied; a forget still owed refuses the read."""
-    from daecore.memory.forget import erasure_convergence_required
-
-    if erasure_convergence_required(config, store=store):
-        raise RuntimeError(_ERASURE_OWED)
-    return store.backend.erasure_generation_floor()
 
 
 def workspace_roots() -> dict[str, str]:

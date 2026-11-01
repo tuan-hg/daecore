@@ -48,6 +48,7 @@ def build_memory_health(*, store=None) -> dict:
         return {
             'observed_at': calendar().show(now),
             'citations': _section(lambda: _citations(store, config)),
+            'names': _section(lambda: _names(store, config)),
             'composition': _section(lambda: _composition(store, now)),
             'age': _section(lambda: _age(store, today)),
             'clients': _section(lambda: _creators(store, 'creator_client')),
@@ -59,7 +60,7 @@ def build_memory_health(*, store=None) -> dict:
 def report_complete(report: dict) -> bool:
     """Whether every section answered, including a section that does not apply."""
     return all(report[name]['state'] in _COMPLETE_STATES
-               for name in ('citations', 'composition', 'age', 'clients', 'models', 'changes'))
+               for name in ('citations', 'names', 'composition', 'age', 'clients', 'models', 'changes'))
 
 
 def _section(read) -> dict:
@@ -101,6 +102,21 @@ def _citations(store, config) -> dict:
 
 def _empty_backlog() -> dict:
     return dict.fromkeys(('needs_rechecking', 'gone', 'changed', 'moved', 'pending', 'current', 'checked'), 0)
+
+
+def _names(store, config) -> dict:
+    from daecore.daemon.process_control import owned_daemon_start
+    from daecore.retrieval.name_history import observation_epoch, read_names_upkeep
+    from daecore.storage.index import profiles
+
+    if store is None:
+        return {'flagged_memories': 0}
+    profile = profiles.read_index_profile(config.index_path)
+    if not profile.exists:
+        raise _NotApplicable('no search index has been built yet')
+    owner = owned_daemon_start()
+    return read_names_upkeep(store, profile.resolved_index_path, config=config,
+                             boot_id=observation_epoch(*owner) if owner is not None else None)
 
 
 def _composition(store, now) -> dict:

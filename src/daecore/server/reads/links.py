@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -99,6 +99,28 @@ def support_view(conn, workspaces, policy):
              (policy.get('registry') or {}).get('workspaces', ()) if entry.get('root_path')}
     scopes = (*workspaces, *consented_source_ids(policy['consent']))
     return IndexCitationView(conn, scopes, roots=roots)
+
+
+@contextmanager
+def optional_support_index():
+    """Borrow the existing index for optional support without starting a build."""
+    from daecore.server.lifecycle import get_context
+
+    with ExitStack() as readers:
+        try:
+            index = readers.enter_context(get_context().inspection_index())
+        except Exception:  # noqa: BLE001 - canonical evidence remains readable without optional index support
+            index = None
+        yield index
+
+
+@contextmanager
+def optional_name_support(reader):
+    """Compose pending memory's optional name evidence under the held reads."""
+    from daecore.retrieval.name_history import current_name_support
+
+    with optional_support_index() as index:
+        yield current_name_support(reader, index)
 
 
 def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
@@ -374,7 +396,9 @@ def recall_support(
     when other text in the cited scope changed, and ``moved`` when the cited
     file probably moved and no agent has confirmed it. Document citations are
     read from the status cache alone, never judged afresh, so a memory whose
-    projection is still pending carries no flag.
+    projection is still pending carries no document-citation flag. Names
+    use current installation-wide scan evidence, independent of the selected
+    document scopes and of projection status.
 
     Connections name citations and written links an agent can investigate, by type and
     direction (``out``, ``in`` or ``both``): a memory ``cites`` when one of its
@@ -388,9 +412,10 @@ def recall_support(
     """
     from functools import cache
 
-    from daecore.memory.citation_upkeep import citation_support
     from daecore.memory.index_projection import current_memory_linkers
     from daecore.memory.records.citations import cites_document, record_citations
+    from daecore.memory.support import memory_support
+    from daecore.retrieval.name_history import current_name_support
     from daecore.server.reads.browse_links import cited_memories, mentioned_memories
     from daecore.storage.index.citation_reading import IndexCitationView
 
@@ -412,6 +437,7 @@ def recall_support(
             observation = observation_for(identity)
             return observation.record if observation is not None else None
         view = IndexCitationView(conn, access.scopes, roots=access.roots)
+        names = current_name_support(snapshot.backend, conn) if memories else None
         selected = []
         records = []
         for memory_id in memories:
@@ -426,8 +452,11 @@ def recall_support(
             records.append(record)
             selected.append((memory_id, record_citations(record)))
         view.prefetch(entry for _memory, citations in selected for _owner, entry in citations)
+        if names is not None:
+            names.prefetch(records)
         for memory_id, citations in selected:
-            repair = citation_support(observation_for(memory_id), view, record_for, access.admit)
+            repair = memory_support(observation_for(memory_id), view, record_for, access.admit,
+                                    missing_names=names.missing(record_for(memory_id)) if names is not None else ())
             if repair is not None:
                 flags[memory_id] = repair
             if any(_followable(entry, view, record_for, access, cites_document(entry)) for _owner, entry in citations):
@@ -516,6 +545,7 @@ __all__ = [
     'link_access',
     'link_snapshot',
     'mentions_uncited_files',
+    'optional_support_index', 'optional_name_support',
     'reader_access',
     'recall_support',
 ]

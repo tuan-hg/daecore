@@ -22,7 +22,7 @@ def _wire_memory(memory_sub):
     )
     health_p.set_defaults(_skip_autonomous_housekeeping=True)
     health_p.add_argument('-v', '--verbose', action='store_true',
-                          help='List every memory that needs attention')
+                          help='List every memory with citations to recheck')
     health_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
     health_p.set_defaults(memory_func=lazy('commands.memory.health', 'cmd_health'))
 

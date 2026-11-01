@@ -117,7 +117,9 @@ def test_scheduler_callbacks_in_one_process_share_its_proved_epoch(installed_wor
             identities.append(read_scan(conn, entry.workspace_id).boot_id)
         finally:
             conn.close()
-    assert identities == [name_observation.current_observation_epoch()] * 2
+    from daecore.retrieval.name_history import current_observation_epoch
+
+    assert identities == [current_observation_epoch()] * 2
 
 
 @pytest.mark.parametrize('change', ['delete', 'exact_move'])

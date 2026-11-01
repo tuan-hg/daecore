@@ -462,16 +462,15 @@ still being discussed. Not for a claim that still holds but needs context
 (`update_citations`), or imported `imp_` memory and `corp_` passages,
 which change at their source. Nothing is erased: targets stay retained
 for inspection and history, linked to their replacement.
+A correction clears the targets' missing-name warnings; its replacement
+starts a new observation history. A note alone does not clear a warning.
 
-Effective use: read each target's current text first: a recall or browse
-item that arrived whole gives its id and revision; inspect a shortened
-one. Merge only memories that state one fact: similar headings or
-neighboring passages are not duplicates, and independent decisions stay
-separate; workspace origins may differ. A target's notes stay with it,
-so fold what still holds into `new_content` or add a note to the
-replacement. Exact wording of a retained memory reuses it, with its dated
-context, as a new decision; if a later memory replaced that one, the
-later memory must be a target.
+Effective use: read each target whole and keep its revision. Merge only
+one fact; similar headings or nearby passages are not duplicates. Keep
+independent decisions separate; workspace origins may differ. Target
+notes stay on the target: carry valid context into the replacement or
+a new note. Exact retained wording reuses that memory as a new decision
+with its dated context; any later replacement must also be a target.
 
 Arguments: `operation` (required): `replace`, `retire` or `merge`, never
 inferred. `targets` (required): owned `mem_` memories, each `id` with the
@@ -1097,7 +1096,9 @@ Description:
 ```text
 Report Daecore's own state: whether memory and document search can
 serve, content counts, pending search updates, models, citations needing
-a recheck with their repairs, and problems found. Read-only; no model runs.
+a recheck with their repairs, memories with missing names, and problems
+found. `names.flagged_memories` is null while current complete workspace
+coverage is unknown. Read-only; no model runs.
 
 Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
 a write could not confirm its outcome, and to find memories whose
@@ -1162,26 +1163,22 @@ over them.
 Description:
 
 ```text
-Read one item exactly by id: a memory's whole body, history, notes,
-citations and edit tokens, a document passage, or an indexed file or
-heading page by page. With links=true it lists the item's connections.
+Read one item by id: a memory's whole body, history, notes, citations
+and edit tokens, or an indexed passage, file or heading. With links=true,
+list its connections.
 
-Use when a returned id needs its exact record, a cut excerpt whole, its
-correction history, provenance or notes, or the tokens for an edit. Not a
-search: find ids with `recall`, `browse` or `recent_context`, and follow
-connections further with `explore_link`.
+Use for exact wording, correction history, provenance, notes or edit
+tokens. Find ids with `recall`, `browse` or `recent_context`; follow
+connections with `explore_link`.
 
-Effective use: for how a decision changed, request include=["lineage"]
-(reasons, dates and merge branches), then ["bodies"] for earlier wording;
-for a memory's author and origin, ["provenance", "events"]; for where a
-passage occurs in its source, ["occurrence"]. Follow
-`cursor` until none is returned, keeping `include` unchanged: events,
-lineage and bodies share one cursor, and bodies page up to 32 whole
-records toward 24,000 bytes, with dates in `body_dates` keyed by the same ids.
-Every evidence item keeps `recorded_at` and `time_basis`.
-links=true lists every link one item holds,
-followed or not, with citation status, unavailable reasons and repairs;
-`explore_link` walks resolved links up to 3 hops.
+Effective use: request ["lineage"] for correction reasons, dates and
+branches, then ["bodies"] for earlier wording; ["provenance", "events"]
+for authorship; ["occurrence"] for passage location. Follow `cursor`
+until absent, keeping `include` unchanged. Events, lineage, bodies and
+names share it; bodies page up to 32 whole records toward 24,000 bytes,
+dated in `body_dates`. Items keep `recorded_at` and `time_basis`.
+links=true lists every held link, followed or not, with status, reasons
+and repairs; `explore_link` walks resolved links up to 3 hops.
 
 Arguments: `id` (required): a `mem_`, `imp_`, `corp_` or `doc_` id a read
 tool returned; the short form or a unique prefix of at least 8 characters
@@ -1189,7 +1186,7 @@ after the underscore works. `memory_revision` (default none): require the
 state an earlier read returned; a changed memory refuses.
 `include` (default []): extra sections. For memory:
 events, delivered_queries, scores, lineage, lifecycle_details, hashes,
-bodies and provenance; for a passage: context, hashes, occurrence and scores;
+bodies, provenance and names; for a passage: context, hashes, occurrence and scores;
 none for a `doc_` or with links=true. `cursor` (default none): the
 previous reply's cursor (`links.cursor` with links=true), with `id` and
 `include` unchanged. `links` (default false): list connections instead of
@@ -1205,7 +1202,11 @@ also need `note_id` and `note_revision`, and citations
 `correction` separates the immediate `replaced_by` from the resolved
 `current_id`, and its events carry each correction's id and reason.
 `support` names known citation problems and their repair route, or says
-the lookup was unavailable. `more` lists sections not requested. A `corp_`
+the lookup was unavailable. `support.names` warns of missing names:
+["names"] gives exact spellings, workspaces, dates and exact-move hints.
+`workspace_offset` and `workspaces_total` describe split groups; `total`
+counts distinct names. Check current code before correcting. `more`
+lists omitted sections. A `corp_`
 shows its indexed text and source dates. A `doc_` pages the indexed file
 or heading within 24,000 bytes: join `content` in `offset_chars` order;
 `original_chars` is the full length.
@@ -1237,7 +1238,7 @@ lifecycle credit.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "description": "The preceding reply's cursor; with links: true, links.cursor. Keep id and include unchanged. Omit to start. Events, lineage and bodies share one cursor; finished sections do not restart.",
+      "description": "The preceding reply's cursor; with links: true, links.cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies and names share one cursor; finished sections do not restart.",
       "type": "string"
     },
     "history": {
@@ -1251,7 +1252,7 @@ lifecycle credit.
     },
     "include": {
       "default": [],
-      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates); lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates); lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity); names (every exact missing name, its workspaces and observation dates, paged). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
       "items": {
         "enum": [
           "events",
@@ -1262,6 +1263,7 @@ lifecycle credit.
           "hashes",
           "bodies",
           "provenance",
+          "names",
           "context",
           "occurrence"
         ],
@@ -1316,11 +1318,10 @@ Search saved memory and indexed project documents by relevance for prior
 decisions, reasons, constraints and lessons. Returns up to 20 ranked items
 whose ids and `memory_revision` tokens feed `inspect` and the edit tools.
 
-Use when earlier work could change the answer, including before asking the
-user to reconstruct it; skip questions this conversation already answered.
-Not for every match of a word, author or date (`browse`), exact counts
-(`fetch_stats`), recent changes (`recent_context`), one item in full
-(`inspect`) or an item's connections (`explore_link`).
+Use when prior work could change the answer, before asking the user to
+reconstruct it; skip questions already answered here. Use `browse` for
+every match, `fetch_stats` for counts, `recent_context` for changes,
+`inspect` for one full record and `explore_link` for connections.
 
 Effective use: answer from the whole items, and inspect a shortened item
 before relying on it. Recall ranks its best 20 and never lists every
@@ -1353,7 +1354,12 @@ and why; `annotations` counts its notes and shows dated ones that fit.
 `support` flags a citation whose source `changed`, is `gone` or probably
 `moved`, with its edge id, repair tool and tokens (`more`: further flags;
 `unavailable`: support could not be checked): check the source, then
-repair the citation or correct the claim. `links` names a memory's
+repair the citation or correct the claim. `support.names` lists up to five
+distinct names seen after saving and missing for at least 24 hours of
+complete workspace scans, with missing dates, exact `total` and a `details`
+inspection call. Truncated previews are marked. This never changes ranking
+or proves the claim wrong; check current code before correcting.
+`links` names a memory's
 `cites` and `links_to`, `file_links` the links in a passage's file.
 `workspace` and `origin_workspaces` name origins, not where an item
 applies. `relevance` or `below_relevance_threshold` marks a weak match;

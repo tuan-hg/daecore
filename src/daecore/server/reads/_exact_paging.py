@@ -33,6 +33,7 @@ class _MemorySource:
     def __init__(self, snapshot, request, selection, *, now_text, matcher):
         from daecore.memory.policy import record_is_consented
         from daecore.memory.read_facts import MemoryRead
+        from daecore.retrieval.name_history import current_name_support
         from daecore.server.reads.links import support_view
 
         self.snapshot, self.request = snapshot, request
@@ -40,6 +41,7 @@ class _MemorySource:
         self.memory_read = MemoryRead(snapshot.reader, citations=support_view(
             snapshot.searcher.conn if snapshot.searcher is not None else None,
             selection.workspace_ids, snapshot.policy),
+            names=current_name_support(snapshot.reader, snapshot.searcher.conn if snapshot.searcher is not None else None),
             admit=lambda record: record_is_consented(record, snapshot.policy['consent']))
         self.link_read = snapshot.link_read(request.population, selection)
 

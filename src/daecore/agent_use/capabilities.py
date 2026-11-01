@@ -647,8 +647,8 @@ COMMON_ROUTES = (
     "A wrong, stale or duplicated memory: `correct_memory` (`replace`, `retire` or `merge`) with each "
     "target's `memory_revision` from a whole read; right but incomplete: `annotate_memory`; changed "
     "evidence: `update_citations`; an accidental correction: `revert_correction` with its `corr_` id.",
-    "A `support` flag: read the claim and check the source, then apply its repair block, or correct the "
-    "claim if it is wrong.",
+    "A `support` flag: check source or code; repair citations or inspect missing `names`. "
+    "Correct only a wrong claim.",
     "Empty, slow or refused retrieval: `health`; a lost write's result: repeat the identical call within "
     "the hour.",
 )

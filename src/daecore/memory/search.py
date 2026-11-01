@@ -31,8 +31,9 @@ class MemorySearchHit:
     read_facts: dict[str, Any] | None = None
 
 
-def pending_context_hit(store, query: str, *, limit: int, admits, seen: set[str]):
+def pending_context_hit(store, query: str, *, limit: int, admits, seen: set[str], open_names=None):
     """Choose the newest eligible pending write and read its facts together."""
+    from contextlib import nullcontext
     from dataclasses import replace
 
     from daecore.memory.consent import consent_state
@@ -41,14 +42,17 @@ def pending_context_hit(store, query: str, *, limit: int, admits, seen: set[str]
 
     consent = consent_state()
     with store.backend.query_snapshot() as reader:
-        read = MemoryRead(reader, admit=lambda record: record_is_consented(record, consent))
         for observation in reversed(reader.pending_projection_observations(limit=limit)):
             record = observation.record
             if not admits(record):
                 continue
             hit = None if record.id in seen else score_memory(
                 record, query, consent=consent, memory_revision=observation.memory_revision)
-            return replace(hit, read_facts=read.facts(observation)) if hit is not None else None
+            if hit is None:
+                return None
+            with open_names(reader) if open_names is not None else nullcontext(None) as names:
+                read = MemoryRead(reader, names=names, admit=lambda record: record_is_consented(record, consent))
+                return replace(hit, read_facts=read.facts(observation))
     return None
 
 

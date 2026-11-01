@@ -40,7 +40,8 @@ PROCEDURE_SENTENCES: tuple[str, ...] = (
     "memory, merge true duplicates, annotate a still-correct memory, undo a "
     "mistaken correction, or repair its source within existing authority; "
     "never add a contradicting record.",
-    "When support is flagged, check the source, then re-cite or correct the memory.",
+    "When support flags citations or missing names, check the source or code, "
+    "then re-cite or correct the memory if needed.",
 )
 PROCEDURE_EXCLUSIONS = (
     "Session start performs no retrieval; a self-contained trivial task or "
@@ -94,7 +95,8 @@ the whole.
   add a contradicting record.
   When work fixes a defect or retires a mechanism, find and correct the
   memories that describe it in the same turn.
-- When support is flagged, check the source, then re-cite or correct the memory.
+- When support flags citations or missing names, check the source or code,
+  then re-cite or correct the memory if needed.
 - Do this without waiting for the user to name Daecore; when an operation is
   unavailable or needs the user's choice, say briefly what would help.
   Nothing is stored when no durable reusable information changed.

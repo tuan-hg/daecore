@@ -3,6 +3,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from daecore.evidence_dates import ContentDate
 from daecore.memory.citation_upkeep import CitationBacklog, CitationRepair
+from daecore.memory.name_support import NamesDetails, NamesHealth
 from daecore.memory.read_facts import MemoryReadFacts
 from daecore.retrieval.presentation import (
     PresentedEvidence,
@@ -442,6 +443,7 @@ class HealthPacket(ToolPacket):
     index: NotRequired[IndexHealth]
     capacity: NotRequired[Capacity]
     citations: NotRequired[HealthCitations]
+    names: NotRequired[NamesHealth]
     notices: NotRequired[list[Notice]]
 
 
@@ -557,6 +559,7 @@ NEIGHBOR_EXCERPT_BYTES = 64
 
 
 class InspectionPayload(TypedDict, total=False):
+    names: NamesDetails
     """Complete exact-read details, including primary and expanded evidence."""
 
     retirement: dict[str, Any]

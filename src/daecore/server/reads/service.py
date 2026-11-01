@@ -103,6 +103,7 @@ def _memory_context(
 
     from daecore.memory.search import pending_context_hit
     from daecore.retrieval.context_composer import PENDING_SCAN, prepare_memory_context
+    from daecore.server.reads.links import optional_name_support
     from daecore.server.reads.recall import MEMORY_STORE_UNAVAILABLE
 
     if not request.memory_prefixes:
@@ -162,7 +163,8 @@ def _memory_context(
             hits=None if index_degradation else memory_hits,
             now=operation_now,
             pending_hit=pending_context_hit(store, request.query or '', limit=PENDING_SCAN,
-                                            admits=pending_admits, seen={hit.record.id for hit in memory_hits or ()}),
+                                            admits=pending_admits, seen={hit.record.id for hit in memory_hits or ()},
+                                            open_names=optional_name_support),
         )
         for item in context.get('items') or []:
             metadata = memory_rank_metadata.get(item.get('memory_id'), {})
@@ -754,6 +756,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
     from contextlib import ExitStack
 
     index_connection = None
+    names_index = None
     citations = None
     with ExitStack() as readers:
         if parsed.kind in {EvidenceKind.MEMORY, EvidenceKind.IMPORTED}:
@@ -761,9 +764,11 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
             # Source support is optional to the exact canonical read. A
             # missing index is disclosed by the shared support projection.
             try:
+                from daecore.server.reads.links import optional_support_index
                 from daecore.storage.index.citation_reading import IndexCitationView
 
-                support_connection = readers.enter_context(get_context().inspection_index())
+                support_connection = readers.enter_context(optional_support_index())
+                names_index = support_connection
                 if support_connection is not None:
                     enabled, roots, imports = _inspection_document_scope(support_connection, get_context().config())
                     citations = IndexCitationView(support_connection, (*enabled, *imports), roots=roots)
@@ -794,6 +799,8 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
         from daecore.storage.database import ReadPoolRetired
 
         try:
+            from daecore.retrieval.name_history import current_name_support
+
             payload = inspect_evidence(
                 reference,
                 store=store,
@@ -805,6 +812,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
                 classifier_installed=features.classifier_installed if features is not None else None,
                 lineage_after=lineage_after,
                 citations=citations,
+                names_factory=lambda reader: current_name_support(reader, names_index),
                 selections=(
                     {EvidenceKind.CORPUS: _visible_passages(config)}
                     if parsed.kind is EvidenceKind.CORPUS else

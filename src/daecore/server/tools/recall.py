@@ -185,11 +185,10 @@ def recall(
     decisions, reasons, constraints and lessons. Returns up to 20 ranked items
     whose ids and `memory_revision` tokens feed `inspect` and the edit tools.
 
-    Use when earlier work could change the answer, including before asking the
-    user to reconstruct it; skip questions this conversation already answered.
-    Not for every match of a word, author or date (`browse`), exact counts
-    (`fetch_stats`), recent changes (`recent_context`), one item in full
-    (`inspect`) or an item's connections (`explore_link`).
+    Use when prior work could change the answer, before asking the user to
+    reconstruct it; skip questions already answered here. Use `browse` for
+    every match, `fetch_stats` for counts, `recent_context` for changes,
+    `inspect` for one full record and `explore_link` for connections.
 
     Effective use: answer from the whole items, and inspect a shortened item
     before relying on it. Recall ranks its best 20 and never lists every
@@ -222,7 +221,12 @@ def recall(
     `support` flags a citation whose source `changed`, is `gone` or probably
     `moved`, with its edge id, repair tool and tokens (`more`: further flags;
     `unavailable`: support could not be checked): check the source, then
-    repair the citation or correct the claim. `links` names a memory's
+    repair the citation or correct the claim. `support.names` lists up to five
+    distinct names seen after saving and missing for at least 24 hours of
+    complete workspace scans, with missing dates, exact `total` and a `details`
+    inspection call. Truncated previews are marked. This never changes ranking
+    or proves the claim wrong; check current code before correcting.
+    `links` names a memory's
     `cites` and `links_to`, `file_links` the links in a passage's file.
     `workspace` and `origin_workspaces` name origins, not where an item
     applies. `relevance` or `below_relevance_threshold` marks a weak match;
@@ -560,10 +564,13 @@ def recent_context(
                 # Current activity can still read canonical memory when
                 # the independently derived corpus index cannot be opened.
                 pass
+        from daecore.server.reads.links import optional_support_index
+
         page = recent_context_snapshot(
             searcher=searcher,
             memory_backend=store.backend if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
+            open_names_index=optional_support_index,
         )
     except PageError as exc:
         return failed(exc.code, str(exc))

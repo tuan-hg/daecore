@@ -365,6 +365,7 @@ def _inspect_store_record(
     show=None,
     lineage_after: int | None = None,
     citations=None,
+    names=None,
 ) -> dict[str, Any]:
     record = observation.record
     owned = record.is_owned
@@ -396,8 +397,10 @@ def _inspect_store_record(
     from daecore.memory.read_facts import MemoryRead
 
     consent = consent_state()
-    read = MemoryRead(store, citations=citations, admit=lambda item: record_is_consented(item, consent))
+    read = MemoryRead(store, citations=citations, names=names,
+                      admit=lambda item: record_is_consented(item, consent))
     payload['read_facts'] = read.facts(observation)
+    payload['names'] = read.names_details(record)
     payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)
     if owned:
@@ -715,6 +718,7 @@ def inspect_evidence(
     classifier_installed: bool | None = None,
     lineage_after: int | None = None,
     citations=None,
+    names_factory=None,
 ) -> dict[str, Any]:
     """Resolve one exact recall reference into its retained evidence.
 
@@ -769,6 +773,7 @@ def inspect_evidence(
                 reader, observation, include_bodies=include_bodies, events_limit=events_limit,
                 events_offset=events_offset, contract=contract, classifier_installed=classifier_installed,
                 now=at, show=show, lineage_after=lineage_after, citations=citations,
+                names=names_factory(reader) if names_factory is not None else None,
             )
 
     if store is not None and reference.startswith(('mem_', 'imp_')):

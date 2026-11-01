@@ -101,7 +101,7 @@ Cite only what a claim rests on. To refer to a memory it replaces, overturns or
 only names, write the id as a mention: a citation to a retired memory reads
 `gone`, and the correction itself records the replacement.
 
-When recall flags `support`, check the source. Its repair details name the
+When `support` flags a citation, check the source. Its repair details name the
 citation's edge id and the memory's `citations_revision` for `update_citations`.
 Edit a citation in place, by its edge id with the target and quotes it should
 have now; an unchanged edit renews it. A citation can also be removed without a
@@ -118,6 +118,25 @@ is deleted when its passage's words change or the passage goes.
 Save replies summarize outgoing links; correction replies list current
 referrers, with an inspection route for more. These summaries follow the write
 and cannot undo it; an unavailable summary is reported separately.
+
+`support.names` warns when a path, code name or flag was present after the
+memory was saved and has been absent across complete workspace scans for at
+least 24 hours. It shows up to five distinct names, missing dates, and a total.
+Names that are still present in another registered workspace do not qualify.
+Unknown coverage, such as an interrupted scan or unavailable workspace,
+cannot establish absence. Scans run hourly while Daecore is running, so a
+warning can arrive later than 24 hours.
+
+Check the current code before deciding the claim is outdated. Use the warning's
+`details` call, or `inspect` with `include: ["names"]`, for exact names and all
+workspace details; follow its cursor when present. Explicit truncation flags
+mark shortened previews. A correction clears the warning and starts new
+observations for its replacement; a note alone does not. The warning changes
+neither ranking nor the memory's tier.
+
+`health` and `daecore memory health` also count memories with missing names.
+A null count means current complete workspace coverage is unknown, including
+until the running daemon finishes fresh scans after a restart.
 
 `health` and `daecore memory health` count visible current citations whose
 support is changed, gone or probably moved. Pending evaluation is separate.

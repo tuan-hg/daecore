@@ -1,0 +1,293 @@
+"""Names evidence reaches every served view without changing result selection."""
+from contextlib import closing
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from daecore.config import load_authority, resolve_workspace_policy
+from daecore.memory import index_projection
+from daecore.memory.name_state import ABSENCE_SECONDS, NameObservation
+from daecore.retrieval.name_history import current_observation_epoch
+from daecore.storage.index import connections
+from daecore.storage.index.name_inventory import InventoryWriter
+from daecore.time_utils import utc_now
+from daecore.workspace.filesystem import root_identity
+from daecore.workspace.registry import Registry, load_registry, save_registry
+from tests._helpers.evidence_ids import shown
+from tests._helpers.replies import rendered
+from tests.server.test_memory_read_facts import _views
+from tests.server.test_recall_support import served as served
+
+pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
+
+
+def remember(served, text, *, project=True):
+    _, base, store = served
+    record = store.remember(text, now=utc_now() - timedelta(days=3)).record
+    if project:
+        with closing(connections.open_db(base)) as conn:
+            index_projection.project_record(conn, record, [1., 0., 0.])
+            conn.commit()
+    return record
+
+
+def observe(served, *, present=False, age=0, boot=None, complete=True):
+    _, base, store = served
+    registry = load_registry()
+    registry = Registry(tuple(replace(entry, root_identity=root_identity(Path(entry.root_path)))
+                              for entry in registry.workspaces))
+    save_registry(registry)
+    authority = load_authority('ordinary')
+    scans = []
+    start = utc_now().timestamp() - age
+    with closing(connections.open_db(base)) as conn:
+        for entry in registry.workspaces:
+            writer = InventoryWriter(conn, entry.workspace_id, started_at=start,
+                boot_id=boot or current_observation_epoch(), root_identity=entry.root_identity,
+                policy_hash=resolve_workspace_policy(authority, entry.workspace_id).policy_hash)
+            scans.append(writer.finish(finished_at=start + .01, coverage_hash='a' * 64,
+                         error=None if complete else 'interrupted', files_read=0))
+    capture = store.capture_name_targets()
+    store.commit_name_observations(capture, {target: tuple(NameObservation(
+        scan.workspace_id, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at,
+        scan.coverage_hash, present if scan.complete else None) for scan in scans) for target in capture.targets})
+
+
+def flag(served):
+    observe(served, present=True, age=ABSENCE_SECONDS * 2)
+    observe(served, age=ABSENCE_SECONDS + 100)
+    observe(served)
+
+
+def test_all_served_memory_views_keep_the_same_flag_and_date(served, monkeypatch):
+    from datetime import timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    tools, _, _ = served
+    record = remember(served, 'The installer uses `OldInstaller` and `old.py`.')
+    flag(served)
+    supports = []
+    for name, item in _views(tools, record.id):
+        assert item['recorded_at'] and item['time_basis'] == 'recorded', (name, item)
+        support = item['support']['names']
+        assert support['status'] == 'gone' and support['total'] == 2, name
+        assert [row['name'] for row in support['items']] == ['OldInstaller', 'old.py'], name
+        assert all(row['workspaces'][0]['missing_since'].endswith('-05:00') for row in support['items'])
+        assert support['details'] == {'tool': 'inspect', 'id': shown(record.id), 'include': ['names']}
+        supports.append(support)
+    assert all(value == supports[0] for value in supports)
+    inspected = rendered(tools['inspect'](id=record.id, include=['names']))
+    assert inspected['names']['total'] == 2
+    assert inspected['names']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
+    assert inspected['names']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 1}
+
+
+def test_presence_clears_every_view_without_changing_revisions_or_recall_order(served):
+    tools, _, store = served
+    first = remember(served, 'The installer uses `OldInstaller`.')
+    remember(served, 'The installer also uses `OtherInstaller`.')
+    flag(served)
+    before = rendered(tools['recall'](query='installer', workspaces='all'))
+    revisions = (store.backend.query_revision(), store.observe(first.id).memory_revision)
+    assert all(item['support']['names'] for item in before['items'])
+    observe(served, present=True)
+    after = rendered(tools['recall'](query='installer', workspaces='all'))
+    assert [(item['id'], item['rank']) for item in before['items']] == [
+        (item['id'], item['rank']) for item in after['items']]
+    assert revisions == (store.backend.query_revision(), store.observe(first.id).memory_revision)
+    for name, item in _views(tools, first.id):
+        assert 'names' not in item.get('support', {}), name
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 0}
+
+
+@pytest.mark.parametrize('lost', ['boot', 'partial'])
+def test_unknown_coverage_suppresses_warning_and_reports_unknown_count(served, lost):
+    tools, _, _ = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+    observe(served, boot='previous-process' if lost == 'boot' else None, complete=lost != 'partial')
+    for name, item in _views(tools, record.id):
+        assert 'names' not in item.get('support', {}), name
+    assert rendered(tools['health']())['names'] == {'flagged_memories': None}
+
+
+def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(served):
+    tools, _, _ = served
+    expected = [f'old_name_{number:03}' for number in range(70)]
+    record = remember(served, 'The installer uses ' + ' '.join(f'`{name}`' for name in expected))
+    flag(served)
+    page = rendered(tools['inspect'](id=record.id, include=['names']))
+    assert page['names']['total'] == 70 and len(page['names']['items']) == 32
+    first_cursor = page['cursor']
+    found = [row['name'] for row in page['names']['items']]
+    while page.get('cursor'):
+        page = rendered(tools['inspect'](id=record.id, include=['names'], cursor=page['cursor']))
+        found.extend(row['name'] for row in page['names']['items'])
+    assert found == expected
+    observe(served, present=True)
+    stale = rendered(tools['inspect'](id=record.id, include=['names'], cursor=first_cursor))
+    assert stale['outcome'] == 'refused' and stale['error']['code'] == 'cursor_stale'
+
+
+def test_memory_flag_does_not_depend_on_resolving_a_document_workspace(served, tmp_path):
+    from tests._helpers.mcp_context import request_context
+
+    tools, _, _ = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+    ctx, _ = request_context(meta={'cwd': str(tmp_path)})
+    for tool, arguments in [('recall', {'query': 'installer'}),
+                            ('browse', {'filters': {'id_prefix': ['mem_']}}),
+                            ('recent_context', {})]:
+        page = rendered(tools[tool](**arguments, ctx=ctx))
+        item = next(item for item in page['items'] if item['id'] == shown(record.id))
+        assert item['support']['names']['total'] == 1, (tool, page)
+
+
+def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(served):
+    from daecore.status.memory_health import build_memory_health
+    from tests.daemon.test_name_reader_identity import publish
+
+    tools, _, store = served
+    remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': None}
+    publish()
+    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': 1}
+    assert rendered(tools['health']())['names']['flagged_memories'] == 1
+
+
+def test_import_consent_and_due_erasure_bound_the_health_count(served, tmp_path):
+    from types import SimpleNamespace
+
+    from daecore.memory.consent import consent_state
+    from daecore.memory.forget import FORGET_DELAY, plan_forget, schedule_forget
+    from daecore.memory.records.coordinates import Origin
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.server.lifecycle import get_context
+    from daecore.status.memory_health import build_memory_health
+    from daecore.sync.consent import apply_disconnect, grant_install_sources, plan_disconnect
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.records import make_record
+    from tests.daemon.test_name_reader_identity import publish
+
+    tools, base, store = served
+    source = tmp_path / 'imported'
+    source.mkdir()
+    grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                                           path=source, files=(), segment_key='')])
+    imported = make_record('The imported installer uses `OldInstaller`.', origin=Origin.IMPORTED,
+        origin_subtype='codex', created_at=utc_now() - timedelta(days=3),
+        metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id']})
+    set_exact_record_state(store, [imported])
+    with closing(connections.open_db(base)) as index:
+        index_projection.project_record(index, imported, [1., 0., 0.])
+        index.commit()
+    owned = remember(served, 'The owned installer uses `OldInstaller`.')
+    flag(served)
+    publish()
+    assert rendered(tools['inspect'](id=imported.id))['support']['names']['total'] == 1
+    assert rendered(tools['health']())['names']['flagged_memories'] == 2
+    apply_disconnect(plan_disconnect(consent_state()['imported:codex']['source_ref']))
+    assert rendered(tools['health']())['names']['flagged_memories'] == 1
+    config = get_context().config()
+    asked = utc_now() - FORGET_DELAY - timedelta(minutes=1)
+    with operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
+        schedule_forget(config, plan_forget(config, reference=owned.id, now=asked), now=asked)
+    assert build_memory_health(store=store)['names']['state'] == 'unavailable'
+    assert 'names' not in rendered(tools['health']())
+
+
+def test_one_name_can_page_its_complete_workspace_group(served, tmp_path):
+    from daecore.paths import home
+    from daecore.workspace.registry import WorkspaceEntry
+    from tests._authority_fixtures import write_authority
+
+    tools, _, _ = served
+    entries = list(load_registry().workspaces)
+    for number in range(40):
+        root = tmp_path / str(number)
+        root.mkdir()
+        entries.append(WorkspaceEntry(workspace_id=f'ws-{number:03}', display_name=f'Project {number:03}',
+                                      root_path=str(root), root_identity=root_identity(root)))
+    save_registry(Registry(tuple(entries)))
+    write_authority(home(), workspace_ids=tuple(entry.workspace_id for entry in entries))
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+    page = rendered(tools['inspect'](id=record.id, include=['names']))
+    preview = page['support']['names']
+    assert preview['total'] == 1 and preview['items'][0]['workspaces_total'] == 41
+    found = []
+    while True:
+        assert page['names']['total'] == 1
+        [name] = page['names']['items']
+        assert name['name'] == 'OldInstaller' and name['workspaces_total'] == 41
+        assert name['workspace_offset'] == len(found)
+        found.extend(row['workspace'] for row in name['workspaces'])
+        if not page.get('cursor'):
+            break
+        page = rendered(tools['inspect'](id=record.id, include=['names'], cursor=page['cursor']))
+    assert len(found) == len(set(found)) == 41
+    assert set(found) == {entry.display_name for entry in entries}
+
+
+def test_one_oversized_name_stays_exact_and_does_not_hide_the_next(served):
+    tools, _, _ = served
+    long_name = 'A' + 'name_' * 7000
+    record = remember(served, f'The installer uses `{long_name}` and `Z_name`.')
+    flag(served)
+    first = rendered(tools['inspect'](id=record.id, include=['names']))
+    assert first['support']['names']['items'][0]['name_truncated']
+    assert [row['name'] for row in first['names']['items']] == [long_name]
+    second = rendered(tools['inspect'](id=record.id, include=['names'], cursor=first['cursor']))
+    assert [row['name'] for row in second['names']['items']] == ['Z_name']
+    assert 'cursor' not in second and second['names']['total'] == 2
+
+
+def test_pending_memory_keeps_its_names_warning_before_projection(served):
+    tools, _, _ = served
+    record = remember(served, 'The installer uses `OldInstaller`.', project=False)
+    flag(served)
+    page = rendered(tools['recall'](query='installer', workspaces='all'))
+    [item] = [item for item in page['pending'] if item['id'] == shown(record.id)]
+    assert item['support']['names']['total'] == 1
+    assert item['recorded_at'] and item['time_basis'] == 'recorded'
+
+
+def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monkeypatch):
+    tools, _, _ = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError('derived inventory read failed')
+
+    monkeypatch.setattr('daecore.memory.name_support.read_scan', unavailable)
+    for tool, item in _views(tools, record.id):
+        assert item['content'] == record.content, tool
+        assert 'names' not in item.get('support', {}), tool
+    assert rendered(tools['health']())['names'] == {'flagged_memories': None}
+
+
+def test_unreadable_canonical_history_is_still_an_inspection_failure(served, monkeypatch):
+    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+
+    tools, _, _ = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+
+    def unreadable(*_args, **_kwargs):
+        raise MemoryStoreIntegrityError('canonical history is damaged')
+
+    monkeypatch.setattr(SqlcipherBackend, 'name_histories', unreadable)
+    page = rendered(tools['inspect'](id=record.id))
+    assert page['outcome'] == 'error' and page['error']['code'] == 'memory_store_integrity'

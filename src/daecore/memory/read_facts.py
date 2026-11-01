@@ -8,9 +8,9 @@ from __future__ import annotations
 import json
 from typing import Any, Literal, NotRequired, TypedDict
 
-from daecore.memory.citation_upkeep import CitationSupport
 from daecore.memory.correction_state import resolve_successor
 from daecore.memory.records.schema import workspace_origins
+from daecore.memory.support import MemorySupport
 
 SUMMARY_RELATIONSHIPS = 4
 LINEAGE_RELATIONSHIPS = 32
@@ -56,7 +56,7 @@ class MemoryDecisionFacts(TypedDict, total=False):
     current: bool
     corrected: bool
     correction: CorrectionSummary
-    support: CitationSupport
+    support: MemorySupport
     adoption: dict[str, Any]
 
 
@@ -105,10 +105,11 @@ def _unattributed(rows):
 class MemoryRead:
     """One snapshot's cached records and their shared public read facts."""
 
-    def __init__(self, reader, *, admit=lambda record: record.is_owned, citations=None):
+    def __init__(self, reader, *, admit=lambda record: record.is_owned, citations=None, names=None):
         self.reader = reader
         self.admit = admit
         self.citations = citations
+        self.names = names
         self._records = {}
         self._reason_facts = {}
 
@@ -155,7 +156,7 @@ class MemoryRead:
         return self._records[identity]
 
     def facts(self, observation) -> dict[str, Any]:
-        from daecore.memory.citation_upkeep import citation_support
+        from daecore.memory.support import memory_support
 
         record = observation.record
         origins = sorted(origin for origin in workspace_origins(
@@ -182,10 +183,16 @@ class MemoryRead:
             latest = self.reader.latest_transition_for_record(record.id)
             if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
                 facts['adoption'] = adoption_fact(latest[1])
-        support = citation_support(observation, self.citations, self.record, self.admit)
+        support = memory_support(observation, self.citations, self.record, self.admit,
+                                 missing_names=self.names.missing(record) if self.names is not None else ())
         if support is not None:
             facts['support'] = support
         return facts
+
+    def names_details(self, record):
+        from daecore.memory.name_support import names_details
+
+        return names_details(self.names.missing(record) if self.names is not None else ())
 
     def summary(self, record) -> CorrectionSummary | None:
         rows = self.reader.correction_relationships(record.id, limit=SUMMARY_RELATIONSHIPS, newest=True)

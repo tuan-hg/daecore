@@ -113,3 +113,42 @@ def test_a_maximal_next_line_comes_out_of_the_evidence_never_past_the_bound():
     body = json.loads(sdk_result.content[0].text)
     assert body['next'] == line and len(line) > 300
     assert body['returned'] == len(body['items']) == 20, 'the line takes room from the excerpts, not the results'
+
+
+@pytest.mark.parametrize('unit', ['plain_name_', '界', '\\"\n\t'])
+def test_names_and_dates_survive_twenty_long_results_and_a_pending_memory(unit):
+    from daecore.memory.name_state import NameHistory
+    from daecore.memory.name_support import MissingName, MissingWorkspace, names_preview
+    from tests._helpers.evidence_ids import mem_ref
+    from tests._helpers.memory_revisions import ABSENT_REVISION
+
+    missing = tuple(MissingName(unit * 1500 + str(number), frozenset({'code'}), tuple(
+        MissingWorkspace(unit * 500 + str(workspace), NameHistory(
+            f'ws-{workspace}', 'absent', 'a' * 64, 1., 2., 3., 90_000., 90_001., 'scan', 'boot',
+            moved_to=unit * 500, first_seen_basis='scan', missing_basis='scan'))
+        for workspace in range(6))) for number in range(9))
+    atoms = with_recording_dates([{
+        'memory_id': mem_ref(str(number)), 'text': 'installer ' + unit * 4000,
+        'memory_revision': ABSENT_REVISION,
+        'selection_confident': True,
+        'support': {'status': 'unavailable', 'names': names_preview(missing, mem_ref(str(number)))},
+    } for number in range(21)])
+    bundle = compose_context_bundle('installer', atoms[:20], memory_context={'pending': atoms[20:]},
+                                    selection={'status': 'confident', 'depth': 20})
+    packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
+    result = PendingToolResult(packet)
+    result.validate(recall_packet)
+    reply = result.serialize(time.perf_counter())
+    assert len(json.dumps(reply.model_dump(by_alias=True, exclude_none=True), ensure_ascii=False,
+                          separators=(',', ':')).encode()) <= RESPONSE_BUDGET_BYTES
+    body = json.loads(reply.content[0].text)
+    assert [item['id'] for item in body['items']] == [shown(atom['memory_id']) for atom in atoms[:20]]
+    assert [item['rank'] for item in body['items']] == list(range(1, 21))
+    assert len(body['pending']) == 1
+    for item in body['items'] + body['pending']:
+        assert item['recorded_at'] and item['time_basis']
+        support = item['support']['names']
+        assert support['status'] == 'gone' and support['total'] == 9
+        assert 1 <= len(support['items']) <= 5
+        assert all(name['workspaces'][0]['missing_since'] and name['workspaces_total'] == 6
+                   for name in support['items'])

@@ -185,6 +185,7 @@ PUBLIC_MODULES = {
         'daecore.memory.exclusion_recovery',
         'daecore.memory.filtering',
         'daecore.memory.name_state',
+        'daecore.memory.name_support',
         'daecore.memory.forget',
         'daecore.memory.index_projection',
         'daecore.memory.mirrored_documents',
@@ -215,6 +216,8 @@ PUBLIC_MODULES = {
         'daecore.memory.reference',
         'daecore.memory.search',
         'daecore.memory.store',
+        'daecore.memory.support',
+    'daecore.memory.support_reads',
     }),
     'daecore.memory.native_import': frozenset({'daecore.memory.native_import'}),
     'daecore.retrieval': frozenset({

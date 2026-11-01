@@ -1,27 +1,14 @@
 """Hourly workspace-name observations on the existing scheduler worker."""
 from __future__ import annotations
 
-import os
 import time
 from contextlib import closing
 from pathlib import Path
 
 from daecore import exception_text
+from daecore.retrieval.name_history import current_observation_epoch
 
 NAME_SCAN_INTERVAL = 3600.0
-
-
-def observation_epoch(pid: int, start_token: str | None) -> str | None:
-    """Encode the caller's verified process identity; this performs no probe."""
-    return (f'{pid}:{start_token}' if type(pid) is int and pid > 0 and isinstance(start_token, str)
-            and start_token and start_token == start_token.strip() else None)
-
-
-def current_observation_epoch() -> str | None:
-    from daecore.relay_support.identity import process_start_token
-
-    pid = os.getpid()
-    return observation_epoch(pid, process_start_token(pid))
 
 
 def name_observation_task(config, *, stop_event=None):
@@ -166,4 +153,4 @@ def observe_names(config, *, boot_id: str, stop_event=None, registry=None, cance
     return tuple(results)
 
 
-__all__ = ['NAME_SCAN_INTERVAL', 'name_observation_task', 'observe_names', 'observation_epoch', 'current_observation_epoch']
+__all__ = ['NAME_SCAN_INTERVAL', 'name_observation_task', 'observe_names']

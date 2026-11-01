@@ -106,6 +106,17 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     dot = term.glyph('·', stream)
     term.header('Memory health', stream=stream)
     attention = _render_attention(report['citations'], verbose=verbose, stream=stream, dot=dot)
+    names = report['names']
+    flagged = names.get('flagged_memories')
+    names_unknown = names['state'] == 'available' and flagged is None
+    if names['state'] == 'unavailable':
+        term.step('warn', 'Missing-name count unavailable', detail=names['error'], stream=stream)
+    elif names_unknown:
+        term.step('info', 'Missing-name count unknown',
+                  detail='Waiting for complete workspace scans from the running daemon.', stream=stream)
+    elif flagged:
+        term.step('warn', f"{term.count(flagged, 'memory', 'memories')} with missing names",
+                  detail='Ask your agent to inspect the flagged names and check the claims.', stream=stream)
 
     composition = report['composition']
     if composition['state'] == 'available':
@@ -152,11 +163,16 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     if composition['state'] == 'available':
         parts.append(term.count(composition['usable'], 'usable memory', 'usable memories'))
     if report['citations']['state'] == 'available':
-        parts.append(f"{term.count(attention, 'citation')} to recheck" if attention else 'nothing to recheck')
+        parts.append(f"{term.count(attention, 'citation')} to recheck" if attention else
+                     'no citations to recheck' if flagged or names_unknown else 'nothing to recheck')
+    if flagged:
+        parts.append(f"{term.count(flagged, 'memory', 'memories')} with missing names")
+    elif names_unknown:
+        parts.append('missing-name count unknown')
     complete = report_complete(report)
     if not complete:
         parts.append('incomplete')
-    term.summary(f' {dot} '.join(parts), ok=None if attention or not complete else True, stream=stream)
+    term.summary(f' {dot} '.join(parts), ok=None if attention or flagged or names_unknown or not complete else True, stream=stream)
 
 
 __all__ = ['cmd_health', 'render_memory_health']

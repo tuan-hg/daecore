@@ -485,13 +485,11 @@ class TestHealthSnapshotVisibilityFields:
 
         calls = []
 
-        class _Status:
-            accelerated_providers = ['WebGpuExecutionProvider']
-            gpu_hardware_detail = 'AMD Radeon'
+        from daecore.inference.accelerator import AcceleratorStatus
 
         def _counting():
             calls.append(1)
-            return _Status()
+            return AcceleratorStatus(('WebGpuExecutionProvider',), True, 'AMD Radeon', 'win32')
 
         monkeypatch.setattr(
             'daecore.inference.accelerator.detect_accelerator_status',

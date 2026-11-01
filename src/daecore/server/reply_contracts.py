@@ -13,6 +13,7 @@ from functools import lru_cache
 from typing import Any, Literal, TypedDict, get_args
 
 from daecore.evidence_dates import ContentDate
+from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryDecisionFacts
 
 ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
@@ -146,7 +147,7 @@ def omit_fields(value, paths):
         value = remove(value, path)
     return value
 
-MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'lifecycle_details', 'hashes', 'bodies', 'provenance']
+MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'lifecycle_details', 'hashes', 'bodies', 'provenance', 'names']
 PassageSection = Literal['context', 'hashes', 'occurrence', 'scores']
 BrowseSection = Literal['record_facts', 'full_text', 'totals']
 StatsSection = Literal['attribution', 'classification', 'citations', 'labels', 'links', 'snapshot']
@@ -310,6 +311,7 @@ class _EvidenceView(TypedDict):
 
 
 class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
+    names: NamesDetails
     memory_revision: str
     memory_revisions: dict[str, str]
     retirement: dict[str, Any]

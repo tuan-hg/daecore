@@ -145,8 +145,9 @@ class IndexGraph:
         )
         self._citations = IndexCitationView(conn, self._scopes, roots=roots, documents=self._view)
         from daecore.memory.read_facts import MemoryRead
+        from daecore.retrieval.name_history import current_name_support
 
-        self._memory_read = MemoryRead(store.backend, citations=self._citations, admit=self._admit)
+        self._memory_read = MemoryRead(store.backend, citations=self._citations, admit=self._admit, names=current_name_support(store.backend, conn))
         self._observations = {}
         self._documents: dict[str, _Document | None] = {}
         self._stored: dict[str, StoredDocument | None] = {}

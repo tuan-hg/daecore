@@ -450,6 +450,7 @@ def _pidfile_claims_daemon(
     *,
     adopt_compatible: bool = False,
     health: dict | None = None,
+    record=None,
 ) -> bool:
     """Verify that the pidfile describes the daemon bound on `host:port`.
 
@@ -466,7 +467,7 @@ def _pidfile_claims_daemon(
     available, its PID must name the same process as this pidfile; otherwise a
     stale, recycled PID could be paired with an unrelated listener at the same
     endpoint."""
-    record = pidfile_record()
+    record = pidfile_record() if record is None else record
     if record is None or record.kind != 'current':
         return False
     pidfile = record.fields
@@ -643,6 +644,24 @@ def published_start_token(pid: int) -> str | None:
     if isinstance(raw_pid, bool) or raw_pid != pid or not identity.valid_process_start_token(token):
         return None
     return token
+
+
+def owned_daemon_start() -> tuple[int, str] | None:
+    """The running installation daemon, bound to its native process start.
+
+    Passive observation reuses routing's home/environment ownership checks;
+    a live PID alone does not make a retained scan current.
+    """
+    record = pidfile_record()
+    if record is None or record.state != 'running' or not record.complete_current_identity:
+        return None
+    fields = record.fields
+    if not _pidfile_claims_daemon(fields['host'], fields['port'], adopt_compatible=True, record=record):
+        return None
+    token = fields.get('process_start_token')
+    if not identity.valid_process_start_token(token) or identity.process_start_token(record.pid) != token:
+        return None
+    return record.pid, token
 
 
 def serving_version() -> str | None:

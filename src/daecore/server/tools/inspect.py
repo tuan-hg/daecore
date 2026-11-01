@@ -70,14 +70,15 @@ def inspect(
         'including merge branches, reasons and dates); '
         'lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
         'predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata '
-        'and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence '
+        'and continuity); names (every exact missing name, its workspaces and observation dates, paged). '
+        'Passage: context (surrounding indexed passages), hashes (identities), occurrence '
         '(source occurrence details), scores. Keep include '
         'unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the '
         'other lane are invalid_request.'
     ))] = (),
     cursor: Annotated[str | None, Field(description=(
         'The preceding reply\'s cursor; with links: true, links.cursor. Keep id and include unchanged. '
-        'Omit to start. Events, lineage and bodies share one cursor; finished sections do not restart.'
+        'Omit to start. Events, lineage, bodies and names share one cursor; finished sections do not restart.'
     ))] = None,
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
@@ -92,26 +93,22 @@ def inspect(
     ))] = 'current',
     ctx: Context | None = None,
 ) -> InspectionPacket:
-    """Read one item exactly by id: a memory's whole body, history, notes,
-    citations and edit tokens, a document passage, or an indexed file or
-    heading page by page. With links=true it lists the item's connections.
+    """Read one item by id: a memory's whole body, history, notes, citations
+    and edit tokens, or an indexed passage, file or heading. With links=true,
+    list its connections.
 
-    Use when a returned id needs its exact record, a cut excerpt whole, its
-    correction history, provenance or notes, or the tokens for an edit. Not a
-    search: find ids with `recall`, `browse` or `recent_context`, and follow
-    connections further with `explore_link`.
+    Use for exact wording, correction history, provenance, notes or edit
+    tokens. Find ids with `recall`, `browse` or `recent_context`; follow
+    connections with `explore_link`.
 
-    Effective use: for how a decision changed, request include=["lineage"]
-    (reasons, dates and merge branches), then ["bodies"] for earlier wording;
-    for a memory's author and origin, ["provenance", "events"]; for where a
-    passage occurs in its source, ["occurrence"]. Follow
-    `cursor` until none is returned, keeping `include` unchanged: events,
-    lineage and bodies share one cursor, and bodies page up to 32 whole
-    records toward 24,000 bytes, with dates in `body_dates` keyed by the same ids.
-    Every evidence item keeps `recorded_at` and `time_basis`.
-    links=true lists every link one item holds,
-    followed or not, with citation status, unavailable reasons and repairs;
-    `explore_link` walks resolved links up to 3 hops.
+    Effective use: request ["lineage"] for correction reasons, dates and
+    branches, then ["bodies"] for earlier wording; ["provenance", "events"]
+    for authorship; ["occurrence"] for passage location. Follow `cursor`
+    until absent, keeping `include` unchanged. Events, lineage, bodies and
+    names share it; bodies page up to 32 whole records toward 24,000 bytes,
+    dated in `body_dates`. Items keep `recorded_at` and `time_basis`.
+    links=true lists every held link, followed or not, with status, reasons
+    and repairs; `explore_link` walks resolved links up to 3 hops.
 
     Arguments: `id` (required): a `mem_`, `imp_`, `corp_` or `doc_` id a read
     tool returned; the short form or a unique prefix of at least 8 characters
@@ -119,7 +116,7 @@ def inspect(
     state an earlier read returned; a changed memory refuses.
     `include` (default []): extra sections. For memory:
     events, delivered_queries, scores, lineage, lifecycle_details, hashes,
-    bodies and provenance; for a passage: context, hashes, occurrence and scores;
+    bodies, provenance and names; for a passage: context, hashes, occurrence and scores;
     none for a `doc_` or with links=true. `cursor` (default none): the
     previous reply's cursor (`links.cursor` with links=true), with `id` and
     `include` unchanged. `links` (default false): list connections instead of
@@ -135,7 +132,11 @@ def inspect(
     `correction` separates the immediate `replaced_by` from the resolved
     `current_id`, and its events carry each correction's id and reason.
     `support` names known citation problems and their repair route, or says
-    the lookup was unavailable. `more` lists sections not requested. A `corp_`
+    the lookup was unavailable. `support.names` warns of missing names:
+    ["names"] gives exact spellings, workspaces, dates and exact-move hints.
+    `workspace_offset` and `workspaces_total` describe split groups; `total`
+    counts distinct names. Check current code before correcting. `more`
+    lists omitted sections. A `corp_`
     shows its indexed text and source dates. A `doc_` pages the indexed file
     or heading within 24,000 bytes: join `content` in `offset_chars` order;
     `original_chars` is the full length.

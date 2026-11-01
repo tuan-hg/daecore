@@ -7,6 +7,7 @@ from pathlib import Path
 from daecore import exit_codes, term
 from daecore.cli import data
 from daecore.evidence_dates import date_label, shown_date
+from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS, NAME_SUPPORT_TIME_PATHS
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
 
@@ -14,6 +15,8 @@ from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
 # The times an inspection shows locally, a passage's dates included; a date known only to the day names no
 # offset and stays as written.
 INSPECTION_TIMES = (
+    *NAME_DETAILS_TIME_PATHS,
+    *(('read_facts', *path) for path in NAME_SUPPORT_TIME_PATHS),
     *(('read_facts', *path) for path in CORRECTION_TIME_PATHS),
     ('lineage', 'events', '[]', 'at'),
     ('record', 'created_at'), ('record', 'first_recorded_at'), ('record', 'updated_at'),
@@ -41,6 +44,7 @@ INSPECTION_TIMES = (
     ('record', 'metadata', 'continuity_provenance', 'last_seen_at'),
 )
 _ITEM_TIMES = (
+    *NAME_SUPPORT_TIME_PATHS,
     *CORRECTION_TIME_PATHS,
     ('created_at',), ('recorded_at',), ('annotations', '[]', 'at'), ('lifecycle', 'dormant_at'),
     ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'), ('lifecycle', 'last_credited_at'),

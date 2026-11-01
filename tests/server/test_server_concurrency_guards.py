@@ -32,15 +32,11 @@ def test_accelerator_probe_runs_once_under_contention(monkeypatch):
     calls: list[float] = []
     first_inside = threading.Event()
 
-    class _Status:
-        accelerated_providers = ('WebGpuExecutionProvider',)
-        gpu_hardware_detail = 'AMD Radeon'
-
     def slow_detect():
         calls.append(time.monotonic())
         first_inside.set()
         time.sleep(0.15)  # hold the winner inside long enough to overlap
-        return _Status()
+        return accel_mod.AcceleratorStatus(('WebGpuExecutionProvider',), True, 'AMD Radeon', 'win32')
 
     monkeypatch.setattr(accel_mod, 'detect_accelerator_status', slow_detect)
 

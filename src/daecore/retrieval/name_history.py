@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from contextlib import closing
@@ -10,6 +11,7 @@ from pathlib import Path
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.file_read import lexical_path
 from daecore.memory.name_state import NameObservation
+from daecore.memory.name_support import NamesHealth
 from daecore.name_presence import NameMatcher
 from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.name_moves import NameMoves
@@ -125,4 +127,67 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     return store.commit_name_observations(capture, observations, cancelled=cancelled)
 
 
-__all__ = ['reconcile_name_history']
+def observation_epoch(pid: int, start_token: str | None) -> str | None:
+    """Encode the caller's verified process identity; this performs no probe."""
+    return (f'{pid}:{start_token}' if type(pid) is int and pid > 0 and isinstance(start_token, str)
+            and start_token and start_token == start_token.strip() else None)
+
+
+def current_observation_epoch() -> str | None:
+    from daecore.relay_support.identity import process_start_token
+
+    pid = os.getpid()
+    return observation_epoch(pid, process_start_token(pid))
+
+
+def read_name_support(reader, index, *, boot_id):
+    """Bind an optional index read to current registered discovery policy.
+
+    The caller owns the process-identity proof. Central policy/registry reads
+    are local control reads; no workspace path is probed on this path.
+    """
+    if index is None or boot_id is None:
+        return None
+    from daecore.memory.name_support import NameSupportRead
+    from daecore.workspace.registry import load_registry_cached
+
+    try:
+        registry = load_registry_cached()
+        authority = load_authority('ordinary')
+        policies = {entry.workspace_id: resolve_workspace_policy(authority, entry.workspace_id).policy_hash
+                    for entry in registry.workspaces if not entry.disabled}
+    except (OSError, ValueError):
+        # An incomplete configuration observation is unknown coverage.
+        return None
+    return NameSupportRead(reader, index, registry=registry, policy_hashes=policies, boot_id=boot_id)
+
+
+def current_name_support(reader, index):
+    """A serving reader requires observations from this process incarnation."""
+    if index is None:
+        return None
+    return read_name_support(reader, index, boot_id=current_observation_epoch())
+
+
+def read_names_upkeep(store, index_path, *, config, boot_id) -> NamesHealth:
+    """Count current, visible flagged memories with the ordinary read predicate."""
+    from daecore.memory.consent import consent_state
+    from daecore.memory.policy import record_is_consented
+    from daecore.memory.support_reads import upkeep_snapshot
+
+    consent = consent_state()
+    with upkeep_snapshot(store, index_path, config=config) as (reader, index):
+        view = read_name_support(reader, index, boot_id=boot_id)
+        count = None
+        if view is not None and (view.scans or not view.entries):
+            count = 0
+            for batch in reader.iter_record_batches(batch_size=128):
+                count += view.count_flagged(record for record in batch if record.is_current
+                    and not record.pending_winner_for and record_is_consented(record, consent))
+    if consent_state() != consent:
+        raise RuntimeError('memory source access changed during the names count; retry')
+    return {'flagged_memories': count}
+
+
+__all__ = ['reconcile_name_history', 'observation_epoch', 'current_observation_epoch',
+           'read_name_support', 'current_name_support', 'read_names_upkeep']

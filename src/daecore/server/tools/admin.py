@@ -80,6 +80,22 @@ def _returnable_passages(resolved_index_path) -> int | None:
         return None
 
 
+def _names_backlog(resolved_index_path) -> dict | None:
+    from daecore.retrieval.name_history import current_observation_epoch, read_names_upkeep
+
+    try:
+        context = get_context()
+        with context.inspection_store() as store:
+            if store is None:
+                return {'flagged_memories': 0}
+            return read_names_upkeep(store, resolved_index_path, config=context.config(),
+                                     boot_id=current_observation_epoch())
+    except Exception:  # noqa: BLE001 - passive upkeep never hides the rest of health
+        if not read_posture.active():
+            logger.warning('names upkeep could not be read', exc_info=True)
+        return None
+
+
 def _shown(result: PendingToolResult, telemetry: bool) -> PendingToolResult:
     if not telemetry:
         for key in TELEMETRY:
@@ -97,7 +113,9 @@ def health(
 ) -> HealthPacket:
     """Report Daecore's own state: whether memory and document search can
     serve, content counts, pending search updates, models, citations needing
-    a recheck with their repairs, and problems found. Read-only; no model runs.
+    a recheck with their repairs, memories with missing names, and problems
+    found. `names.flagged_memories` is null while current complete workspace
+    coverage is unknown. Read-only; no model runs.
 
     Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
     a write could not confirm its outcome, and to find memories whose
@@ -262,6 +280,9 @@ def health(
         citations = _citation_backlog(profile.resolved_index_path)
         if citations is not None:
             packet['citations'] = citations
+        names = _names_backlog(profile.resolved_index_path)
+        if names is not None:
+            packet['names'] = names
         packet['content']['corpus_chunks'] = _returnable_passages(profile.resolved_index_path)
     if profile is not None and profile.exists:
         from daecore.retrieval.capacity import assess_capacity

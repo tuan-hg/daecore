@@ -694,8 +694,10 @@ class SemanticSearcher:
         """Validate exact records after scoring without admitting another ranked text."""
         from daecore.memory.policy import record_is_consented
         from daecore.memory.read_facts import MemoryRead
+        from daecore.retrieval.name_history import current_name_support
 
-        memory_read = MemoryRead(memory_reader, admit=lambda record, consent=consent: record_is_consented(record, consent))
+        memory_read = MemoryRead(memory_reader, names=current_name_support(memory_reader, self.conn),
+                                 admit=lambda record, consent=consent: record_is_consented(record, consent))
         readable = []
         memory_fault = False
         for row in result:
