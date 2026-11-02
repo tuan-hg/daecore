@@ -52,7 +52,8 @@
 # Index schema 35 binds each document's required date to its captured file revision.
 # Index schema 36 records rebuildable workspace-name inventories and scan coverage.
 # Index schema 37 retains comparable coverage descriptions for name scans.
-INDEX_SCHEMA_VERSION = 37
+# Index schema 38 records the files and directories a name scan excluded.
+INDEX_SCHEMA_VERSION = 38
 MEMORY_SCHEMA_VERSION = 21
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

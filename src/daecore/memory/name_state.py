@@ -125,6 +125,7 @@ class NameHistory:
     first_seen_basis: str | None = None
     missing_basis: str | None = None
     checked_basis: str = 'scan'
+    checked_coverage_hash: str | None = None
     coverage: NameCoverage | None = None
 
 
@@ -136,7 +137,8 @@ class NameCapture:
     history_revision: int
 
 
-def advance_history(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float) -> NameHistory:
+def advance_history(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float,
+                    reference: NamedReference | None = None) -> NameHistory:
     """Unknown coverage resets absence without inventing a new presence proof."""
     first = None if previous is None else previous.first_seen
     last = None if previous is None else previous.last_seen
@@ -163,11 +165,16 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
         # An initial complete scan can establish an absence baseline even in
         # a workspace that never held this name. A narrower later scope is
         # unknown until that scope returns or this workspace sees it again.
-        comparable = (coverage is None or coverage == observation.coverage_hash
-                      or (description is not None and observation.coverage is not None
-                          and observation.coverage.covers(description)))
-        if comparable:
+        wider = (coverage is None or coverage == observation.coverage_hash
+                 or (description is not None and observation.coverage is not None
+                     and observation.coverage.covers(description)))
+        comparable = (wider or (description is not None and observation.coverage is not None
+                               and observation.coverage.observes(description, reference)))
+        if wider:
             coverage, description = observation.coverage_hash, observation.coverage
+        if comparable:
+            # Conditional coverage is evidence about today's hidden entries.
+            # Keep the earlier scope so future hidden files must pass it too.
             state = 'absent'
             missing = (previous.missing_since if previous is not None and previous.state == 'absent'
                        and previous.missing_since is not None else observation.finished_at)
@@ -177,12 +184,14 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
     return NameHistory(observation.workspace_id, state, coverage, first, last, missing,
                        observation.started_at, observation.finished_at, observation.scan_id,
                        observation.boot_id, path, witness, moved, first_basis, missing_basis,
-                       observation.provenance, description)
+                       observation.provenance, observation.coverage_hash, description)
 
 
-def advance_round(previous: dict[str, NameHistory], observations, *, asserted_at: float) -> dict[str, NameHistory]:
+def advance_round(previous: dict[str, NameHistory], observations, *, asserted_at: float,
+                  reference: NamedReference | None = None) -> dict[str, NameHistory]:
     """Presence anywhere ends the installation-wide missing interval."""
-    updated = {item.workspace_id: advance_history(previous.get(item.workspace_id), item, asserted_at=asserted_at)
+    updated = {item.workspace_id: advance_history(previous.get(item.workspace_id), item, asserted_at=asserted_at,
+                                                 reference=reference)
                for item in observations}
     if any(item.state == 'present' for item in updated.values()):
         updated = {key: replace(item, missing_since=None, missing_basis=None, moved_to=None) for key, item in updated.items()}

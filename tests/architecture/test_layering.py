@@ -55,6 +55,8 @@ LEAF_IMPORTABLE_LEAVES = {
 # relay consumers. Runtime admission is also stdlib-only and cannot import
 # its relay callers; its standalone control helpers are generated from them.
 LEAF_FOUNDATIONS = {
+    # Coverage proofs reuse the ignore matcher and name eligibility rules.
+    'name_coverage': {'ignore_policy', 'name_presence'},
     'input_budget': {'disk_capacity'},
     'named_references': {'document_formats'},
     'private_files': {'file_probe'},

@@ -62,6 +62,7 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
     coverage, error = None, initial_error
     recipe = matching_policy_digest()
     excluded = set()
+    hidden = set()
     empty_tokens = encode_tokens(())
 
     def check_cancelled() -> None:
@@ -72,6 +73,33 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
         resolved_root = resolved_logical_path(root)
         rules = WorkspaceIgnore(root, ignore_patterns)
         declared_case = workspace_ignore_case(root) if declared_sources else None
+
+        def ignored(relative: str, actual: str, *, is_dir: bool) -> bool:
+            # Check ancestors before reading a leaf's rules: an alias must
+            # not cause .gitignore reads inside a physically excluded folder.
+            return any(rules.is_ignored(path, is_dir=is_dir) for path in (relative, actual))
+
+        def hidden_entry(relative: str, actual: str, *, is_dir: bool) -> None:
+            mode = (root / relative).stat().st_mode
+            if not (stat.S_ISDIR(mode) if is_dir else stat.S_ISREG(mode)):
+                raise FileChangedError('ignored entry changed type during scan')
+            hidden.add((relative, actual, 'directory' if is_dir else 'file'))
+
+        def prune_directory(relative: str) -> str | None:
+            check_cancelled()
+            resolved = resolved_logical_path(root / relative)
+            try:
+                actual = resolved.relative_to(resolved_root).as_posix()
+            except ValueError:
+                excluded.add((relative, 'outside'))
+                return 'resolves outside workspace'
+            if set(PurePosixPath(actual).parts) & INTRINSIC_SKIP_DIRS:
+                excluded.add((relative, 'intrinsic'))
+                return 'physical path is intrinsically excluded'
+            if ignored(relative, actual, is_dir=True):
+                hidden_entry(relative, actual, is_dir=True)
+                return 'ignore policy excludes this directory'
+            return None
 
         def visit(path: Path, *, declared=False) -> None:
             nonlocal files_read
@@ -88,9 +116,8 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             if set(PurePosixPath(actual).parts[:-1]) & INTRINSIC_SKIP_DIRS:
                 excluded.add((relative, 'intrinsic'))
                 return
-            if not declared and (rules.excludes(relative, is_dir=False)
-                                 or rules.excludes(actual, is_dir=False)
-                                 or rules.excluded_ancestor(actual) is not None):
+            if not declared and ignored(relative, actual, is_dir=False):
+                hidden_entry(relative, actual, is_dir=False)
                 return
             info = path.stat()
             if not stat.S_ISREG(info.st_mode):
@@ -122,6 +149,8 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             writer.put(item)
             if actual != relative:
                 writer.put(replace(item, path=actual))
+            if declared:
+                hidden.discard((relative, actual, 'file'))
 
         if discovery_enabled:
             def keep_file(relative: str) -> bool:
@@ -130,8 +159,7 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
 
             result = walk_files(root, recursive=True, skip_dirs=INTRINSIC_SKIP_DIRS,
                                 containment_root=root, preserve_aliases=True, cancelled=cancelled,
-                                directory_prune_reason=lambda path: (
-                                    'ignore policy excludes this directory' if rules.excludes(path, is_dir=True) else None),
+                                directory_prune_reason=prune_directory,
                                 keep_file=keep_file)
             if not result.report.complete:
                 raise TraversalIncompleteError(result.report)
@@ -141,6 +169,13 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             visit_source_files(source.path, source.files, root, lambda path: visit(path, declared=True),
                                cancelled=cancelled, preserve_aliases=True)
         check_cancelled()
+        for relative, actual, kind in hidden:
+            check_cancelled()
+            path = root / relative
+            mode = path.stat().st_mode
+            if (resolved_logical_path(path).relative_to(resolved_root).as_posix() != actual
+                    or not (stat.S_ISDIR(mode) if kind == 'directory' else stat.S_ISREG(mode))):
+                raise FileChangedError('ignored entry changed type or target during scan')
         if not rules.coverage_unchanged():
             raise FileChangedError('ignore inputs changed during scan')
         if root_identity(root) != identity or (verify_current is not None and not verify_current()):
@@ -152,7 +187,7 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
         # History continuity depends on the actual traversal/matching inputs,
         # not a new publication or comments in otherwise identical rules.
         coverage = NameCoverage(identity, recipe, discovery_enabled, declarations,
-                                rules.coverage_rules(), tuple(sorted(excluded)))
+                                rules.coverage_rules(), tuple(sorted(excluded)), tuple(sorted(hidden)))
     except (OSError, ValueError) as exc:
         error = exception_text.type_name(exc)
     return writer.finish(finished_at=clock(), coverage_hash=None if coverage is None else coverage.digest,

@@ -192,7 +192,7 @@ class NameSupportRead:
     @staticmethod
     def _matches(history, scan):
         return (history.checked_basis == 'scan' and history.scan_id == scan.scan_id
-                and history.boot_id == scan.boot_id and history.coverage_hash == scan.coverage_hash
+                and history.boot_id == scan.boot_id and history.checked_coverage_hash == scan.coverage_hash
                 and history.checked_start == scan.started_at and history.checked_finish == scan.finished_at)
 
 

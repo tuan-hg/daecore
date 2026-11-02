@@ -5,6 +5,7 @@ import pytest
 
 from daecore.ignore_policy import PatternList
 from daecore.name_coverage import NameCoverage
+from daecore.named_references import NamedReference
 
 
 def scope(patterns, *, base='', case=False):
@@ -68,3 +69,60 @@ def test_coverage_roundtrip_is_bound_to_its_digest():
     assert NameCoverage.decode(original.encode(), original.digest) == original
     with pytest.raises(ValueError, match='identity'):
         NameCoverage.decode(original.encode(), 'a' * 64)
+
+
+@pytest.mark.parametrize(('hidden', 'name', 'kind', 'comparable'), [
+    ((), 'old_name', 'identifier', True),
+    ((('preview.html', 'preview.html', 'file'),), 'old_name', 'identifier', True),
+    ((('preview.html', 'preview.html', 'directory'),), 'old_name', 'identifier', False),
+    ((('.env.pyc', '.env.pyc', 'file'),), '--old-flag', 'flag', False),
+    ((('settings.json', 'settings.json', 'file'),), 'settings.json', 'filename', False),
+    ((('settings.json', 'settings.json', 'file'),), 'other.py', 'filename', True),
+    ((('settings.json', 'settings.json', 'file'),), '/project/settings.json', 'path', False),
+    ((('alias.json', 'src/code.py', 'file'),), 'old_name', 'identifier', False),
+    ((('alias.json', 'src/settings.json', 'file'),), 'src/settings.json', 'path', False),
+])
+def test_observed_hidden_entries_must_not_hide_the_reference(hidden, name, kind, comparable):
+    old = replace(coverage(), hidden=())
+    current = replace(coverage('*'), hidden=hidden)
+    assert not current.covers(old)
+    assert current.observes(old, NamedReference(name, frozenset({kind}))) is comparable
+
+
+def test_missing_frontier_is_not_proof_that_nothing_was_hidden():
+    assert not coverage('private/').observes(coverage(), NamedReference('old_name', frozenset({'identifier'})))
+
+
+def test_previously_ignored_directory_does_not_shrink_the_old_coverage():
+    old = replace(coverage('private/'), hidden=())
+    current = replace(coverage('private/\n*.html'), hidden=(('private', 'private', 'directory'),))
+    assert current.observes(old, NamedReference('old_name', frozenset({'identifier'})))
+    assert not replace(current, root_identity='elsewhere').observes(old)
+    assert not replace(current, recipe='changed').observes(old)
+
+
+def test_unreadable_tokens_do_not_hide_an_observed_file_path():
+    old = replace(coverage(), hidden=())
+    current = replace(old, excluded=(('large.py', 'oversized'),))
+    assert current.observes(old, NamedReference('old.py', frozenset({'filename'})))
+    assert not current.observes(old, NamedReference('old_name', frozenset({'identifier'})))
+    assert not replace(current, excluded=(('link', 'outside'),)).observes(old)
+
+
+def test_coverage_without_the_new_frontier_field_is_refused():
+    import hashlib
+    import json
+
+    old = json.dumps(['root', 'recipe', True, [], [['', []]], []], separators=(',', ':'))
+    with pytest.raises(ValueError, match='malformed'):
+        NameCoverage.decode(old, hashlib.sha256(old.encode()).hexdigest())
+
+
+@pytest.mark.parametrize('pattern', ('\n\ufeffcode.py', 'code.py\r\r'))
+def test_parsed_syntax_cannot_be_normalized_twice_to_claim_old_exclusion(pattern):
+    from daecore.ignore_policy import IgnoreRules
+
+    assert not IgnoreRules((PatternList(pattern),)).is_ignored('code.py')
+    old = replace(coverage(pattern), hidden=())
+    current = replace(coverage('code.py'), hidden=(('code.py', 'code.py', 'file'),))
+    assert not current.observes(old, NamedReference('old_name', frozenset({'identifier'})))

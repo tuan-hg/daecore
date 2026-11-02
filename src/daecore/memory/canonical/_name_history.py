@@ -136,7 +136,7 @@ def apply_round(conn, targets, observations, *, record_reader, event_reader, can
                               target.content_digest, target.key, target.reference.value, ','.join(sorted(target.reference.kinds))))
                 existing[key] = target
             previous = old.get(key, {})
-            updated = advance_round(previous, received, asserted_at=target.asserted_at)
+            updated = advance_round(previous, received, asserted_at=target.asserted_at, reference=target.reference)
             for workspace_id, history in updated.items():
                 if previous.get(workspace_id) == history:
                     continue

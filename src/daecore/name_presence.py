@@ -64,6 +64,29 @@ def matching_policy_digest() -> str:
     return hashlib.sha256(json.dumps(material, separators=(',', ':')).encode()).hexdigest()
 
 
+def hidden_name_possible(reference, logical: str, physical: str, *, is_dir: bool) -> bool:
+    """Whether an unvisited entry could contain a reference, without reading it.
+
+    A pruned directory can contain any name regardless of its suffix. A
+    relative inventory path cannot disprove an absolute reference's unknown
+    root prefix, so compare only the overlapping trailing components.
+    """
+    if reference is None or is_dir:
+        return True
+    if reference.kinds & {'identifier', 'flag'} and code_file(physical):
+        return True
+    for path in (logical, physical):
+        parts = PurePosixPath(path).parts
+        if 'filename' in reference.kinds and parts and reference.value == parts[-1]:
+            return True
+        if 'path' in reference.kinds:
+            named = PurePosixPath(reference.value).parts
+            size = min(len(parts), len(named))
+            if size and parts[-size:] == named[-size:]:
+                return True
+    return False
+
+
 class NameMatcher:
     """Match a frozen set of candidates without rereading source bytes.
 
@@ -129,4 +152,4 @@ class NameMatcher:
 
 
 __all__ = ['MAX_CODE_BYTES', 'CODE_SUFFIXES', 'CODE_FILENAMES', 'code_file', 'code_tokens',
-           'matching_policy_digest', 'NameMatcher']
+           'matching_policy_digest', 'hidden_name_possible', 'NameMatcher']

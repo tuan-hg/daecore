@@ -44,6 +44,7 @@ NAME_HISTORY_TABLES = {
         first_seen_basis TEXT CHECK (first_seen_basis IN ('scan','git')),
         missing_basis TEXT CHECK (missing_basis IN ('scan','git')),
         checked_basis TEXT NOT NULL CHECK (checked_basis IN ('scan','git')),
+        checked_coverage_hash TEXT CHECK (checked_coverage_hash IS NULL OR ({_digest('checked_coverage_hash')})),
         CHECK (checked_finish >= checked_start),
         CHECK ((first_seen IS NULL) = (last_seen IS NULL)),
         CHECK ((first_seen IS NULL) = (first_seen_basis IS NULL)),

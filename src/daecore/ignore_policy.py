@@ -536,6 +536,55 @@ def _normalized(rel_path: str) -> str:
     return '/'.join(part for part in rel_path.split('/') if part)
 
 
+@lru_cache(maxsize=4096)
+def _coverage_pattern(rule: tuple) -> PatternList | None:
+    prefix, fold, line, excludes, folders, whole = rule
+    text = ('' if excludes else '!') + ('/' if whole else '')
+    text += bytes.fromhex(line).decode('utf-8', 'surrogateescape') + ('/' if folders else '')
+    patterns = PatternList(text, base=bytes.fromhex(prefix).decode('utf-8', 'surrogateescape').rstrip('/'),
+                           ignore_case=fold)
+    # Parsed bytes may still contain a literal BOM or CR. Whole-file parsing
+    # must not strip those a second time and manufacture an old exclusion.
+    return patterns if patterns.matching_rules == (rule,) else None
+
+
+def coverage_excludes(scopes: tuple, rel_path: str, *, is_dir: bool) -> bool | None:
+    """Evaluate saved rule stacks, including ancestor pruning, without I/O.
+
+    A case-only scope mismatch is ambiguous: the old tree may have had a
+    distinct folder or a negation that no longer appears at this spelling.
+    None preserves that uncertainty instead of assuming the scope vanished.
+    """
+    parts = _normalized(rel_path).split('/')
+    for length in range(1, len(parts) + 1):
+        path = '/'.join(parts[:length])
+        parent = path.rpartition('/')[0]
+        if any(base and base != parent[:len(base)]
+               and (parent.casefold() == base.casefold() or parent.casefold().startswith(base.casefold() + '/'))
+               for base, _ in scopes):
+            return None
+        matches = [(base, rules) for base, rules in scopes
+                   if not base or parent == base or parent.startswith(base + '/')]
+        if not matches:
+            return None
+        _, rules = max(matches, key=lambda item: len(item[0]))
+        for strip, add, *rule in reversed(rules):
+            if strip and not path.startswith(strip):
+                continue
+            actual = _encode(add + path[len(strip):])
+            patterns = _coverage_pattern(tuple(rule))
+            if patterns is None:
+                return None
+            decision = patterns._last_match(
+                actual, actual.lower(), is_dir=length < len(parts) or is_dir,
+            )
+            if decision is not None:
+                if decision:
+                    return True
+                break
+    return False
+
+
 # --- repositories -------------------------------------------------------------
 
 _PLATFORM_IGNORES_CASE = sys.platform in ('win32', 'darwin')
