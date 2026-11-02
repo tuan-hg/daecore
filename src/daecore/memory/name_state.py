@@ -26,6 +26,17 @@ class AssertionBasis:
     content_digest: str
 
 
+def _authored_assertion(event) -> bool:
+    if event.event_type not in ASSERTION_EVENT_TYPES:
+        return False
+    # These retained events initialized lifecycle deadlines during conversion;
+    # they did not resave or endorse the memory's text. Keep the event intact
+    # for its other consumers, but do not move the name-presence start date.
+    return not (event.event_type is MemoryEventType.REAFFIRMED
+                and event.reason == 'memory-core.v6: active at lifecycle cutover'
+                and event.metadata == {'migration_id': 'memory-core.v6'})
+
+
 def assertion_basis(record, events) -> AssertionBasis:
     """Bind text to its current authored assertion, preserving an undone one.
 
@@ -38,7 +49,7 @@ def assertion_basis(record, events) -> AssertionBasis:
     arrival = latest_arrival_index(events)
     local = events[arrival + 1:] if arrival is not None else events
     cancelled = canceled_assertion_ids(events)
-    assertions = [event for event in local if event.event_type in ASSERTION_EVENT_TYPES
+    assertions = [event for event in local if _authored_assertion(event)
                   and event.event_id not in cancelled]
     anchor = assertions[-1] if assertions else None
     if anchor is not None:

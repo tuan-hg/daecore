@@ -36,6 +36,28 @@ def test_the_last_matching_line_wins() -> None:
     assert _rules('!keep.log', '*.log').is_ignored('keep.log') is True
 
 
+def test_coverage_compares_matching_rules_but_still_detects_changed_input_bytes(tmp_path):
+    root = _repository(tmp_path, gitignore='*.log\n!keep.log\n')
+    before = WorkspaceIgnore(root)
+    first = before.coverage_inputs()
+    (root / '.gitignore').write_text('# Comments do not change matching.\n\n*.log  \n!keep.log\n', encoding='utf-8')
+    assert not before.coverage_unchanged()
+    assert WorkspaceIgnore(root).coverage_inputs() == first
+    (root / '.gitignore').write_text('!keep.log\n*.log\n', encoding='utf-8')
+    assert WorkspaceIgnore(root).coverage_inputs() != first
+
+
+@pytest.mark.parametrize(('before', 'after', 'path', 'directory'), [
+    ('#literal', r'\#literal', '#literal', False),
+    ('name ', 'name\\ ', 'name', False),
+    ('cache', 'cache/', 'cache', False),
+    ('*.log\n!keep.log', '!keep.log\n*.log', 'keep.log', False),
+])
+def test_matching_digests_keep_meaningful_escape_and_order_changes(before, after, path, directory):
+    assert _rules(before).is_ignored(path, is_dir=directory) != _rules(after).is_ignored(path, is_dir=directory)
+    assert PatternList(before).matching_digest != PatternList(after).matching_digest
+
+
 def test_a_slash_at_the_start_or_in_the_middle_anchors_to_the_root() -> None:
     rules = _rules('scripts/kaggle/', '/TODO.md', 'notes')
     assert rules.is_ignored('scripts/kaggle/run.md') is True

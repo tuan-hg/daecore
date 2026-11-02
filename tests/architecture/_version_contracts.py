@@ -593,6 +593,9 @@ ANONYMOUS_IDENTITY_DISPOSITIONS: dict[str, str] = {
     'daecore.transfer.session.v1': 'current',
     'daecore.transfer.converted-creation.v1': 'current',
     'daecore.transfer.absorbed-native.v1': 'current',
+    # Retained event identities read by the name assertion policy, not counters.
+    'memory-core.v6': 'current',
+    'memory-core.v6: active at lifecycle cutover': 'current',
     'qrel-target.corpus-passage.v1': 'retrieval-evaluation',
     'qrel-target.corpus.v1': 'retrieval-evaluation',
     'qrel-target.memory.v1': 'retrieval-evaluation',
@@ -608,6 +611,8 @@ ANONYMOUS_IDENTITY_TEST_OWNERS: dict[str, str] = {
     'daecore.transfer.session.v1': 'tests/transfer/test_transfer_round_trip.py',
     'daecore.transfer.converted-creation.v1': 'tests/transfer/test_transfer_conversion.py',
     'daecore.transfer.absorbed-native.v1': 'tests/transfer/test_transfer_conversion.py',
+    'memory-core.v6': 'tests/memory/test_name_history.py',
+    'memory-core.v6: active at lifecycle cutover': 'tests/memory/test_name_history.py',
     'query_result_withdrawal.v1.': 'tests/memory/test_projection_outbox.py',
 }
 

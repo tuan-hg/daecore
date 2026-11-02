@@ -294,6 +294,9 @@ class _CompiledLines:
     # The path segments each line without `!` can match below the base, or
     # None for a line that can match at any depth.
     reaches: tuple[tuple[bytes, ...] | None, ...]
+    # Parsed matching rules, without comments, line numbers or insignificant
+    # whitespace. Their order still controls exclusion and negation.
+    matching_rules: tuple[tuple[bytes, bool, bool, bool], ...]
 
 
 def _reach(line: bytes, whole_path: bool, fold: bool) -> tuple[bytes, ...] | None:
@@ -315,6 +318,7 @@ def _compile(text: str, base: str, fold: bool) -> _CompiledLines:
     folder_paths: dict[bytes, _Decision] = {}
     wildcards: list[_Rule] = []
     reaches: list[tuple[bytes, ...] | None] = []
+    matching_rules: list[tuple[bytes, bool, bool, bool]] = []
     data = _encode(text)
     if data.startswith(_UTF8_BOM):
         data = data[len(_UTF8_BOM):]
@@ -355,12 +359,15 @@ def _compile(text: str, base: str, fold: bool) -> _CompiledLines:
                 wildcards.append(_Rule(
                     index, excludes, folders_only, whole_path, regex=regex,
                 ))
+            else:
+                continue
+        matching_rules.append((line, excludes, folders_only, whole_path))
     prefix = _encode(base.strip('/'))
     if prefix:
         prefix = (prefix.lower() if fold else prefix) + b'/'
     return _CompiledLines(
         prefix, names, folder_names, paths, folder_paths, tuple(wildcards),
-        tuple(reaches),
+        tuple(reaches), tuple(matching_rules),
     )
 
 
@@ -382,6 +389,18 @@ class PatternList:
         object.__setattr__(
             self, '_lines', _compile(self.text, self.base, self.ignore_case),
         )
+
+    @property
+    def matching_digest(self) -> str | None:
+        """Identity of parsed matching rules; an empty list has no effect.
+
+        This is conservative for different rule spellings with the same
+        effect. It ignores only syntax the matcher itself discards.
+        """
+        if not self._lines.matching_rules:
+            return None
+        material = (self._lines.prefix, self.ignore_case, self._lines.matching_rules)
+        return hashlib.sha256(repr(material).encode('ascii')).hexdigest()
 
     def _last_match(self, path: bytes, folded: bytes, *, is_dir: bool) -> bool | None:
         """Whether the last line matching ``path`` excludes it; None if none does."""
@@ -712,6 +731,7 @@ class WorkspaceIgnore(_FolderChecks):
         self._patterns: dict[bool, IgnoreRules] = {}
         self._excluded_folders: dict[str, bool] = {}
         self._read: dict[str, tuple[bool, str | None]] = {}
+        self._coverage: dict[str, tuple[bool, str | None]] = {}
         self._repositories: dict[str, _Repository] = {}
         self._folders: dict[str, _FolderRules] = {'': self._root_rules()}
 
@@ -726,8 +746,10 @@ class WorkspaceIgnore(_FolderChecks):
         repositories = tuple((str(item.top), str(item.common_dir), item.ignore_case,
                               None if item.excludes_file is None else str(item.excludes_file))
                              for _key, item in sorted(self._repositories.items()))
+        rules = tuple((path, in_tree, digest) for path, (in_tree, digest) in sorted(self._coverage.items())
+                      if digest is not None)
         return (root.ignore_case, None if root.repository is None else str(root.repository.top),
-                repositories, self.ignore_files())
+                repositories, rules)
 
     def coverage_unchanged(self) -> bool:
         """Recheck observed ignore bytes and effective Git comparison settings."""
@@ -790,10 +812,12 @@ class WorkspaceIgnore(_FolderChecks):
 
     def _ignore_text(self, path: Path, *, in_tree: bool, listed_when_absent: bool) -> str | None:
         exists, data = _read_ignore_file(path, in_tree=in_tree)
+        text = None if data is None else data.decode('utf-8', 'surrogateescape')
         if exists or listed_when_absent:
             digest = None if data is None else hashlib.sha256(data).hexdigest()
             self._read[str(path)] = (in_tree, digest)
-        return None if data is None else data.decode('utf-8', 'surrogateescape')
+            self._coverage[str(path)] = (in_tree, None if text is None else PatternList(text).matching_digest)
+        return text
 
     def _repository_lists(self, repository: _Repository) -> list[PatternList]:
         self._repositories[str(repository.top)] = repository

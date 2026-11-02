@@ -23,7 +23,7 @@ from daecore.filesystem_walk import (
     resolved_logical_path,
     walk_files,
 )
-from daecore.ignore_policy import WorkspaceIgnore, workspace_ignore_case
+from daecore.ignore_policy import PatternList, WorkspaceIgnore, workspace_ignore_case
 from daecore.name_presence import MAX_CODE_BYTES, code_file, code_tokens, matching_policy_digest
 from daecore.parsers import visit_source_files
 from daecore.storage.index.name_inventory import (
@@ -150,8 +150,13 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             raise FileChangedError('ignore inputs changed during scan')
         if root_identity(root) != identity or (verify_current is not None and not verify_current()):
             raise FileChangedError('workspace or index authority changed during scan')
-        declarations = sorted((source.path, tuple(source.files)) for source in declared_sources)
-        material = (policy_hash, identity, recipe, discovery_enabled, tuple(ignore_patterns), declarations,
+        declarations = sorted((source.path, bool(source.files), PatternList('\n'.join(source.files),
+                                                       ignore_case=bool(declared_case)).matching_digest or '')
+                              for source in declared_sources)
+        # Publication identity remains on the scan and is checked by readers.
+        # History continuity depends on the actual traversal/matching inputs,
+        # not a new publication or comments in otherwise identical rules.
+        material = (identity, recipe, discovery_enabled, PatternList('\n'.join(ignore_patterns)).matching_digest, declarations,
                     declared_case, rules.coverage_inputs(), sorted(excluded))
         coverage_hash = hashlib.sha256(json.dumps(material, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     except (OSError, ValueError) as exc:

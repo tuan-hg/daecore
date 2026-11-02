@@ -269,6 +269,62 @@ def test_ignore_policy_narrowing_changes_coverage_without_claiming_deletion(work
     assert before.coverage_hash != after.coverage_hash
 
 
+def test_ignore_comments_do_not_change_name_coverage(workspace):
+    root, conn = workspace
+    git_case(root, 'false')
+    write(root, 'src/old.py')
+    write(root, '.gitignore', b'# Old explanation\ngenerated/\n')
+    before = observe(workspace)
+    write(root, '.gitignore', b'# New explanation\r\n\r\ngenerated/  \r\n')
+    after = name_scan.scan_workspace(conn, root=root, workspace_id='ws-example',
+                                    policy_hash='new-policy-publication', boot_id='boot')
+    assert before.complete and after.complete
+    assert before.coverage_hash == after.coverage_hash
+    assert before.policy_hash != after.policy_hash
+    write(root, '.gitignore', b'src/\n')
+    narrowed = observe(workspace)
+    assert narrowed.complete and narrowed.coverage_hash != after.coverage_hash
+    assert 'src/old.py' not in files(workspace, narrowed)
+
+
+def test_empty_ignore_file_does_not_invalidate_existing_name_coverage(workspace):
+    root, _ = workspace
+    git_case(root, 'false')
+    write(root, 'src/old.py')
+    before = observe(workspace)
+    write(root, '.gitignore', b'# No matching rules\n')
+    assert observe(workspace).coverage_hash == before.coverage_hash
+
+
+def test_nonmatching_declared_rules_preserve_coverage_with_shared_directories(workspace):
+    root, _ = workspace
+    write(root, 'src/old.py')
+    # Like Git, the pattern owner treats an unterminated bracket as no match.
+    empty = SourceConfig(name='empty', path='src', files=('[',))
+    source = SourceConfig(name='selected', path='src', files=('/old.py',))
+    before = observe(workspace, declared_sources=(empty, source), discovery_enabled=False)
+    unchanged = SourceConfig(name='selected', path='src', files=('[', '/old.py'))
+    after = observe(workspace, declared_sources=(empty, unchanged), discovery_enabled=False)
+    assert before.complete and after.complete
+    assert before.coverage_hash == after.coverage_hash
+    assert set(files(workspace, after)) == {'src/old.py'}
+
+
+def test_declared_file_becoming_an_unselected_folder_changes_coverage(workspace):
+    root, _ = workspace
+    anchor = write(root, 'anchor.py')
+    before = observe(workspace, declared_sources=(SourceConfig(name='explicit', path='anchor.py'),),
+                     discovery_enabled=False)
+    assert before.complete and set(files(workspace, before)) == {'anchor.py'}
+    anchor.unlink()
+    anchor.mkdir()
+    write(root, 'anchor.py/other.py')
+    after = observe(workspace, declared_sources=(SourceConfig(name='explicit', path='anchor.py', files=('[',)),),
+                    discovery_enabled=False)
+    assert after.complete and not files(workspace, after)
+    assert before.coverage_hash != after.coverage_hash
+
+
 def test_cached_tokens_need_current_read_access(workspace, monkeypatch):
     root, _ = workspace
     write(root, 'private.py')

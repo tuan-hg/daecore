@@ -71,6 +71,41 @@ def test_notes_keep_the_flag_and_a_fresh_save_gets_a_new_assertion(store):
     assert not current_flags(store, record.id)
 
 
+def test_lifecycle_initialization_keeps_the_original_name_assertion(store):
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.memory_state import append_historical_events
+
+    record = store.remember('Use `old.py`.', now=NOW).record
+    original = assertion_basis(record, store.subject_events_for_record(record.id))
+    event = MemoryEvent(record_id=record.id, event_type=MemoryEventType.REAFFIRMED,
+                        created_at=NOW + timedelta(days=2),
+                        reason='memory-core.v6: active at lifecycle cutover',
+                        metadata={'migration_id': 'memory-core.v6'})
+    append_historical_events(store, [event])
+    assert assertion_basis(store.get(record.id), store.subject_events_for_record(record.id)) == original
+    seed_flag(store, record.id)
+    assert event in store.subject_events_for_record(record.id)
+    store.remember(record.content, now=NOW + timedelta(days=3))
+    assert not current_flags(store, record.id)
+
+
+def test_an_authored_save_with_migration_attribution_is_still_an_assertion(store):
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.memory_state import append_historical_events
+
+    record = store.remember('Use `old.py`.', now=NOW).record
+    seed_flag(store, record.id)
+    at = NOW + timedelta(days=2)
+    append_historical_events(store, [MemoryEvent(
+        record_id=record.id, event_type=MemoryEventType.REAFFIRMED, created_at=at,
+        reason='The author confirms this still applies.', metadata={'migration_id': 'memory-core.v6'},
+    )])
+    assert assertion_basis(store.get(record.id), store.subject_events_for_record(record.id)).asserted_at == at.timestamp()
+    assert not current_flags(store, record.id)
+
+
 def test_a_stale_capture_cannot_start_an_obsolete_assertion(store):
     record = store.remember('Use `old.py`.', now=NOW).record
     capture = store.capture_name_targets()
