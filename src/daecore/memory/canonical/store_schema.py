@@ -47,7 +47,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 27 requires the payload-21 notes, which no event records.
 # Store 28 uses runtime identity alone for held-record revalidation.
 # Store 29 retains assertion-bound, machine-local name observations.
-ENCRYPTED_SCHEMA_VERSION = 29
+# Store 30 retains the visibility rules behind name observations across rebuilds.
+ENCRYPTED_SCHEMA_VERSION = 30
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:

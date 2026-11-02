@@ -111,7 +111,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                     scan.coverage_hash if eligible else None,
                     reference in matched if eligible else None,
                     witness_path=matched.get(reference) if eligible else None,
-                    git_witness=witness, moved_to=moved_to,
+                    git_witness=witness, moved_to=moved_to, coverage=scan.coverage if eligible else None,
                 ))
         connection.rollback()
     check_cancelled()
@@ -178,15 +178,17 @@ def read_names_upkeep(store, index_path, *, config, boot_id) -> NamesHealth:
     consent = consent_state()
     with upkeep_snapshot(store, index_path, config=config) as (reader, index):
         view = read_name_support(reader, index, boot_id=boot_id)
-        count = None
+        count, unknown = None, None
         if view is not None and (view.scans or not view.entries):
-            count = 0
+            count, unknown = 0, 0
             for batch in reader.iter_record_batches(batch_size=128):
-                count += view.count_flagged(record for record in batch if record.is_current
+                flagged, unresolved = view.counts(record for record in batch if record.is_current
                     and not record.pending_winner_for and record_is_consented(record, consent))
+                count += flagged
+                unknown += unresolved
     if consent_state() != consent:
         raise RuntimeError('memory source access changed during the names count; retry')
-    return {'flagged_memories': count}
+    return {'flagged_memories': count, 'unknown_memories': unknown}
 
 
 __all__ = ['reconcile_name_history', 'observation_epoch', 'current_observation_epoch',

@@ -21,7 +21,7 @@ SHOWN_IDS = dict(zip((item['id'] for item in FLAGGED),
 
 REPORT = {
     'observed_at': '2026-10-27T17:00:00-05:00',
-    'names': {'state': 'available', 'flagged_memories': 0},
+    'names': {'state': 'available', 'flagged_memories': 0, 'unknown_memories': 0},
     'citations': {'state': 'available', 'memories': FLAGGED,
                   'counts': {'needs_rechecking': 6, 'gone': 2, 'changed': 4, 'moved': 0, 'pending': 0,
                              'current': 20, 'checked': 26}},
@@ -81,13 +81,13 @@ def test_verbose_lists_every_memory_that_needs_attention():
 
 
 def test_missing_names_are_distinct_from_citation_repairs():
-    lines = _screen(_changed(names={'state': 'available', 'flagged_memories': 3}))
+    lines = _screen(_changed(names={'state': 'available', 'flagged_memories': 3, 'unknown_memories': 0}))
     assert any('3 memories with missing names' in line for line in lines)
     assert '3 memories with missing names' in lines[-1]
 
 
 def test_unknown_name_coverage_is_not_displayed_as_zero():
-    lines = _screen(_changed(names={'state': 'available', 'flagged_memories': None},
+    lines = _screen(_changed(names={'state': 'available', 'flagged_memories': None, 'unknown_memories': None},
         citations={'state': 'available', 'memories': [], 'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}))
     assert any('Missing-name count unknown' in line for line in lines)
     assert not any('0 memories with missing names' in line for line in lines)

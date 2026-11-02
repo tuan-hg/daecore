@@ -391,6 +391,12 @@ class PatternList:
         )
 
     @property
+    def matching_rules(self) -> tuple:
+        """Serializable parsed rules, preserving scope, case and precedence."""
+        return tuple((self._lines.prefix.hex(), self.ignore_case, line.hex(), excludes, folders, whole)
+                     for line, excludes, folders, whole in self._lines.matching_rules)
+
+    @property
     def matching_digest(self) -> str | None:
         """Identity of parsed matching rules; an empty list has no effect.
 
@@ -500,6 +506,10 @@ class IgnoreRules(_FolderChecks):
     _excluded_folders: dict[str, bool] = field(
         default_factory=dict, init=False, repr=False, compare=False,
     )
+
+    def coverage_rules(self, *, strip: str = '', add: str = '') -> tuple:
+        """Parsed precedence with the workspace-to-rule path transformation."""
+        return tuple((strip, add, *rule) for patterns in self.lists for rule in patterns.matching_rules)
 
     def decide(self, rel_path: str, *, is_dir: bool) -> bool | None:
         """Whether the last line matching ``rel_path`` excludes it; None if none matches."""
@@ -734,6 +744,21 @@ class WorkspaceIgnore(_FolderChecks):
         self._coverage: dict[str, tuple[bool, str | None]] = {}
         self._repositories: dict[str, _Repository] = {}
         self._folders: dict[str, _FolderRules] = {'': self._root_rules()}
+        self._scopes: dict[str, _FolderRules] = {'': self._folders['']}
+
+    def coverage_rules(self) -> tuple:
+        """Effective rule stacks at each traversed scope boundary.
+
+        Unlike file digests, these retain enough meaning to prove that an
+        edit expanded visibility. Absolute Git storage paths are irrelevant
+        to matching; repository/workspace coordinate transforms are not.
+        """
+        result = []
+        for base, scope in sorted(self._scopes.items()):
+            rules = scope.rules.coverage_rules(strip=scope.strip, add=scope.add)
+            rules += self._toml_rules(scope.ignore_case).coverage_rules()
+            result.append((base, rules))
+        return tuple(result)
 
     def coverage_inputs(self) -> tuple:
         """The effective comparison rules and ignore inputs this walk used.
@@ -869,7 +894,10 @@ class WorkspaceIgnore(_FolderChecks):
             current = current.rpartition('/')[0]
         rules = self._folders[current]
         for path in reversed(missing):
-            rules = self._child_rules(rules, path)
+            child = self._child_rules(rules, path)
+            if child != rules:
+                self._scopes[path] = child
+            rules = child
             if len(self._folders) >= _FOLDER_CACHE_LIMIT:
                 root_rules = self._folders['']
                 self._folders.clear()

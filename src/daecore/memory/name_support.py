@@ -12,6 +12,7 @@ from daecore.memory.name_state import (
     current_targets,
     missing_workspaces,
 )
+from daecore.named_references import extract_names
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index.name_inventory import read_scan
 from daecore.time_utils import epoch_instant, format_time
@@ -77,6 +78,8 @@ class NamesDetails(TypedDict):
 class NamesHealth(TypedDict):
     # None means that current complete workspace coverage could not be proved.
     flagged_memories: int | None
+    # Includes memories with any unresolved name, even if another is flagged.
+    unknown_memories: int | None
 
 
 NAME_SUPPORT_TIME_PATHS = (('support', 'names', 'items', '[]', 'workspaces', '[]', 'missing_since'),)
@@ -121,7 +124,7 @@ class NameSupportRead:
                 return
             try:
                 scan = read_scan(index, key)
-            except (OSError, *DB_ERRORS):
+            except (OSError, ValueError, *DB_ERRORS):
                 # A derived cache failure is unknown coverage. Canonical
                 # history reads happen later and retain their error policy.
                 self.scans.clear()
@@ -143,32 +146,45 @@ class NameSupportRead:
             self.histories.update(self.reader.name_histories(batch))
 
     def missing(self, record) -> tuple[MissingName, ...]:
-        if record is None or not self.scans or not record.is_current or record.pending_winner_for:
-            return ()
+        return self.assess(record)[0] if self.scans else ()
+
+    def assess(self, record) -> tuple[tuple[MissingName, ...], bool]:
+        """Return verified missing names and whether any name is unresolved."""
+        if record is None or not record.is_current or record.pending_winner_for:
+            return (), False
+        if not self.scans:
+            return (), bool(extract_names(record.content))
         self.prefetch((record,))
         events = self.events[record.id]
         basis = assertion_basis(record, events)
-        result = []
+        result, unknown = [], False
         for target in current_targets(record, events):
             rows = self.histories.get((record.id, basis.identity, target.key), {})
+            if any(key in rows and self._matches(rows[key], scan) and rows[key].state == 'present'
+                   and rows[key].checked_start > basis.recheck_after for key, scan in self.scans.items()):
+                continue
             # Match both independent snapshots to the same completed scan.
             # A newer partial scan, rebuilt index or lagging canonical commit
             # cannot make the preceding observation look current.
-            if any(key not in rows or not self._matches(rows[key], scan) for key, scan in self.scans.items()):
+            if (any(key not in rows or not self._matches(rows[key], scan) or rows[key].state == 'unknown'
+                    or rows[key].checked_start <= basis.recheck_after for key, scan in self.scans.items())
+                    or not any(rows[key].first_seen is not None for key in self.entries if key in rows)):
+                unknown = True
                 continue
             missing = missing_workspaces(rows.values(), workspace_ids=self.entries,
                                          boot_id=self.boot_id, recheck_after=basis.recheck_after)
             if missing:
                 result.append(MissingName(target.reference.value, target.reference.kinds,
                               tuple(MissingWorkspace(self.labels[row.workspace_id], row) for row in missing)))
-        return tuple(sorted(result, key=lambda item: item.name))
+        return tuple(sorted(result, key=lambda item: item.name)), unknown
 
-    def count_flagged(self, records) -> int:
+    def counts(self, records) -> tuple[int, int]:
         """Count an admitted page, then release its decoded event/history data."""
         records = tuple(records)
         try:
             self.prefetch(records)
-            return sum(bool(self.missing(record)) for record in records)
+            assessments = tuple(self.assess(record) for record in records)
+            return sum(bool(missing) for missing, _ in assessments), sum(unknown for _, unknown in assessments)
         finally:
             self.events.clear()
             self.histories.clear()

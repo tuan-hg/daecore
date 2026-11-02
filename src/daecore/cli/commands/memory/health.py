@@ -108,15 +108,19 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     attention = _render_attention(report['citations'], verbose=verbose, stream=stream, dot=dot)
     names = report['names']
     flagged = names.get('flagged_memories')
-    names_unknown = names['state'] == 'available' and flagged is None
+    unknown = names.get('unknown_memories')
+    names_unknown = names['state'] == 'available' and (flagged is None or unknown is None or unknown > 0)
     if names['state'] == 'unavailable':
         term.step('warn', 'Missing-name count unavailable', detail=names['error'], stream=stream)
-    elif names_unknown:
+    elif flagged is None:
         term.step('info', 'Missing-name count unknown',
                   detail='Waiting for complete workspace scans from the running daemon.', stream=stream)
     elif flagged:
         term.step('warn', f"{term.count(flagged, 'memory', 'memories')} with missing names",
                   detail='Ask your agent to inspect the flagged names and check the claims.', stream=stream)
+    if unknown:
+        term.step('info', f"{term.count(unknown, 'memory', 'memories')} with unverified names",
+                  detail='Some names lack comparable observations since the memory was saved.', stream=stream)
 
     composition = report['composition']
     if composition['state'] == 'available':
@@ -167,6 +171,8 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
                      'no citations to recheck' if flagged or names_unknown else 'nothing to recheck')
     if flagged:
         parts.append(f"{term.count(flagged, 'memory', 'memories')} with missing names")
+    if unknown:
+        parts.append(f"{term.count(unknown, 'memory', 'memories')} with unverified names")
     elif names_unknown:
         parts.append('missing-name count unknown')
     complete = report_complete(report)

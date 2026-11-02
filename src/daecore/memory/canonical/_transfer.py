@@ -28,7 +28,7 @@ EMPTY_TABLES = (
     'records', 'events', 'record_holds',
     'projection_outbox', 'durable_reference_index', 'canonical_citations',
     'stamp_ledger', 'mirror_reconcile_state',
-    'name_targets', 'name_observations',
+    'name_targets', 'name_observations', 'name_coverage',
 )
 
 

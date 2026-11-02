@@ -30,3 +30,27 @@ def test_transfer_moves_memory_but_leaves_name_history_behind(homes):
         assert store.backend.name_targets() == () and store.name_histories((record.id,)) == {}
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         assert store.name_histories((record.id,)) == before
+
+
+def test_transfer_preserves_the_latest_authored_assertion_for_name_history(homes):
+    from datetime import timedelta
+
+    from daecore.config import load_config
+    from daecore.memory.name_state import assertion_basis
+    from tests.memory.test_name_history import NOW
+    from tests.transfer._harness import canonical_mutation
+
+    homes.seed_source(imported=False, owned=0)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store, canonical_mutation():
+        record = store.remember('Use `old_name`.', now=NOW).record
+        store.remember(record.content, now=NOW + timedelta(days=1))
+        original = assertion_basis(store.get(record.id), store.subject_events_for_record(record.id))
+        assert original.asserted_at == (NOW + timedelta(days=1)).timestamp()
+    homes.prepare_destination()
+    outcome, sent = homes.receive()
+    assert sent is not None and sent['ok'] and outcome.ok
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        received = assertion_basis(store.get(record.id), store.subject_events_for_record(record.id))
+        assert received.asserted_at == original.asserted_at
+        assert received.recheck_after > original.recheck_after
+        assert received.identity != original.identity

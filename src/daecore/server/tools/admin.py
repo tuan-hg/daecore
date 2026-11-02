@@ -87,7 +87,7 @@ def _names_backlog(resolved_index_path) -> dict | None:
         context = get_context()
         with context.inspection_store() as store:
             if store is None:
-                return {'flagged_memories': 0}
+                return {'flagged_memories': 0, 'unknown_memories': 0}
             return read_names_upkeep(store, resolved_index_path, config=context.config(),
                                      boot_id=current_observation_epoch())
     except Exception:  # noqa: BLE001 - passive upkeep never hides the rest of health
@@ -115,7 +115,9 @@ def health(
     serve, content counts, pending search updates, models, citations needing
     a recheck with their repairs, memories with missing names, and problems
     found. `names.flagged_memories` is null while current complete workspace
-    coverage is unknown. Read-only; no model runs.
+    coverage is unknown. `names.unknown_memories` counts memories with names
+    that lack comparable observations, including ones with another flagged
+    name; it is also null without current coverage. Read-only; no model runs.
 
     Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
     a write could not confirm its outcome, and to find memories whose

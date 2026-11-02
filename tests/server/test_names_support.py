@@ -86,7 +86,7 @@ def test_all_served_memory_views_keep_the_same_flag_and_date(served, monkeypatch
     assert inspected['names']['total'] == 2
     assert inspected['names']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
     assert inspected['names']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 1}
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 1, 'unknown_memories': 0}
 
 
 def test_presence_clears_every_view_without_changing_revisions_or_recall_order(served):
@@ -104,7 +104,7 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
     assert revisions == (store.backend.query_revision(), store.observe(first.id).memory_revision)
     for name, item in _views(tools, first.id):
         assert 'names' not in item.get('support', {}), name
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 0}
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'unknown_memories': 0}
 
 
 @pytest.mark.parametrize('lost', ['boot', 'partial'])
@@ -115,7 +115,7 @@ def test_unknown_coverage_suppresses_warning_and_reports_unknown_count(served, l
     observe(served, boot='previous-process' if lost == 'boot' else None, complete=lost != 'partial')
     for name, item in _views(tools, record.id):
         assert 'names' not in item.get('support', {}), name
-    assert rendered(tools['health']())['names'] == {'flagged_memories': None}
+    assert rendered(tools['health']())['names'] == {'flagged_memories': None, 'unknown_memories': None}
 
 
 def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(served):
@@ -158,9 +158,9 @@ def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(serve
     tools, _, store = served
     remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
-    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': None}
+    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': None, 'unknown_memories': None}
     publish()
-    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': 1}
+    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': 1, 'unknown_memories': 0}
     assert rendered(tools['health']())['names']['flagged_memories'] == 1
 
 
@@ -274,7 +274,7 @@ def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monk
     for tool, item in _views(tools, record.id):
         assert item['content'] == record.content, tool
         assert 'names' not in item.get('support', {}), tool
-    assert rendered(tools['health']())['names'] == {'flagged_memories': None}
+    assert rendered(tools['health']())['names'] == {'flagged_memories': None, 'unknown_memories': None}
 
 
 def test_unreadable_canonical_history_is_still_an_inspection_failure(served, monkeypatch):

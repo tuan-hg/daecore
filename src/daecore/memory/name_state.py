@@ -5,6 +5,7 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 
+from daecore.memory.records.continuity_provenance import is_native_absorption
 from daecore.memory.records.contracts import (
     ASSERTION_EVENT_TYPES,
     MemoryEventType,
@@ -13,6 +14,7 @@ from daecore.memory.records.contracts import (
 from daecore.memory.records.correction_effects import canceled_assertion_ids
 from daecore.memory.records.origin_rights import recorded_time
 from daecore.memory.records.schema import parse_time
+from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference, extract_names
 
 ABSENCE_SECONDS = 24 * 60 * 60
@@ -27,7 +29,7 @@ class AssertionBasis:
 
 
 def _authored_assertion(event) -> bool:
-    if event.event_type not in ASSERTION_EVENT_TYPES:
+    if event.event_type not in ASSERTION_EVENT_TYPES or is_native_absorption(event):
         return False
     # These retained events initialized lifecycle deadlines during conversion;
     # they did not resave or endorse the memory's text. Keep the event intact
@@ -40,16 +42,16 @@ def _authored_assertion(event) -> bool:
 def assertion_basis(record, events) -> AssertionBasis:
     """Bind text to its current authored assertion, preserving an undone one.
 
-    Arrival separates foreign event history from this installation's later
-    assertions. Its receipt changes the local binding, not the original save
-    date. A note or label contributes neither an assertion nor a new date.
+    Authored assertions survive transfer. Arrival changes the local binding
+    and requires a fresh local check; it does not replace the author's date.
+    A note, label or mechanical copy contributes no new assertion.
     """
     written, _basis = recorded_time(record.origin, record.created_at, record.metadata)
     asserted_at = parse_time(written).timestamp()
     arrival = latest_arrival_index(events)
     local = events[arrival + 1:] if arrival is not None else events
     cancelled = canceled_assertion_ids(events)
-    assertions = [event for event in local if _authored_assertion(event)
+    assertions = [event for event in events if _authored_assertion(event)
                   and event.event_id not in cancelled]
     anchor = assertions[-1] if assertions else None
     if anchor is not None:
@@ -102,6 +104,7 @@ class NameObservation:
     git_witness: str | None = None
     moved_to: str | None = None
     provenance: str = 'scan'
+    coverage: NameCoverage | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +125,7 @@ class NameHistory:
     first_seen_basis: str | None = None
     missing_basis: str | None = None
     checked_basis: str = 'scan'
+    coverage: NameCoverage | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +141,7 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
     first = None if previous is None else previous.first_seen
     last = None if previous is None else previous.last_seen
     coverage = None if previous is None else previous.coverage_hash
+    description = None if previous is None else previous.coverage
     path = None if previous is None else previous.witness_path
     witness = None if previous is None else previous.git_witness
     first_basis = None if previous is None else previous.first_seen_basis
@@ -149,6 +154,7 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
     state = 'unknown'
     if known and observation.present:
         state, coverage = 'present', observation.coverage_hash
+        description = observation.coverage
         first_basis = observation.provenance if first is None else first_basis
         first = observation.started_at if first is None else first
         last = observation.finished_at
@@ -157,8 +163,11 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
         # An initial complete scan can establish an absence baseline even in
         # a workspace that never held this name. A narrower later scope is
         # unknown until that scope returns or this workspace sees it again.
-        coverage = observation.coverage_hash if coverage is None else coverage
-        if coverage == observation.coverage_hash:
+        comparable = (coverage is None or coverage == observation.coverage_hash
+                      or (description is not None and observation.coverage is not None
+                          and observation.coverage.covers(description)))
+        if comparable:
+            coverage, description = observation.coverage_hash, observation.coverage
             state = 'absent'
             missing = (previous.missing_since if previous is not None and previous.state == 'absent'
                        and previous.missing_since is not None else observation.finished_at)
@@ -167,7 +176,8 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
             moved = observation.moved_to
     return NameHistory(observation.workspace_id, state, coverage, first, last, missing,
                        observation.started_at, observation.finished_at, observation.scan_id,
-                       observation.boot_id, path, witness, moved, first_basis, missing_basis, observation.provenance)
+                       observation.boot_id, path, witness, moved, first_basis, missing_basis,
+                       observation.provenance, description)
 
 
 def advance_round(previous: dict[str, NameHistory], observations, *, asserted_at: float) -> dict[str, NameHistory]:

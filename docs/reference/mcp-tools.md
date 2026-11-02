@@ -1098,7 +1098,9 @@ Report Daecore's own state: whether memory and document search can
 serve, content counts, pending search updates, models, citations needing
 a recheck with their repairs, memories with missing names, and problems
 found. `names.flagged_memories` is null while current complete workspace
-coverage is unknown. Read-only; no model runs.
+coverage is unknown. `names.unknown_memories` counts memories with names
+that lack comparable observations, including ones with another flagged
+name; it is also null without current coverage. Read-only; no model runs.
 
 Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
 a write could not confirm its outcome, and to find memories whose

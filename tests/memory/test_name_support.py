@@ -126,6 +126,21 @@ def test_unseen_and_removed_workspaces_do_not_supply_missing_names(observed):
     seed(observed, present={'ws-left': True, 'ws-right': False})
     assert all([item.workspace for item in name.workspaces] == ['Left'] for name in names(observed))
     assert names(observed, registry=Registry((observed.registry.workspaces[1],))) == ()
+    with closing(connections.open_db_readonly(observed.path, encryption_key=KEY, allow_wal=True,
+                 metadata_only=True)) as index, observed.store.backend.query_snapshot() as reader:
+        index.execute('BEGIN')
+        view = NameSupportRead(reader, index, registry=Registry((observed.registry.workspaces[1],)),
+                               policy_hashes=observed.policies, boot_id='boot')
+        assert view.counts((reader.get_record(observed.record.id),)) == (0, 1)
+
+
+@pytest.mark.parametrize('payload', ['[]', '["root","recipe",true,[],[["",[]]],[]]'])
+def test_malformed_derived_coverage_cannot_break_memory_reads(observed, payload):
+    seed(observed)
+    assert names(observed)
+    with observed.index:
+        observed.index.execute('UPDATE name_scans SET coverage=?', (payload,))
+    assert names(observed) == ()
 
 
 def test_a_memory_without_post_assertion_presence_remains_unflagged(observed):

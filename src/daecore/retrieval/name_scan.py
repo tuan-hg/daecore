@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import stat
 import time
 from dataclasses import replace
@@ -13,7 +12,6 @@ from daecore import exception_text
 from daecore.file_read import (
     FileChangedError,
     lexical_path,
-    open_checked_regular,
     read_regular_observation,
     regular_file_stamp,
 )
@@ -24,6 +22,7 @@ from daecore.filesystem_walk import (
     walk_files,
 )
 from daecore.ignore_policy import PatternList, WorkspaceIgnore, workspace_ignore_case
+from daecore.name_coverage import NameCoverage
 from daecore.name_presence import MAX_CODE_BYTES, code_file, code_tokens, matching_policy_digest
 from daecore.parsers import visit_source_files
 from daecore.storage.index.name_inventory import (
@@ -60,7 +59,7 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
     if initial_error:
         return writer.finish(finished_at=clock(), coverage_hash=None, error=initial_error, files_read=0)
     files_read = 0
-    coverage_hash, error = None, initial_error
+    coverage, error = None, initial_error
     recipe = matching_policy_digest()
     excluded = set()
     empty_tokens = encode_tokens(())
@@ -99,29 +98,25 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             stamp = regular_file_stamp(info)
             signature = json.dumps((recipe, str(resolved), stamp), separators=(',', ':'))
             cached = writer.cached(relative) or writer.cached(actual)
-            if cached is not None and cached.signature == signature:
-                if cached.code_state == 'tokens':
-                    # Unchanged metadata is not permission to reuse unreadable
-                    # evidence. Check current read access without reading bytes.
-                    with open_checked_regular(path, max_bytes=MAX_CODE_BYTES, root=root) as fd:
-                        if regular_file_stamp(os.fstat(fd)) != stamp:
-                            raise FileChangedError('cached file changed while it was opened')
-                item = replace(cached, path=relative)
-            else:
-                state, digest, tokens = 'not_code', None, empty_tokens
-                if code_file(actual):
-                    if info.st_size > MAX_CODE_BYTES:
-                        state = 'oversized'
+            state, digest, tokens = 'not_code', None, empty_tokens
+            if code_file(actual):
+                if info.st_size > MAX_CODE_BYTES:
+                    state = 'oversized'
+                else:
+                    # Timestamps can be restored by editors and copy tools.
+                    # Reuse tokenization only after checking the actual bytes.
+                    data, observed = read_regular_observation(path, max_bytes=MAX_CODE_BYTES, root=root)
+                    if observed != stamp or regular_file_stamp(path.stat()) != stamp:
+                        raise FileChangedError('file changed between inventory and read')
+                    files_read += 1
+                    digest = hashlib.sha256(data).hexdigest()
+                    if cached is not None and cached.signature == signature and cached.content_digest == digest:
+                        state, tokens = cached.code_state, cached.tokens
                     else:
-                        data, observed = read_regular_observation(path, max_bytes=MAX_CODE_BYTES, root=root)
-                        if observed != stamp or regular_file_stamp(path.stat()) != stamp:
-                            raise FileChangedError('file changed between inventory and read')
-                        files_read += 1
                         words = code_tokens(data)
                         state = 'binary' if words is None else 'tokens'
-                        digest = hashlib.sha256(data).hexdigest()
                         tokens = empty_tokens if words is None else encode_tokens(words)
-                item = InventoryFile(relative, signature, state, digest, tokens)
+            item = InventoryFile(relative, signature, state, digest, tokens)
             if (code_file(relative) or code_file(actual)) and item.code_state != 'tokens':
                 excluded.add((relative, item.code_state))
             writer.put(item)
@@ -150,18 +145,18 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             raise FileChangedError('ignore inputs changed during scan')
         if root_identity(root) != identity or (verify_current is not None and not verify_current()):
             raise FileChangedError('workspace or index authority changed during scan')
-        declarations = sorted((source.path, bool(source.files), PatternList('\n'.join(source.files),
-                                                       ignore_case=bool(declared_case)).matching_digest or '')
-                              for source in declared_sources)
+        declarations = tuple(sorted((source.path, bool(source.files), bool(declared_case),
+                                     PatternList('\n'.join(source.files), ignore_case=bool(declared_case)).matching_rules)
+                                    for source in declared_sources))
         # Publication identity remains on the scan and is checked by readers.
         # History continuity depends on the actual traversal/matching inputs,
         # not a new publication or comments in otherwise identical rules.
-        material = (identity, recipe, discovery_enabled, PatternList('\n'.join(ignore_patterns)).matching_digest, declarations,
-                    declared_case, rules.coverage_inputs(), sorted(excluded))
-        coverage_hash = hashlib.sha256(json.dumps(material, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+        coverage = NameCoverage(identity, recipe, discovery_enabled, declarations,
+                                rules.coverage_rules(), tuple(sorted(excluded)))
     except (OSError, ValueError) as exc:
         error = exception_text.type_name(exc)
-    return writer.finish(finished_at=clock(), coverage_hash=coverage_hash, error=error, files_read=files_read)
+    return writer.finish(finished_at=clock(), coverage_hash=None if coverage is None else coverage.digest,
+                         coverage=coverage, error=error, files_read=files_read)
 
 
 def unavailable_workspace(conn, *, workspace_id: str, policy_hash: str, root_identity: str,

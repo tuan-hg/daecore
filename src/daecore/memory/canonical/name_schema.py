@@ -14,6 +14,10 @@ def _time(column, *, nullable=False):
 
 
 NAME_HISTORY_TABLES = {
+    'name_coverage': f"""CREATE TABLE IF NOT EXISTS name_coverage (
+        coverage_hash TEXT PRIMARY KEY CHECK ({_digest('coverage_hash')}),
+        description TEXT NOT NULL CHECK (json_valid(description))
+    ) WITHOUT ROWID""",
     'name_targets': f"""CREATE TABLE IF NOT EXISTS name_targets (
         record_id TEXT NOT NULL CHECK ({_RECORD_CHECK}),
         incarnation_id TEXT NOT NULL CHECK (length(incarnation_id)>0),

@@ -51,7 +51,8 @@
 # Geometry compatibility remains an index-wide contract.
 # Index schema 35 binds each document's required date to its captured file revision.
 # Index schema 36 records rebuildable workspace-name inventories and scan coverage.
-INDEX_SCHEMA_VERSION = 36
+# Index schema 37 retains comparable coverage descriptions for name scans.
+INDEX_SCHEMA_VERSION = 37
 MEMORY_SCHEMA_VERSION = 21
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

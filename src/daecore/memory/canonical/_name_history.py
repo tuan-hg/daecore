@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
-from dataclasses import astuple, fields
+from dataclasses import fields
 
 from daecore.memory.canonical._revisions import next_revision
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.name_state import NameHistory, NameTarget, advance_round, current_targets
+from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference
 
-_HISTORY_COLUMNS = tuple(field.name for field in fields(NameHistory))
+_HISTORY_COLUMNS = tuple(field.name for field in fields(NameHistory) if field.name != 'coverage')
 _REVISION_KEY = 'name_history_revision'
 
 
@@ -40,7 +41,13 @@ def remove_records(conn, record_ids) -> None:
         for table in ('name_observations', 'name_targets'):
             changed += conn.execute(f'DELETE FROM {table} WHERE record_id IN ({marks})', batch).rowcount
     if changed:
+        _prune_coverage(conn)
         _advance_revision(conn)
+
+
+def _prune_coverage(conn):
+    conn.execute('DELETE FROM name_coverage WHERE coverage_hash NOT IN '
+                 '(SELECT coverage_hash FROM name_observations WHERE coverage_hash IS NOT NULL)')
 
 
 def replace_body(conn, record) -> None:
@@ -74,12 +81,20 @@ def histories(conn, record_ids):
     """All retained assertion histories, grouped without rereading source files."""
     result = defaultdict(dict)
     ids = tuple(dict.fromkeys(record_ids))
+    descriptions = {}
     for offset in range(0, len(ids), 400):
         batch = ids[offset:offset + 400]
         marks = ','.join('?' for _ in batch)
+        for digest, text in conn.execute('SELECT coverage_hash,description FROM name_coverage WHERE coverage_hash IN '
+                                         f'(SELECT coverage_hash FROM name_observations WHERE record_id IN ({marks}))', batch):
+            if digest not in descriptions:
+                try:
+                    descriptions[digest] = NameCoverage.decode(text, digest)
+                except (ValueError, TypeError) as exc:
+                    raise MemoryStoreIntegrityError('stored name coverage is malformed') from exc
         for row in conn.execute(f'SELECT record_id,assertion_id,name_key,{",".join(_HISTORY_COLUMNS)} '
                                 f'FROM name_observations WHERE record_id IN ({marks})', batch):
-            history = NameHistory(*row[3:])
+            history = NameHistory(*row[3:], coverage=descriptions.get(row[5]))
             result[(row[0], row[1], row[2])][history.workspace_id] = history
     return dict(result)
 
@@ -125,13 +140,19 @@ def apply_round(conn, targets, observations, *, record_reader, event_reader, can
             for workspace_id, history in updated.items():
                 if previous.get(workspace_id) == history:
                     continue
+                if history.coverage is not None:
+                    if history.coverage.digest != history.coverage_hash:
+                        raise ValueError('name observation coverage does not match its identity')
+                    conn.execute('INSERT OR IGNORE INTO name_coverage VALUES(?,?)',
+                                 (history.coverage_hash, history.coverage.encode()))
                 conn.execute('INSERT INTO name_observations(record_id,assertion_id,name_key,'
                              + ','.join(_HISTORY_COLUMNS) + ') VALUES('
                              + ','.join('?' for _ in range(3 + len(_HISTORY_COLUMNS))) + ') '
                              'ON CONFLICT(record_id,assertion_id,name_key,workspace_id) DO UPDATE SET '
                              + ','.join(f'{column}=excluded.{column}' for column in _HISTORY_COLUMNS[1:]),
-                             (*key, *astuple(history)))
+                             (*key, *(getattr(history, column) for column in _HISTORY_COLUMNS)))
                 changed += 1
     if changed:
+        _prune_coverage(conn)
         _advance_revision(conn)
     return changed

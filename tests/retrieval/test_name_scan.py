@@ -88,7 +88,7 @@ def test_tokens_come_only_from_eligible_code_and_config(workspace, monkeypatch):
     assert not NameMatcher(extract_names('`name` `Worker` --old')).in_file('large.py', ('old_name', 'worker.run', '--old-flag'))
 
 
-def test_warm_scan_reuses_bytes_and_reads_only_a_changed_file(workspace, monkeypatch):
+def test_warm_scan_verifies_bytes_and_reuses_only_unchanged_tokenization(workspace, monkeypatch):
     root, _ = workspace
     write(root, 'first.py')
     write(root, 'second.py')
@@ -102,11 +102,12 @@ def test_warm_scan_reuses_bytes_and_reads_only_a_changed_file(workspace, monkeyp
 
     monkeypatch.setattr(name_scan, 'read_regular_observation', count)
     second = observe(workspace)
-    assert second.complete and second.files_read == 0 and opened == []
+    assert second.complete and second.files_read == 2 and sorted(opened) == ['first.py', 'second.py']
     assert files(workspace, second) == original
+    opened.clear()
     write(root, 'second.py', b'new_name')
     third = observe(workspace)
-    assert third.complete and third.files_read == 1 and opened == ['second.py']
+    assert third.complete and third.files_read == 2 and sorted(opened) == ['first.py', 'second.py']
     assert decode_tokens(files(workspace, third)['second.py'].tokens) == ('new_name',)
 
 
@@ -257,7 +258,7 @@ def test_a_cancelled_partial_scan_reuses_only_observed_files_next_time(workspace
     partial = observe(workspace, cancelled=lambda: bool(opened))
     assert not partial.complete and partial.files_read == 1 and opened == ['a.py']
     complete = observe(workspace)
-    assert complete.complete and complete.files_read == 2 and opened == ['a.py', 'b.py', 'c.py']
+    assert complete.complete and complete.files_read == 3 and opened == ['a.py', 'a.py', 'b.py', 'c.py']
 
 
 def test_ignore_policy_narrowing_changes_coverage_without_claiming_deletion(workspace):
@@ -333,7 +334,7 @@ def test_cached_tokens_need_current_read_access(workspace, monkeypatch):
     def unreadable(*_args, **_options):
         raise PermissionError('read access was removed')
 
-    monkeypatch.setattr(name_scan, 'open_checked_regular', unreadable)
+    monkeypatch.setattr(name_scan, 'read_regular_observation', unreadable)
     after = observe(workspace)
     assert not after.complete and after.error == 'PermissionError'
 

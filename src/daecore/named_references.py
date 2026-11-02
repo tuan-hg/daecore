@@ -67,7 +67,7 @@ _BARE_ADDRESS = re.compile(
     r'(?<![\w/\\@.])(?:[A-Za-z0-9-]+\.)+(?:com|org|net|io|dev|app|ai|co|edu|gov|test|invalid)'
     r'(?![\w.])(?:/[^\s<>\[\]"\'`]*)?', re.IGNORECASE,
 )
-_LINE = re.compile(r'(?::\d+(?::\d+)?|#L?\d+(?:C\d+)?(?:-L?\d+)?)\Z')
+_LINE = re.compile(r'(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L?\d+(?:C\d+)?(?:-L?\d+)?)\Z')
 _PATH_REJECT = re.compile(r'[\x00-\x1f*?<>|"\'`=,;]|://')
 
 
@@ -111,6 +111,8 @@ def _path(value: str, *, quoted: bool) -> str | None:
             value = link.group(1)
         while value.startswith('(') and value.endswith(')'):
             value = value[1:-1]
+        while value.startswith('(') and value.count('(') > value.count(')'):
+            value = value[1:]
         while value.endswith(')') and value.count(')') > value.count('('):
             value = value[:-1]
     value = _LINE.sub('', value).partition('#')[0].replace('\\', '/')

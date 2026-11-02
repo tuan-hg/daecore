@@ -13,6 +13,7 @@ import uuid
 import zlib
 from dataclasses import dataclass
 
+from daecore.name_coverage import NameCoverage
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.sqlite_identity import sql_contract_tokens
@@ -25,7 +26,8 @@ NAME_INVENTORY_DDL = (
         started_at REAL NOT NULL CHECK (started_at >= 0),
         finished_at REAL CHECK (finished_at >= started_at),
         complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
-        coverage_hash TEXT, error TEXT, files_seen INTEGER NOT NULL DEFAULT 0,
+        coverage_hash TEXT, coverage TEXT CHECK (coverage IS NULL OR json_valid(coverage)),
+        error TEXT, files_seen INTEGER NOT NULL DEFAULT 0,
         files_read INTEGER NOT NULL DEFAULT 0,
         CHECK (complete = 0 OR (finished_at IS NOT NULL AND coverage_hash IS NOT NULL AND error IS NULL))
     )""",
@@ -96,13 +98,15 @@ class NameScan:
     error: str | None
     files_seen: int
     files_read: int
+    coverage: NameCoverage | None = None
 
 
 def read_scan(conn, workspace_id: str) -> NameScan | None:
     row = conn.execute('SELECT workspace_id,scan_id,boot_id,policy_hash,root_identity,started_at,finished_at,'
-                       'complete,coverage_hash,error,files_seen,files_read FROM name_scans WHERE workspace_id=?',
+                       'complete,coverage_hash,error,files_seen,files_read,coverage FROM name_scans WHERE workspace_id=?',
                        (workspace_id,)).fetchone()
-    return None if row is None else NameScan(*row[:7], bool(row[7]), *row[8:])
+    return None if row is None else NameScan(*row[:7], bool(row[7]), *row[8:12],
+                                            None if row[12] is None else NameCoverage.decode(row[12], row[8]))
 
 
 def remove_workspace_inventory(conn, workspace_id: str) -> None:
@@ -140,7 +144,7 @@ class InventoryWriter:
                          'VALUES(?,?,?,?,?,?,0) ON CONFLICT(workspace_id) DO UPDATE SET '
                          'scan_id=excluded.scan_id,boot_id=excluded.boot_id,policy_hash=excluded.policy_hash,'
                          'root_identity=excluded.root_identity,started_at=excluded.started_at,finished_at=NULL,'
-                         'complete=0,coverage_hash=NULL,error=NULL,files_seen=0,files_read=0',
+                         'complete=0,coverage_hash=NULL,coverage=NULL,error=NULL,files_seen=0,files_read=0',
                          (workspace_id, self.scan_id, boot_id, policy_hash, root_identity, started_at))
 
     def cached(self, path: str) -> InventoryFile | None:
@@ -174,11 +178,14 @@ class InventoryWriter:
         self._pending.clear()
 
     def finish(self, *, finished_at: float, coverage_hash: str | None, error: str | None,
-               files_read: int) -> NameScan:
+               files_read: int, coverage: NameCoverage | None = None) -> NameScan:
         self.flush()
         if not math.isfinite(finished_at) or finished_at < self.started_at:
             error, coverage_hash, finished_at = 'clock moved backwards', None, self.started_at
+            coverage = None
         complete = error is None and coverage_hash is not None
+        if coverage is not None and coverage.digest != coverage_hash:
+            raise ValueError('name scan coverage does not match its identity')
         require_operation_authority(Authority.INDEX_GENERATION, Effect.REPLACE)
         with self.conn:
             self.conn.execute('BEGIN IMMEDIATE')
@@ -190,9 +197,10 @@ class InventoryWriter:
                                   (self.workspace_id, self.scan_id))
             count = self.conn.execute('SELECT count(*) FROM name_files WHERE workspace_id=? AND scan_id=?',
                                       (self.workspace_id, self.scan_id)).fetchone()[0]
-            self.conn.execute('UPDATE name_scans SET finished_at=?,complete=?,coverage_hash=?,error=?,'
+            self.conn.execute('UPDATE name_scans SET finished_at=?,complete=?,coverage_hash=?,coverage=?,error=?,'
                               'files_seen=?,files_read=? WHERE workspace_id=?',
-                              (finished_at, int(complete), coverage_hash, error, count, files_read, self.workspace_id))
+                              (finished_at, int(complete), coverage_hash, None if coverage is None else coverage.encode(),
+                               error, count, files_read, self.workspace_id))
         return read_scan(self.conn, self.workspace_id)
 
 

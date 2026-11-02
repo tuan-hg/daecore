@@ -60,6 +60,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "authority:store:mirror_reconcile_state",
             "authority:store:name_targets",
             "authority:store:name_observations",
+            "authority:store:name_coverage",
             "authority:store:record_holds",
             "authority:store:record_queries",
             "authority:store:records",
