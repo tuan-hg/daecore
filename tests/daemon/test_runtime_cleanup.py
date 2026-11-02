@@ -3,6 +3,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -264,7 +265,7 @@ def test_scheduled_legacy_cleanup_keeps_current_pointer_and_pending_journal(tmp_
     assert (current / 'package.bin').read_bytes() == b'3.0.gc-tmp'
 
 
-@pytest.mark.parametrize('after_failure', ['retry', 'replacement', 'new-selection', 'reselection'])
+@pytest.mark.parametrize('after_failure', ['retry', 'replacement', 'new-selection', 'new-selection-delayed', 'reselection'])
 def test_failed_rename_has_a_durable_identity_and_rechecks_later_ownership(tmp_path, monkeypatch, after_failure):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     current, stale = [runtime(tmp_path, name) for name in ('2.0', '1.0')]
@@ -285,11 +286,30 @@ def test_failed_rename_has_a_durable_identity_and_rechecks_later_ownership(tmp_p
         stale.rename(tmp_path / 'preserved-original')
         runtime(tmp_path, '1.0')
         (stale / 'package.bin').write_bytes(b'an unrelated replacement')
-    elif after_failure in {'new-selection', 'reselection'}:
+    elif after_failure in {'new-selection', 'new-selection-delayed', 'reselection'}:
         select_current(stale)
         if after_failure == 'reselection':
             select_current(current)
+    elapsed, clock = 0.0, time.monotonic
+
+    def delayed_rename(path, target):
+        nonlocal elapsed
+        result = rename(path, target)
+        if path == current:
+            elapsed = 3.0
+        return result
+
+    if after_failure == 'new-selection-delayed':
+        monkeypatch.setattr(Path, 'rename', delayed_rename)
+        monkeypatch.setattr(time, 'monotonic', lambda: clock() + elapsed)
     outcomes = collect_runtime_artifacts(tmp_path)
+    if after_failure == 'new-selection-delayed':
+        assert elapsed == 3.0
+        assert any(outcome.status == 'deferred' for outcome in outcomes)
+        assert list((tmp_path / 'work').glob('runtime-prune-*'))
+    # Retirement has a bounded pass. A detached payload remains collectible
+    # when that budget expires before its physical removal.
+    outcomes += tuple(WorkArea(tmp_path).collect())
     assert not any(outcome.status == 'failed' for outcome in outcomes), outcomes
     assert not list((tmp_path / 'work').glob('runtime-prune-*'))
     if after_failure == 'retry':
@@ -300,7 +320,7 @@ def test_failed_rename_has_a_durable_identity_and_rechecks_later_ownership(tmp_p
         assert any(outcome.status == 'changed' for outcome in outcomes)
     else:
         assert (stale / 'package.bin').read_bytes() == b'1.0'
-    if after_failure == 'new-selection':
+    if after_failure in {'new-selection', 'new-selection-delayed'}:
         assert not current.exists(), 'the newly unselected runtime has no remaining users'
     else:
         assert (current / 'package.bin').read_bytes() == b'2.0'
