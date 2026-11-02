@@ -1,7 +1,16 @@
 """Canonical, machine-local name observations; transfer never carries them."""
+from itertools import combinations
+from typing import get_args
+
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
+from daecore.named_references import NameKind
 
 _RECORD_CHECK = sql_reference_check('record_id', (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
+_KINDS = sorted(get_args(NameKind))
+# A spelling can occur in several roles in one memory. Persist the same
+# nonempty set the extractor and matcher use, in its canonical sorted form.
+_KIND_SETS = ','.join(repr(','.join(group)) for size in range(1, len(_KINDS) + 1)
+                      for group in combinations(_KINDS, size))
 
 
 def _digest(column):
@@ -26,7 +35,7 @@ NAME_HISTORY_TABLES = {
         content_digest TEXT NOT NULL CHECK ({_digest('content_digest')}),
         name_key TEXT NOT NULL CHECK ({_digest('name_key')}),
         value TEXT NOT NULL CHECK (length(value)>0),
-        kinds TEXT NOT NULL CHECK (kinds IN ('path','filename','identifier','flag','filename,identifier')),
+        kinds TEXT NOT NULL CHECK (kinds IN ({_KIND_SETS})),
         PRIMARY KEY (record_id, assertion_id, name_key)
     ) WITHOUT ROWID""",
     'name_observations': f"""CREATE TABLE IF NOT EXISTS name_observations (

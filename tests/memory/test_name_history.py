@@ -61,6 +61,37 @@ def test_observations_preserve_record_revisions_events_and_projection_work(store
     assert capture_and_observe(store, NOW.timestamp() + 101 + ABSENCE_SECONDS, False) == 0
 
 
+@pytest.mark.parametrize(('text', 'value', 'kinds'), [
+    ('Read ./config.toml and `config.toml`.', 'config.toml', {'filename', 'path'}),
+    ('Read ./worker.run and `worker.run`.', 'worker.run', {'filename', 'identifier', 'path'}),
+    ('Read ./worker and call `worker`.', 'worker', {'identifier', 'path'}),
+    ('Read ./--cache and pass --cache.', '--cache', {'flag', 'path'}),
+    ('Read `--config.toml` and pass --config.toml.', '--config.toml', {'filename', 'flag'}),
+])
+def test_one_spelling_retains_every_extracted_interpretation(store, text, value, kinds):
+    record = store.remember(text, now=NOW).record
+    captured = store.capture_name_targets()
+    target, = [target for target in captured.targets if target.record_id == record.id]
+    assert target.reference.value == value and target.reference.kinds == kinds
+    capture_and_observe(store, NOW.timestamp() + 1, True, capture=captured)
+    assert target in store.backend.name_targets()
+    capture_and_observe(store, NOW.timestamp() + 100, False)
+    capture_and_observe(store, NOW.timestamp() + 101 + ABSENCE_SECONDS, False)
+    assert current_flags(store, record.id) == (value,)
+
+
+@pytest.mark.parametrize('kinds', ('', 'filename,filename', 'path,filename', 'unsupported', 'filename,unsupported'))
+def test_stored_name_kinds_reject_empty_duplicate_unsorted_and_unknown_members(store, kinds):
+    from daecore.storage.database import DB_ERRORS
+
+    store.remember('Use `old.py`.', now=NOW)
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    with pytest.raises(DB_ERRORS, match='CHECK constraint'):
+        with store.backend._connection() as conn:
+            conn.execute('UPDATE name_targets SET kinds=?', (kinds,))
+    assert store.backend.name_targets()[0].reference.kinds == {'filename'}
+
+
 def test_notes_keep_the_flag_and_a_fresh_save_gets_a_new_assertion(store):
     record = store.remember('Use `old.py`.', now=NOW).record
     seed_flag(store, record.id)

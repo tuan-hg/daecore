@@ -115,7 +115,6 @@ def _covers(current: NameCoverage, previous: NameCoverage) -> bool:
     return all(_wider_rules(_rules_at(previous.scopes, base), _rules_at(current.scopes, base))
                for base in boundaries)
 
-@lru_cache(maxsize=1024)
 def _observes(current, previous, reference):
     if not _same_basis(current, previous) or current.hidden is None:
         return False
@@ -125,14 +124,20 @@ def _observes(current, previous, reference):
         if (reason not in {'binary', 'oversized', 'not_code'} or reference is None
                 or reference.kinds & {'identifier', 'flag'}):
             return False
-    for logical, physical, kind in current.hidden:
-        is_dir = kind == 'directory'
-        if not hidden_name_possible(reference, logical, physical, is_dir=is_dir):
-            continue
-        if not any(coverage_excludes(previous.scopes, path, is_dir=is_dir) is True
-                   for path in {logical, physical}):
+    for logical, physical, kind in _newly_hidden(current, previous):
+        if hidden_name_possible(reference, logical, physical, is_dir=kind == 'directory'):
             return False
     return True
+
+
+@lru_cache(maxsize=1024)
+def _newly_hidden(current, previous):
+    # Whether an entry was already excluded depends on the two scopes, not
+    # on any memory's spelling. Compute it once for the whole observation
+    # round instead of repeating ignore matching for every named reference.
+    return tuple((logical, physical, kind) for logical, physical, kind in current.hidden
+                 if not any(coverage_excludes(previous.scopes, path, is_dir=kind == 'directory') is True
+                            for path in {logical, physical}))
 
 
 __all__ = ['NameCoverage']
