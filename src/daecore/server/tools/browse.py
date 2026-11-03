@@ -181,8 +181,7 @@ def browse(
     Effective use: for every record holding given words or an identifier,
     filter with `contains`, request `totals` first, and follow `cursor` until
     none returns; past about 60, narrow by date, label or workspace first.
-    That covers the words chosen, not every record on the topic: other
-    wording needs another search. For how a decision changed, use order
+    Other wording needs another search. For how a decision changed, use order
     `oldest_first` with filters {"contains": "retry limit", "state": "all"};
     retired items show `current: false`, `retired_at` and `replaced_by`. For
     one author's work use `created_by`; for stale citations, `links`
@@ -220,7 +219,8 @@ def browse(
     `record_facts` and `full_text`; a full body too large for a page is
     `shortened` with `original_chars`. `correction` separates recorded
     decisions from the current replacement; `support` gives citation problems
-    with repair handles. Workspaces name origins, not where items apply.
+    with repair handles; `annotations` gives a memory's notes as in recall.
+    Workspaces name origins, not where items apply.
     Labels come from the classifier, strongest first: `observation` when none
     clears the cut, null when unscored.
     A `cursor` means more may remain, even after a short or empty page. No

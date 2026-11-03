@@ -5,6 +5,7 @@ from daecore.evidence_dates import ContentDate
 from daecore.memory.citation_upkeep import CitationBacklog, CitationRepair
 from daecore.memory.name_support import NamesDetails, NamesHealth
 from daecore.memory.read_facts import MemoryReadFacts
+from daecore.memory.records.annotations import NoteDisclosure
 from daecore.retrieval.presentation import (
     PresentedEvidence,
 )
@@ -421,10 +422,15 @@ class FaultWindowSnapshot(TypedDict):
     complete: bool
 
 
+class CitationRecheck(CitationRepair, total=False):
+    # A memory's worst citation repair, with the memory's note count.
+    annotations: NoteDisclosure
+
+
 class HealthCitations(CitationBacklog):
     # Each a memory holding a citation to recheck, as the repair of its worst one,
-    # in the shape recall's `support` gives it.
-    recheck: NotRequired[list[CitationRepair]]
+    # in the shape recall's `support` gives it, with the memory's note count.
+    recheck: NotRequired[list[CitationRecheck]]
     # How many more memories to recheck than `recheck` names.
     recheck_more: NotRequired[int]
 
@@ -436,6 +442,7 @@ class NamesReview(TypedDict):
     names: list[str]
     total: int
     details: dict[str, Any]
+    annotations: NotRequired[NoteDisclosure]
 
 
 class HealthNames(NamesHealth):
@@ -495,6 +502,7 @@ class MemoryNeighbor(TypedDict):
     recorded_at: str
     content: str
     shortened: NotRequired[bool]
+    annotations: NotRequired[NoteDisclosure]
 
 
 class LinkSummaryItem(TypedDict):

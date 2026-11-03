@@ -209,14 +209,18 @@ class NameSupportRead:
     def counts(self, records, *, flagged: list | None = None) -> tuple[int, int]:
         """Count an admitted page, then release its decoded event/history data.
 
-        ``flagged`` receives ``(record_id, names)`` for each flagged memory, in page order.
+        ``flagged`` receives ``(record_id, names, notes)`` for each flagged memory, in
+        page order, where ``notes`` is the memory's note disclosure or None.
         """
+        from daecore.memory.records.annotations import annotation_previews, note_preview_block
+
         records = tuple(records)
         try:
             self.prefetch(records)
             assessments = tuple(self.assess(record) for record in records)
             if flagged is not None:
-                flagged.extend((record.id, tuple(name.name for name in missing))
+                flagged.extend((record.id, tuple(name.name for name in missing),
+                                note_preview_block(annotation_previews(record)))
                                for record, (missing, _) in zip(records, assessments, strict=True) if missing)
             return sum(bool(missing) for missing, _ in assessments), sum(unknown for _, unknown in assessments)
         finally:

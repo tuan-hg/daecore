@@ -112,8 +112,11 @@ def explore_link(
     one shortest path, with a short `id`, `kind`, `depth`, `recorded_at` and
     `time_basis`, exact `content`
     (`shortened` when cut), `via` (the ids from the root) and `links` (the hop
-    that reached it). A citation carries its `status` (`current`, `modified` or
-    `stale`) and `moved_to` when its file probably moved. Stale citations,
+    that reached it). A memory with notes carries `annotations`: their
+    `total`, the dated notes shown in `items` and, while some are not shown,
+    a `hint`; no `annotations` means no notes. A citation carries its
+    `status` (`current`, `modified` or `stale`) and `moved_to` when its file
+    probably moved. Stale citations,
     mentions, links that do not resolve or await the index, and items too
     large for a page (`oversized`) are counted in `skipped`, not followed; what
     you may not see is neither followed nor counted. A page holds at most 20

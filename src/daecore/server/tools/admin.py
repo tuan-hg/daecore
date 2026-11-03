@@ -49,7 +49,8 @@ def _citation_backlog(resolved_index_path) -> dict | None:
             logger.warning('citation upkeep could not be read', exc_info=True)
         return None
     if flagged:
-        report['recheck'] = [item['repair'] for item in flagged[:RECHECK_SHOWN]]
+        report['recheck'] = [{**item['repair'], **({'annotations': item['annotations']} if 'annotations' in item else {})}
+                             for item in flagged[:RECHECK_SHOWN]]
         if len(flagged) > RECHECK_SHOWN:
             report['recheck_more'] = len(flagged) - RECHECK_SHOWN
     return report
@@ -100,8 +101,9 @@ def _names_backlog(resolved_index_path) -> dict | None:
         return None
     if flagged:
         report['review'] = [{'id': record_id, 'names': list(names[:NAMES_PREVIEW_LIMIT]), 'total': len(names),
-                             'details': {'tool': 'inspect', 'id': record_id, 'include': ['names']}}
-                            for record_id, names in flagged[:RECHECK_SHOWN]]
+                             'details': {'tool': 'inspect', 'id': record_id, 'include': ['names']},
+                             **({'annotations': notes} if notes is not None else {})}
+                            for record_id, names, notes in flagged[:RECHECK_SHOWN]]
         if len(flagged) > RECHECK_SHOWN:
             report['review_more'] = len(flagged) - RECHECK_SHOWN
     return report
@@ -167,8 +169,10 @@ def health(
     `pending` is not yet judged), and `recheck` lists the first five memories
     holding them, worst first, each with the repair its worst citation needs:
     the citation, the repair tool and its revision tokens, as recall's
-    `support` shows them. A block that could not be read is left out rather than
-    guessed, and a count that could not be read is null.
+    `support` shows them. A memory in `recheck` or `names.review` that has
+    notes carries `annotations` counting them; `inspect` shows them. A block
+    that could not be read is left out rather than guessed, and a count that
+    could not be read is null.
 
     Health reports the problems it finds in `notices` rather than refusing
     over them.

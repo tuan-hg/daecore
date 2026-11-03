@@ -10,7 +10,11 @@ from daecore.documents.excerpts import bounded_prefix, unframed_text
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.canonical.query_projection import padded_time_sql, succession_join_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
-from daecore.memory.records.annotations import active_annotations
+from daecore.memory.records.annotations import (
+    active_annotations,
+    annotation_previews,
+    note_preview_block,
+)
 from daecore.memory.records.origin_rights import memory_date, mirrored_header_length
 from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged
@@ -254,9 +258,13 @@ def _memory_activity(reader, consent, after, *, memory_read):
             source_path = None
             if not record.is_owned:
                 source_path = (record.metadata or {}).get('_daecore_source_path')
+            facts = memory_read.facts(observation)
+            if row['activity_kind'] == 'annotated':
+                # The entry's content is its newest note, which counts as shown.
+                facts['annotations'] = note_preview_block(annotation_previews(record), shown=1)
             items.append({'reference': record.id,
                           **memory_date(record.origin, record.created_at, record.metadata),
-                          **memory_read.facts(observation),
+                          **facts,
                           'memory_revision': observation.memory_revision,
                           'kind': 'owned_memory' if record.is_owned else 'source_projection',
                           'origin': record.origin.value, 'origin_subtype': record.origin_subtype,

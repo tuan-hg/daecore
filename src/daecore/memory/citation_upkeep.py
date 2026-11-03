@@ -10,6 +10,11 @@ import json
 from functools import lru_cache
 from typing import Literal, NotRequired, TypedDict
 
+from daecore.memory.records.annotations import (
+    NoteDisclosure,
+    annotation_previews,
+    note_preview_block,
+)
 from daecore.memory.records.citations import citations_revision_for, cites_document
 
 SUPPORT_PRIORITY = ('gone', 'changed', 'moved')
@@ -51,6 +56,7 @@ class FlaggedMemory(TypedDict):
     status: Literal['gone', 'changed', 'moved']
     content: str
     repair: CitationRepair
+    annotations: NotRequired[NoteDisclosure]
 
 
 def support_state(status: str | None, *, moved: bool = False) -> str:
@@ -185,8 +191,11 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
                     found.append((state, entry))
             if flagged is not None and found and (observation := observe(record.id)) is not None:
                 worst, entry = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
-                flagged.append({'id': record.id, 'status': worst, 'content': record.content,
-                                'repair': citation_repair(observation, entry, worst, more=len(found) > 1)})
+                item = {'id': record.id, 'status': worst, 'content': record.content,
+                        'repair': citation_repair(observation, entry, worst, more=len(found) > 1)}
+                if (notes := note_preview_block(annotation_previews(observation.record))) is not None:
+                    item['annotations'] = notes
+                flagged.append(item)
             after = str(reference)
     return counts
 

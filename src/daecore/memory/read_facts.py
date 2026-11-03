@@ -9,8 +9,15 @@ import json
 from typing import Any, Literal, NotRequired, TypedDict
 
 from daecore.memory.correction_state import resolve_successor
+from daecore.memory.records.annotations import (
+    NoteDisclosure,
+    annotation_previews,
+    latest_change_order,
+    note_preview_block,
+)
 from daecore.memory.records.schema import workspace_origins
 from daecore.memory.support import MemorySupport
+from daecore.time_utils import parse_time
 
 SUMMARY_RELATIONSHIPS = 4
 LINEAGE_RELATIONSHIPS = 32
@@ -62,11 +69,13 @@ class MemoryDecisionFacts(TypedDict, total=False):
 
 class MemoryReadDetails(TypedDict, total=False):
     correction: CorrectionSummary
+    # Every active note, latest change first, as the reply's previews draw them.
     notes: list[dict[str, Any]]
 
 
 class MemoryReadFacts(MemoryDecisionFacts, total=False):
     details: MemoryReadDetails
+    annotations: NoteDisclosure
 
 
 CORRECTION_TIME_PATHS = (('correction', 'events', '[]', 'at'), ('adoption', 'at'),
@@ -95,6 +104,23 @@ def group_relationships(rows) -> list[CorrectionGroup]:
                 'id': row['predecessor'], 'replaced_by': row['current_replacement'],
             })
     return list(grouped.values())
+
+
+def note_facts(notes) -> dict[str, Any]:
+    """What every view's entry carries for a memory holding ``notes``: the
+    count every reply shows, and the notes its previews draw on."""
+    if not notes:
+        return {}
+    return {'annotations': note_preview_block(notes), 'details': {'notes': latest_change_order(notes)}}
+
+
+def show_note_times(item: dict, calendar) -> dict:
+    """``item`` with the notes its previews draw on dated as ``calendar`` shows them."""
+    notes = (item.get('details') or {}).get('notes')
+    if not notes:
+        return item
+    return {**item, 'details': {**item['details'], 'notes': [
+        {**note, 'at': calendar.show(parse_time(note['at']))} for note in notes]}}
 
 
 def _unattributed(rows):
@@ -187,6 +213,9 @@ class MemoryRead:
                                  missing_names=self.names.missing(record) if self.names is not None else ())
         if support is not None:
             facts['support'] = support
+        if notes := note_facts(annotation_previews(record)):
+            facts['annotations'] = notes['annotations']
+            facts['details'] = {**facts.get('details', {}), **notes['details']}
         return facts
 
     def names_details(self, record):
@@ -258,4 +287,4 @@ class MemoryRead:
 
 
 __all__ = ['MemoryRead', 'MemoryDecisionFacts', 'MemoryReadFacts', 'CorrectionSummary', 'CorrectionGroup',
-           'CORRECTION_TIME_PATHS']
+           'CORRECTION_TIME_PATHS', 'note_facts', 'show_note_times']

@@ -5,6 +5,7 @@ from typing import NotRequired, TypedDict
 
 from daecore.evidence_dates import shown_time
 from daecore.memory.filtering import Filters
+from daecore.memory.read_facts import show_note_times
 from daecore.server.reads.exact import ExactPrefix, ExactRequest, continuation_for
 from daecore.storage.index.text_match import excerpt
 from daecore.time_utils import UTC_CALENDAR, Calendar
@@ -83,7 +84,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
             if not facts.current:
                 item.update(invalid_at=shown_time(facts.invalid_at, 'instant', calendar),
                             replaced_by=((facts.memory_facts or {}).get('correction') or {}).get('replaced_by'))
-        items.append(item)
+        items.append(show_note_times(item, calendar))
     page: BrowseReadPage = {
         'items': items, 'full_text': [{'id': match.id, 'content': match.body} for match in prefix.matches],
         'cursor': continuation_for(prefix), 'order': prefix.request.order,

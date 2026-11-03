@@ -2,6 +2,7 @@
 from collections.abc import Callable
 
 from daecore.documents.excerpts import bounded_prefix
+from daecore.memory.read_facts import show_note_times
 from daecore.server.notices import tool_notices
 from daecore.server.rendering import ReplyView
 from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
@@ -147,9 +148,10 @@ def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = 
     if page is None:
         return envelope('explore_link', outcome=failure_outcome(code), ok=False, code=code, error=error,
                         retryable=retryable, action=action, duration_ms=duration_ms)
+    calendar = (view.calendar if view is not None else None) or UTC_CALENDAR
     packet = {
         **envelope('explore_link', outcome='served', duration_ms=duration_ms),
-        'root': page['root'], 'items': list(page['items']),
+        'root': page['root'], 'items': [show_note_times(item, calendar) for item in page['items']],
         **({'skipped': dict(page['skipped'])} if page['skipped'] else {}),
         'status': page['status'],
         **({'cursor': page['cursor']} if page['cursor'] is not None else {}),

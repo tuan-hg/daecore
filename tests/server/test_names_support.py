@@ -97,14 +97,25 @@ def test_upkeep_views_share_one_flag_and_recall_carries_none(served, monkeypatch
 
 
 def test_health_names_the_first_flagged_memories_and_counts_the_rest(served):
-    tools, _, _ = served
-    for number in range(7):
-        remember(served, f'The installer uses `OldInstaller{number}`.')
+    from daecore.memory.correction import annotate_record
+    from daecore.memory.records.annotations import MORE_NOTES_HINT
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    tools, _, store = served
+    records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(7)]
     flag(served)
+    noted = {shown(record.id) for record in records[::2]}
+    for record in records[::2]:
+        annotate_record(store, record.id, content='Checked against the release notes.',
+                        expected_revisions=reviewed_revisions(store, record.id))
     names = rendered(tools['health']())['names']
     assert names['flagged_memories'] == 7
     assert len(names['review']) == 5 and names['review_more'] == 2
     assert all(item['total'] == 1 and item['names'][0].startswith('OldInstaller') for item in names['review'])
+    # Each review item counts its memory's notes, which inspect shows; no count means none.
+    for item in names['review']:
+        expected = {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT} if item['id'] in noted else None
+        assert item.get('annotations') == expected, item
 
 
 def test_presence_clears_every_view_without_changing_revisions_or_recall_order(served):

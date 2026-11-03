@@ -1,12 +1,14 @@
 """Fit recall metadata and evidence without changing selected identities or order."""
 
-from daecore.memory.read_facts import MemoryReadFacts
+from copy import deepcopy
+
+from daecore.memory.read_facts import MemoryReadFacts, show_note_times
 from daecore.observability.timings import stage
 from daecore.retrieval.presentation import (
     OPTIONAL_METADATA,
 )
 from daecore.server.rendering import ReplyView, capture_view
-from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
+from daecore.time_utils import UTC_CALENDAR, Calendar
 
 from . import packet_contracts as limits
 from ._packet_render import (
@@ -69,7 +71,8 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
     if index_building and not bundle['items']:
         notices.append(tool_notice('source_index_building'))
 
-    items = [_recall_item(atom, view, calendar) for atom in bundle['items']]
+    clock = calendar or view.calendar or UTC_CALENDAR
+    items = [_recall_item(atom, clock) for atom in bundle['items']]
     notes_omitted = any(item.get('annotations') for item in items)
     selection = _SELECTION_LABELS.get(bundle['selection']['status'])
     # Ranking confidence lives in `selection` and reduced coverage in the
@@ -84,13 +87,13 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
     if bundle.get('pending'):
         from daecore.evidence_dates import shown_date
 
-        packet['pending'] = [
+        packet['pending'] = [show_note_times(
             {'id': item['memory_id'], 'content': item['excerpt'], 'memory_revision': item['memory_revision'],
              **shown_date(item, calendar),
              **{key: item[key] for key in (*MemoryReadFacts.__annotations__, 'workspace_id', 'origin_workspace_ids')
                 if item.get(key) is not None},
              **({'shortened': True, 'original_chars': item['original_length']}
-                if not item.get('excerpt_exact', True) else {})}
+                if not item.get('excerpt_exact', True) else {})}, clock)
             for item in bundle['pending']
         ]
     if next_step is not None:
@@ -104,19 +107,12 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
     return fitter.fit()
 
 
-def _recall_item(atom, view, calendar):
+def _recall_item(atom, clock):
     item = {**atom['presentation'], 'content': ''}
     if item.get('annotations'):
-        from daecore.memory.records.annotations import MORE_NOTES_HINT, latest_change_order
-
         # Detach this mutable preview from the composer's presentation.
-        # The count is reused, not independently derived by the packet.
-        item['annotations'] = {'total': item['annotations']['total'], 'items': [], 'hint': MORE_NOTES_HINT}
-        clock = calendar or (view.calendar if view is not None else None) or UTC_CALENDAR
-        item['details'] = {**item.get('details', {}), 'notes': [
-            {**note, 'at': clock.show(parse_time(note['at']))}
-            for note in latest_change_order(atom.get('annotations_summary') or [])]}
-    return item
+        item['annotations'] = deepcopy(item['annotations'])
+    return show_note_times(item, clock)
 
 
 class _RecallFitter:

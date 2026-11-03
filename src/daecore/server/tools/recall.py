@@ -217,7 +217,8 @@ def recall(
     `recorded_at` and `time_basis`: memory save or source-written time,
     a passage's own or document date, else `first_indexed`. A replacement keeps
     `first_recorded_at`; `corrected` and `correction` name what it replaced
-    and why; `annotations` counts its notes and shows dated ones that fit.
+    and why; `annotations` (only with notes): `total`, dated `items` shown,
+    `hint` if some are cut.
     `support` flags a citation whose source `changed`, is `gone` or probably
     `moved`, with its edge id, repair tool and tokens (`more`: further flags;
     `unavailable`: support could not be checked): check the source, then
@@ -517,7 +518,9 @@ def recent_context(
     changed document carries its `title` and heading `outline` instead; git
     shows the exact change.
     Every item keeps `recorded_at` and `time_basis` for its content, separately
-    from `activity_at`. Memory items keep their correction, support and origin cues.
+    from `activity_at`. Memory items keep their correction, support and origin cues,
+    and one with notes carries `annotations`: their `total` and, while some
+    are not shown, a `hint`; an `annotated` entry's content is its newest note.
 
     Refusals: `activity_changed` or a cursor error: start again without the
     cursor. A busy read is `retryable`: retry shortly. An unreadable entry

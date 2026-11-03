@@ -61,25 +61,6 @@ DEFAULT_FOCUS = 'general'
 FOCUS_VALUES: tuple[str, ...] = tuple(FOCUS_PROFILES)
 
 
-class PresentedNote(TypedDict):
-    content: str
-    at: str
-
-
-class PresentedAnnotations(TypedDict):
-    """One memory's note disclosure: the exact active count and the shown notes.
-
-    ``total`` counts eligible active notes; the shown count is the length
-    of ``items``. Whenever notes are omitted the hint names the inspection
-    path. Previews may be dropped, but the count and hint are required:
-    a response that cannot hold even this disclosure is refused explicitly.
-    """
-
-    total: int
-    items: list[PresentedNote]
-    hint: NotRequired[str]
-
-
 class PresentedEvidence(MemoryReadFacts):
     rank: int
     id: str
@@ -92,7 +73,6 @@ class PresentedEvidence(MemoryReadFacts):
     recorded_at: str
     time_basis: str
     first_recorded_at: NotRequired[str]
-    annotations: NotRequired[PresentedAnnotations]
     # The stored score of a requested focus whose broader label names it.
     focus_strength: NotRequired[float]
     below_relevance_threshold: NotRequired[bool]
@@ -205,11 +185,6 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
     result: PresentedEvidence = {'rank': rank, 'id': reference, 'roles': evidence_roles(item)}
     if item.get('memory_revision') is not None:
         result['memory_revision'] = item['memory_revision']
-    if item.get('annotations_summary'):
-        # Notes are admitted into ``items`` by the packet assembler under
-        # the response-wide bounds; the total is fixed here from the same
-        # canonical snapshot the item was read from.
-        result['annotations'] = {'total': len(item['annotations_summary']), 'items': []}
     if focus != DEFAULT_FOCUS and _broadly(item, focus):
         # Without the label in `roles`, a possible match.
         result['focus_strength'] = round(float(item['facet_posteriors'][focus]), 2)

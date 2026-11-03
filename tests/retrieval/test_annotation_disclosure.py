@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from daecore.memory.read_facts import note_facts
 from daecore.memory.records.annotations import MORE_NOTES_HINT
 from daecore.retrieval import context_composer as composer
 from daecore.server import packets
@@ -22,10 +23,10 @@ def _bundle(items):
 def _item(index: int, notes: list[str]) -> dict:
     return {
         'memory_id': mem_ref(str(index)), 'kind': 'owned_memory', 'text': f'Exact body {index}.',
-        'annotations_summary': [
+        **note_facts([
             {'content': note, 'note_id': f'note_{position:016x}', 'at': f'2026-09-{position + 1:02d}T00:00:00Z'}
             for position, note in enumerate(notes)
-        ],
+        ]),
     }
 
 

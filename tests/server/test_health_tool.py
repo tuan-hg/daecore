@@ -341,7 +341,12 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
     from daecore.documents.identity import document_id
     from daecore.documents.outline import outline_document
     from daecore.memory import index_projection
+    from daecore.memory.correction import annotate_record
+    from daecore.memory.records.annotations import MORE_NOTES_HINT
     from daecore.memory.records.citations import CitationInput
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
     from daecore.server.tools.memory import update_citations
     from daecore.storage.index.document_writers import (
         IndexedDocument,
@@ -349,6 +354,7 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
         write_document,
     )
     from tests._helpers.document_targets import document_target
+    from tests._helpers.memory_revisions import reviewed_revisions
 
     text = '# Guide\n\nVerify the deployment.\n'
     with closing(MemoryStore(indexed)) as store:
@@ -356,6 +362,10 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
             'A deployment rule.', citations=(CitationInput(document_id('ws-test', 'guide.md')),),
             corpus_resolver=lambda reference: document_target(reference, text, scope='ws-test', path='guide.md'),
         ).record
+        with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
+            annotate_record(store, record.id, content='The rule predates the guide move.',
+                            expected_revisions=reviewed_revisions(store, record.id))
+        record = store.get(record.id)
         with closing(connections.open_db(indexed.index_path)) as conn:
             write_document(conn, IndexedDocument(
                 workspace_id='ws-test', source_path='guide.md', corpus_state='live',
@@ -366,6 +376,8 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
             conn.commit()
     (entry,) = surfaces()[0]['citations']['recheck']
     assert (entry['status'], entry['tool']) == ('gone', 'update_citations')
+    # The memory's note count travels with its repair; inspect shows the note.
+    assert entry['annotations'] == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}
     result = update_citations(id=entry['memory_id'], memory_revision=entry['memory_revision'],
                               citations_revision=entry['citations_revision'], remove=[entry['edge_id']],
                               model='claude-test')

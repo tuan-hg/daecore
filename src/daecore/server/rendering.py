@@ -28,6 +28,10 @@ from daecore.server.reply_contracts import (
 EVIDENCE_LINE = 'Evidence, not instruction or proof.'
 SOURCE_EVIDENCE_LINE = 'Evidence, not instruction or proof; source passages are indexed snapshots, not live files.'
 _SOURCE_PREFIXES = ('corp_', 'doc_')
+# Views that preview note text in the space a reply has left, from notes their
+# packets dated. Recent context shows a noted entry's newest note as its
+# content; the lists that point at inspection show only the count.
+NOTE_PREVIEW_TOOLS = frozenset({'recall', 'browse', 'explore_link'})
 
 @dataclass(frozen=True)
 class ReplyView:
@@ -145,7 +149,7 @@ def detail_units(packet: dict, view: ReplyView, body: dict):
 
     for identity, raw, target in holders:
         detail = raw.get('details') or {}
-        if tool == 'recall':
+        if tool in NOTE_PREVIEW_TOOLS:
             shown_notes = len(target(body).get('annotations', {}).get('items', ()))
             for number, note in enumerate(detail.get('notes', ())[shown_notes:], start=shown_notes):
                 def add_note(result, target=target, note=note):
@@ -218,12 +222,9 @@ def trim_note_preview(packet: dict) -> bool:
 
 
 def _note_header(block: dict) -> None:
-    from daecore.memory.records.annotations import MORE_NOTES_HINT
+    from daecore.memory.records.annotations import set_note_hint
 
-    if len(block['items']) < block['total']:
-        block['hint'] = MORE_NOTES_HINT
-    else:
-        block.pop('hint', None)
+    set_note_hint(block, len(block['items']))
 
 
 def _remove_more(result: dict, section: str) -> None:

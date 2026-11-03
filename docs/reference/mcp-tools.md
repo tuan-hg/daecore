@@ -166,8 +166,7 @@ same filters) or one record in full (`inspect`).
 Effective use: for every record holding given words or an identifier,
 filter with `contains`, request `totals` first, and follow `cursor` until
 none returns; past about 60, narrow by date, label or workspace first.
-That covers the words chosen, not every record on the topic: other
-wording needs another search. For how a decision changed, use order
+Other wording needs another search. For how a decision changed, use order
 `oldest_first` with filters {"contains": "retry limit", "state": "all"};
 retired items show `current: false`, `retired_at` and `replaced_by`. For
 one author's work use `created_by`; for stale citations, `links`
@@ -205,7 +204,8 @@ their `source_provider`. Short bodies may arrive whole; `more` names
 `record_facts` and `full_text`; a full body too large for a page is
 `shortened` with `original_chars`. `correction` separates recorded
 decisions from the current replacement; `support` gives citation problems
-with repair handles. Workspaces name origins, not where items apply.
+with repair handles; `annotations` gives a memory's notes as in recall.
+Workspaces name origins, not where items apply.
 Labels come from the classifier, strongest first: `observation` when none
 clears the cut, null when unscored.
 A `cursor` means more may remain, even after a short or empty page. No
@@ -702,8 +702,11 @@ citing the same passage or section (`shared`). Each item appears once, on
 one shortest path, with a short `id`, `kind`, `depth`, `recorded_at` and
 `time_basis`, exact `content`
 (`shortened` when cut), `via` (the ids from the root) and `links` (the hop
-that reached it). A citation carries its `status` (`current`, `modified` or
-`stale`) and `moved_to` when its file probably moved. Stale citations,
+that reached it). A memory with notes carries `annotations`: their
+`total`, the dated notes shown in `items` and, while some are not shown,
+a `hint`; no `annotations` means no notes. A citation carries its
+`status` (`current`, `modified` or `stale`) and `moved_to` when its file
+probably moved. Stale citations,
 mentions, links that do not resolve or await the index, and items too
 large for a page (`oversized`) are counted in `skipped`, not followed; what
 you may not see is neither followed nor counted. A page holds at most 20
@@ -1163,8 +1166,10 @@ citations needing rechecking (`gone`, `changed` or probably `moved`;
 `pending` is not yet judged), and `recheck` lists the first five memories
 holding them, worst first, each with the repair its worst citation needs:
 the citation, the repair tool and its revision tokens, as recall's
-`support` shows them. A block that could not be read is left out rather than
-guessed, and a count that could not be read is null.
+`support` shows them. A memory in `recheck` or `names.review` that has
+notes carries `annotations` counting them; `inspect` shows them. A block
+that could not be read is left out rather than guessed, and a count that
+could not be read is null.
 
 Health reports the problems it finds in `notices` rather than refusing
 over them.
@@ -1381,7 +1386,8 @@ when it arrived whole; inspect a shortened one first. Every item keeps
 `recorded_at` and `time_basis`: memory save or source-written time,
 a passage's own or document date, else `first_indexed`. A replacement keeps
 `first_recorded_at`; `corrected` and `correction` name what it replaced
-and why; `annotations` counts its notes and shows dated ones that fit.
+and why; `annotations` (only with notes): `total`, dated `items` shown,
+`hint` if some are cut.
 `support` flags a citation whose source `changed`, is `gone` or probably
 `moved`, with its edge id, repair tool and tokens (`more`: further flags;
 `unavailable`: support could not be checked): check the source, then
@@ -1525,7 +1531,9 @@ retirement carries its time and `reason` without the retired claim. A
 changed document carries its `title` and heading `outline` instead; git
 shows the exact change.
 Every item keeps `recorded_at` and `time_basis` for its content, separately
-from `activity_at`. Memory items keep their correction, support and origin cues.
+from `activity_at`. Memory items keep their correction, support and origin cues,
+and one with notes carries `annotations`: their `total` and, while some
+are not shown, a `hint`; an `annotated` entry's content is its newest note.
 
 Refusals: `activity_changed` or a cursor error: start again without the
 cursor. A busy read is `retryable`: retry shortly. An unreadable entry
@@ -1606,7 +1614,8 @@ repeat) or `readopted`, with the short `id`, `memory_revision` and
 `citations_revision` that later edits take. Readoption adds
 `adoption_event_id`: an audit handle, not an undo target. `outgoing_links`
 lists up to five citations and written links; mentions are not evidence.
-New memories list up to three `related_memories` with their similarity.
+New memories list up to three `related_memories` with their similarity;
+one with notes carries `annotations` counting them, read with `inspect`.
 Recall preserves selected passages and marks any cut. An identical retry
 within an hour replays the committed result (`retry.replayed`).
 

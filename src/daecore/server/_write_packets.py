@@ -1,5 +1,6 @@
 """Mutation outcome facts and related-memory previews for saved results."""
 
+from daecore.memory.records.annotations import annotation_previews, note_preview_block
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
 from . import packet_contracts as limits
@@ -40,7 +41,7 @@ def remember_packet(*, memory_id: str | None = None, memory_revision: str | None
 
 
 def memory_neighbors(records, closeness=(), *, calendar: Calendar | None = None) -> list[MemoryNeighbor]:
-    """Candidates to compare with a new memory: id, closeness, save time and opening words.
+    """Candidates to compare with a new memory: id, closeness, save time, opening words and note count.
 
     ``closeness`` is each record's cosine similarity to the new memory, in
     order. A replayed save lists its neighbors as they read now, without it.
@@ -61,6 +62,9 @@ def memory_neighbors(records, closeness=(), *, calendar: Calendar | None = None)
         item.update(recorded_at=calendar.show(record.created_at), content=opening)
         if opening != text:
             item['shortened'] = True
+        # Only the count: a candidate to compare is read whole with inspect.
+        if (notes := note_preview_block(annotation_previews(record))) is not None:
+            item['annotations'] = notes
         shown.append(item)
     return shown
 

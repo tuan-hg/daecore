@@ -7,13 +7,49 @@ is retained, so a note is either there or gone.
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 from daecore.memory.records.contracts import ANNOTATIONS_KEY, note_revision
 from daecore.memory.records.schema import format_time
 from daecore.time_utils import parse_time
 
-MORE_NOTES_HINT = 'More notes; inspect.'
+MORE_NOTES_HINT = 'Not all notes shown; inspect for every note.'
+
+
+class NotePreview(TypedDict):
+    content: str
+    at: str
+
+
+class NoteDisclosure(TypedDict):
+    """One memory's notes as every reply that shows the memory discloses them.
+
+    ``total`` counts its active notes and ``items`` holds the notes shown,
+    latest change first. ``hint`` appears exactly while some are not shown.
+    A memory without notes carries no disclosure, so its absence means none.
+    """
+
+    total: int
+    items: list[NotePreview]
+    hint: NotRequired[str]
+
+
+def note_preview_block(notes, *, shown: int = 0) -> NoteDisclosure | None:
+    """The disclosure for a memory holding ``notes``; ``shown`` counts notes
+    its entry already shows outside ``items``."""
+    if not notes:
+        return None
+    block: NoteDisclosure = {'total': len(notes), 'items': []}
+    set_note_hint(block, shown)
+    return block
+
+
+def set_note_hint(block: NoteDisclosure, shown: int) -> None:
+    """Keep the hint exactly while fewer than ``total`` notes are shown."""
+    if shown < block['total']:
+        block['hint'] = MORE_NOTES_HINT
+    else:
+        block.pop('hint', None)
 
 
 class AnnotationError(ValueError):
@@ -59,8 +95,12 @@ def latest_change_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 __all__ = [
     'MORE_NOTES_HINT',
     'AnnotationError',
+    'NoteDisclosure',
+    'NotePreview',
     'active_annotations',
     'annotation_previews',
     'build_note_entry',
     'latest_change_order',
+    'note_preview_block',
+    'set_note_hint',
 ]

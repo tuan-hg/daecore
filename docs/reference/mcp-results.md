@@ -57,10 +57,13 @@ observation date, not a claim about when a source was written. `recent_context`
 keeps the change's `activity_at` separately. Related inspection bodies retain
 their exact strings, with `body_dates` keyed by the same IDs.
 
-Required dates, correction, support and origin facts remain visible. When a reply has
-space, it can add whole notes, compact correction context, origin labels, selected
-browse text or nearby source context. Recall preserves its established allocation
-for evidence and note previews before admitting extras. Explicitly requested
+Required dates, note counts, correction, support and origin facts remain visible.
+Every reply that shows a memory with notes carries `annotations` with their `total`,
+and a memory without notes carries none; `annotations.hint` appears while some
+notes are not shown, and `inspect` lists every note. When a reply has space, it can
+add whole notes (recall, browse and `explore_link`), compact correction context,
+origin labels, selected browse text or nearby source context. Recall preserves its
+established allocation for evidence and note previews before admitting extras. Explicitly requested
 sections keep priority. Automatic additions do not change ranking, selected IDs,
 saved text or edit tokens.
 

@@ -5,6 +5,8 @@ import json
 import pytest
 
 from daecore.memory.canonical.reference_cleanup import scrub_record_fields
+from daecore.memory.read_facts import note_facts
+from daecore.memory.records.annotations import MORE_NOTES_HINT
 from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
 from daecore.memory.search import MemorySearchHit
 from daecore.retrieval import context_composer as composer
@@ -27,7 +29,7 @@ def _bundle(items, focus='general'):
 @pytest.mark.parametrize('metadata', [
     None,
     {},
-    {'annotations_summary': [make_annotation('Related context.')]},
+    note_facts([make_annotation('Related context.')]),
     {'lifecycle': {'attention': 'dormant', 'dormant_at': '2020-01-01T00:00:00Z',
                    'credited_deliveries': 0}},
 ], ids=['empty', 'complete', 'additive-note', 'long-dormant-unused'])
@@ -90,7 +92,7 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 5000)
     items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'text': f'exact evidence {i}',
               'source_path': 'section/' * 19 + f'{i}.md',
-              'annotations_summary': [make_annotation('Additional context. ' * 10)]}
+              **note_facts([make_annotation('Additional context. ' * 10)])}
              for i in range(20)]
     packet = packaged(_bundle(items))
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
@@ -105,14 +107,14 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
 def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
     items = [{'memory_id': mem_ref(str(i)), 'text': f'Exact body {i}.',
               'source_path': f'source-{i}.md',
-              'annotations_summary': [{'content': '\\"\n' * 170, 'note_id': f'note_{i:08x}{n:08x}',
-                                       'at': f'2026-09-{n + 1:02d}T00:00:00Z'} for n in range(4)]}
+              **note_facts([{'content': '\\"\n' * 170, 'note_id': f'note_{i:08x}{n:08x}',
+                             'at': f'2026-09-{n + 1:02d}T00:00:00Z'} for n in range(4)])}
              for i in range(3)]
     packet = packaged(_bundle(items))
     assert packet['metadata_omitted'] is True
     # Note text goes first, but the disclosure header never leaves.
     assert all(item['annotations']['total'] == 4 for item in packet['items'])
-    assert all(item['annotations']['hint'] == 'More notes; inspect.' for item in packet['items'])
+    assert all(item['annotations']['hint'] == MORE_NOTES_HINT for item in packet['items'])
     shown = [len(item['annotations']['items']) for item in packet['items']]
     assert 0 < sum(shown) < 12 and max(shown) - min(shown) <= 1
     assert [item['source_path'] for item in packet['items']] == [item['source_path'] for item in items]

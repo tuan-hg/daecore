@@ -15,6 +15,7 @@ from typing import Any, Literal, TypedDict, get_args
 from daecore.evidence_dates import ContentDate
 from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryDecisionFacts
+from daecore.memory.records.annotations import NoteDisclosure
 
 ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
 INTERNAL_FIELDS = ('tool', 'ok')
@@ -390,6 +391,7 @@ class BrowseItemView(MemoryDecisionFacts, total=False):
     roles: list[str] | None
     content: str
     shortened: bool
+    annotations: NoteDisclosure
     source_path: str
     section_path: str
     created_by: dict[str, str]
