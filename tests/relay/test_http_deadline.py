@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler
 
 import pytest
 
+from tests.relay._attachment_support import TicketVerifier, current_pidfile_document, write_pidfile
 from tests.relay._support import load_relay, run_http_server
 
 
@@ -37,7 +38,7 @@ def test_trickling_http_ends_at_one_deadline(monkeypatch, phase):
 
     with run_http_server(Handler) as (host, port):
         monkeypatch.setattr(relay, 'endpoint_certificate', lambda *_a: Handler.tls_certificate)
-        monkeypatch.setattr(relay, '_secret_credential', lambda *_a: 'secret' if phase == 'challenge' else None)
+        monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: 'secret' if phase == 'challenge' else None)
         started = time.monotonic()
         with pytest.raises(relay._DaemonUnreachable):
             relay.post_jsonrpc(f'https://{host}:{port}/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'},
@@ -62,7 +63,7 @@ def test_completed_http_is_parsed_and_does_not_poison_the_next_connection(monkey
 
     with run_http_server(Handler) as (host, port):
         monkeypatch.setattr(relay, 'endpoint_certificate', lambda *_a: Handler.tls_certificate)
-        monkeypatch.setattr(relay, '_secret_credential', lambda *_a: None)
+        monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: None)
         for rid in range(3):
             replies = relay.post_jsonrpc(f'https://{host}:{port}/mcp',
                                         {'jsonrpc': '2.0', 'id': rid, 'method': 'ping'},
@@ -93,7 +94,7 @@ def test_execution_expiring_during_tls_sends_no_tool_content(monkeypatch):
 
     with run_http_server(Handler) as (host, port):
         monkeypatch.setattr(relay, 'endpoint_certificate', lambda *_a: Handler.tls_certificate)
-        monkeypatch.setattr(relay, '_secret_credential', lambda *_a: None)
+        monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: None)
         monkeypatch.setattr(ssl.SSLSocket, 'do_handshake', delayed)
         with pytest.raises(relay._DaemonUnreachable) as caught:
             relay.post_jsonrpc(f'https://{host}:{port}/mcp',
@@ -113,7 +114,7 @@ def test_stalled_dns_is_bounded_without_retaining_sender_threads(monkeypatch):
     relay = load_relay()
     certificate, _ = tls_context()
     monkeypatch.setattr(relay, 'endpoint_certificate', lambda *_a: certificate)
-    monkeypatch.setattr(relay, '_secret_credential', lambda *_a: None)
+    monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: None)
     release, lock, done = threading.Event(), threading.Lock(), threading.Condition()
     counts = {'started': 0, 'finished': 0}
 
@@ -144,3 +145,47 @@ def test_stalled_dns_is_bounded_without_retaining_sender_threads(monkeypatch):
         release.set()
         with done:
             assert done.wait_for(lambda: counts['finished'] == counts['started'], timeout=5)
+
+
+def test_a_busy_new_daemon_is_proven_within_the_request_budget(monkeypatch, tmp_path):
+    relay = load_relay()
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    tickets = TicketVerifier('busy-secret')
+    health_reads = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def reply(self, status, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            health_reads.append(time.monotonic())
+            if len(health_reads) == 1:
+                time.sleep(1.5)  # A just-started daemon, busier than one health read allows.
+            self.reply(200, {'pid': 4321, 'version': '0.0.0-test', 'drain': {}})
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers['Content-Length']))
+            if self.path == relay.ATTACH_ROUTE_CHALLENGE:
+                self.reply(*tickets.challenge(body))
+                return
+            if not tickets.accept(self.headers.get('Authorization')):
+                self.reply(401, relay.unauthenticated_jsonrpc_error(None))
+                return
+            frame = json.loads(body)
+            self.reply(200, {'jsonrpc': '2.0', 'id': frame['id'], 'result': {}})
+
+    with run_http_server(Handler) as (address, port):
+        write_pidfile(tmp_path, current_pidfile_document(port=port, attach_token='busy-secret'))
+        rows = relay.post_jsonrpc(f'https://{address}:{port}/mcp',
+                                  {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, timeout=10)
+    # One health read allows a second; the proof waited the slow one out.
+    assert rows == [{'jsonrpc': '2.0', 'id': 1, 'result': {}}]
+    assert health_reads and tickets.accepted == 1

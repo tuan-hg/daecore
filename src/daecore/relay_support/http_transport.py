@@ -159,6 +159,9 @@ class _Unauthenticated(Exception):
 # does not spawn automatically. Explicit selection still requires a local
 # certificate pin; it does not permit plaintext, proxying, or redirects.
 _EXPLICIT_URLS: set[str] = set()
+# The longest one identity step (the health proof behind the secret, or the
+# ticket challenge) may wait within a request's own budget.
+_IDENTITY_STEP_SEC = 5.0
 
 
 def post_jsonrpc(
@@ -211,11 +214,17 @@ def post_jsonrpc(
         if generation is not None and identity._daemon_generation_from_pidfile(url) != generation:
             raise _DaemonUnreachable('daemon generation changed before dispatch', never_sent=True)
 
+    def _secret() -> str | None:
+        # One slow health read must not leave a busy, just-started daemon
+        # unproven; the proof itself is unchanged.
+        return identity._secret_credential(host, port, timeout=min(_remaining(), _IDENTITY_STEP_SEC))
+
     def _send(secret: str | None) -> list[dict]:
         _check_generation()
         headers = daemon_headers(payload)
         if secret is not None:
-            ticket, reason = identity.acquire_ticket_detail(host, port, secret, timeout=min(_remaining(), 5.0))
+            ticket, reason = identity.acquire_ticket_detail(
+                host, port, secret, timeout=min(_remaining(), _IDENTITY_STEP_SEC))
             if ticket is None:
                 raise _Unproven(reason)
             headers.update(protocol.ticket_header(ticket))
@@ -242,11 +251,11 @@ def post_jsonrpc(
     def _fresh_secret(previous: str) -> str | None:
         _check_generation()
         identity._forget_secret(host, port)
-        fresh = identity._secret_credential(host, port)
+        fresh = _secret()
         return fresh if fresh and fresh != previous else None
 
     _check_generation()
-    secret = identity._secret_credential(host, port)
+    secret = _secret()
     if secret is None:
         if not explicit:
             raise _DaemonUnreachable("daemon identity unproven", never_sent=True)
@@ -271,7 +280,7 @@ def post_jsonrpc(
     except _Unauthenticated as refused:
         _check_generation()
         identity._forget_secret(host, port)
-        fresh = identity._secret_credential(host, port)
+        fresh = _secret()
         if fresh is None:
             return refused.frames
         try:

@@ -15,7 +15,7 @@ def test_peer_observing_replacement_does_not_settle_a_proved_unsent_call(monkeyp
     stub_reachable_daemon(relay, monkeypatch)
     generation = ['old']
     monkeypatch.setattr(relay, '_daemon_generation_from_pidfile', lambda _url: generation[0])
-    monkeypatch.setattr(relay, '_secret_credential', lambda *_a: 'secret')
+    monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: 'secret')
     entered, release = threading.Event(), threading.Event()
     posted = []
     held_thread = []
@@ -63,7 +63,7 @@ def test_peer_observing_replacement_does_not_settle_a_proved_unsent_call(monkeyp
 @pytest.mark.parametrize('expire', [False, True])
 def test_ticket_time_is_spent_before_the_tool_allowance_is_stamped(monkeypatch, expire):
     relay = load_relay()
-    monkeypatch.setattr(relay, '_secret_credential', lambda *_a: 'secret')
+    monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: 'secret')
     now = [time.monotonic()]
     original = now[0]
     # Replace this isolated bundle's clock, not the process-wide time module.
@@ -99,7 +99,7 @@ def test_sender_capacity_wait_spends_the_allowance_sent_to_the_daemon(monkeypatc
     from types import SimpleNamespace
 
     relay = load_relay()
-    monkeypatch.setattr(relay, '_secret_credential', lambda *_a: None)
+    monkeypatch.setattr(relay, '_secret_credential', lambda *_a, **_k: None)
     offset = [0.]
     monkeypatch.setattr(relay, 'time', SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0]))
     all_entered, queued, release = threading.Event(), threading.Event(), threading.Event()

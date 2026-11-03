@@ -688,11 +688,12 @@ def daemon_secret_for(
     return None if credentials is None else credentials[2]
 
 
-def _secret_credential(host: str, port: int) -> str | None:
+def _secret_credential(host: str, port: int, *, timeout: float | None = None) -> str | None:
+    """The proven attach secret; ``timeout`` lets the health proof wait out a busy daemon."""
     key = (host, port)
     secret = _SECRET_CACHE.get(key)
     if secret is None:
-        credentials = attachment_credentials(host, port, states=_SECRET_STATES)
+        credentials = attachment_credentials(host, port, states=_SECRET_STATES, timeout=timeout)
         if credentials is None:
             return None
         secret = credentials[2]

@@ -3102,11 +3102,12 @@ def daemon_secret_for(
     return None if credentials is None else credentials[2]
 
 
-def _secret_credential(host: str, port: int) -> str | None:
+def _secret_credential(host: str, port: int, *, timeout: float | None = None) -> str | None:
+    """The proven attach secret; ``timeout`` lets the health proof wait out a busy daemon."""
     key = (host, port)
     secret = _SECRET_CACHE.get(key)
     if secret is None:
-        credentials = attachment_credentials(host, port, states=_SECRET_STATES)
+        credentials = attachment_credentials(host, port, states=_SECRET_STATES, timeout=timeout)
         if credentials is None:
             return None
         secret = credentials[2]
@@ -6074,6 +6075,9 @@ class _Unauthenticated(Exception):
 # does not spawn automatically. Explicit selection still requires a local
 # certificate pin; it does not permit plaintext, proxying, or redirects.
 _EXPLICIT_URLS: set[str] = set()
+# The longest one identity step (the health proof behind the secret, or the
+# ticket challenge) may wait within a request's own budget.
+_IDENTITY_STEP_SEC = 5.0
 
 
 def post_jsonrpc(
@@ -6126,11 +6130,17 @@ def post_jsonrpc(
         if generation is not None and _daemon_generation_from_pidfile(url) != generation:
             raise _DaemonUnreachable('daemon generation changed before dispatch', never_sent=True)
 
+    def _secret() -> str | None:
+        # One slow health read must not leave a busy, just-started daemon
+        # unproven; the proof itself is unchanged.
+        return _secret_credential(host, port, timeout=min(_remaining(), _IDENTITY_STEP_SEC))
+
     def _send(secret: str | None) -> list[dict]:
         _check_generation()
         headers = daemon_headers(payload)
         if secret is not None:
-            ticket, reason = acquire_ticket_detail(host, port, secret, timeout=min(_remaining(), 5.0))
+            ticket, reason = acquire_ticket_detail(
+                host, port, secret, timeout=min(_remaining(), _IDENTITY_STEP_SEC))
             if ticket is None:
                 raise _Unproven(reason)
             headers.update(ticket_header(ticket))
@@ -6157,11 +6167,11 @@ def post_jsonrpc(
     def _fresh_secret(previous: str) -> str | None:
         _check_generation()
         _forget_secret(host, port)
-        fresh = _secret_credential(host, port)
+        fresh = _secret()
         return fresh if fresh and fresh != previous else None
 
     _check_generation()
-    secret = _secret_credential(host, port)
+    secret = _secret()
     if secret is None:
         if not explicit:
             raise _DaemonUnreachable("daemon identity unproven", never_sent=True)
@@ -6186,7 +6196,7 @@ def post_jsonrpc(
     except _Unauthenticated as refused:
         _check_generation()
         _forget_secret(host, port)
-        fresh = _secret_credential(host, port)
+        fresh = _secret()
         if fresh is None:
             return refused.frames
         try:
