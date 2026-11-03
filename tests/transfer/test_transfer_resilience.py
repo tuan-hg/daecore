@@ -493,7 +493,7 @@ def test_a_failed_operation_lock_at_publication_is_the_operators_error(homes) ->
     import errno
 
     from daecore._exclusive_lock import OperationAdmissionLockError, lock_fault
-    from daecore.daemon import fence as fence_module
+    from daecore.operations import context as context_module
     from daecore.transfer.contracts import TransferRefusal
 
     homes.seed_source()
@@ -505,7 +505,7 @@ def test_a_failed_operation_lock_at_publication_is_the_operators_error(homes) ->
 
     # A scoped patch context: undo would strip the suite's control-plane isolation.
     with pytest.MonkeyPatch.context() as patches:
-        patches.setattr(fence_module, 'acquire_operation_admission_lease', denied)
+        patches.setattr(context_module, 'acquire_operation_admission_lease', denied)
         # Rerunning cannot cure it, so the refusal reaches the command boundary instead of an outcome.
         with pytest.raises(TransferRefusal) as raised:
             homes.receive()

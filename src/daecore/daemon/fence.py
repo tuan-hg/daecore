@@ -47,7 +47,6 @@ from daecore.lifecycle_gate import (
 from daecore.operation_files import WorkArea
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Posture
-from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.recovery import recovery_work_releaser
 
 
@@ -1004,22 +1003,12 @@ def enter_offline_maintenance(
         # Spend only what remains of the caller's entry budget. If daemon
         # quiescence consumed it, fail cleanly instead of silently extending
         # an explicit timeout while waiting for live CLI holders.
-        admission_lease = acquire_operation_admission_lease(
-            exclusive=True,
-            timeout_sec=max(
-                timeout_sec - (time.monotonic() - started_at),
-                0.0,
-            ),
-        )
-        if admission_lease is None:
+        if not operation_context.acquire_exclusive_admission(
+            timeout_sec=max(timeout_sec - (time.monotonic() - started_at), 0.0),
+        ):
             raise _SafeMaintenanceEntryError(
                 "active installation operations did not release admission"
             )
-        try:
-            operation_context.bind_admission_lease(admission_lease)
-        except Exception:
-            admission_lease.release()
-            raise
         identity = capture_installation_identity(config)
         handle = OfflineMaintenanceFence(
             config=config, lease=lease, intent=intent, manifest=manifest,

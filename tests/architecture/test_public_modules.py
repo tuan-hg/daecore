@@ -345,7 +345,7 @@ FAULT_TEST_INTERNALS = {
     'daecore.daemon.maintenance.adjudication': {
         'tests/daemon/test_maintenance_manifest.py':
             "a dead coordinator's barrier, with the installation identity recovery captures faked",
-        'tests/daemon/test_maintenance_recovery.py':
+        'tests/daemon/_recovery_support.py':
             'installation identities and operation-recovery evidence that disagree with the crashed fence',
     },
     'daecore.inference.batch_geometry': {
@@ -1071,7 +1071,7 @@ def test_a_private_module_reach_is_refused(rel, source):
         ('src/daecore/cli/example.py', 'from daecore.daemon.runtime import current_target\n'),
         ('src/daecore/daemon/example.py', 'from daecore.daemon.maintenance import events\n'),
         ('src/daecore/cli/example.py', 'from daecore.daemon.maintenance import events\n'),
-        ('tests/daemon/test_maintenance_recovery.py',
+        ('tests/daemon/_recovery_support.py',
          'from daecore.daemon.maintenance.adjudication import adjudicate_maintenance_recovery\n'),
         ('tests/assurance/test_example.py',
          'from daecore.daemon.assurance_provider import BackgroundServicesProvider\n'),

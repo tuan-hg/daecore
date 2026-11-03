@@ -81,7 +81,7 @@ def incremental_cleanup_owners(home: Path, *, index_path: Path | None = None):
     its predecessor while the old daemon is still exiting; the quick pass
     retires it within minutes instead of leaving gigabytes for a day."""
     from daecore.admission.cache import AdmissionDecisionCache
-    from daecore.daemon.recovery import collect_completed_operation_work
+    from daecore.daemon.maintenance.completion import collect_completed_operation_work
     from daecore.daemon.relocation_copy import relocation_work_home
     from daecore.daemon.relocation_retirement import collect_relocation_artifacts
     from daecore.daemon.switching import collect_runtime_artifacts

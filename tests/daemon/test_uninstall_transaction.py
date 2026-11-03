@@ -166,6 +166,22 @@ def test_a_lock_fault_stops_recovery_and_stays_on_the_result_for_its_operator(
     assert 'fault' not in result.as_dict()
 
 
+def test_recovery_stays_pending_while_other_operations_keep_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daecore.operations import context as context_module
+
+    commit_uninstall_transaction(begin_uninstall_transaction(_intent(tmp_path)))
+    monkeypatch.setattr(context_module, 'acquire_operation_admission_lease', lambda *, exclusive, timeout_sec: None)
+
+    result = recover_uninstall_transaction(
+        executor=lambda *_args, **_kwargs: pytest.fail('nothing runs without exclusive admission'),
+    )
+
+    assert result.status is RecoveryStatus.PENDING
+    assert result.reason == 'active operations did not release admission for uninstall recovery'
+
+
 def test_committed_full_transaction_rolls_forward_once_and_tombstones_uninstalled(
     tmp_path: Path,
 ) -> None:

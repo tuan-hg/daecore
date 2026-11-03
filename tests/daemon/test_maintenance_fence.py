@@ -31,6 +31,7 @@ from daecore.daemon.maintenance.verification import (
 )
 from daecore.lifecycle_gate import read_lifecycle_decision
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
+from daecore.operations import context as context_module
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
 from daecore.relay_support import identity as relay_identity
@@ -132,7 +133,7 @@ def test_completed_restore_reopens_while_its_reader_keeps_the_snapshot(
     isolated_control, tmp_path, monkeypatch,
 ):
     from daecore.backup.core import RESTORE_ROLLBACK_FAMILY
-    from daecore.daemon.recovery import collect_completed_operation_work
+    from daecore.daemon.maintenance.completion import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
@@ -160,7 +161,7 @@ def test_cleanup_exception_keeps_completion_proof_without_stranding_the_fence(
     isolated_control, tmp_path, monkeypatch,
 ):
     from daecore.backup import core
-    from daecore.daemon.recovery import collect_completed_operation_work
+    from daecore.daemon.maintenance.completion import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
@@ -205,7 +206,7 @@ def test_process_death_after_completion_leaves_a_collectable_rollback_copy(
     import subprocess
     import sys
 
-    from daecore.daemon.recovery import collect_completed_operation_work
+    from daecore.daemon.maintenance.completion import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
     from daecore.testing.crashpoints import CRASH_EXIT_CODE
 
@@ -254,7 +255,7 @@ def test_changed_completion_proof_cannot_release_a_retained_snapshot(
 ):
 
     from daecore.backup import core
-    from daecore.daemon.recovery import collect_completed_operation_work
+    from daecore.daemon.maintenance.completion import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
@@ -377,7 +378,7 @@ def test_entry_never_extends_the_caller_timeout_for_admission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     observed_timeouts: list[float] = []
-    real_acquire = fence_module.acquire_operation_admission_lease
+    real_acquire = context_module.acquire_operation_admission_lease
     clock = iter((100.0, 102.5, 102.5))
 
     monkeypatch.setattr(
@@ -402,7 +403,7 @@ def test_entry_never_extends_the_caller_timeout_for_admission(
         return real_acquire(exclusive=exclusive, timeout_sec=timeout_sec)
 
     monkeypatch.setattr(
-        fence_module,
+        context_module,
         "acquire_operation_admission_lease",
         acquire,
     )
@@ -441,7 +442,7 @@ def test_a_failed_admission_lock_at_entry_keeps_its_fault_after_cleanup(
     def denied(*, exclusive: bool, timeout_sec: float):
         raise fault
 
-    monkeypatch.setattr(fence_module, "acquire_operation_admission_lease", denied)
+    monkeypatch.setattr(context_module, "acquire_operation_admission_lease", denied)
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         with pytest.raises(MaintenanceFenceError) as raised:
             enter_offline_maintenance(
@@ -450,6 +451,27 @@ def test_a_failed_admission_lock_at_entry_keeps_its_fault_after_cleanup(
             )
     # Every command reports the operator's repair from the fault this error still carries.
     assert lock_fault(raised.value) is fault
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+    assert read_lifecycle_decision().active is False
+
+
+def test_entry_refuses_while_other_operations_keep_admission(isolated_control, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        fence_module,
+        "quiesce_and_stop_daemon",
+        lambda _intent, *, timeout_sec: DaemonStopResult(False, "not running"),
+    )
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(context_module, "acquire_operation_admission_lease", lambda *, exclusive, timeout_sec: None)
+
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        with pytest.raises(MaintenanceFenceError, match="did not release admission"):
+            enter_offline_maintenance(
+                _config(tmp_path), operation_context=operation,
+                operation_journal_kind="store-restore-v1", operation_journal_id=uuid4().hex,
+            )
+
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
     assert read_lifecycle_decision().active is False

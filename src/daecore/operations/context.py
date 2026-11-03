@@ -17,7 +17,7 @@ from daecore.operations.contract import (
     Posture,
 )
 from daecore.operations.errors import OperationAuthorityError
-from daecore.operations.lease import OperationAdmissionLease
+from daecore.operations.lease import OperationAdmissionLease, acquire_operation_admission_lease
 
 _current_context: contextvars.ContextVar[OperationContext | None] = contextvars.ContextVar(
     "daecore_operation_context",
@@ -110,6 +110,18 @@ class OperationContext:
         self._offline_ready = posture is Posture.OFFLINE and lease.exclusive
         if self._offline_ready:
             self._offline_phase = "entering"
+
+    def acquire_exclusive_admission(self, *, timeout_sec: float) -> bool:
+        """Take and bind exclusive admission; False when live holders outlast ``timeout_sec``."""
+        lease = acquire_operation_admission_lease(exclusive=True, timeout_sec=timeout_sec)
+        if lease is None:
+            return False
+        try:
+            self.bind_admission_lease(lease)
+        except BaseException:
+            lease.release()
+            raise
+        return True
 
     def borrow_admission_lease(self, parent: OperationContext) -> None:
         """Borrow lock custody, never another operation's authority.

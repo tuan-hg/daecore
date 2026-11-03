@@ -7,8 +7,10 @@ from contextlib import closing, contextmanager
 
 import pytest
 
-from daecore.daemon.maintenance.completion import open_completed_work
-from daecore.daemon.recovery import collect_completed_operation_work
+from daecore.daemon.maintenance.completion import (
+    collect_completed_operation_work,
+    open_completed_work,
+)
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope

@@ -744,7 +744,6 @@ def recover_uninstall_transaction(
         from contextlib import ExitStack
 
         from daecore.operations.contract import Initiator
-        from daecore.operations.lease import acquire_operation_admission_lease
         from daecore.operations.runtime import operation_scope
 
         operation_stack = ExitStack()
@@ -779,10 +778,7 @@ def recover_uninstall_transaction(
                 record.transaction_id,
                 record.disposition,
             )
-        admission = acquire_operation_admission_lease(
-            exclusive=True, timeout_sec=30.0,
-        )
-        if admission is None:
+        if not operation_context.acquire_exclusive_admission(timeout_sec=30.0):
             return RecoveryResult(
                 RecoveryStatus.PENDING,
                 False,
@@ -790,7 +786,6 @@ def recover_uninstall_transaction(
                 record.transaction_id,
                 record.disposition,
             )
-        operation_context.bind_admission_lease(admission)
         operation_context._set_offline_phase('cutover')
 
         # Another process may have completed the transaction while this one

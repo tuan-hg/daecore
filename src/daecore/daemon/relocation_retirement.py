@@ -131,8 +131,10 @@ def release_relocation_copy(completion) -> tuple[WorkResult, ...]:
 
 def collect_relocation_artifacts() -> tuple[WorkResult, ...]:
     from daecore.artifact_observation import ObservationBudget
-    from daecore.daemon.maintenance.completion import MAINTENANCE_RELEASE_KIND
-    from daecore.daemon.recovery import collect_completed_operation_work
+    from daecore.daemon.maintenance.completion import (
+        MAINTENANCE_RELEASE_KIND,
+        collect_completed_operation_work,
+    )
 
     home = relocation_work_home()
     results = list(collect_completed_operation_work(home))
