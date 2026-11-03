@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore.private_files import control_descriptor, control_directory
+from daecore.relay_support.custody import held_file_replaced
 
 
 def _platform_lock_ops() -> tuple[Callable[[int], None], Callable[[int], None]]:
@@ -111,47 +112,55 @@ class HeldFileLock:
 def acquire_held_lock(lock_path: Path, *, purpose: str | None = None) -> HeldFileLock | None:
     """Non-blocking acquire. Returns the lock, or ``None`` if another holder has it.
 
-    The file is never unlinked: OS-held ownership is the exclusion, and the
-    written ``{"pid", "state": "active"}`` body is what a reader keys on via
-    ``daecore.relay_support.identity.read_lock_state``.
+    OS-held ownership is the exclusion, and the written ``{"pid", "state":
+    "active"}`` body is what a reader keys on via
+    ``daecore.relay_support.identity.read_lock_state``. A lock taken on a file
+    that a purge removed meanwhile is dropped and taken on the current file.
     """
     with control_directory(lock_path.parent, create=True):
         pass
     _lock, _unlock = _platform_lock_ops()
-    custody = ExitStack()
-    raw_fd = custody.enter_context(control_descriptor(lock_path, create=True, writable=True))
-    try:
-        handle = os.fdopen(raw_fd, 'r+b', closefd=False)
-    except BaseException:
-        custody.close()
-        raise
-    try:
-        handle.seek(0)
+    for _attempt in range(2):
+        custody = ExitStack()
+        raw_fd = custody.enter_context(control_descriptor(lock_path, create=True, writable=True))
         try:
-            _lock(handle.fileno())
-        except OSError as exc:
-            if exc.errno in {errno.EACCES, errno.EAGAIN}:
+            handle = os.fdopen(raw_fd, 'r+b', closefd=False)
+        except BaseException:
+            custody.close()
+            raise
+        try:
+            handle.seek(0)
+            try:
+                _lock(handle.fileno())
+            except OSError as exc:
+                if exc.errno in {errno.EACCES, errno.EAGAIN}:
+                    handle.close()
+                    custody.close()
+                    return None
+                raise
+            if held_file_replaced(handle.fileno(), lock_path):
+                _unlock(handle.fileno())
                 handle.close()
                 custody.close()
-                return None
-            raise
-        try:
-            state = {'pid': os.getpid(), 'state': 'active'}
-            if purpose is not None:
-                state['purpose'] = purpose
-            _write_state(handle, state)
-        except OSError:
+                continue
             try:
-                _unlock(handle.fileno())
-            finally:
+                state = {'pid': os.getpid(), 'state': 'active'}
+                if purpose is not None:
+                    state['purpose'] = purpose
+                _write_state(handle, state)
+            except OSError:
+                try:
+                    _unlock(handle.fileno())
+                finally:
+                    handle.close()
+                raise
+        except Exception:
+            if not handle.closed:
                 handle.close()
+            custody.close()
             raise
-    except Exception:
-        if not handle.closed:
-            handle.close()
-        custody.close()
-        raise
-    return HeldFileLock(path=lock_path, _handle=handle, _unlock=_unlock, _custody=custody)
+        return HeldFileLock(path=lock_path, _handle=handle, _unlock=_unlock, _custody=custody)
+    return None
 
 
 def lock_is_held(path: Path) -> bool:

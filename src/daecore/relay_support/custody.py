@@ -220,3 +220,23 @@ def read_identity_bytes(path: Path) -> bytes:
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise OSError('daemon identity changed during reading')
         return b''.join(blocks)
+
+
+def held_file_replaced(fd: int, path: Path) -> bool:
+    """Whether ``path`` no longer names the file held open as ``fd``.
+
+    A completed purge removes released lock files from the control
+    directories. A process that opened one just before then, and locks it
+    afterwards, would hold a file that no later process can reach, so every
+    acquirer of those files re-checks after locking and retries on the file
+    the path names now.
+    """
+    try:
+        current = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    return not os.path.samestat(os.fstat(fd), current)
+
+
+#: Why a probe whose file was replaced again after one re-probe proves nothing about the lock.
+PROBED_FILE_REPLACED = 'its file was replaced while it was probed'

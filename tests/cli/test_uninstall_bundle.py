@@ -879,6 +879,10 @@ def test_cmd_uninstall_default_reduces_and_writes_manifest(tmp_path, monkeypatch
     }.issubset(transaction.completed_steps)
     out = capsys.readouterr().out
     assert 'recoverable memory bundle retained' in out
+    # Only a completed purge removes the lock files.
+    from daecore.lifecycle_gate import lifecycle_lock_path
+
+    assert lifecycle_lock_path().is_file()
 
 
 def test_cmd_uninstall_precommit_failure_leaves_prepared_staging_for_rollback(
@@ -1242,6 +1246,10 @@ def test_cmd_uninstall_purge_keychain_failure_fails_run(tmp_path, monkeypatch, c
     # reported honestly while the remaining key material stays for retry.
     assert not (home / 'projects' / 'default' / 'store.enc').exists()
     assert (home / '.keystore').exists()
+    # A purge that did not complete keeps its lock files.
+    from daecore.lifecycle_gate import lifecycle_lock_path
+
+    assert lifecycle_lock_path().is_file()
 
 
 def test_cmd_uninstall_default_confirm_abort_removes_nothing(
@@ -1543,6 +1551,13 @@ def test_cmd_uninstall_purge_removes_the_installation_home(
 
     assert rc == 0
     assert not home.exists()
+    # Once its leases are released, the purge removes their lock files; its record stays.
+    from daecore.lifecycle_gate import lifecycle_control_dir, lifecycle_state_dir
+
+    control = {path.name for directory in (lifecycle_control_dir(), lifecycle_state_dir())
+               for path in directory.iterdir()}
+    assert 'uninstall-transaction.json' in control
+    assert not [name for name in control if name.endswith('.lock')]
 
 
 def test_cmd_uninstall_purge_removes_owned_keystore_and_manifest(

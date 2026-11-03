@@ -1306,6 +1306,9 @@ def exercise_removal(drive: runner.Runner) -> bool:
 #: Text that marks content setup installed: markdown sections, whole-file
 #: ownership lines and JSON stamps. A removed installation leaves none of it.
 _SETUP_OWNERSHIP_MARKERS = ('daecore-setup:', '_daecore_owned', '_daecore_setup_')
+#: The model queue's lock files, which a purge keeps: a process that loaded a model holds them open
+#: for its whole life, so removing one could split the queue.
+_MODEL_QUEUE_LOCKS = frozenset({'model-execution-state.lock', 'model-execution.lock'})
 #: The purge has already proved the daemon stopped; this only waits out exits.
 _REMOVAL_QUIET_SEC = 120
 # Asked of the installed product before the purge, so the record's location
@@ -1346,14 +1349,10 @@ def _files_with_setup_markers(root: Path, *, skip: Path | None) -> tuple[list[st
     directory it cannot list, where ``Path.rglob`` would pass over it silently.
     """
     marked, unreadable = [], []
-
-    def relative(path) -> str:
-        return Path(path).relative_to(root).as_posix() if path else '<unnamed>'
-
     if not root.is_dir():
         return marked, unreadable
     for directory, subdirectories, files in os.walk(root, onerror=lambda error: unreadable.append(
-            relative(error.filename))):
+            _relative(root, error.filename))):
         here = Path(directory)
         subdirectories[:] = [name for name in subdirectories
                              if skip is None or not (here / name).is_relative_to(skip)]
@@ -1362,11 +1361,28 @@ def _files_with_setup_markers(root: Path, *, skip: Path | None) -> tuple[list[st
             try:
                 text = path.read_bytes().decode('utf-8', 'ignore')
             except OSError:
-                unreadable.append(relative(path))
+                unreadable.append(_relative(root, path))
                 continue
             if any(marker in text for marker in _SETUP_OWNERSHIP_MARKERS):
-                marked.append(relative(path))
+                marked.append(_relative(root, path))
     return sorted(marked), sorted(unreadable)
+
+
+def _control_entries(control: Path) -> tuple[list[str], list[str]]:
+    """``(entries, unreadable)`` under the control directory, relative to it.
+
+    A directory that cannot be listed could hide a lock file, so it counts
+    against the removal; ``Path.rglob`` would pass over it silently.
+    """
+    entries, unreadable = [], []
+    for directory, subdirectories, files in os.walk(control, onerror=lambda error: unreadable.append(
+            _relative(control, error.filename))):
+        entries.extend(_relative(control, Path(directory) / name) for name in (*subdirectories, *files))
+    return sorted(entries), sorted(unreadable)
+
+
+def _relative(root: Path, path) -> str:
+    return Path(path).relative_to(root).as_posix() if path else '<unnamed>'
 
 
 def exercise_full_removal(drive: runner.Runner, *, installer_python: Path) -> bool:
@@ -1427,18 +1443,23 @@ def exercise_full_removal(drive: runner.Runner, *, installer_python: Path) -> bo
 
     control = record_path.parent if record_path is not None else None
     marked, unreadable = _files_with_setup_markers(box.profile, skip=control)
-    entries = sorted(path.relative_to(control).as_posix() for path in control.rglob('*')) if control else []
+    entries, unreadable_control = _control_entries(control) if control else ([], [])
+    # The purge removes the control directory's lock files, apart from the model queue's, and keeps its record.
+    lock_files = [entry for entry in entries
+                  if '/' not in entry and entry.endswith('.lock') and entry not in _MODEL_QUEUE_LOCKS]
     # Checked again because the installer ran after the purge's own check.
     user_content_kept = _foreign_host_content_survived(drive)
-    clean = (control is not None and not marked and not unreadable and user_content_kept
-             and not os.path.lexists(box.home))
+    clean = (control is not None and not marked and not unreadable and not unreadable_control
+             and not lock_files and user_content_kept and not os.path.lexists(box.home))
     drive.record(residue_scenario, status=STATUS_PASSED if clean else STATUS_FAILED,
-                 detail='no host file carries setup content, user content is kept and the home is gone; '
-                 'the control directory keeps the purge record' if clean
-                 else 'setup content or the home outlived the removal, or user content did not',
+                 detail='no host file carries setup content, user content is kept, the home and the released '
+                 'lock files are gone; the control directory keeps the purge record' if clean
+                 else 'setup content, a lock file or the home outlived the removal, a path could not be read, '
+                 'or user content did not',
                  data={'host_files_with_setup_content': marked, 'unreadable_host_paths': unreadable,
-                       'foreign_host_content_retained': user_content_kept,
-                       'control_directory_located': control is not None, 'control_entries': entries})
+                       'lock_files_left': lock_files, 'foreign_host_content_retained': user_content_kept,
+                       'control_directory_located': control is not None, 'control_entries': entries,
+                       'unreadable_control_paths': unreadable_control})
     return package_ok and clean
 
 

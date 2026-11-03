@@ -399,10 +399,13 @@ daecore`), which must remove both launchers and the tool environment. Finally,
 no file under the sandbox's host roots may still carry setup's ownership
 markers.
 
-The per-user control directory is not part of the home. It keeps the purge
-record by design, so a stale launcher cannot start a daemon again, along with
-its lock files; the receipt lists those entries without judging them. A run
-whose exercise failed skips the removal, so a sandbox kept with
+The per-user control directory is not part of the home. The purge removes its
+lock files, apart from the model queue's two, which a process running a model
+keeps open, and keeps the purge record by design, so a stale launcher cannot
+start a daemon again. Any other lock file left there, or a part of the
+directory that cannot be listed, fails the check; the receipt lists every
+remaining entry. A run whose exercise failed skips the
+removal, so a sandbox kept with
 `--keep-sandbox` still holds the failed installation. The update profile
 first copies its proved model blobs out of the home, so the warm model cache
 is still published after shutdown.

@@ -1821,6 +1821,26 @@ def read_identity_bytes(path: Path) -> bytes:
         return b''.join(blocks)
 
 
+def held_file_replaced(fd: int, path: Path) -> bool:
+    """Whether ``path`` no longer names the file held open as ``fd``.
+
+    A completed purge removes released lock files from the control
+    directories. A process that opened one just before then, and locks it
+    afterwards, would hold a file that no later process can reach, so every
+    acquirer of those files re-checks after locking and retries on the file
+    the path names now.
+    """
+    try:
+        current = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    return not os.path.samestat(os.fstat(fd), current)
+
+
+#: Why a probe whose file was replaced again after one re-probe proves nothing about the lock.
+PROBED_FILE_REPLACED = 'its file was replaced while it was probed'
+
+
 # --------------------------------------------------------------------------- #
 # daecore/relay_support/runtime_selection.py
 #
@@ -5187,11 +5207,13 @@ def _native_uninstall_spawn_refusal() -> dict | None:
     )
 
 
-def _native_lifecycle_spawn_refusal() -> dict | None:
+def _native_lifecycle_spawn_refusal(*, retry: bool = True) -> dict | None:
     """Probe the OS-held lifecycle lease.
 
     The JSON body is diagnostic only; stale metadata never refuses a spawn
     once the OS lease is free. Failure to verify is fail-closed and retryable.
+    A file that a purge removed while it was probed proves nothing, so the
+    current file is probed instead, once.
     """
     try:
         path = _lifecycle_lock_path()
@@ -5242,9 +5264,11 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
                 reason='OS lifecycle lease is active; owner identity is unverified',
                 owner_verified=False,
             )
+        replaced = held_file_replaced(fd, path)
         unlock_lock()
         acquired = False
-        return None
+        if not replaced:
+            return None
     except OSError as exc:
         return maintenance_refusal(
             reason=f'cannot verify lifecycle control lease: {exception_reason(exc)}',
@@ -5257,6 +5281,11 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
                 except OSError:
                     pass
             os.close(fd)
+    if retry:
+        return _native_lifecycle_spawn_refusal(retry=False)
+    return maintenance_refusal(
+        reason=f'cannot verify lifecycle control lease: {PROBED_FILE_REPLACED}',
+    )
 
 
 def _command_key(prefix: list[str]) -> tuple[str, ...]:
@@ -5435,8 +5464,9 @@ def take_spawn_lock(fd: int) -> bool:
     Both spawners elect through this, the relay and ``process_control.spawn_lock``.
     On Windows it locks the past-EOF byte ``_exclusive_lock`` uses; elsewhere the
     whole file. Only contention reads as a loss; any other fault is raised.
-    Closing the descriptor, including on process death, releases ownership, and
-    the persistent file must never be unlinked or replaced by a contender.
+    Closing the descriptor, including on process death, releases ownership. A
+    contender never unlinks or replaces the file; only a completed purge
+    removes it, so a winner re-checks that its path still names the file.
     """
     try:
         if os.name == 'nt':
@@ -5460,15 +5490,31 @@ def daemon_spawn_election(home: Path):
     """The relay's one attempt at the spawn lock, settled once when won.
 
     The relay writes nothing into the file; the package's diagnostic record,
-    if any, stays as it was.
+    if any, stays as it was. A lock won on a file that a purge removed
+    meanwhile is dropped and taken on the current file, once.
     """
     path = spawn_lock_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
-    try:
-        yield take_spawn_lock(fd) and settle_pending_spawn(home)
-    finally:
+    fd: int | None = None
+    won = False
+    for _attempt in range(2):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
+        try:
+            won = take_spawn_lock(fd)
+            replaced = won and held_file_replaced(fd, path)
+        except BaseException:
+            os.close(fd)
+            raise
+        if not replaced:
+            break
+        # Closing releases the lock on the removed file.
         os.close(fd)
+        fd, won = None, False
+    try:
+        yield won and settle_pending_spawn(home)
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def _spawn_turn(

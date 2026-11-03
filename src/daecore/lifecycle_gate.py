@@ -22,6 +22,7 @@ from daecore import exception_text
 from daecore._exclusive_lock import LifecycleLockError, LockFault, lock_contended, lock_operations
 from daecore.private_files import control_descriptor, control_directory
 from daecore.relay_support import protocol, startup_files
+from daecore.relay_support.custody import PROBED_FILE_REPLACED, held_file_replaced
 
 _HEARTBEAT_SECONDS = 2.0
 # A heartbeat rewrites a held lease's metadata in place, so another process
@@ -160,8 +161,12 @@ def _read_payload(path: Path) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def _probe_held(path: Path) -> bool:
-    """True only when another handle currently owns the OS lease."""
+def _probe_held(path: Path, *, retry: bool = True) -> bool:
+    """True only when another handle currently owns the OS lease.
+
+    A file that a purge removed while it was probed proves nothing, so the
+    current file is probed instead, once.
+    """
     try:
         # Only absence proves the lease free; Path.exists() would also read an unreadable file as absent.
         path.stat()
@@ -175,8 +180,13 @@ def _probe_held(path: Path) -> bool:
             if lock_contended(exc):
                 return True
             raise LifecycleLockError.from_fault('lifecycle lease', exc) from exc
+        replaced = held_file_replaced(fd, path)
         unlock(fd)
+    if not replaced:
         return False
+    if retry:
+        return _probe_held(path, retry=False)
+    raise OSError(PROBED_FILE_REPLACED)
 
 
 def _read_lease_decision(path: Path, *, label: str) -> MaintenanceDecision:
@@ -350,6 +360,8 @@ def _try_acquire(
     path: Path,
     mode: LifecycleMode,
     operation: str,
+    *,
+    retry: bool = True,
 ) -> LifecycleLease | None:
     with control_directory(path.parent, create=True):
         pass
@@ -371,6 +383,12 @@ def _try_acquire(
                 custody.close()
                 return None
             raise LifecycleLockError.from_fault('lifecycle lease', exc) from exc
+        if held_file_replaced(handle.fileno(), path):
+            # A purge removed this file meanwhile: take the current one, once.
+            unlock(handle.fileno())
+            handle.close()
+            custody.close()
+            return _try_acquire(path, mode, operation, retry=False) if retry else None
         now = time.time()
         correlation_id = uuid.uuid4().hex
         payload = {
@@ -488,11 +506,116 @@ def acquire_host_config_lease(
         time.sleep(_LEASE_POLL_SEC)
 
 
+@dataclass(frozen=True)
+class LockFileCleanup:
+    """The lock files a purge's cleanup removed, and those another process still had."""
+
+    removed: tuple[str, ...]
+    in_use: tuple[str, ...]
+
+
+#: Every byte a Daecore lock uses lies in this range, so holding it excludes all of them.
+_WHOLE_FILE = (1 << 64) - 1
+
+#: The model queue's lock files. Every process that loads a model keeps them open for its whole life and
+#: locks them again and again without that re-check, so removing one could split the queue: they stay.
+_MODEL_QUEUE_LOCKS = frozenset({'model-execution-state.lock', 'model-execution.lock'})
+
+
+def remove_released_lock_files() -> LockFileCleanup:
+    """Remove the control directories' lock files that no process holds.
+
+    Only a completed purge calls this, after releasing its own leases. Each file
+    is locked over every byte any lock uses and removed while held, so a process
+    that opened it beforehand and locks it afterwards finds that its path names
+    another file, and takes that one. A file that is locked, or open without
+    delete-sharing on Windows, stays, and so do the model queue's lock files.
+    The purge record is not a lock file.
+    """
+    directories: list[Path] = []
+    for resolve in (lifecycle_control_dir, lifecycle_state_dir):
+        directory = resolve()
+        if directory not in directories:
+            directories.append(directory)
+    removed: list[str] = []
+    in_use: list[str] = []
+    for directory in directories:
+        for path in _lock_files(directory):
+            (removed if _remove_released(path) else in_use).append(path.name)
+    return LockFileCleanup(tuple(removed), tuple(in_use))
+
+
+def _lock_files(directory: Path) -> list[Path]:
+    """The removable lock files directly in ``directory``; ``Path.glob`` would hide a listing that failed."""
+    try:
+        with os.scandir(directory) as entries:
+            names = sorted(entry.name for entry in entries
+                           if entry.name.endswith('.lock') and entry.name not in _MODEL_QUEUE_LOCKS)
+    except FileNotFoundError:
+        return []
+    return [directory / name for name in names]
+
+
+def _remove_released(path: Path) -> bool:
+    """Remove one lock file while holding it; False when another process has it."""
+    try:
+        fd = _open_for_removal(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        lock, _unlock = lock_operations(exclusive=True, length=_WHOLE_FILE)
+        try:
+            lock(fd)
+        except OSError:
+            return False
+        if held_file_replaced(fd, path):
+            return False
+        try:
+            os.remove(path)
+        except OSError:
+            return False
+        return True
+    finally:
+        # Closing releases the lock.
+        os.close(fd)
+
+
+def _open_for_removal(path: Path) -> int:
+    """Open an existing lock file without following a link, sharing deletion on Windows."""
+    if os.name != 'nt':
+        return os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    import msvcrt
+
+    import win32con
+    import win32file
+
+    try:
+        handle = win32file.CreateFile(
+            str(path), win32con.GENERIC_READ | win32con.GENERIC_WRITE,
+            win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE,
+            None, win32con.OPEN_EXISTING, win32file.FILE_FLAG_OPEN_REPARSE_POINT, None,
+        )
+    except Exception as exc:
+        if getattr(exc, 'winerror', None) in {2, 3}:
+            raise FileNotFoundError(str(path)) from exc
+        raise OSError(f'could not open lock file: {path}: {exc}') from exc
+    try:
+        fd = msvcrt.open_osfhandle(int(handle), os.O_RDWR | os.O_BINARY)
+    except BaseException:
+        handle.Close()
+        raise
+    handle.Detach()
+    return fd
+
+
 __all__ = [
     'LeaseAttempt',
     'LifecycleGateError',
     'LifecycleLease',
     'LifecycleMode',
+    'LockFileCleanup',
     'MaintenanceDecision',
     'UnsafeControlPathError',
     'acquire_host_config_lease',
@@ -504,5 +627,6 @@ __all__ = [
     'process_start_identity',
     'read_host_config_decision',
     'read_lifecycle_decision',
+    'remove_released_lock_files',
     'spawn_lock_path',
 ]

@@ -11,7 +11,20 @@ from installation_verifier import profiles, runner, scenarios
 _PURGE_DEFECTS = ('failed-purge', 'home-left', 'still-wired', 'empty-mcp-entry', 'still-instructions',
                   'lost-host-content', 'unrecorded-purge', 'record-unknown', 'daemon-running', 'process-left')
 _PACKAGE_DEFECTS = ('failed-package-removal', 'launcher-left', 'dangling-launcher', 'environment-left')
-_RESIDUE_DEFECTS = ('setup-content-left', 'content-lost-in-package-removal', 'unlistable-host-directory')
+_RESIDUE_DEFECTS = ('setup-content-left', 'content-lost-in-package-removal', 'unlistable-host-directory',
+                    'lock-file-left', 'unlistable-control-directory')
+_MODEL_QUEUE_FILES = ('model-execution-state.lock', 'model-execution.lock', 'model-execution.state')
+
+
+def test_the_residue_check_allows_exactly_the_model_queue_lock_files():
+    from daecore.inference.execution import MODEL_SCHEDULER
+    from daecore.lifecycle_gate import lifecycle_control_dir
+
+    MODEL_SCHEDULER.snapshot()  # the queue creates its files as every process that loads a model does
+    created = {path.name for path in lifecycle_control_dir().iterdir()}
+
+    assert set(_MODEL_QUEUE_FILES) == created
+    assert scenarios._MODEL_QUEUE_LOCKS == {name for name in created if name.endswith('.lock')}
 
 
 @pytest.mark.parametrize('defect', [None, *_PURGE_DEFECTS, *_PACKAGE_DEFECTS, *_RESIDUE_DEFECTS])
@@ -45,6 +58,16 @@ def test_full_removal_requires_purge_package_removal_and_no_setup_residue(tmp_pa
     (home / 'models').mkdir(parents=True)
     control = profile / 'Local/DaecoreControl/control'
     control.mkdir(parents=True)
+    if defect == 'unlistable-control-directory':
+        # A lock file the residue check cannot see, because the control directory cannot be listed.
+        control_listing = os.scandir
+
+        def control_denied(path='.'):
+            if Path(path) == control:
+                raise PermissionError(13, 'Access is denied', str(path))
+            return control_listing(path)
+
+        monkeypatch.setattr(os, 'scandir', control_denied)
     record = control / 'uninstall-transaction.json'
     bin_dir, venv = tmp_path / 'bin', tmp_path / 'pipx/venvs/daecore'
     (venv / 'Scripts').mkdir(parents=True)
@@ -89,6 +112,11 @@ def test_full_removal_requires_purge_package_removal_and_no_setup_residue(tmp_pa
                 config.write_text('', encoding='utf-8')
             if defect != 'setup-content-left':
                 shutil.rmtree(skill.parent)
+            if defect in ('lock-file-left', 'unlistable-control-directory'):
+                (control / 'spawn.lock').write_text('{"pid": null, "state": "idle"}', encoding='utf-8')
+            # A machine that loaded a model keeps the model queue's files after a purge.
+            for name in _MODEL_QUEUE_FILES:
+                (control / name).write_bytes(b'')
             # The purge record's own intent names the setup content it removed.
             record.write_text(json.dumps({
                 'phase': 'complete', 'disposition': 'uninstalled' if defect == 'unrecorded-purge' else 'purged',
@@ -133,7 +161,12 @@ def test_full_removal_requires_purge_package_removal_and_no_setup_residue(tmp_pa
     assert records[package]['status'] == ('failed' if defect in _PACKAGE_DEFECTS else 'passed')
     assert records[residue]['status'] == ('failed' if defect in _RESIDUE_DEFECTS else 'passed')
     evidence = records[residue]['data']
-    assert evidence['control_entries'] == ['uninstall-transaction.json']
+    hidden = defect == 'unlistable-control-directory'
+    left = ['spawn.lock'] if defect == 'lock-file-left' else []
+    assert evidence['lock_files_left'] == left
+    assert evidence['control_entries'] == (
+        [] if hidden else sorted([*left, *_MODEL_QUEUE_FILES, 'uninstall-transaction.json']))
+    assert evidence['unreadable_control_paths'] == (['.'] if hidden else [])
     marked = ['codex/skills/daecore-management/SKILL.md'] if defect == 'setup-content-left' else []
     assert evidence['host_files_with_setup_content'] == marked
     assert evidence['unreadable_host_paths'] == (

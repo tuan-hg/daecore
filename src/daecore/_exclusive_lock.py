@@ -215,8 +215,12 @@ def lock_fault(exc: BaseException | None) -> LockFault | None:
     return None
 
 
-def lock_operations(*, exclusive: bool, offset: int = 0, blocking: bool = False) -> tuple[Callable[[int], None], Callable[[int], None]]:
-    """Default to immediate refusal; blocking callers wait in the OS without polling."""
+def lock_operations(*, exclusive: bool, offset: int = 0, blocking: bool = False,
+                    length: int = 1) -> tuple[Callable[[int], None], Callable[[int], None]]:
+    """Default to immediate refusal; blocking callers wait in the OS without polling.
+
+    On Windows ``length`` bytes from ``offset`` are locked; POSIX locks the whole file.
+    """
     if os.name != "nt":
         import fcntl
 
@@ -267,16 +271,18 @@ def lock_operations(*, exclusive: bool, offset: int = 0, blocking: bool = False)
     overlapped.Offset = offset & 0xFFFFFFFF
     overlapped.OffsetHigh = offset >> 32
 
+    low, high = length & 0xFFFFFFFF, length >> 32
+
     def lock(fd: int) -> None:
         handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
-        if not lock_file(handle, flags, 0, 1, 0, ctypes.byref(overlapped)):
+        if not lock_file(handle, flags, 0, low, high, ctypes.byref(overlapped)):
             # The code says whether another holder has it or the lock itself failed.
             code = ctypes.get_last_error()
             raise OSError(code, "file lock could not be taken", None, code)
 
     def unlock(fd: int) -> None:
         handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
-        if not unlock_file(handle, 0, 1, 0, ctypes.byref(overlapped)):
+        if not unlock_file(handle, 0, low, high, ctypes.byref(overlapped)):
             code = ctypes.get_last_error()
             raise OSError(code, "file lease unlock failed", None, code)
 
@@ -336,53 +342,74 @@ def acquire_exclusive(
     """Acquire a non-blocking OS lock and hold it through the file handle.
 
     ``lock`` replaces the platform lock with a caller's kernel that takes a descriptor and returns
-    whether it won; the record and the release stay the same.
+    whether it won; the record and the release stay the same. A lock taken on a file that a purge
+    removed meanwhile is dropped and taken on the current file.
     """
     from daecore.private_files import control_descriptor, control_directory
+    from daecore.relay_support.custody import held_file_replaced
 
     with control_directory(lock_path.parent, create=True):
         pass
-    custody = contextlib.ExitStack()
-    descriptor = custody.enter_context(control_descriptor(lock_path, create=True, writable=True))
-    try:
-        fh = os.fdopen(descriptor, 'r+', encoding='utf-8', closefd=False)
-    except BaseException:
+    for _attempt in range(2):
+        custody = contextlib.ExitStack()
+        descriptor = custody.enter_context(control_descriptor(lock_path, create=True, writable=True))
+        try:
+            fh = os.fdopen(descriptor, 'r+', encoding='utf-8', closefd=False)
+        except BaseException:
+            custody.close()
+            raise
+        try:
+            _take_exclusive(fh, lock, contention_message)
+            replaced = held_file_replaced(fh.fileno(), lock_path)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                fh.close()
+            custody.close()
+            raise
+        if not replaced:
+            break
+        # Closing releases the lock on the removed file.
+        with contextlib.suppress(Exception):
+            fh.close()
         custody.close()
-        raise
+    else:
+        raise LockHeldError(contention_message)
     try:
-        if lock is not None:
-            if not lock(fh.fileno()):
-                raise LockHeldError(contention_message)
-        elif sys.platform == "win32":
-            import msvcrt
-
-            try:
-                fh.seek(_WIN32_LOCK_BYTE)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError as exc:
-                fh.close()
-                if lock_contended(exc):
-                    raise LockHeldError(contention_message) from exc
-                raise
-        else:
-            import fcntl
-
-            try:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as exc:
-                # Contention can surface as EACCES (PermissionError), which
-                # is not a BlockingIOError.
-                fh.close()
-                if lock_contended(exc):
-                    raise LockHeldError(contention_message) from exc
-                raise
-
         record_holder(fh, durable=True)
         yield fh
     finally:
         with contextlib.suppress(Exception):
             fh.close()
         custody.close()
+
+
+def _take_exclusive(fh: IO, lock: Callable[[int], bool] | None, contention_message: str) -> None:
+    """Take the exclusive lock on ``fh``, raising ``LockHeldError`` when another holder has it."""
+    if lock is not None:
+        if not lock(fh.fileno()):
+            raise LockHeldError(contention_message)
+        return
+    if sys.platform == "win32":
+        import msvcrt
+
+        try:
+            fh.seek(_WIN32_LOCK_BYTE)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if lock_contended(exc):
+                raise LockHeldError(contention_message) from exc
+            raise
+        return
+    import fcntl
+
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        # Contention can surface as EACCES (PermissionError), which
+        # is not a BlockingIOError.
+        if lock_contended(exc):
+            raise LockHeldError(contention_message) from exc
+        raise
 
 
 def probe_lock_held(fh) -> bool:

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from daecore._exclusive_lock import OperationAdmissionLockError, lock_contended, lock_operations
+from daecore.relay_support.custody import PROBED_FILE_REPLACED, held_file_replaced
 
 
 def operation_admission_lock_path() -> Path:
@@ -83,11 +84,13 @@ class OperationAdmissionLease:
         self.release()
 
 
-def exclusive_admission_held() -> bool:
+def exclusive_admission_held(*, retry: bool = True) -> bool:
     """Observe the main lock, not a writer still waiting at its priority gate.
 
     This is only an exclusion proof. The frozen-read handshake separately
-    proves the exact maintenance owner and its durable manifest.
+    proves the exact maintenance owner and its durable manifest. A file that a
+    purge removed while it was probed proves nothing, so the current file is
+    probed instead, once.
     """
     path = operation_admission_lock_path()
     try:
@@ -105,8 +108,12 @@ def exclusive_admission_held() -> bool:
                 return True
             # A lock that failed proves nothing about who holds it.
             raise _fault(path, exc) from exc
-        unlock(handle.fileno())
-    return False
+        if not _released_as_replaced(handle, path):
+            unlock(handle.fileno())
+            return False
+    if retry:
+        return exclusive_admission_held(retry=False)
+    raise OSError(PROBED_FILE_REPLACED)
 
 
 def acquire_diagnostic_log_lease() -> OperationAdmissionLease | None:
@@ -186,6 +193,23 @@ def acquire_content_publication_lease(
     )
 
 
+def _released_as_replaced(handle: BinaryIO, lock_path: Path) -> bool:
+    """Whether a purge removed the file ``handle`` holds; the handle is then closed, which releases it.
+
+    A check that fails is a fault of the lock file, never another holder.
+    """
+    try:
+        replaced = held_file_replaced(handle.fileno(), lock_path)
+    except BaseException as exc:
+        handle.close()
+        if isinstance(exc, OSError):
+            raise _fault(lock_path, exc) from exc
+        raise
+    if replaced:
+        handle.close()
+    return replaced
+
+
 def _acquire_gate(
     path: Path,
     gate_path: Path,
@@ -218,6 +242,7 @@ def _acquire_gate(
         *,
         lock_exclusive: bool,
     ) -> tuple[BinaryIO, Callable[[int], None]] | None:
+        retook = False
         while True:
             flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
             try:
@@ -232,7 +257,6 @@ def _acquire_gate(
             try:
                 lock, unlock = lock_operations(exclusive=lock_exclusive)
                 lock(handle.fileno())
-                return handle, unlock
             except BaseException as exc:
                 # Closing also releases a native lock acquired just before
                 # cancellation. A traceback must never retain lock custody.
@@ -241,12 +265,19 @@ def _acquire_gate(
                     raise
                 if not lock_contended(exc):
                     raise _fault(lock_path, exc) from exc
-                if deadline is not None and time.monotonic() >= deadline:
-                    return None
-                if on_poll is not None:
-                    on_poll()
-                report_waiting()
-                time.sleep(0.05 if deadline is None else min(0.05, max(0.0, deadline - time.monotonic())))
+            else:
+                if not _released_as_replaced(handle, lock_path):
+                    return handle, unlock
+                # The current file is taken at once; a further removal waits like another holder.
+                if not retook:
+                    retook = True
+                    continue
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
+            if on_poll is not None:
+                on_poll()
+            report_waiting()
+            time.sleep(0.05 if deadline is None else min(0.05, max(0.0, deadline - time.monotonic())))
 
     gate = acquire_file_lock(
         gate_path,

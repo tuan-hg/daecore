@@ -172,8 +172,50 @@ def run_approved_uninstall(
 
     Approval belongs to the caller. All leases live outside the removable home
     and remain held through execution's final notices and verification. A
-    committed journal remains authoritative if execution is interrupted.
+    committed journal remains authoritative if execution is interrupted. Once a
+    purge has completed and released its leases, it removes the control
+    directories' lock files too; only the purge record remains.
     """
+    result = _run_under_exclusion(
+        apply_plan, transaction_intent, home_safety=home_safety, bundle_proof=bundle_proof, on_notice=on_notice,
+    )
+    if apply_plan.purge and result.success:
+        remove_lock_files_after_purge(on_notice=on_notice)
+    return result
+
+
+def remove_lock_files_after_purge(
+    *, on_notice: Callable[[types.UninstallNotice], None] | None = None,
+) -> None:
+    """Remove the control directories' released lock files once a purge has completed.
+
+    Files still in use, or a directory that cannot be read, become a warning;
+    the purge has succeeded either way.
+    """
+    from daecore.lifecycle_gate import LifecycleGateError, remove_released_lock_files
+
+    try:
+        cleanup = remove_released_lock_files()
+    except (OSError, LifecycleGateError) as exc:
+        detail = f'the control directory could not be read: {reason(exc)}'
+    else:
+        if not cleanup.in_use:
+            return
+        names = ', '.join(cleanup.in_use)
+        detail = (f'{names} stayed because it is still in use' if len(cleanup.in_use) == 1
+                  else f'{names} stayed because they are still in use')
+    if on_notice is not None:
+        on_notice(types.UninstallNotice('warn', 'Lock files remain', detail, False, True))
+
+
+def _run_under_exclusion(
+    apply_plan: types.ApprovedUninstallPlan,
+    transaction_intent: dict,
+    *,
+    home_safety,
+    bundle_proof=None,
+    on_notice: Callable[[types.UninstallNotice], None] | None = None,
+) -> types.UninstallResult:
     from contextlib import ExitStack
 
     from daecore import exit_codes

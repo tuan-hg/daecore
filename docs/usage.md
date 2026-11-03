@@ -375,8 +375,14 @@ Uninstall affects the whole installation. To disconnect just one agent, follow
 the manual removal instructions on [that host's page](integrations/README.md#hosts).
 The required removal depends on the host's file format.
 
-`daecore uninstall --purge` also removes the retained bundle and this
-installation's key material. It is irreversible. Review
+`daecore uninstall --purge` also removes the retained bundle, this
+installation's key material and its lock files. It is irreversible. A small
+record of the purge stays in Daecore's per-user control folder
+(`%LOCALAPPDATA%\DaecoreControl` on Windows, `~/.local/state/daecore-control`
+elsewhere), so an agent session still running an older Daecore connection
+cannot start it again. The control folders also keep the files Daecore
+processes use to take turns running models, and any lock file another process
+still holds, which the purge names. Review
 [purge approvals](reference/approvals.md#uninstall-and-purge) before using it.
 For removing selected memories while keeping Daecore, use
 [intentional erasure](erasure.md). If removal is interrupted, preserve the
