@@ -196,6 +196,23 @@ def port_in_use(port: int) -> bool:
         return probe.connect_ex(('127.0.0.1', port)) == 0
 
 
+def port_settles(port: int, *, expected: bool, timeout: float) -> bool:
+    """Whether the port reaches the expected state within a bounded wait.
+
+    A lifecycle verb returns when its parent exits; the listening socket is
+    bound or torn down a moment either side of that. Sampling once at that
+    instant records the previous state and blames the product for a race in
+    the observer. Waiting for the expected state and reporting whatever is
+    true at the deadline keeps a real failure a failure.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        observed = port_in_use(port)
+        if observed == expected or time.monotonic() >= deadline:
+            return observed
+        time.sleep(0.25)
+
+
 def owned_daemon_health(sandbox: Sandbox) -> dict[str, object] | None:
     """Return content-free identity evidence only for this sandbox daemon."""
     pidfile = sandbox.home / 'daemon.pid'

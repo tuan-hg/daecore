@@ -34,11 +34,12 @@ weak development fallback; release requires strong-key readback.
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import functools
 import hashlib
 import json
 import shutil
 import sys
-import time
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -326,29 +327,31 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     explicit_receipt = args.receipt is not None
     profile = profiles.resolve(args.profile)
-    if args.update_crash_at and profile.name != profiles.UPDATE:
-        parser.error('--update-crash-at requires --profile update')
-    if args.accelerator != 'cpu' and profile.name not in (profiles.UPDATE, profiles.RELEASE):
-        parser.error('--accelerator requires --profile update or release for accelerated qualification')
+    if args.update_crash_at and not profile.accepts_crash_boundary:
+        parser.error(f'--update-crash-at requires --profile {profiles.choices("accepts_crash_boundary")}')
+    if args.accelerator != 'cpu' and not profile.accepts_accelerator:
+        parser.error(f'--accelerator requires --profile {profiles.choices("accepts_accelerator")} '
+                     'for accelerated qualification')
     if args.macos_keychain:
         from installation_verifier.keychain import require_disposable_mac
 
         require_disposable_mac()
     args.measurement_obligations = profile.measurements
+    baseline_profiles = profiles.choices('requires_baseline')
     if profile.requires_baseline and args.baseline_manifest is None:
-        parser.error('--profile update requires --baseline-manifest')
+        parser.error(f'--profile {profile.name} requires --baseline-manifest')
     if not profile.requires_baseline and args.baseline_manifest is not None:
-        parser.error('--baseline-manifest is accepted only by --profile update')
+        parser.error(f'--baseline-manifest is accepted only by --profile {baseline_profiles}')
     if not profile.requires_baseline and args.installed_runtime is not None:
-        parser.error('--installed-runtime is accepted only by --profile update')
+        parser.error(f'--installed-runtime is accepted only by --profile {baseline_profiles}')
     if not profile.requires_baseline and args.baseline_dependency_wheel:
-        parser.error('--baseline-dependency-wheel is accepted only by --profile update')
+        parser.error(f'--baseline-dependency-wheel is accepted only by --profile {baseline_profiles}')
     if args.baseline_dependency_wheel and not args.dependency_wheel:
         parser.error('--baseline-dependency-wheel requires --dependency-wheel for the candidate')
-    # The update profile proves its baseline is the installed runtime; without
+    # A baseline profile proves its baseline is the installed runtime; without
     # one it cannot pass, so it refuses now rather than after the whole run.
     if profile.requires_baseline and args.installed_runtime is None:
-        parser.error('--profile update requires --installed-runtime')
+        parser.error(f'--profile {profile.name} requires --installed-runtime')
     if args.installed_runtime is not None and not args.installed_runtime.is_dir():
         parser.error(f'no installed runtime directory at {args.installed_runtime}')
 
@@ -367,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
     box = sandbox.create(retained=args.keep_sandbox, installer=args.installer)
     sandbox.write_product_authority(
         box,
-        keep_daemon_running=profile.name == profiles.UPDATE,
+        keep_daemon_running=profile.keeps_daemon_running,
     )
     if args.receipt is None:
         args.receipt = Path('dist') / (
@@ -390,14 +393,11 @@ def main(argv: list[str] | None = None) -> int:
         receipt = Receipt(
             path=args.receipt.resolve(),
             profile=args.profile,
-            required_scenarios=(profile.scenarios
-                                + (('candidate_update_interrupted',) if args.update_crash_at else ())
-                                + (('macos_keychain_isolated', 'macos_keychain_roundtrip', 'macos_keychain_restored')
-                                   if args.macos_keychain else ())
-                                + (('daecore_install', 'metal_auto_selection', 'metal_explicit_selection')
-                                   if profile.name == profiles.RELEASE and args.accelerator == 'metal' else ())
-                                + (('qualified_relevance_mapping',)
-                                   if profile.name in (profiles.RELEASE, profiles.UPDATE) and args.accelerator == 'metal' else ())),
+            required_scenarios=profile.required_scenarios(
+                crash_at=args.update_crash_at,
+                macos_keychain=args.macos_keychain,
+                accelerator=args.accelerator,
+            ),
             run_id=box.run_id,
             started_at=runner.utc_stamp(),
             roles={
@@ -457,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
     _say(f'sandbox: {box.root}')
     _say(f'receipt: {args.receipt}')
 
-    cacheable = False
+    exercised = _ExerciseResult()
     try:
         # Only this supervisor imports source test support. Measured children
         # retain their allow-listed environment and installed entry points.
@@ -559,7 +559,8 @@ def main(argv: list[str] | None = None) -> int:
                            proof='installed Python stored, read and removed an isolated native credential')
                 if not checked.ok:
                     raise RuntimeError('installed Python could not use the isolated native keychain')
-            if profile.name != profiles.UPDATE:
+            # Prove the artifact this run installed came from its custody manifest.
+            if baseline is None:
                 drive.prove_payload_equivalence(
                     manifest,
                     artifact_role='candidate',
@@ -574,29 +575,9 @@ def main(argv: list[str] | None = None) -> int:
                 scenarios.record_baseline_matches_installed_runtime(
                     drive, args.installed_runtime,
                 )
-            if profile.name == profiles.QUICK:
-                cacheable = _exercise_quick(drive)
-            elif profile.name == profiles.UPDATE:
-                if baseline is None:
-                    raise RuntimeError(
-                        'update profile reached execution without its baseline'
-                    )
-                cacheable = _exercise_update(
-                    drive,
-                    args,
-                    candidate_manifest=manifest,
-                    candidate_payload=payload,
-                )
-                if cacheable and args.accelerator == 'metal':
-                    cacheable = scenarios.record_relevance_mapping(drive, mode='metal', token='promotaris')
-            else:
-                index_published = _exercise_lifecycle(drive, args)
-                _measure_envelope(drive, args, index_published=index_published)
-                if index_published and args.accelerator == 'metal':
-                    scenarios.record_relevance_mapping(drive, mode='metal', token='zarvintel')
-                if index_published:
-                    scenarios.exercise_removal(drive)
-                cacheable = False
+            _EXERCISES[profile.name](
+                drive, args, exercised, manifest=manifest, payload=payload, baseline=baseline,
+            )
     except BaseException as exc:
         # The traceback goes to a console nobody keeps. Without this the
         # receipt — the only durable record — would seal whatever verdict the
@@ -626,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
                 box,
                 args,
                 tooling_root=tooling_root,
-                publish_model_cache=(profile.use_model_blob_cache and cacheable),
+                publish_model_cache=(profile.use_model_blob_cache and exercised.cacheable),
             )
         except BaseException as exc:
             # Finalization itself is evidence. Preserve the original failure
@@ -656,27 +637,71 @@ def main(argv: list[str] | None = None) -> int:
     return verdict
 
 
-def _exercise_quick(drive: runner.Runner) -> bool:
-    return scenarios.exercise_quick(drive)
+@dataclasses.dataclass
+class _ExerciseResult:
+    """What a profile's exercise has established so far.
+
+    The exercise records each fact as soon as it is known, so finalization
+    still reads it when a later step raises.
+    """
+
+    #: Whether finalization may publish the run's models to the warm cache.
+    cacheable: bool = False
+
+
+def _exercise_quick(
+    drive: runner.Runner, args: argparse.Namespace, result: _ExerciseResult, **_artifacts,
+) -> None:
+    result.cacheable = scenarios.exercise_quick(drive)
 
 
 def _exercise_update(
     drive: runner.Runner,
     args: argparse.Namespace,
+    result: _ExerciseResult,
     *,
-    candidate_manifest: Path,
-    candidate_payload: dict,
-) -> bool:
-    return scenarios.exercise_update(
+    manifest: Path,
+    payload: dict,
+    baseline: tuple[Path, Path, dict] | None,
+) -> None:
+    if baseline is None:
+        raise RuntimeError('update profile reached execution without its baseline')
+    result.cacheable = scenarios.exercise_update(
         drive,
-        candidate_manifest=candidate_manifest,
+        candidate_manifest=manifest,
         baseline_manifest=args.baseline_manifest,
-        candidate_version=str(candidate_payload['package']['version']),
+        candidate_version=str(payload['package']['version']),
         candidate_source=args.candidate_source,
         crash_at=args.update_crash_at,
         accelerator=args.accelerator,
         candidate_dependency_wheels=args.dependency_wheel if args.baseline_dependency_wheel else None,
     )
+    if result.cacheable and args.accelerator == 'metal':
+        # The baseline this exercise seeded holds the promotaris memory. A
+        # mapping that fails revokes the cache; one that raises leaves it.
+        result.cacheable = scenarios.record_relevance_mapping(drive, mode='metal', token='promotaris')
+
+
+def _exercise_release(
+    drive: runner.Runner, args: argparse.Namespace, result: _ExerciseResult, **_artifacts,
+) -> None:
+    index_published = _exercise_lifecycle(drive, args)
+    _measure_envelope(drive, args, index_published=index_published)
+    if index_published and args.accelerator == 'metal':
+        # The lifecycle wrote and indexed the zarvintel memory.
+        scenarios.record_relevance_mapping(drive, mode='metal', token='zarvintel')
+    if index_published:
+        scenarios.exercise_removal(drive)
+
+
+#: How each closed profile is driven. Each exercise records in its result
+#: whether the run may publish its models to the warm cache; a release run
+#: never does.
+_EXERCISES = {
+    profiles.QUICK: _exercise_quick,
+    profiles.UPDATE: _exercise_update,
+    profiles.RELEASE: _exercise_release,
+}
 
 
 def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
@@ -735,7 +760,8 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
 
     scenarios.record_memory_readback(drive, name='memory_read_back_content', token='zarvintel',
                                     failure_detail='the committed memory was not delivered within the startup and projection deadline')
-    if getattr(args, 'profile', None) == profiles.RELEASE:
+    selected = getattr(args, 'profile', None)
+    if selected is not None and 'platform_key_storage' in profiles.resolve(selected).scenarios:
         _exercise_platform_key_storage(drive)
 
     # Before intake: what Doctor says about a home that has been created but
@@ -950,21 +976,8 @@ def _exercise_update_provenance(drive: runner.Runner) -> bool:
     return provenance_refusal
 
 
-def _port_settles(port: int, *, expected: bool, timeout: float = 15.0) -> bool:
-    """Whether the port reaches the expected state within a bounded wait.
-
-    A lifecycle verb returns when its parent exits; the listening socket is
-    bound or torn down a moment either side of that. Sampling once at that
-    instant records the previous state and blames the product for a race in
-    the observer. Waiting for the expected state and reporting whatever is
-    true at the deadline keeps a real failure a failure.
-    """
-    deadline = time.monotonic() + timeout
-    while True:
-        observed = sandbox.port_in_use(port)
-        if observed == expected or time.monotonic() >= deadline:
-            return observed
-        time.sleep(0.25)
+#: One lifecycle verb's listener settles within this wait.
+_port_settles = functools.partial(sandbox.port_settles, timeout=15.0)
 
 
 def _exercise_daemon_lifecycle(

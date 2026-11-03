@@ -24,6 +24,7 @@ from installation_verifier import (
 )
 from installation_verifier.receipt import STATUS_FAILED, STATUS_PASSED, Receipt, Step
 
+from daecore.runtime_contracts import runtime_modes
 from daecore.status.snapshot import STATUS_SCHEMA_VERSION
 
 
@@ -68,6 +69,69 @@ def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> 
         profiles.resolve("receipt-label-that-runs-whatever")
 
 
+def test_each_profile_owes_its_option_dependent_scenarios() -> None:
+    quick, update, release = (profiles.resolve(name) for name in profiles.names())
+    keychain = ("macos_keychain_isolated", "macos_keychain_roundtrip", "macos_keychain_restored")
+    metal = ("daecore_install", "metal_auto_selection", "metal_explicit_selection")
+    mapping = ("qualified_relevance_mapping",)
+    interrupted = ("candidate_update_interrupted",)
+
+    def required(profile, *, crash_at=None, macos_keychain=False, accelerator="cpu"):
+        return profile.required_scenarios(crash_at=crash_at, macos_keychain=macos_keychain, accelerator=accelerator)
+
+    assert required(quick) == quick.scenarios
+    assert required(quick, macos_keychain=True) == quick.scenarios + keychain
+    assert required(update, crash_at=scenarios.UPDATE_CRASH_BOUNDARIES[0]) == update.scenarios + interrupted
+    assert required(update, accelerator="metal") == update.scenarios + mapping
+    assert required(update, crash_at=scenarios.UPDATE_CRASH_BOUNDARIES[0], macos_keychain=True,
+                    accelerator="metal") == update.scenarios + interrupted + keychain + mapping
+    assert required(release, accelerator="metal") == release.scenarios + metal + mapping
+    assert required(release, macos_keychain=True, accelerator="metal") == release.scenarios + keychain + metal + mapping
+    assert required(release, accelerator="cuda") == release.scenarios
+    assert [profile.keeps_daemon_running for profile in (quick, update, release)] == [False, True, False]
+
+
+@pytest.mark.parametrize(("arguments", "message"), [
+    (["--update-crash-at", scenarios.UPDATE_CRASH_BOUNDARIES[0]], "--update-crash-at requires --profile update"),
+    (["--accelerator", next(mode for mode in runtime_modes() if mode != "cpu")],
+     "--accelerator requires --profile update or release for accelerated qualification"),
+    (["--baseline-manifest", "baseline.json"], "--baseline-manifest is accepted only by --profile update"),
+    (["--installed-runtime", "."], "--installed-runtime is accepted only by --profile update"),
+    (["--baseline-dependency-wheel", "predecessor.whl"],
+     "--baseline-dependency-wheel is accepted only by --profile update"),
+])
+def test_refusals_name_the_profiles_that_accept_an_option(verify_installation, capsys, arguments, message) -> None:
+    with pytest.raises(SystemExit) as caught:
+        verify_installation.main(["--profile", "quick", *arguments])
+    assert caught.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_every_profile_has_exactly_one_exercise(verify_installation) -> None:
+    assert set(verify_installation._EXERCISES) == set(profiles.names())
+
+
+def test_update_models_stay_publishable_when_the_metal_mapping_raises(verify_installation, monkeypatch) -> None:
+    """The update exercise proves the models before the Metal relevance mapping
+    runs, so an interrupted mapping still lets finalization publish them."""
+    def interrupted(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(verify_installation.scenarios, "exercise_update", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(verify_installation.scenarios, "record_relevance_mapping", interrupted)
+    args = SimpleNamespace(
+        baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
+        accelerator="metal", dependency_wheel=[], baseline_dependency_wheel=[],
+    )
+    result = verify_installation._ExerciseResult()
+
+    with pytest.raises(KeyboardInterrupt):
+        verify_installation._EXERCISES[profiles.UPDATE](
+            None, args, result, manifest=Path("candidate.json"),
+            payload={"package": {"version": "1.0"}}, baseline=(Path("w.whl"), Path("s.tar.gz"), {}),
+        )
+
+    assert result.cacheable is True
 
 
 def test_update_doctor_campaign_rejects_a_complete_but_failed_campaign() -> None:
@@ -363,10 +427,11 @@ def test_recall_probe_rejects_a_tool_error_delivered_as_text():
     assert not mcp_probe._ok(result, tool='recall')
 
 
-def test_update_profile_requires_an_explicit_baseline(verify_installation) -> None:
+def test_update_profile_requires_an_explicit_baseline(verify_installation, capsys) -> None:
     with pytest.raises(SystemExit) as caught:
         verify_installation.main(["--profile", "update"])
     assert caught.value.code == 2
+    assert "--profile update requires --baseline-manifest" in capsys.readouterr().err
 
 
 def test_only_the_baseline_manifest_is_bound_by_custody_alone(verify_installation, tmp_path, monkeypatch) -> None:

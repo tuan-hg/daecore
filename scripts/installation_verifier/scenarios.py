@@ -1,6 +1,7 @@
 """Installed-system scenarios shared by verifier profiles."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -113,13 +114,9 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
     return None
 
 
-def _port_settles(port: int, *, expected: bool, timeout: float = 75.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while True:
-        observed = sandbox.port_in_use(port)
-        if observed == expected or time.monotonic() >= deadline:
-            return observed
-        time.sleep(0.25)
+#: These steps stop, restart or replace the daemon, which can take longer to
+#: settle than one lifecycle verb.
+_port_settles = functools.partial(sandbox.port_settles, timeout=75.0)
 
 
 def _codex_mcp_server(drive) -> dict:
