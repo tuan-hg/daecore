@@ -311,7 +311,10 @@ def test_eight_calls_cross_real_pinned_http_with_independent_tickets(monkeypatch
                 for rid in range(1, 9):
                     host.send(request(rid))
                 with changed:
-                    assert changed.wait_for(lambda: len(calls) == 8, timeout=4), calls
+                    arrived = changed.wait_for(lambda: len(calls) == 8, timeout=4)
+                # Name the stalled step: challenges answered, tickets accepted, relay replies.
+                assert arrived, {'calls': calls, 'challenges': tickets.challenges,
+                                 'accepted': tickets.accepted, 'replies': host.replies}
                 release.set()
                 assert all('result' in host.reply(rid) for rid in range(1, 9))
             finally:

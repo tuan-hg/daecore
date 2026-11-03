@@ -38,7 +38,22 @@ process = subprocess.Popen([sys.executable, '-m', 'daecore.cli', 'serve', '--hos
 def call(name):
     frame = {'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call', 'params': {'name': name, 'arguments': {}}}
     transport._stamp_daemon_meta(frame, transport._RelayState())
-    return next(row for row in http_transport.post_jsonrpc(url, frame, timeout=10) if row.get('id') == 7)
+    rows = http_transport.post_jsonrpc(url, frame, timeout=10)
+    # A refusal written before the frame is parsed carries no id; keep it visible.
+    return next((row for row in rows if row.get('id') == 7), {'unmatched': rows})
+
+def first_call(name):
+    # The identity file appears before the daemon serves. A request that was
+    # never sent executed nothing, so repeat it until the daemon proves itself.
+    while True:
+        try:
+            return call(name)
+        except http_transport._DaemonUnreachable as exc:
+            if not exc.never_sent:
+                raise
+            assert process.poll() is None, (home / 'serving.log').read_text(encoding='utf-8')
+            assert time.monotonic() < deadline, f'daemon did not prove its identity: {exc}'
+            time.sleep(.05)
 
 try:
     deadline = time.monotonic() + 45
@@ -46,7 +61,8 @@ try:
         assert process.poll() is None, (home / 'serving.log').read_text(encoding='utf-8')
         assert time.monotonic() < deadline, 'daemon did not publish its identity'
         time.sleep(.05)
-    assert 'result' in call('health')
+    reply = first_call('health')
+    assert 'result' in reply, reply
     config = load_daemon_config()
     timings = [dict(kind='update.phase_duration', update_id='drill', phase=phase, duration_ms=1000)
                for phase in ('fence_entry', 'fence_to_checkpoint_manifest', 'manifest_to_cutover',
@@ -60,8 +76,10 @@ try:
             assert owner._read_window is not None, (home / 'serving.log').read_text(encoding='utf-8')
             retained_pid = owner._retained_daemon.pid
             assert process.poll() is None
-            assert 'result' in call('health')
-            assert call('remember')['error'] == protocol.update_window_refusal(5)
+            reply = call('health')
+            assert 'result' in reply, reply
+            reply = call('remember')
+            assert reply.get('error') == protocol.update_window_refusal(5), reply
             if scenario == 'owner_lost':
                 # Losing the OS-backed owner proof must revoke the view even
                 # though the process itself is still alive.

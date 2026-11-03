@@ -69,7 +69,12 @@ def http(path, payload=None, headers=None, method="POST", timeout=65.0):
         with urlopen(request, timeout=timeout) as response:
             return response.status, json.loads(response.read() or b"{}"), dict(response.headers)
     except urllib.error.HTTPError as exc:
-        raw = exc.read()
+        from http.client import IncompleteRead
+        try:
+            raw = exc.read()
+        except IncompleteRead as cut:
+            raise AssertionError(f"{path} answered {exc.code}, then its body ended early "
+                                 f"({cut!r}); headers={dict(exc.headers)}") from cut
         try:
             parsed = json.loads(raw or b"{}")
         except ValueError:

@@ -264,9 +264,10 @@ async def main():
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:
                 initialized = await session.initialize()
-                assert initialized.instructions is not None
-                assert "DAECORE CAPABILITY MAP" in initialized.instructions
-                assert "daecore://capabilities" in initialized.instructions
+                instructions = initialized.instructions
+                assert instructions is not None
+                assert "DAECORE CAPABILITY MAP" in instructions, instructions
+                assert "daecore://capabilities" in instructions, instructions
                 listed = await session.list_tools()
                 names = [tool.name for tool in listed.tools]
                 for tool in listed.tools:
@@ -290,7 +291,7 @@ async def main():
                 assert "daecore://capabilities" in resource_uris, resource_uris
                 capability_result = await session.read_resource("daecore://capabilities")
                 capability_payload = json.loads(capability_result.contents[0].text)
-                assert capability_payload["catalog_digest"][:16] in initialized.instructions
+                assert capability_payload["catalog_digest"][:16] in instructions
                 assert capability_payload["intent_resolved"] is True
                 invalid_walk = await session.call_tool("explore_link", {{"root": ""}})
                 assert invalid_walk.is_error, invalid_walk
