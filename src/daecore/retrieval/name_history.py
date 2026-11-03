@@ -169,8 +169,11 @@ def current_name_support(reader, index):
     return read_name_support(reader, index, boot_id=current_observation_epoch())
 
 
-def read_names_upkeep(store, index_path, *, config, boot_id) -> NamesHealth:
-    """Count current, visible flagged memories with the ordinary read predicate."""
+def read_names_upkeep(store, index_path, *, config, boot_id, flagged: list | None = None) -> NamesHealth:
+    """Count current, visible flagged memories with the ordinary read predicate.
+
+    ``flagged`` receives ``(record_id, names)`` for each one counted.
+    """
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import record_is_consented
     from daecore.memory.support_reads import upkeep_snapshot
@@ -182,9 +185,9 @@ def read_names_upkeep(store, index_path, *, config, boot_id) -> NamesHealth:
         if view is not None and (view.scans or not view.entries):
             count, unknown = 0, 0
             for batch in reader.iter_record_batches(batch_size=128):
-                flagged, unresolved = view.counts(record for record in batch if record.is_current
-                    and not record.pending_winner_for and record_is_consented(record, consent))
-                count += flagged
+                found, unresolved = view.counts((record for record in batch if record.is_current
+                    and not record.pending_winner_for and record_is_consented(record, consent)), flagged=flagged)
+                count += found
                 unknown += unresolved
     if consent_state() != consent:
         raise RuntimeError('memory source access changed during the names count; retry')

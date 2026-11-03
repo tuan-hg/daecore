@@ -178,12 +178,18 @@ class NameSupportRead:
                               tuple(MissingWorkspace(self.labels[row.workspace_id], row) for row in missing)))
         return tuple(sorted(result, key=lambda item: item.name)), unknown
 
-    def counts(self, records) -> tuple[int, int]:
-        """Count an admitted page, then release its decoded event/history data."""
+    def counts(self, records, *, flagged: list | None = None) -> tuple[int, int]:
+        """Count an admitted page, then release its decoded event/history data.
+
+        ``flagged`` receives ``(record_id, names)`` for each flagged memory, in page order.
+        """
         records = tuple(records)
         try:
             self.prefetch(records)
             assessments = tuple(self.assess(record) for record in records)
+            if flagged is not None:
+                flagged.extend((record.id, tuple(name.name for name in missing))
+                               for record, (missing, _) in zip(records, assessments, strict=True) if missing)
             return sum(bool(missing) for missing, _ in assessments), sum(unknown for _, unknown in assessments)
         finally:
             self.events.clear()

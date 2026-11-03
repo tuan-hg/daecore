@@ -90,7 +90,20 @@ def test_upkeep_views_share_one_flag_and_recall_carries_none(served, monkeypatch
     assert inspected['names']['total'] == 2
     assert inspected['names']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
     assert inspected['names']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 1, 'unknown_memories': 0}
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 1, 'unknown_memories': 0, 'review': [{
+        'id': shown(record.id), 'names': ['OldInstaller', 'old.py'], 'total': 2,
+        'details': {'tool': 'inspect', 'id': shown(record.id), 'include': ['names']}}]}
+
+
+def test_health_names_the_first_flagged_memories_and_counts_the_rest(served):
+    tools, _, _ = served
+    for number in range(7):
+        remember(served, f'The installer uses `OldInstaller{number}`.')
+    flag(served)
+    names = rendered(tools['health']())['names']
+    assert names['flagged_memories'] == 7
+    assert len(names['review']) == 5 and names['review_more'] == 2
+    assert all(item['total'] == 1 and item['names'][0].startswith('OldInstaller') for item in names['review'])
 
 
 def test_presence_clears_every_view_without_changing_revisions_or_recall_order(served):

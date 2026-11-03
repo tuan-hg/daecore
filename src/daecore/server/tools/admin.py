@@ -20,7 +20,8 @@ from daecore.server.tool_runtime import mcp_tool_guard
 logger = logging.getLogger(__name__)
 # The operator's figures, which a reply carries only on request.
 TELEMETRY = ('performance', 'faults', 'storage', 'capacity', 'index')
-# Memories to recheck that one reply names, each with the repair its worst citation needs.
+# Memories one reply names: citations to recheck, each with the repair its worst
+# citation needs, and flagged names to review.
 RECHECK_SHOWN = 5
 
 
@@ -81,19 +82,29 @@ def _returnable_passages(resolved_index_path) -> int | None:
 
 
 def _names_backlog(resolved_index_path) -> dict | None:
+    """Flagged and unresolved memory counts, and the first flagged memories to review."""
+    from daecore.memory.name_support import NAMES_PREVIEW_LIMIT
     from daecore.retrieval.name_history import current_observation_epoch, read_names_upkeep
 
+    flagged = []
     try:
         context = get_context()
         with context.inspection_store() as store:
             if store is None:
                 return {'flagged_memories': 0, 'unknown_memories': 0}
-            return read_names_upkeep(store, resolved_index_path, config=context.config(),
-                                     boot_id=current_observation_epoch())
+            report = dict(read_names_upkeep(store, resolved_index_path, config=context.config(),
+                                            boot_id=current_observation_epoch(), flagged=flagged))
     except Exception:  # noqa: BLE001 - passive upkeep never hides the rest of health
         if not read_posture.active():
             logger.warning('names upkeep could not be read', exc_info=True)
         return None
+    if flagged:
+        report['review'] = [{'id': record_id, 'names': list(names[:NAMES_PREVIEW_LIMIT]), 'total': len(names),
+                             'details': {'tool': 'inspect', 'id': record_id, 'include': ['names']}}
+                            for record_id, names in flagged[:RECHECK_SHOWN]]
+        if len(flagged) > RECHECK_SHOWN:
+            report['review_more'] = len(flagged) - RECHECK_SHOWN
+    return report
 
 
 def _shown(result: PendingToolResult, telemetry: bool) -> PendingToolResult:
@@ -117,11 +128,16 @@ def health(
     found. `names.flagged_memories` is null while current complete workspace
     coverage is unknown. `names.unknown_memories` counts memories with names
     that lack comparable observations, including ones with another flagged
-    name; it is also null without current coverage. Read-only; no model runs.
+    name; it is also null without current coverage. `names.review` lists the
+    first flagged memories with the written names that disappeared from the
+    scanned files, and `names.review_more` counts the rest. Read-only; no
+    model runs.
 
     Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
     a write could not confirm its outcome, and to find memories whose
-    citations need rechecking. It is not a routine check or a prerequisite for
+    citations need rechecking or whose written names disappeared. A missing
+    name is evidence, not a verdict: dated reports and still-valid history
+    often name code that later moved. It is not a routine check or a prerequisite for
     recall, and a healthy report does not prove that relevant evidence exists.
     Not for counting memory or passages by filters (`fetch_stats`); the
     operator's `daecore doctor` checks integrity.

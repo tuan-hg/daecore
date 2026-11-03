@@ -429,6 +429,22 @@ class HealthCitations(CitationBacklog):
     recheck_more: NotRequired[int]
 
 
+class NamesReview(TypedDict):
+    # A flagged memory to review: its id, the first of its disappeared names,
+    # how many there are, and the inspect call that shows each one's history.
+    id: str
+    names: list[str]
+    total: int
+    details: dict[str, Any]
+
+
+class HealthNames(NamesHealth):
+    # The first flagged memories to review, in store order.
+    review: NotRequired[list[NamesReview]]
+    # How many more flagged memories than `review` names.
+    review_more: NotRequired[int]
+
+
 class HealthPacket(ToolPacket):
     readiness: Readiness
     content: ContentCounts
@@ -443,7 +459,7 @@ class HealthPacket(ToolPacket):
     index: NotRequired[IndexHealth]
     capacity: NotRequired[Capacity]
     citations: NotRequired[HealthCitations]
-    names: NotRequired[NamesHealth]
+    names: NotRequired[HealthNames]
     notices: NotRequired[list[Notice]]
 
 
