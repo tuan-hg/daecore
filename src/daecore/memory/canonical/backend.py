@@ -1598,6 +1598,20 @@ class SqlcipherBackend:
     def name_history_revision(self):
         return _name_history.revision(self._connection())
 
+    def name_reviews(self, record_ids):
+        return _name_history.reviews(self._connection(), record_ids)
+
+    @_requires_store_effect(Effect.MUTATE)
+    def change_name_reviews(self, record_id: str, *, memory_revision: str, assertion_id: str,
+                            entries=None, withdraw=()) -> int:
+        """Record or withdraw acknowledgments of the memory state the reader reviewed.
+
+        They are machine-local name history: no record, event or query revision changes.
+        """
+        with mutation_transaction(self, [], [], expected_revisions={record_id: memory_revision}) as conn:
+            changed = _name_history.withdraw_reviews(conn, record_id, assertion_id, withdraw)
+            return changed + _name_history.record_reviews(conn, record_id, assertion_id, entries or {})
+
     @_requires_store_effect(Effect.MUTATE)
     def invalidate_name_observations(self, *, history_revision: int) -> int | None:
         with self._worker_transaction() as conn:

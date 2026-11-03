@@ -61,6 +61,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "authority:store:name_targets",
             "authority:store:name_observations",
             "authority:store:name_coverage",
+            "authority:store:name_reviews",
             "authority:store:record_holds",
             "authority:store:record_queries",
             "authority:store:records",

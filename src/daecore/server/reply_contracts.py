@@ -19,7 +19,7 @@ from daecore.memory.read_facts import MemoryDecisionFacts
 ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
 INTERNAL_FIELDS = ('tool', 'ok')
 # A failed reply keeps next-action facts, never an empty successful result.
-FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'retirement')
+FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'names', 'retirement')
 # Stored-text lanes receive the evidence boundary and public workspace names.
 EVIDENCE_FIELDS = {'recall': ('items', 'pending'), 'recent_context': ('items',), 'browse': ('items',),
                    'explore_link': ('items',), 'remember': ('neighbors',)}  # internal names

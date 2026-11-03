@@ -70,9 +70,19 @@ class MissingNameDetail(TypedDict):
     workspaces_total: NotRequired[int]
 
 
+class AcknowledgedName(TypedDict):
+    name: str
+    reason: str
+    at: str
+    client: str | None
+    model: str | None
+
+
 class NamesDetails(TypedDict):
     items: list[MissingNameDetail]
     total: int
+    # Disappearances a reader acknowledged as leaving the memory valid.
+    acknowledged: NotRequired[list[AcknowledgedName]]
 
 
 class NamesHealth(TypedDict):
@@ -83,8 +93,9 @@ class NamesHealth(TypedDict):
 
 
 NAME_SUPPORT_TIME_PATHS = (('support', 'names', 'items', '[]', 'workspaces', '[]', 'missing_since'),)
-NAME_DETAILS_TIME_PATHS = tuple(('names', 'items', '[]', 'workspaces', '[]', field)
-                               for field in ('missing_since', 'first_seen', 'last_seen', 'checked_at'))
+NAME_DETAILS_TIME_PATHS = (*(('names', 'items', '[]', 'workspaces', '[]', field)
+                             for field in ('missing_since', 'first_seen', 'last_seen', 'checked_at')),
+                           ('names', 'acknowledged', '[]', 'at'))
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +111,12 @@ class MissingName:
     workspaces: tuple[MissingWorkspace, ...]
 
 
+def latest_sighting(name: MissingName) -> float | None:
+    """The disappearance a name's acknowledgment covers: its latest sighting anywhere."""
+    seen = [workspace.history.last_seen for workspace in name.workspaces if workspace.history.last_seen is not None]
+    return max(seen) if seen else None
+
+
 class NameSupportRead:
     """One read's installation-wide coverage, independent of document selection.
 
@@ -113,7 +130,9 @@ class NameSupportRead:
         self.entries = {entry.workspace_id: entry for entry in registry.workspaces if not entry.disabled}
         self.labels = {key: display_label(entry, registry) for key, entry in self.entries.items()}
         self.scans = {}
-        self.events, self.histories = {}, {}
+        self.events, self.histories, self.reviews = {}, {}, {}
+        # Per record: names whose current disappearance a reader acknowledged.
+        self.acknowledged = {}
         if index is None or not boot_id or not self.entries:
             return
         if not index.in_transaction:
@@ -144,6 +163,7 @@ class NameSupportRead:
             batch = ids[offset:offset + 400]
             self.events.update(self.reader.subject_events_for_records(batch))
             self.histories.update(self.reader.name_histories(batch))
+            self.reviews.update(self.reader.name_reviews(batch))
 
     def missing(self, record) -> tuple[MissingName, ...]:
         return self.assess(record)[0] if self.scans else ()
@@ -157,7 +177,7 @@ class NameSupportRead:
         self.prefetch((record,))
         events = self.events[record.id]
         basis = assertion_basis(record, events)
-        result, unknown = [], False
+        result, unknown, acknowledged = [], False, []
         for target in current_targets(record, events):
             rows = self.histories.get((record.id, basis.identity, target.key), {})
             if any(key in rows and self._matches(rows[key], scan) and rows[key].state == 'present'
@@ -174,8 +194,14 @@ class NameSupportRead:
             missing = missing_workspaces(rows.values(), workspace_ids=self.entries,
                                          boot_id=self.boot_id, recheck_after=basis.recheck_after)
             if missing:
-                result.append(MissingName(target.reference.value, target.reference.kinds,
-                              tuple(MissingWorkspace(self.labels[row.workspace_id], row) for row in missing)))
+                name = MissingName(target.reference.value, target.reference.kinds,
+                                   tuple(MissingWorkspace(self.labels[row.workspace_id], row) for row in missing))
+                review = self.reviews.get((record.id, basis.identity, target.key))
+                if review is not None and review.last_seen == latest_sighting(name):
+                    acknowledged.append((name, review))
+                    continue
+                result.append(name)
+        self.acknowledged[record.id] = tuple(sorted(acknowledged, key=lambda item: item[0].name))
         return tuple(sorted(result, key=lambda item: item.name)), unknown
 
     def counts(self, records, *, flagged: list | None = None) -> tuple[int, int]:
@@ -194,6 +220,8 @@ class NameSupportRead:
         finally:
             self.events.clear()
             self.histories.clear()
+            self.reviews.clear()
+            self.acknowledged.clear()
 
     @staticmethod
     def _matches(history, scan):
@@ -216,14 +244,18 @@ def _workspace(item):
             **({'moved_to': history.moved_to} if history.moved_to is not None else {})}
 
 
-def names_details(missing) -> NamesDetails:
+def names_details(missing, acknowledged=()) -> NamesDetails:
     """Every exact spelling and workspace, with the provenance of its dates."""
-    return {'total': len(missing), 'items': [
+    details = {'total': len(missing), 'items': [
         {'name': name.name, 'kinds': sorted(name.kinds), 'workspaces': [
             {**_workspace(item), 'first_seen': _date(item.history.first_seen),
              'first_seen_basis': item.history.first_seen_basis, 'last_seen': _date(item.history.last_seen),
              'checked_at': _date(item.history.checked_finish)} for item in name.workspaces]}
         for name in missing]}
+    if acknowledged:
+        details['acknowledged'] = [{'name': name.name, 'reason': review.reason, 'at': _date(review.reviewed_at),
+                                    'client': review.client, 'model': review.model} for name, review in acknowledged]
+    return details
 
 
 def _encoded_size(value):

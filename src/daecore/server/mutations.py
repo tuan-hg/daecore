@@ -42,6 +42,8 @@ _OUTCOME_FIELDS = frozenset({
     'tool', 'ok', 'outcome', 'id', 'citations_revision', 'added', 'removed', 'reasserted', 'edited',
     'correction_id', 'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped',
     'note_id', 'note_revision', 'active_notes', 'notes_left',
+    # A count only: flagged names are fragments of the memory's text.
+    'still_flagged',
     'memory_revision', 'memory_revisions',
     'adoption_event_id',
 })

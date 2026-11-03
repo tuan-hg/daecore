@@ -193,6 +193,8 @@ class InspectionPager:
             raise PageError('invalid_cursor', 'the names position is outside the current details')
         selected = []
         payload['names'] = {'items': selected, 'total': names['total']}
+        if names.get('acknowledged') and after == '0:0':
+            payload['names']['acknowledged'] = names['acknowledged']
         rows = 0
         for number in range(name_at, len(items)):
             name = items[number]

@@ -42,7 +42,7 @@ GroupDimension = Literal[
     'contributor_action', 'source_provider', 'label', 'strict_label', 'lifecycle', 'tier', 'origin_workspace',
 ]
 Focus = Literal['general', 'decision', 'constraint', 'mechanism', 'procedure', 'trap']
-AnnotationOperation = Literal['add', 'edit', 'withdraw']
+AnnotationOperation = Literal['add', 'edit', 'withdraw', 'acknowledge']
 CorrectionOperation = Literal['replace', 'retire', 'merge']
 
 

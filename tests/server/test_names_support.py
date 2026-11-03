@@ -308,3 +308,51 @@ def test_unreadable_canonical_history_is_still_an_inspection_failure(served, mon
     monkeypatch.setattr(SqlcipherBackend, 'name_histories', unreadable)
     page = rendered(tools['inspect'](id=record.id))
     assert page['outcome'] == 'error' and page['error']['code'] == 'memory_store_integrity'
+
+
+def _acknowledge(tools, record, store, names, *, operation='acknowledge', content='Dated report; the code moved later.'):
+    arguments = {'content': content} if operation == 'acknowledge' else {}
+    return rendered(tools['annotate_memory'](id=record.id, model='test-model', operation=operation, names=names,
+                                             memory_revision=store.observe(record.id).memory_revision, **arguments))
+
+
+def test_acknowledged_names_leave_every_view_until_withdrawn(served):
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller` and `old.py`.')
+    flag(served)
+    revision = store.observe(record.id).memory_revision
+    reply = _acknowledge(tools, record, store, ['OldInstaller'])
+    assert (reply['outcome'], reply['still_flagged']) == ('acknowledged', 1) and 'names' not in reply
+    assert reply['memory_revision'] == revision == store.observe(record.id).memory_revision
+    assert rendered(tools['health']())['names']['review'][0]['names'] == ['old.py']
+    inspected = rendered(tools['inspect'](id=record.id, include=['names']))['names']
+    assert inspected['total'] == 1 and [row['name'] for row in inspected['items']] == ['old.py']
+    [acknowledged] = inspected['acknowledged']
+    assert (acknowledged['name'], acknowledged['reason']) == ('OldInstaller', 'Dated report; the code moved later.')
+    assert _acknowledge(tools, record, store, ['old.py'])['still_flagged'] == 0
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'unknown_memories': 0}
+    for name, item in _views(tools, record.id):
+        assert 'names' not in item.get('support', {}), name
+    reply = _acknowledge(tools, record, store, ['old.py'], operation='withdraw')
+    assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 1)
+    assert rendered(tools['health']())['names']['review'][0]['names'] == ['old.py']
+
+
+def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting(served):
+    from daecore.memory.name_state import NameReview, assertion_basis, current_targets
+
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    refused = _acknowledge(tools, record, store, ['NeverWritten'])
+    assert refused['outcome'] == 'refused' and refused['error']['code'] in {'names_not_missing', 'names_unavailable'}
+    flag(served)
+    refused = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
+    assert refused['error']['code'] == 'names_not_acknowledged' and refused.get('names') == ['OldInstaller'], refused
+    # An acknowledgment of an earlier sighting does not cover the current disappearance.
+    events = store.backend.subject_events_for_record(record.id)
+    [target] = current_targets(store.get(record.id), events)
+    store.backend.change_name_reviews(
+        record.id, memory_revision=store.observe(record.id).memory_revision,
+        assertion_id=assertion_basis(store.get(record.id), events).identity,
+        entries={target.key: NameReview(1.0, 'An older disappearance.', 2.0, None, None)})
+    assert rendered(tools['health']())['names']['flagged_memories'] == 1

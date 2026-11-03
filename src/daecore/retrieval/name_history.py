@@ -6,6 +6,7 @@ import os
 import time
 import uuid
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 from daecore.config import load_authority, resolve_workspace_policy
@@ -194,5 +195,75 @@ def read_names_upkeep(store, index_path, *, config, boot_id, flagged: list | Non
     return {'flagged_memories': count, 'unknown_memories': unknown}
 
 
+# Readers' acknowledgments that a memory stays valid although written names
+# disappeared: machine-local name history, like the observations they answer.
+REASON_LIMIT = 512
+
+
+class NameReviewError(ValueError):
+    """An acknowledgment request cannot apply as asked; ``code`` is stable and
+    ``names`` lists the names it could not apply to."""
+
+    def __init__(self, code: str, message: str, *, names=()) -> None:
+        super().__init__(message)
+        self.code = code
+        self.names = list(names)
+
+
+def change_name_reviews(
+    store,
+    index_path,
+    record_id: str,
+    *,
+    memory_revision: str,
+    names,
+    reason: str | None,
+    withdraw: bool,
+    client: str | None,
+    model: str | None,
+    config,
+    boot_id: str | None,
+    now: datetime,
+) -> dict:
+    """Acknowledge flagged names, or withdraw acknowledgments, on one reviewed memory."""
+    from daecore.memory.name_state import NameReview, assertion_basis, current_targets
+    from daecore.memory.name_support import latest_sighting
+    from daecore.memory.support_reads import upkeep_snapshot
+
+    requested = list(dict.fromkeys(names))
+    with upkeep_snapshot(store, index_path, config=config) as (reader, index):
+        view = read_name_support(reader, index, boot_id=boot_id)
+        record = reader.get_record(record_id)
+        if view is None or not view.scans or record is None:
+            raise NameReviewError('names_unavailable', 'current name coverage is unknown, so no disappearance '
+                                  'can be acknowledged now; retry after the next complete scan')
+        flagged = {name.name: name for name in view.missing(record)}
+        acknowledged = {name.name: name for name, _review in view.acknowledged.get(record.id, ())}
+        events = view.events[record.id]
+        basis = assertion_basis(record, events)
+        keys = {target.reference.value: target.key for target in current_targets(record, events)}
+    if withdraw:
+        unknown = [name for name in requested if name not in acknowledged]
+        if unknown:
+            raise NameReviewError('names_not_acknowledged', 'these names have no acknowledgment on this memory',
+                                  names=unknown)
+        entries, withdrawn = {}, [keys[name] for name in requested]
+    else:
+        unknown = [name for name in requested if name not in flagged and name not in acknowledged]
+        if unknown:
+            raise NameReviewError('names_not_missing', 'these names are not currently flagged on this memory',
+                                  names=unknown)
+        reviewed_at = now.timestamp()
+        entries = {keys[name]: NameReview(latest_sighting(flagged.get(name) or acknowledged[name]),
+                                          reason, reviewed_at, client, model)
+                   for name in requested}
+        withdrawn = []
+    store.backend.change_name_reviews(record_id, memory_revision=memory_revision, assertion_id=basis.identity,
+                                      entries=entries, withdraw=withdrawn)
+    still_flagged = set(flagged) | set(requested) if withdraw else set(flagged) - set(requested)
+    return {'names': requested, 'still_flagged': sorted(still_flagged)}
+
+
 __all__ = ['reconcile_name_history', 'observation_epoch', 'current_observation_epoch',
-           'read_name_support', 'current_name_support', 'read_names_upkeep']
+           'read_name_support', 'current_name_support', 'read_names_upkeep',
+           'NameReviewError', 'REASON_LIMIT', 'change_name_reviews']

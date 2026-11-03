@@ -561,6 +561,11 @@ class AnnotationPacket(MutationPacket):
     active_notes: NotRequired[int]
     # A full memory's notes, on the refusal that names them.
     notes: NotRequired[list[NoteHandle]]
+    # On a refused acknowledgment, the names it could not apply to.
+    names: NotRequired[list[str]]
+    # After an acknowledgment or its withdrawal, how many of the memory's
+    # names remain flagged; inspect lists them.
+    still_flagged: NotRequired[int]
 
 
 # Enough opening words to tell whether a neighbor states the same claim,

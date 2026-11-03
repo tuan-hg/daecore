@@ -214,5 +214,21 @@ def missing_workspaces(history, *, workspace_ids, boot_id: str | None, recheck_a
     return tuple(sorted((row for row in rows.values() if row.first_seen is not None), key=lambda row: row.workspace_id))
 
 
+@dataclass(frozen=True, slots=True)
+class NameReview:
+    """A reader's acknowledgment that one disappearance leaves a memory valid.
+
+    ``last_seen`` names the disappearance: the name's latest sighting before it
+    went missing. A failed scan round restarts ``missing_since`` but never moves
+    this, while seeing the name again does, so a later disappearance is new.
+    """
+
+    last_seen: float
+    reason: str
+    reviewed_at: float
+    client: str | None
+    model: str | None
+
+
 __all__ = ['ABSENCE_SECONDS', 'AssertionBasis', 'assertion_basis', 'NameTarget', 'current_targets',
-           'NameObservation', 'NameHistory', 'NameCapture', 'advance_history', 'advance_round', 'missing_workspaces']
+           'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'advance_history', 'advance_round', 'missing_workspaces']

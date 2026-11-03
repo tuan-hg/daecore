@@ -7,7 +7,13 @@ from dataclasses import fields
 
 from daecore.memory.canonical._revisions import next_revision
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-from daecore.memory.name_state import NameHistory, NameTarget, advance_round, current_targets
+from daecore.memory.name_state import (
+    NameHistory,
+    NameReview,
+    NameTarget,
+    advance_round,
+    current_targets,
+)
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference
 
@@ -32,13 +38,13 @@ def _advance_revision(conn) -> None:
 
 
 def remove_records(conn, record_ids) -> None:
-    """Erase all assertions' observations, including rows of an absent record."""
+    """Erase all assertions' observations and acknowledgments, including an absent record's."""
     ids = tuple(set(record_ids))
     changed = 0
     for offset in range(0, len(ids), 400):
         batch = ids[offset:offset + 400]
         marks = ','.join('?' for _ in batch)
-        for table in ('name_observations', 'name_targets'):
+        for table in ('name_observations', 'name_targets', 'name_reviews'):
             changed += conn.execute(f'DELETE FROM {table} WHERE record_id IN ({marks})', batch).rowcount
     if changed:
         _prune_coverage(conn)
@@ -75,6 +81,41 @@ def read_targets(conn, *, cancelled=None):
         if target.key != row[7]:
             raise MemoryStoreIntegrityError('a stored name target has a mismatched identity')
         yield target
+
+
+def reviews(conn, record_ids) -> dict[tuple[str, str, str], NameReview]:
+    """Current acknowledgments, keyed like ``histories`` by record, assertion and name."""
+    result = {}
+    ids = tuple(dict.fromkeys(record_ids))
+    for offset in range(0, len(ids), 400):
+        batch = ids[offset:offset + 400]
+        marks = ','.join('?' for _ in batch)
+        for row in conn.execute('SELECT record_id,assertion_id,name_key,last_seen,reason,reviewed_at,client,model '
+                                f'FROM name_reviews WHERE record_id IN ({marks})', batch):
+            result[(row[0], row[1], row[2])] = NameReview(*row[3:])
+    return result
+
+
+def record_reviews(conn, record_id: str, assertion_id: str, entries: dict[str, NameReview]) -> int:
+    """Store acknowledgments for one assertion's names, replacing earlier ones."""
+    for name_key, review in entries.items():
+        conn.execute('INSERT INTO name_reviews VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(record_id,assertion_id,name_key) '
+                     'DO UPDATE SET last_seen=excluded.last_seen,reason=excluded.reason,'
+                     'reviewed_at=excluded.reviewed_at,client=excluded.client,model=excluded.model',
+                     (record_id, assertion_id, name_key, review.last_seen, review.reason, review.reviewed_at,
+                      review.client, review.model))
+    if entries:
+        _advance_revision(conn)
+    return len(entries)
+
+
+def withdraw_reviews(conn, record_id: str, assertion_id: str, name_keys) -> int:
+    """Remove acknowledgments, so those disappearances flag the memory again."""
+    changed = sum(conn.execute('DELETE FROM name_reviews WHERE record_id=? AND assertion_id=? AND name_key=?',
+                               (record_id, assertion_id, key)).rowcount for key in dict.fromkeys(name_keys))
+    if changed:
+        _advance_revision(conn)
+    return changed
 
 
 def histories(conn, record_ids):

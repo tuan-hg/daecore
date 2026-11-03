@@ -65,6 +65,20 @@ NAME_HISTORY_TABLES = {
                                         AND (last_seen IS NULL OR missing_since >= last_seen))),
         PRIMARY KEY (record_id, assertion_id, name_key, workspace_id)
     ) WITHOUT ROWID""",
+    # A reader's acknowledgment that a memory stays valid although one written
+    # name disappeared. It covers that disappearance only: the name's latest
+    # sighting before it went missing, under this exact assertion.
+    'name_reviews': f"""CREATE TABLE IF NOT EXISTS name_reviews (
+        record_id TEXT NOT NULL CHECK ({_RECORD_CHECK}),
+        assertion_id TEXT NOT NULL CHECK ({_digest('assertion_id')}),
+        name_key TEXT NOT NULL CHECK ({_digest('name_key')}),
+        {_time('last_seen')},
+        reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 512),
+        {_time('reviewed_at')},
+        client TEXT CHECK (client IS NULL OR length(client) BETWEEN 1 AND 256),
+        model TEXT CHECK (model IS NULL OR length(model) BETWEEN 1 AND 256),
+        PRIMARY KEY (record_id, assertion_id, name_key)
+    ) WITHOUT ROWID""",
 }
 
 __all__ = ['NAME_HISTORY_TABLES']
