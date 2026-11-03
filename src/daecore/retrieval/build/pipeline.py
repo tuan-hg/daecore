@@ -4,17 +4,23 @@ from __future__ import annotations
 import json
 import sys
 import time
+from collections.abc import Callable
 from contextlib import ExitStack, closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
-from daecore import exception_text, file_probe, term
+from daecore import envconf, exception_text, file_probe, term
 from daecore.config import Config
 from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
+from daecore.retrieval import embedders, ingest_governor, workspace_resolution
+from daecore.retrieval.build import discovery
+from daecore.retrieval.build import ingestion_report as build_report
+from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.cancellation import defer_first_sigint
 from daecore.retrieval.build.candidate import CandidateCompatibility
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
+from daecore.retrieval.build.identity import stamp_index_identity
 from daecore.retrieval.build.memory import (
     MemoryProjectionCleanupError,
     MemoryProjectionMetrics,
@@ -48,10 +54,8 @@ from daecore.retrieval.build.vectors import (
     embed_missing_vectors,
     reuse_serving_vectors,
 )
-from daecore.retrieval.projection import (
-    CorpusProjector,
-    read_previous_source_revisions,
-)
+from daecore.retrieval.corpus_date import GitState
+from daecore.retrieval.document_projection import CorpusPass
 from daecore.storage.index import chunk_projection, errors, ingestion_reports, metadata, profiles
 from daecore.storage.index import connections as _connections
 from daecore.storage.index.generations import (
@@ -187,7 +191,6 @@ def _project_memories(
     reuse_inference_artifacts: bool,
 ) -> MemoryProjectionMetrics:
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
-    from daecore.retrieval import embedders
 
     cache_source = (
         serving
@@ -269,6 +272,644 @@ def _project_memories(
             store.close()
 
 
+@dataclass(frozen=True)
+class _CandidateRun:
+    """What the phases of one candidate build share once its databases are open."""
+
+    root_config: Config
+    workspaces: tuple[PreparedWorkspace, ...]
+    contract: BuildSemanticContract
+    geometry: object
+    metrics: BuildMetrics
+    git_state: GitState
+    conn: object
+    serving: object | None
+    watermark: metadata.IndexWatermark
+    reuse_inference_artifacts: bool
+    yield_to_manual_priority: bool
+    checkpoint_cadence: WalCheckpointCadence = field(default_factory=WalCheckpointCadence)
+
+    def cancellation(self, sigint_requested) -> Callable[[], bool]:
+        return _compose_preemption(sigint_requested, yield_to_manual_priority=self.yield_to_manual_priority)
+
+
+def _open_serving(
+    serving_path: Path | None,
+    *,
+    reuse_inference_artifacts: bool,
+    connections: ExitStack,
+) -> tuple[object | None, bool]:
+    """Open the serving generation if there is one, and say whether its payloads stay reusable."""
+    if serving_path is None or not file_probe.path_exists(serving_path):
+        return None, reuse_inference_artifacts
+    serving = _open_serving_cache(serving_path, metadata_only=not reuse_inference_artifacts)
+    if serving is None:
+        return None, reuse_inference_artifacts
+    connections.callback(serving.close)
+    if reuse_inference_artifacts and serving.payloads is None:
+        term.step('warn', 'Stored retrieval payloads cannot be reused; rebuilding from sources and canonical memory', stream=sys.stderr)
+        return serving, False
+    return serving, reuse_inference_artifacts
+
+
+def _serving_can_seed(serving, serving_path: Path, target_encryption_key: bytes | None) -> bool:
+    """Whether a copy of the serving generation can start this candidate."""
+    from daecore.schema_versions import INDEX_SCHEMA_VERSION
+    from daecore.storage.index.document_state import document_schema_faults
+    from daecore.storage.index.lexical import require_coverage
+    from daecore.storage.index.payloads import retention_schema_faults
+
+    if metadata.get_meta(serving, 'schema_version') != str(INDEX_SCHEMA_VERSION):
+        return False
+    required = {'vec_chunks', 'lexical_pages', 'search_atoms', 'chunk_parents'}
+    tables = {row[0] for row in serving.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if (
+        not required <= tables or 'build_manifest' in tables
+        or retention_schema_faults(serving) or document_schema_faults(serving)
+    ):
+        return False
+    try:
+        require_coverage(serving)
+    except errors.SchemaMismatchError:
+        return False
+    if target_encryption_key is None:
+        return True
+    from daecore.storage.index.key import key_for_open
+
+    return target_encryption_key == key_for_open(logical_base=serving_path, resolved_path=serving_path)
+
+
+def _open_candidate(
+    candidate_path: Path,
+    serving,
+    serving_path: Path | None,
+    *,
+    may_seed: bool,
+    target_encryption_key: bytes | None,
+    connections: ExitStack,
+) -> tuple[object, bool]:
+    """Open the candidate, first copying the serving generation when it can start one."""
+    seeded = (
+        may_seed and not file_probe.path_exists(candidate_path) and serving is not None
+        and _serving_can_seed(serving, serving_path, target_encryption_key)
+    )
+    if seeded:
+        _connections.snapshot_index_copy(serving_path, candidate_path)
+    return connections.enter_context(
+        closing(_connections.open_db(candidate_path, encryption_key=target_encryption_key)),
+    ), seeded
+
+
+def _reset_seeded_candidate(run: _CandidateRun) -> None:
+    """Drop what a copy of the serving generation cannot keep under this build's contract."""
+    conn, contract = run.conn, run.contract
+    # Metadata and native segments are reusable independently of
+    # embedding inference.
+    if not _serving_vectors_compatible(run.serving, contract):
+        chunk_projection.recreate_vec_chunks(conn, embed_dim=contract.embedder_dim)
+    # A document is kept only while its input is unchanged under the
+    # same resolver contract, so a changed contract recomputes all.
+    if metadata.get_meta(conn, 'resolver_contract_version') != str(contract.resolver_contract_version):
+        from daecore.storage.index.citation_reading import clear_citation_statuses
+        from daecore.storage.index.document_writers import delete_document_by_id
+
+        # Memory projection judges every citation again after the
+        # walk; judging each against a half-emptied index is waste.
+        clear_citation_statuses(conn)
+        for (document,) in conn.execute('SELECT id FROM documents').fetchall():
+            delete_document_by_id(conn, str(document))
+    conn.commit()
+
+
+def _prepare_candidate(
+    run: _CandidateRun,
+    *,
+    seeded: bool,
+    source_revision: SourceRevision,
+    compatibility: CandidateCompatibility | None,
+    finalized_candidate: bool,
+) -> None:
+    """Bring the candidate's schema and resumable build state up to this build's contract."""
+    conn, contract = run.conn, run.contract
+    with run.metrics.measure("write"):
+        if seeded:
+            _reset_seeded_candidate(run)
+        chunk_projection.init_schema(conn, embed_dim=contract.embedder_dim)
+        if finalized_candidate:
+            restore_finalized_build_state(
+                conn,
+                contract=contract,
+                source_revision=source_revision,
+                source_rebase=compatibility is CandidateCompatibility.SOURCE_REBASE,
+            )
+        elif compatibility is None:
+            from daecore.testing.crashpoints import crashpoint
+
+            crashpoint("build-pre-manifest")
+            initialize_build_state(
+                conn,
+                contract=contract,
+                source_revision=source_revision,
+                build_id=uuid4().hex,
+                started_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            )
+        elif compatibility is CandidateCompatibility.SOURCE_REBASE:
+            rebase_source_revision(conn, source_revision)
+            conn.commit()
+
+
+@dataclass(frozen=True)
+class _SourcePlan:
+    """Each workspace's frozen file list, by workspace id, and how many files they hold."""
+
+    by_workspace: dict[str, object]
+    total: int
+
+
+def _plan_sources(workspaces: tuple[PreparedWorkspace, ...]) -> _SourcePlan:
+    by_workspace = {
+        str(prepared.entry.workspace_id): plan_workspace_source_files(prepared.config)
+        for prepared in workspaces
+    }
+    total = sum(
+        count_planned_source_files(prepared.config, source_plan=by_workspace[str(prepared.entry.workspace_id)])
+        for prepared in workspaces
+    )
+    return _SourcePlan(by_workspace, total)
+
+
+def _display_path(path, repo_root) -> str:
+    try:
+        return Path(path).relative_to(Path(repo_root)).as_posix()
+    except (TypeError, ValueError):
+        return str(path).replace("\\", "/")
+
+
+@dataclass
+class _SourceIntake:
+    """The walk over every planned file, which all of a build's workspaces share."""
+
+    run: _CandidateRun
+    corpus: CorpusPass
+    progress: Progress
+    cancel_requested: Callable[[], bool]
+    files_done: int = 0
+
+    def stop_if_cancelled(self) -> None:
+        if self.cancel_requested():
+            raise BuildCancelled("build cancelled after a durable source batch; candidate remains resumable")
+
+    def stage_workspace(self, prepared: PreparedWorkspace, source_plan) -> int:
+        """Walk one workspace into durable rows and finish its report; return the passages staged."""
+        run, conn = self.run, self.run.conn
+        build_report.open_ingestion_report(conn, prepared.config)
+        conn.commit()
+        walk = _WorkspaceWalk(self, prepared)
+        # A suspended walk keeps its frozen input plan active for this whole
+        # context, so a stop between windows must end it here, not whenever
+        # its frame happens to be collected.
+        with closing(
+            iter_workspace_chunk_windows(
+                prepared.config,
+                max_groups=ROW_WINDOW_GROUPS,
+                projector=self.corpus.projector,
+                geometry=run.geometry,
+                git_state=run.git_state,
+                source_plan=source_plan,
+                on_started=walk.started,
+                on_parsed=walk.parsed,
+                on_projected=walk.projected,
+                on_completed=walk.completed,
+            )
+        ) as windows:
+            while True:
+                with run.metrics.measure("parse"):
+                    try:
+                        window = next(windows)
+                    except StopIteration:
+                        break
+                walk.stage(window)
+        if walk.documents:
+            raise RuntimeError("a projected source document was never staged with its passages")
+        if walk.entries:
+            with run.metrics.measure("write"):
+                walk.flush_entries()
+        self.stop_if_cancelled()
+        with run.metrics.measure("write"):
+            ingestion_reports.finalize_ingestion_report(conn, prepared.entry.workspace_id)
+            conn.commit()
+        return walk.passages
+
+
+@dataclass
+class _WorkspaceWalk:
+    """One workspace's walk callbacks, and the evidence waiting for its next durable write."""
+
+    intake: _SourceIntake
+    prepared: PreparedWorkspace
+    entries: list = field(default_factory=list)
+    documents: list = field(default_factory=list)
+    passages: int = 0
+
+    def started(self, _source, path) -> None:
+        self.intake.progress.set_note(_display_path(path, self.prepared.config.repo_root))
+
+    def parsed(self, source, path, outcome, chunks) -> None:
+        self.entries.extend(
+            build_report.ingestion_entries_for_parse(self.prepared.config, source, path, outcome, chunks)
+        )
+        if len(self.entries) >= _INGESTION_ENTRY_BATCH or self.intake.cancel_requested():
+            # A long run of zero-chunk outcomes does not yield a chunk window,
+            # so bound its evidence buffer here. The candidate remains unserved
+            # until final verification.
+            self.flush_entries()
+        self.intake.stop_if_cancelled()
+
+    def projected(self, _source, _path, outcome, chunks) -> None:
+        document = self.intake.corpus.document(
+            workspace_id=str(self.prepared.entry.workspace_id), outcome=outcome, chunks=chunks,
+        )
+        if document is not None:
+            self.documents.append(document)
+
+    def completed(self, _source, _path, _outcome, _chunks) -> None:
+        self.intake.files_done += 1
+        self.intake.progress.update(self.intake.files_done)
+        self.intake.stop_if_cancelled()
+
+    def stage(self, window) -> None:
+        """Commit one window of passages with the evidence waiting for it."""
+        run = self.intake.run
+        for chunk in window:
+            chunk["workspace_id"] = self.prepared.entry.workspace_id
+        projection = run.geometry.project(window)
+        self.passages += len(projection.passages)
+        with run.metrics.measure("write"):
+            stage_chunk_batch(
+                run.conn,
+                projection.passages,
+                now_epoch=run.watermark.epoch,
+                checkpoint_cadence=run.checkpoint_cadence,
+                ingestion_entries=tuple(self.entries),
+                overflow_parents=projection.overflow_parents,
+                documents=tuple(self.documents),
+            )
+            self.entries.clear()
+            self.documents.clear()
+        self.intake.stop_if_cancelled()
+
+    def flush_entries(self) -> None:
+        run = self.intake.run
+        stage_ingestion_entry_batch(run.conn, tuple(self.entries), checkpoint_cadence=run.checkpoint_cadence)
+        self.entries.clear()
+
+
+def _stage_sources(run: _CandidateRun, plan: _SourcePlan) -> list[tuple[str, int]]:
+    """Walk every planned file into durable rows, then leave a receipt for the whole stage."""
+    # Units are files, and per-file cost spans orders of magnitude (a short
+    # config vs a large source tree), so a file-count rate cannot project a
+    # finish. Show honest position, not a number that would be wrong the
+    # moment the file mix changes.
+    with Progress(
+        "Preparing source files", plan.total, stream=sys.stderr, show_eta=False,
+    ) as progress, defer_first_sigint() as sigint_requested:
+        intake = _SourceIntake(
+            run,
+            CorpusPass.opened(run.serving, at=run.watermark.micro),
+            progress,
+            run.cancellation(sigint_requested),
+        )
+        per_workspace = [
+            (
+                prepared.entry.workspace_id,
+                intake.stage_workspace(prepared, plan.by_workspace[str(prepared.entry.workspace_id)]),
+            )
+            for prepared in run.workspaces
+        ]
+    _report_sources_detected(run.workspaces, plan, sum(count for _workspace, count in per_workspace))
+    return per_workspace
+
+
+def _take_in_sources(
+    run: _CandidateRun,
+    *,
+    seeded: bool,
+    source_revision: SourceRevision,
+    compatibility: CandidateCompatibility | None,
+    finalized_candidate: bool,
+) -> tuple[bool, dict[str, int]]:
+    """Prepare the candidate and bring in its sources; say whether rows were staged, and each workspace's count."""
+    with task("Opening candidate", stream=sys.stderr) as opening:
+        _prepare_candidate(
+            run,
+            seeded=seeded,
+            source_revision=source_revision,
+            compatibility=compatibility,
+            finalized_candidate=finalized_candidate,
+        )
+        with run.metrics.measure("write"):
+            rows_need_staging = begin_row_staging(run.conn)
+        plan = _plan_sources(run.workspaces) if rows_need_staging else None
+        opening.stop(detail=(
+            f"{term.count(plan.total, 'source file')} planned"
+            if plan is not None else "durable source rows already prepared"
+        ))
+    return rows_need_staging, dict(_stage_sources(run, plan) if plan is not None else _verify_prepared_sources(run))
+
+
+def _report_sources_detected(workspaces: tuple[PreparedWorkspace, ...], plan: _SourcePlan, staged_rows: int) -> None:
+    """Leave the intake totals (walk, admission, parse, staging) to outlive the animation."""
+    flagged_total = sum(
+        len(getattr(getattr(prepared.config, "admission_report", None), "unsure", ()) or ())
+        for prepared in workspaces
+    )
+    term.step(
+        "ok",
+        "Sources detected",
+        detail=(
+            f"{term.count(plan.total, 'file')} across "
+            f"{term.count(len(workspaces), 'workspace')}; "
+            f"{term.count(staged_rows, 'chunk')} staged"
+            + (f"; {flagged_total} admission-flagged for review" if flagged_total else "")
+        ),
+        stream=sys.stderr,
+    )
+
+
+def _verify_prepared_sources(run: _CandidateRun) -> list[tuple[str, int]]:
+    """Check the reports of rows an earlier run already staged, and count those rows."""
+    conn = run.conn
+    for prepared in run.workspaces:
+        ingestion_reports.verify_ingestion_report(conn, prepared.entry.workspace_id)
+    return [
+        (
+            str(prepared.entry.workspace_id),
+            int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL AND workspace_id = ?",
+                    (prepared.entry.workspace_id,),
+                ).fetchone()[0]
+            ),
+        )
+        for prepared in run.workspaces
+    ]
+
+
+def _guard_source_loss(run: _CandidateRun, previous_counts: dict, workspace_counts: dict[str, int]) -> None:
+    for prepared in run.workspaces:
+        entry = prepared.entry
+        discovery._guard_declared_source_data_loss(
+            prepared.config,
+            previous_counts.get(entry.workspace_id, {}),
+            workspace_id=entry.workspace_id,
+            allow_empty=bool(envconf.get("DAECORE_ALLOW_EMPTY_REBUILD")),
+            other_chunk_count=workspace_counts.get(entry.workspace_id, 0),
+        )
+
+
+@dataclass(frozen=True)
+class _EmbedWork:
+    """What vector reuse left: the distinct texts to embed and their estimated progress units."""
+
+    texts: int
+    units: int
+
+
+def _match_reusable_vectors(run: _CandidateRun) -> _EmbedWork:
+    """Count the candidate's own vectors, copy the serving generation's, and size what remains."""
+    conn, metrics = run.conn, run.metrics
+    metrics.vectors_reused_candidate = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM vec_chunks v WHERE EXISTS ("
+            "SELECT 1 FROM chunk_search_atoms r WHERE r.atom_id=v.rowid "
+            "AND r.memory_id IS NULL)"
+        ).fetchone()[0]
+    )
+    if run.reuse_inference_artifacts and _serving_vectors_compatible(run.serving, run.contract):
+        with metrics.measure("write"):
+            serving_reuse = reuse_serving_vectors(conn, run.serving, checkpoint_cadence=run.checkpoint_cadence)
+        metrics.vectors_reused_serving += serving_reuse.reused
+        metrics.bytes_reused += serving_reuse.bytes_reused
+    # Model work is per distinct text; coverage receipts remain per chunk.
+    # Count and estimate pending work in one pass without expanding copies.
+    texts = units = 0
+    for (length,) in conn.execute(
+        "SELECT a.content_length FROM search_atoms a "
+        "LEFT JOIN vec_chunks v ON v.rowid=a.atom_id WHERE v.rowid IS NULL "
+        "AND EXISTS (SELECT 1 FROM chunk_search_atoms r "
+        "WHERE r.atom_id=a.atom_id AND r.memory_id IS NULL)"
+    ):
+        texts += 1
+        units += build_residency._estimate_embed_progress_units_from_len(
+            int(length or 0), run.contract.embedder_model,
+        )
+    return _EmbedWork(texts, units)
+
+
+def _settle_rows(
+    run: _CandidateRun,
+    *,
+    rows_staged: bool,
+    previous_counts: dict,
+    workspace_counts: dict[str, int],
+) -> _EmbedWork:
+    """Refuse a declared source's silent loss, seal the staged rows, and size the embedding left."""
+    metrics = run.metrics
+    with task("Matching reusable vectors", stream=sys.stderr) as matching:
+        _guard_source_loss(run, previous_counts, workspace_counts)
+        if rows_staged:
+            with metrics.measure("write"):
+                finalize_row_staging(run.conn)
+        work = _match_reusable_vectors(run)
+        matching.stop(detail=(
+            f"{term.count(sum(workspace_counts.values()), 'corpus chunk')} · "
+            f"{term.count(metrics.vectors_reused_candidate + metrics.vectors_reused_serving, 'vector')} reused · "
+            f"{work.texts:,} to embed"
+        ))
+    return work
+
+
+@dataclass(frozen=True)
+class _Embedded:
+    """The corpus embedding pass: its embedder, which later phases reuse, and what it did."""
+
+    embedder: object
+    count: int
+    seconds: float
+
+    @property
+    def ms_per_chunk(self) -> float | None:
+        return self.seconds * 1000 / self.count if self.count else None
+
+
+def _embed_missing(
+    run: _CandidateRun,
+    work: _EmbedWork,
+    *,
+    embedder,
+    compatibility: CandidateCompatibility | None,
+) -> _Embedded:
+    """Embed what reuse left; the caller's lease loads its model only when there is work for it."""
+    contract, metrics = run.contract, run.metrics
+    with Progress("Embedding texts", work.texts, work_total=work.units, stream=sys.stderr) as progress:
+        progress.rebaseline_eta()
+        metrics.mark_embed_started()
+        embed_started = time.perf_counter()
+        completed_units = 0
+
+        def on_progress(done: int, total: int, lengths) -> None:
+            nonlocal completed_units
+            completed_units += sum(
+                build_residency._estimate_embed_progress_units_from_len(length, contract.embedder_model)
+                for length in lengths
+            )
+            progress.update(done, work_done=completed_units)
+
+        with defer_first_sigint() as sigint_requested:
+            cancel_requested = run.cancellation(sigint_requested)
+            with metrics.measure("embed"):
+                vector_metrics = embed_missing_vectors(
+                    run.conn,
+                    embedder,
+                    batch_size=embedders.EMBED_BATCH_SIZE,
+                    checkpoint_cadence=run.checkpoint_cadence,
+                    governor=ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE, note_fn=progress.set_note),
+                    on_progress=on_progress,
+                    cancel_requested=cancel_requested,
+                )
+        progress.update(work.texts, work_done=work.units)
+    embed_seconds = time.perf_counter() - embed_started
+    metrics.vectors_embedded += vector_metrics.embedded
+    if metrics.candidate_adopted and compatibility is CandidateCompatibility.EXACT and vector_metrics.embedded:
+        metrics.repeated_work_upper_bound_items = min(
+            embedders.EMBED_BATCH_SIZE,
+            metrics.vectors_reused_candidate + vector_metrics.embedded,
+        )
+    return _Embedded(embedder, vector_metrics.embedded, embed_seconds)
+
+
+def _project_candidate_memories(run: _CandidateRun, embedder) -> MemoryProjectionMetrics:
+    from daecore.testing.crashpoints import crashpoint
+
+    crashpoint("build-corpus-complete")
+    with run.metrics.measure("memory"):
+        memory = _project_memories(
+            run.conn,
+            serving=run.serving,
+            root_config=run.root_config,
+            contract=run.contract,
+            embedder=embedder,
+            now_epoch=run.watermark.epoch,
+            reuse_inference_artifacts=run.reuse_inference_artifacts,
+        )
+    crashpoint("build-memory-projection-committed")
+    run.metrics.memory_vectors_reused += memory.reused
+    run.metrics.memory_vectors_embedded += memory.embedded
+    return memory
+
+
+def _compact_json(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _stamp_candidate(
+    run: _CandidateRun,
+    *,
+    memory: MemoryProjectionMetrics,
+    embedded: _Embedded,
+    decision,
+) -> None:
+    """Stamp what serving, later builds and the operator read from this generation's metadata."""
+    conn, contract, root_config = run.conn, run.contract, run.root_config
+    freshness_signature = (
+        root_config.registry_signature if root_config.is_global else root_config.index_signature()
+    )
+    if not freshness_signature:
+        raise ValueError("build config has no serving freshness signature")
+    stamp_index_identity(
+        conn,
+        root_config,
+        embedder_model=contract.embedder_model,
+        embedder_dim=contract.embedder_dim,
+        watermark=run.watermark,
+        config_hash=freshness_signature,
+    )
+    for key, value in contract.serving_meta().items():
+        metadata.set_meta(conn, key, value)
+    metadata.set_meta(
+        conn,
+        "memory_projection_status",
+        _compact_json({
+            "error_type": memory.error_type,
+            "projected": memory.projected,
+            "status": "degraded" if memory.degraded else "complete",
+        }),
+    )
+    build_residency.record_ingest_perf(
+        conn,
+        build_residency._ingest_perf_sig(contract.embedder_model),
+        embed_ms=embedded.ms_per_chunk,
+        embed_n=embedded.count,
+    )
+    metadata.set_meta(conn, LAST_CANDIDATE_BUILD_METRICS_META, _compact_json(run.metrics.persistent_dict()))
+    if decision is not None:
+        metadata.set_meta(conn, "residency_decision", _compact_json(decision.to_payload()))
+    for prepared in run.workspaces:
+        workspace_resolution.persist_workspace_source_metadata(
+            conn,
+            workspace_id=prepared.entry.workspace_id,
+            config=prepared.config,
+        )
+
+
+def _seal_candidate(
+    run: _CandidateRun,
+    *,
+    finalize: bool,
+    memory: MemoryProjectionMetrics,
+    embedded: _Embedded,
+    decision,
+) -> None:
+    from daecore.testing.crashpoints import crashpoint
+
+    with run.metrics.measure("write"):
+        _stamp_candidate(run, memory=memory, embedded=embedded, decision=decision)
+        # Finalization is the point of no return for the checkpoint tables:
+        # it drops `build_sources`/`build_manifest`/`build_stages` and seals
+        # a receipt over the corpus rows as they stand. A caller that still
+        # has to reconcile the candidate against current sources defers it,
+        # because that work needs the sealed source revision to compare
+        # against and will move the very rows the receipt would hash.
+        if finalize:
+            finalize_build_state(run.conn)
+        run.conn.commit()
+        crashpoint("build-finalized")
+        run.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def _candidate_result(run: _CandidateRun, *, memory: MemoryProjectionMetrics, embedded: _Embedded) -> dict:
+    metrics = run.metrics
+    return {
+        "chunk_count": profiles.get_chunk_count(run.conn),
+        "workspace_chunks": profiles.get_workspace_chunk_counts(run.conn),
+        "workspaces": len(run.workspaces),
+        "memory_rows": memory.projected,
+        "memory_projection_degraded": memory.degraded,
+        "memory_projection_error_type": memory.error_type,
+        "embedded": embedded.count,
+        "cached": metrics.vectors_reused_candidate + metrics.vectors_reused_serving,
+        "skipped": 0,
+        "metrics": metrics.as_dict(),
+        # Per-chunk throughput this build actually measured — the residency
+        # profile writer compares it against the pre-build baseline without
+        # re-opening the committed (possibly encrypted) target.
+        "ingest_perf_last": {
+            "embed_ms": embedded.ms_per_chunk,
+            "embed_n": embedded.count,
+        },
+    }
+
+
 def run_candidate_pipeline(
     root_config: Config,
     *,
@@ -281,7 +922,7 @@ def run_candidate_pipeline(
     finalized_candidate: bool = False,
     finalize: bool = True,
     target_encryption_key: bytes | None,
-    embedder=None,
+    embedder,
     metrics: BuildMetrics | None = None,
     decision=None,
     geometry,
@@ -306,750 +947,51 @@ def run_candidate_pipeline(
     candidate. Structural reads from the serving generation remain available
     for source-loss guards and stable projection identity, but corpus and
     memory vectors are recomputed."""
-    from daecore import envconf
-    from daecore.retrieval import embedders, ingest_governor, workspace_resolution
-    from daecore.retrieval.build import discovery
-    from daecore.retrieval.build import ingest as build_ingest
-    from daecore.retrieval.build import residency as build_residency
-
-    if not reuse_inference_artifacts and (
-        compatibility is not None or finalized_candidate
-    ):
-        raise ValueError(
-            "inference reuse cannot be disabled for an adopted candidate"
-        )
+    if not reuse_inference_artifacts and (compatibility is not None or finalized_candidate):
+        raise ValueError("inference reuse cannot be disabled for an adopted candidate")
     metrics = metrics or BuildMetrics()
-    serving = None
-    connections = ExitStack()
-    from daecore.retrieval.corpus_date import GitState
-
-    git_state = connections.enter_context(closing(GitState()))
-    candidate_activity = None
-    candidate_activity_open = False
-    source_progress = None
-    source_cancel_guard = None
-    reuse_activity = None
-    reuse_activity_open = False
-    try:
-        if serving_path is not None and file_probe.path_exists(serving_path):
-            serving = _open_serving_cache(serving_path, metadata_only=not reuse_inference_artifacts)
-            if serving is not None:
-                connections.callback(serving.close)
-                if reuse_inference_artifacts and serving.payloads is None:
-                    reuse_inference_artifacts = False
-                    term.step('warn', 'Stored retrieval payloads cannot be reused; rebuilding from sources and canonical memory', stream=sys.stderr)
+    with ExitStack() as connections:
+        git_state = connections.enter_context(closing(GitState()))
+        serving, reuse_inference_artifacts = _open_serving(
+            serving_path, reuse_inference_artifacts=reuse_inference_artifacts, connections=connections,
+        )
         previous_counts = discovery._read_source_counts(serving) if serving is not None else {}
-        started_epoch = int(time.time())
-        started_micro = time.time()
-        from daecore.schema_versions import INDEX_SCHEMA_VERSION
-
-        seeded = bool(
-            reuse_inference_artifacts and compatibility is None and not finalized_candidate
-            and not file_probe.path_exists(candidate_path) and serving is not None
-            and metadata.get_meta(serving, 'schema_version') == str(INDEX_SCHEMA_VERSION)
+        watermark = metadata.IndexWatermark.now()
+        conn, seeded = _open_candidate(
+            candidate_path,
+            serving,
+            serving_path,
+            may_seed=reuse_inference_artifacts and compatibility is None and not finalized_candidate,
+            target_encryption_key=target_encryption_key,
+            connections=connections,
         )
-        if seeded:
-            from daecore.storage.index.document_state import document_schema_faults
-            from daecore.storage.index.lexical import require_coverage
-            from daecore.storage.index.payloads import retention_schema_faults
-
-            required = {'vec_chunks', 'lexical_pages', 'search_atoms', 'chunk_parents'}
-            tables = {row[0] for row in serving.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            seeded = (
-                required <= tables and 'build_manifest' not in tables
-                and not retention_schema_faults(serving) and not document_schema_faults(serving)
-            )
-            if seeded:
-                try:
-                    require_coverage(serving)
-                except errors.SchemaMismatchError:
-                    seeded = False
-        if seeded:
-            if target_encryption_key is not None:
-                from daecore.storage.index.key import key_for_open
-
-                seeded = target_encryption_key == key_for_open(logical_base=serving_path, resolved_path=serving_path)
-        if seeded:
-            _connections.snapshot_index_copy(serving_path, candidate_path)
-        conn = connections.enter_context(closing(_connections.open_db(candidate_path, encryption_key=target_encryption_key)))
-        candidate_activity = task("Opening candidate", stream=sys.stderr)
-        note_sink = {"write": candidate_activity.set_note}
-        candidate_activity.__enter__()
-        candidate_activity_open = True
-        checkpoint_cadence = WalCheckpointCadence()
-        governor = ingest_governor.IngestRamGovernor(
-            embedders.EMBED_BATCH_SIZE,
-            note_fn=lambda text: note_sink["write"](text),
+        run = _CandidateRun(
+            root_config=root_config,
+            workspaces=workspaces,
+            contract=contract,
+            geometry=geometry,
+            metrics=metrics,
+            git_state=git_state,
+            conn=conn,
+            serving=serving,
+            watermark=watermark,
+            reuse_inference_artifacts=reuse_inference_artifacts,
+            yield_to_manual_priority=yield_to_manual_priority,
         )
-        with metrics.measure("write"):
-            if seeded:
-                # Metadata and native segments are reusable independently of
-                # embedding inference.
-                if not _serving_vectors_compatible(serving, contract):
-                    chunk_projection.recreate_vec_chunks(conn, embed_dim=contract.embedder_dim)
-                # A document is kept only while its input is unchanged under the
-                # same resolver contract, so a changed contract recomputes all.
-                if metadata.get_meta(conn, 'resolver_contract_version') != str(
-                    contract.resolver_contract_version
-                ):
-                    from daecore.storage.index.citation_reading import clear_citation_statuses
-                    from daecore.storage.index.document_writers import delete_document_by_id
-
-                    # Memory projection judges every citation again after the
-                    # walk; judging each against a half-emptied index is waste.
-                    clear_citation_statuses(conn)
-                    for (document,) in conn.execute('SELECT id FROM documents').fetchall():
-                        delete_document_by_id(conn, str(document))
-                conn.commit()
-            chunk_projection.init_schema(conn, embed_dim=contract.embedder_dim)
-            if finalized_candidate:
-                restore_finalized_build_state(
-                    conn,
-                    contract=contract,
-                    source_revision=source_revision,
-                    source_rebase=(
-                        compatibility is CandidateCompatibility.SOURCE_REBASE
-                    ),
-                )
-            elif compatibility is None:
-                from daecore.testing.crashpoints import crashpoint
-
-                crashpoint("build-pre-manifest")
-                initialize_build_state(
-                    conn,
-                    contract=contract,
-                    source_revision=source_revision,
-                    build_id=uuid4().hex,
-                    started_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                )
-            elif compatibility is CandidateCompatibility.SOURCE_REBASE:
-                rebase_source_revision(conn, source_revision)
-                conn.commit()
-
-        per_workspace: list[tuple[str, int]] = []
-        with metrics.measure("write"):
-            rows_need_staging = begin_row_staging(conn)
-        source_plans = {}
-        source_done = 0
-
-        def cancel_requested() -> bool:
-            return False
-
-        if rows_need_staging:
-            from datetime import UTC, datetime
-
-            source_plans = {
-                str(prepared.entry.workspace_id): plan_workspace_source_files(
-                    prepared.config
-                )
-                for prepared in workspaces
-            }
-            source_total = sum(
-                count_planned_source_files(
-                    prepared.config,
-                    source_plan=source_plans[str(prepared.entry.workspace_id)],
-                )
-                for prepared in workspaces
-            )
-            candidate_activity.stop(detail=f"{term.count(source_total, 'source file')} planned")
-            candidate_activity_open = False
-            source_progress = Progress(
-                "Preparing source files",
-                source_total,
-                stream=sys.stderr,
-                # Units are files, and per-file cost spans orders of magnitude
-                # (a short config vs a large source tree), so a file-count rate
-                # cannot project a finish. Show honest position, not a number
-                # that would be wrong the moment the file mix changes.
-                show_eta=False,
-            )
-            source_progress.__enter__()
-            # One note line, two writers: the per-file path and the RAM
-            # governor's throttle notice share it. Compose instead of letting
-            # them clobber each other — a governor clear ('') must restore
-            # the current file path, never blank the note (the blank frame
-            # between two paths is what reads as flicker).
-            _note_state = {"file": "", "governor": ""}
-
-            def _compose_note() -> None:
-                source_progress.set_note(
-                    _note_state["governor"] or _note_state["file"]
-                )
-
-            def _set_file_note(text: str) -> None:
-                _note_state["file"] = text or ""
-                _compose_note()
-
-            def _set_governor_note(text: str) -> None:
-                _note_state["governor"] = (text or "").strip()
-                _compose_note()
-
-            note_sink["write"] = _set_governor_note
-            source_cancel_guard = defer_first_sigint()
-            cancel_requested = _compose_preemption(
-                source_cancel_guard.__enter__(),
-                yield_to_manual_priority=yield_to_manual_priority,
-            )
-
-            projection_time = datetime.fromtimestamp(
-                started_micro,
-                tz=UTC,
-            ).isoformat().replace("+00:00", "Z")
-            projector = CorpusProjector(
-                updated_at=projection_time,
-                previous_revisions=(
-                    read_previous_source_revisions(serving)
-                    if serving is not None
-                    else None
-                ),
-            )
-            from daecore.retrieval.document_projection import read_previous_document_dates
-
-            document_dates = read_previous_document_dates(serving) if serving is not None else {}
-            for prepared in workspaces:
-                entry = prepared.entry
-                pcfg = prepared.config
-                workspace_source_plan = source_plans[str(entry.workspace_id)]
-                workspace_count = 0
-                ingestion_reports.begin_ingestion_report(
-                    conn,
-                    **build_ingest.ingestion_report_header(pcfg),
-                )
-                ingestion_reports.upsert_ingestion_entries(
-                    conn,
-                    build_ingest.ingestion_report_seed_entries(pcfg),
-                )
-                conn.commit()
-                pending_ingestion_entries = []
-                pending_documents = []
-
-                def _record_projected(
-                    _source,
-                    path,
-                    outcome,
-                    chunks,
-                    _pending=pending_documents,
-                    _workspace_id=str(entry.workspace_id),
-                ):
-                    from daecore.retrieval.document_projection import document_for_file
-
-                    document = document_for_file(
-                        workspace_id=_workspace_id,
-                        outcome=outcome,
-                        projected_chunks=chunks,
-                        observed_at=projection_time,
-                        previous_dates=document_dates,
-                    )
-                    if document is not None:
-                        _pending.append(document)
-
-                def _record_started(
-                    _source,
-                    path,
-                    _config=pcfg,
-                ):
-                    try:
-                        display_path = Path(path).relative_to(
-                            Path(_config.repo_root)
-                        ).as_posix()
-                    except (TypeError, ValueError):
-                        display_path = str(path).replace("\\", "/")
-                    _set_file_note(display_path)
-
-                def _record_parse(
-                    source,
-                    path,
-                    outcome,
-                    chunks,
-                    _pending=pending_ingestion_entries,
-                    _config=pcfg,
-                ):
-                    _pending.extend(
-                        build_ingest.ingestion_entries_for_parse(
-                            _config,
-                            source,
-                            path,
-                            outcome,
-                            chunks,
-                        )
-                    )
-                    if len(_pending) >= _INGESTION_ENTRY_BATCH or cancel_requested():
-                        # A long run of zero-chunk outcomes does not yield a
-                        # chunk window, so bound its evidence buffer here. The
-                        # candidate remains unserved until final verification.
-                        stage_ingestion_entry_batch(
-                            conn,
-                            tuple(_pending),
-                            checkpoint_cadence=checkpoint_cadence,
-                        )
-                        _pending.clear()
-                    if cancel_requested():
-                        raise BuildCancelled(
-                            "build cancelled after a durable source batch; "
-                            "candidate remains resumable"
-                        )
-
-                def _record_completed(_source, _path, _outcome, _chunks):
-                    nonlocal source_done
-                    source_done += 1
-                    source_progress.update(source_done)
-                    if cancel_requested():
-                        raise BuildCancelled(
-                            "build cancelled after a durable source batch; "
-                            "candidate remains resumable"
-                        )
-
-                # A suspended walk keeps its frozen input plan active for this
-                # whole context, so a stop between windows must end it here,
-                # not whenever its frame happens to be collected.
-                with closing(
-                    iter_workspace_chunk_windows(
-                        pcfg,
-                        max_groups=ROW_WINDOW_GROUPS,
-                        projector=projector,
-                        geometry=geometry,
-                        git_state=git_state,
-                        source_plan=workspace_source_plan,
-                        on_started=_record_started,
-                        on_parsed=_record_parse,
-                        on_projected=_record_projected,
-                        on_completed=_record_completed,
-                    )
-                ) as windows:
-                    while True:
-                        with metrics.measure("parse"):
-                            try:
-                                window = next(windows)
-                            except StopIteration:
-                                break
-                        for chunk in window:
-                            chunk["workspace_id"] = entry.workspace_id
-                        projection = geometry.project(window)
-                        workspace_count += len(projection.passages)
-                        with metrics.measure("write"):
-                            stage_chunk_batch(
-                                conn,
-                                projection.passages,
-                                now_epoch=started_epoch,
-                                checkpoint_cadence=checkpoint_cadence,
-                                ingestion_entries=tuple(pending_ingestion_entries),
-                                overflow_parents=projection.overflow_parents,
-                                documents=tuple(pending_documents),
-                            )
-                            pending_ingestion_entries.clear()
-                            pending_documents.clear()
-                        if cancel_requested():
-                            raise BuildCancelled(
-                                "build cancelled after a durable source batch; "
-                                "candidate remains resumable"
-                            )
-                if pending_documents:
-                    raise RuntimeError(
-                        "a projected source document was never staged with its passages"
-                    )
-                if pending_ingestion_entries:
-                    with metrics.measure("write"):
-                        stage_ingestion_entry_batch(
-                            conn,
-                            tuple(pending_ingestion_entries),
-                            checkpoint_cadence=checkpoint_cadence,
-                        )
-                    pending_ingestion_entries.clear()
-                if cancel_requested():
-                    raise BuildCancelled(
-                        "build cancelled after a durable source batch; "
-                        "candidate remains resumable"
-                    )
-                with metrics.measure("write"):
-                    ingestion_reports.finalize_ingestion_report(conn, entry.workspace_id)
-                    conn.commit()
-                per_workspace.append((entry.workspace_id, workspace_count))
-        else:
-            candidate_activity.stop(detail="durable source rows already prepared")
-            candidate_activity_open = False
-            for prepared in workspaces:
-                ingestion_reports.verify_ingestion_report(
-                    conn,
-                    prepared.entry.workspace_id,
-                )
-            per_workspace = [
-                (
-                    str(prepared.entry.workspace_id),
-                    int(
-                        conn.execute(
-                            "SELECT COUNT(*) FROM chunks "
-                            "WHERE memory_id IS NULL AND workspace_id = ?",
-                            (prepared.entry.workspace_id,),
-                        ).fetchone()[0]
-                    ),
-                )
-                for prepared in workspaces
-            ]
-
-        if source_cancel_guard is not None:
-            source_cancel_guard.__exit__(None, None, None)
-            source_cancel_guard = None
-        if source_progress is not None:
-            source_progress.__exit__(None, None, None)
-            source_progress = None
-            # Leave a durable receipt for the whole intake stage (walk +
-            # admission + parse + staging) before the next bar replaces the
-            # line — the operator needs the totals to outlive the animation.
-            staged_rows = sum(count for _ws, count in per_workspace)
-            flagged_total = sum(
-                len(
-                    getattr(
-                        getattr(prepared.config, "admission_report", None),
-                        "unsure",
-                        (),
-                    )
-                    or ()
-                )
-                for prepared in workspaces
-            )
-            term.step(
-                "ok",
-                "Sources detected",
-                detail=(
-                    f"{term.count(source_total, 'file')} across "
-                    f"{term.count(len(workspaces), 'workspace')}; "
-                    f"{term.count(staged_rows, 'chunk')} staged"
-                    + (
-                        f"; {flagged_total} admission-flagged for review"
-                        if flagged_total
-                        else ""
-                    )
-                ),
-                stream=sys.stderr,
-            )
-
-        reuse_activity = task(
-            "Matching reusable vectors", stream=sys.stderr,
+        rows_staged, workspace_counts = _take_in_sources(
+            run,
+            seeded=seeded,
+            source_revision=source_revision,
+            compatibility=compatibility,
+            finalized_candidate=finalized_candidate,
         )
-        reuse_activity.__enter__()
-        reuse_activity_open = True
-
-        workspace_counts = dict(per_workspace)
-        for prepared in workspaces:
-            entry = prepared.entry
-            discovery._guard_declared_source_data_loss(
-                prepared.config,
-                previous_counts.get(entry.workspace_id, {}),
-                workspace_id=entry.workspace_id,
-                allow_empty=bool(envconf.get("DAECORE_ALLOW_EMPTY_REBUILD")),
-                other_chunk_count=workspace_counts.get(entry.workspace_id, 0),
-            )
-        if rows_need_staging:
-            with metrics.measure("write"):
-                finalize_row_staging(conn)
-
-        metrics.vectors_reused_candidate = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM vec_chunks v WHERE EXISTS ("
-                "SELECT 1 FROM chunk_search_atoms r WHERE r.atom_id=v.rowid "
-                "AND r.memory_id IS NULL)"
-            ).fetchone()[0]
+        work = _settle_rows(
+            run, rows_staged=rows_staged, previous_counts=previous_counts, workspace_counts=workspace_counts,
         )
-        serving_reuse = None
-        if (
-            reuse_inference_artifacts
-            and _serving_vectors_compatible(serving, contract)
-        ):
-            with metrics.measure("write"):
-                serving_reuse = reuse_serving_vectors(
-                    conn,
-                    serving,
-                    checkpoint_cadence=checkpoint_cadence,
-                )
-            metrics.vectors_reused_serving += serving_reuse.reused
-            metrics.bytes_reused += serving_reuse.bytes_reused
-        # Model work is per distinct text; coverage receipts remain per chunk.
-        # Count and estimate pending work in one pass without expanding copies.
-        missing = embed_units = 0
-        for (length,) in conn.execute(
-            "SELECT a.content_length FROM search_atoms a "
-            "LEFT JOIN vec_chunks v ON v.rowid=a.atom_id WHERE v.rowid IS NULL "
-            "AND EXISTS (SELECT 1 FROM chunk_search_atoms r "
-            "WHERE r.atom_id=a.atom_id AND r.memory_id IS NULL)"
-        ):
-            missing += 1
-            embed_units += build_residency._estimate_embed_progress_units_from_len(
-                int(length or 0), contract.embedder_model,
-            )
-        reuse_activity.stop(
-            detail=(
-                f"{term.count(sum(workspace_counts.values()), 'corpus chunk')} · "
-                f"{term.count(metrics.vectors_reused_candidate + metrics.vectors_reused_serving, 'vector')} reused · "
-                f"{missing:,} to embed"
-            )
-        )
-        reuse_activity_open = False
-        with Progress(
-            "Embedding texts", missing, work_total=embed_units, stream=sys.stderr,
-        ) as ingest_progress:
-            note_sink["write"] = ingest_progress.set_note
-            if missing and embedder is None:
-                embedder = embedders.make_embedder(
-                    providers=embedders.embedder_providers(),
-                    model_id=contract.embedder_model,
-                )
-            # Model loading is not part of the steady-state inference rate.
-            ingest_progress.rebaseline_eta()
-            metrics.mark_embed_started()
-            embed_started = time.perf_counter()
-
-            completed_units = 0
-
-            def _embed_progress(done: int, total: int, lengths) -> None:
-                nonlocal completed_units
-                completed_units += sum(
-                    build_residency._estimate_embed_progress_units_from_len(length, contract.embedder_model)
-                    for length in lengths
-                )
-                ingest_progress.update(done, work_done=completed_units)
-
-            with defer_first_sigint() as cancel_requested:
-                cancel_requested = _compose_preemption(
-                    cancel_requested,
-                    yield_to_manual_priority=yield_to_manual_priority,
-                )
-                with metrics.measure("embed"):
-                    vector_metrics = embed_missing_vectors(
-                        conn,
-                        embedder,
-                        batch_size=embedders.EMBED_BATCH_SIZE,
-                        checkpoint_cadence=checkpoint_cadence,
-                        governor=governor,
-                        on_progress=_embed_progress,
-                        cancel_requested=cancel_requested,
-                    )
-            ingest_progress.update(missing, work_done=embed_units)
-        embed_seconds = time.perf_counter() - embed_started
-        metrics.vectors_embedded += vector_metrics.embedded
-        if (
-            metrics.candidate_adopted
-            and compatibility is CandidateCompatibility.EXACT
-            and vector_metrics.embedded
-        ):
-            metrics.repeated_work_upper_bound_items = min(
-                embedders.EMBED_BATCH_SIZE,
-                metrics.vectors_reused_candidate + vector_metrics.embedded,
-            )
-
-        from daecore.testing.crashpoints import crashpoint
-
-        crashpoint("build-corpus-complete")
-        with metrics.measure("memory"):
-            memory_metrics = _project_memories(
-                conn,
-                serving=serving,
-                root_config=root_config,
-                contract=contract,
-                embedder=embedder,
-                now_epoch=started_epoch,
-                reuse_inference_artifacts=reuse_inference_artifacts,
-            )
-        crashpoint("build-memory-projection-committed")
-        metrics.memory_vectors_reused += memory_metrics.reused
-        metrics.memory_vectors_embedded += memory_metrics.embedded
-        memory_rows = memory_metrics.projected
-
-        from daecore.config import effective_embedder_max_seq
-        from daecore.inference.model.registry import embed_model_fingerprint
-
-        with metrics.measure("write"):
-            metadata.set_meta(conn, "embedder_model", contract.embedder_model)
-            metadata.set_meta(
-                conn,
-                "embedder_fingerprint",
-                embed_model_fingerprint(contract.embedder_model),
-            )
-            metadata.set_meta(conn, "embedder_dim", str(contract.embedder_dim))
-            metadata.set_meta(
-                conn,
-                "embedder_max_seq",
-                str(effective_embedder_max_seq(contract.embedder_model)),
-            )
-            metadata.set_meta(conn, "indexed_at", str(started_epoch))
-            metadata.set_meta(conn, "indexed_at_micro", repr(started_micro))
-            metadata.set_meta(conn, "rebuild_nonce", uuid4().hex)
-            freshness_signature = (
-                root_config.registry_signature
-                if root_config.is_global
-                else root_config.index_signature()
-            )
-            if not freshness_signature:
-                raise ValueError("build config has no serving freshness signature")
-            metadata.set_meta(conn, "config_hash", freshness_signature)
-            authority_geometry_hash = getattr(
-                root_config, 'authority_geometry_hash', None,
-            )
-            if authority_geometry_hash:
-                from daecore.config import AUTHORITY_GEOMETRY_HASH_META
-
-                metadata.set_meta(
-                    conn,
-                    AUTHORITY_GEOMETRY_HASH_META,
-                    authority_geometry_hash,
-                )
-            metadata.set_meta(
-                conn,
-                "embedding_semantic_sha256",
-                contract.embedding_sha256,
-            )
-            metadata.set_meta(
-                conn,
-                "embed_compat_contract",
-                contract.embed_compat_contract,
-            )
-            metadata.set_meta(
-                conn,
-                "corpus_embed_provider",
-                contract.corpus_embed_provider,
-            )
-            metadata.set_meta(
-                conn,
-                "corpus_embed_realization",
-                contract.corpus_embed_realization,
-            )
-            metadata.set_meta(
-                conn,
-                "query_embed_realization",
-                contract.query_embed_realization,
-            )
-            metadata.set_meta(
-                conn,
-                "execution_profile",
-                contract.execution_profile,
-            )
-            metadata.set_meta(
-                conn,
-                "chunking_contract_version",
-                str(contract.chunking_contract_version),
-            )
-            # Only a whole build stamps the parser rules. Scoped builds and
-            # per-file updates leave other files as they were, so the stamp
-            # names the rules every file not parsed since still carries.
-            metadata.set_meta(
-                conn,
-                "parser_contract_version",
-                str(contract.parser_contract_version),
-            )
-            from daecore.chunking.contract import GEOMETRY_VERSION
-
-            metadata.set_meta(conn, "geometry_version", GEOMETRY_VERSION)
-            metadata.set_meta(
-                conn,
-                "passage_counter_sha256",
-                contract.passage_counter_sha256,
-            )
-            metadata.set_meta(
-                conn,
-                "passage_total_tokens",
-                str(contract.passage_total_tokens),
-            )
-            metadata.set_meta(
-                conn,
-                "resolver_contract_version",
-                str(contract.resolver_contract_version),
-            )
-            metadata.set_meta(
-                conn,
-                "memory_projection_status",
-                json.dumps(
-                    {
-                        "error_type": memory_metrics.error_type,
-                        "projected": memory_metrics.projected,
-                        "status": (
-                            "degraded" if memory_metrics.degraded else "complete"
-                        ),
-                    },
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ),
-            )
-            embed_ms_per_chunk = (
-                (embed_seconds * 1000 / vector_metrics.embedded)
-                if vector_metrics.embedded
-                else None
-            )
-            build_residency.record_ingest_perf(
-                conn,
-                build_residency._ingest_perf_sig(contract.embedder_model),
-                embed_ms=embed_ms_per_chunk,
-                embed_n=vector_metrics.embedded,
-            )
-            metadata.set_meta(
-                conn,
-                LAST_CANDIDATE_BUILD_METRICS_META,
-                json.dumps(
-                    metrics.persistent_dict(),
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ),
-            )
-            if decision is not None:
-                payload = decision.to_payload()
-                metadata.set_meta(
-                    conn,
-                    "residency_decision",
-                    json.dumps(payload, sort_keys=True, separators=(",", ":")),
-                )
-            for prepared in workspaces:
-                entry = prepared.entry
-                pcfg = prepared.config
-                workspace_resolution.persist_workspace_source_metadata(
-                    conn,
-                    workspace_id=entry.workspace_id,
-                    config=pcfg,
-                )
-            # Finalization is the point of no return for the checkpoint tables:
-            # it drops `build_sources`/`build_manifest`/`build_stages` and seals
-            # a receipt over the corpus rows as they stand. A caller that still
-            # has to reconcile the candidate against current sources defers it,
-            # because that work needs the sealed source revision to compare
-            # against and will move the very rows the receipt would hash.
-            if finalize:
-                finalize_build_state(conn)
-            conn.commit()
-            crashpoint("build-finalized")
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        result = {
-            "chunk_count": profiles.get_chunk_count(conn),
-            "workspace_chunks": profiles.get_workspace_chunk_counts(conn),
-            "workspaces": len(per_workspace),
-            "memory_rows": memory_rows,
-            "memory_projection_degraded": memory_metrics.degraded,
-            "memory_projection_error_type": memory_metrics.error_type,
-            "embedded": vector_metrics.embedded,
-            "cached": (
-                metrics.vectors_reused_candidate
-                + metrics.vectors_reused_serving
-            ),
-            "skipped": 0,
-            "metrics": metrics.as_dict(),
-            # Per-chunk throughput this build actually measured — the residency
-            # profile writer compares it against the pre-build baseline without
-            # re-opening the committed (possibly encrypted) target.
-            "ingest_perf_last": {
-                "embed_ms": embed_ms_per_chunk,
-                "embed_n": vector_metrics.embedded,
-            },
-        }
-        return result
-    finally:
-        try:
-            exc_info = sys.exc_info()
-            if source_cancel_guard is not None:
-                source_cancel_guard.__exit__(*exc_info)
-            if source_progress is not None:
-                source_progress.__exit__(*exc_info)
-            if reuse_activity_open:
-                reuse_activity.__exit__(*exc_info)
-            if candidate_activity_open:
-                candidate_activity.__exit__(*exc_info)
-        finally:
-            connections.close()
+        embedded = _embed_missing(run, work, embedder=embedder, compatibility=compatibility)
+        memory = _project_candidate_memories(run, embedded.embedder)
+        _seal_candidate(run, finalize=finalize, memory=memory, embedded=embedded, decision=decision)
+        return _candidate_result(run, memory=memory, embedded=embedded)
 
 
 __all__ = ["PreparedWorkspace", "run_candidate_pipeline"]

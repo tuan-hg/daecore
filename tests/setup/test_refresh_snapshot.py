@@ -24,7 +24,7 @@ from daecore.operation_files import WorkArea
 from daecore.parsers.auto import parse_auto_outcome
 from daecore.paths import home
 from daecore.retrieval import workspace_resolution
-from daecore.retrieval.build import ingest as build_ingest
+from daecore.retrieval.build import ingestion_report as build_report
 from daecore.retrieval.workspace_resolution import sources_to_manifest_data
 from daecore.setup import refresh_snapshot
 from daecore.storage.index import chunk_projection, connections, ingestion_reports, model_policy
@@ -278,8 +278,8 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
         config = frozen.workspace_configs["ws-a"]
         assert config.admission_report is not None
         parsed = parse_auto_outcome(document, source.name, {}, workspace)
-        entries = tuple(build_ingest.ingestion_report_seed_entries(config)) + tuple(
-            build_ingest.ingestion_entries_for_parse(
+        entries = tuple(build_report.ingestion_report_seed_entries(config)) + tuple(
+            build_report.ingestion_entries_for_parse(
                 config,
                 config.sources[0],
                 document,
@@ -292,7 +292,7 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
             chunk_projection.init_schema(conn, embed_dim=3)
             ingestion_reports.begin_ingestion_report(
                 conn,
-                **build_ingest.ingestion_report_header(config),
+                **build_report.ingestion_report_header(config),
             )
             ingestion_reports.upsert_ingestion_entries(conn, entries)
             summary = ingestion_reports.finalize_ingestion_report(conn, "ws-a")

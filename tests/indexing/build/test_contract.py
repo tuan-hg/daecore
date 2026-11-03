@@ -4,14 +4,18 @@ import hashlib
 import json
 from dataclasses import fields, replace
 
+from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION
+from daecore.documents.text import RESOLVER_CONTRACT_VERSION
 from daecore.retrieval.build.contract import (
     ArtifactDigest,
     BuildSemanticContract,
     SourceRevision,
     SourceSnapshotItem,
 )
+from daecore.retrieval.freshness import build_contract_meta_values
 from daecore.storage.index import schema
 from tests._helpers.build_contract import make_build_semantic_contract
+from tests._helpers.chunk_geometry import character_geometry
 
 
 def _semantic_contract() -> BuildSemanticContract:
@@ -41,6 +45,22 @@ def test_semantic_contract_digest_is_canonical_and_execution_bound() -> None:
     ).hexdigest()
     assert decoded["corpus_embed_provider"] == "CPUExecutionProvider"
     assert decoded["corpus_embed_realization"] == "int8-cpu"
+
+
+def test_serving_stamps_match_what_a_per_file_update_compares() -> None:
+    """A per-file update reads these against its geometry, and a mismatch forces a whole rebuild."""
+    geometry = character_geometry()
+    expected = build_contract_meta_values(geometry)
+    contract = make_build_semantic_contract(
+        chunking_contract_version=CHUNKING_CONTRACT_VERSION,
+        resolver_contract_version=RESOLVER_CONTRACT_VERSION,
+        passage_counter_sha256=geometry.counter.identity,
+        passage_total_tokens=geometry.max_total_tokens,
+    )
+
+    stamps = contract.serving_meta()
+
+    assert {key: stamps[key] for key in expected} == expected
 
 
 def test_nonsemantic_batch_tuning_is_not_a_build_contract_field() -> None:

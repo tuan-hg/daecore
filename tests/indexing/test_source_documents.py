@@ -8,7 +8,9 @@ be split into passages, a plain-text notes file and a JSON Lines record file.
 from __future__ import annotations
 
 import shutil
+import time
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -17,7 +19,8 @@ import pytest
 from daecore.config import Config, LiveReindexConfig, SourceConfig
 from daecore.documents.outline import HeadingLocator, match_heading
 from daecore.retrieval import delta, workspace_resolution
-from daecore.retrieval.build import global_build
+from daecore.retrieval.build import global_build, workspace_build
+from daecore.retrieval.build import source as build_source
 from daecore.storage.index import connections, document_writers, errors, metadata, model_policy
 from daecore.storage.index import document_state as documents
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
@@ -160,6 +163,62 @@ def test_per_file_full_and_cold_builds_record_identical_documents(workspace) -> 
     assert _documents(cfg) == by_delta
     _build(cfg, cold=True)
     assert _documents(cfg) == by_delta
+
+
+def test_a_file_in_two_sources_keeps_one_document_on_the_whole_and_scoped_paths(workspace) -> None:
+    """Two sources listing one file still give it one document, whichever build indexes it."""
+    cfg = _config(workspace)
+    cfg = replace(cfg, sources=(*cfg.sources, SourceConfig(name='overlap', path='docs', files=('guide.md',), parser='auto')))
+    _build(cfg)
+    whole = _documents(cfg)
+    assert sum(path == 'docs/guide.md' for path in whole) == 1
+
+    scoped = workspace_build.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
+
+    assert scoped.get('scoped') is True
+    assert _documents(cfg) == whole
+
+
+def test_whole_and_scoped_builds_stamp_the_same_identity(workspace) -> None:
+    """A per-file update and every staleness check read these stamps, whichever build wrote them."""
+    cfg = _config(workspace)
+    keys = ('embedder_model', 'embedder_fingerprint', 'embedder_dim', 'embedder_max_seq', 'chunking_contract_version',
+            'geometry_version', 'passage_counter_sha256', 'passage_total_tokens', 'resolver_contract_version')
+
+    def stamps():
+        with closing(connections.open_db(cfg.index_path)) as conn:
+            return {key: metadata.get_meta(conn, key) for key in (*keys, 'rebuild_nonce')}
+
+    _build(cfg)
+    whole = stamps()
+    workspace_build.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
+    scoped = stamps()
+
+    assert all(whole[key] for key in keys)
+    assert {key: scoped[key] for key in keys} == {key: whole[key] for key in keys}
+    assert scoped['rebuild_nonce'] != whole['rebuild_nonce']
+
+
+@pytest.mark.parametrize('scoped', [False, True])
+def test_the_freshness_watermark_predates_reading_the_sources(workspace, monkeypatch, scoped) -> None:
+    """A file edited while a build runs must still read as newer than the index it produces."""
+    cfg = _config(workspace)
+    _build(cfg)
+    first_read = []
+    parse_source_path = build_source.parse_source_path
+
+    def noting_the_read(source, path, repo_root):
+        first_read.append(time.time())
+        return parse_source_path(source, path, repo_root)
+
+    monkeypatch.setattr(build_source, 'parse_source_path', noting_the_read)
+    if scoped:
+        workspace_build.build_workspace_index(cfg, load_registry(), _WSID, workspace_config_override=cfg)
+    else:
+        _build(cfg)
+
+    with closing(connections.open_db(cfg.index_path)) as conn:
+        assert float(metadata.get_meta(conn, 'indexed_at_micro')) <= first_read[0]
 
 
 def test_a_filename_with_leading_spaces_keeps_its_identity_on_every_build_path(workspace) -> None:

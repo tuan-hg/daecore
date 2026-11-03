@@ -60,10 +60,35 @@ def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch):
         pipeline.run_candidate_pipeline(
             SimpleNamespace(), workspaces=(), candidate_path=tmp_path / 'candidate.db',
             serving_path=path, contract=_contract(), source_revision=None,
-            compatibility=None, target_encryption_key=None, geometry=None,
+            compatibility=None, target_encryption_key=None, embedder=None, geometry=None,
         )
     assert catalog._closed
     assert catalog._leases == 0
+
+
+def test_a_serving_index_under_another_key_never_seeds_the_candidate(tmp_path, monkeypatch):
+    """A copy keeps the serving key, which the candidate's own key could never open."""
+    path = tmp_path / 'serving.db'
+    writer = connections.open_db(path)
+    chunk_projection.init_schema(writer, embed_dim=3)
+    writer.commit()
+    writer.close()
+    copied = []
+
+    def stop_after_the_decision(*_args, **_kwargs):
+        raise OSError('the seeding decision is made')
+
+    monkeypatch.setattr(connections, 'snapshot_index_copy', lambda *args: copied.append(args))
+    monkeypatch.setattr(connections, 'open_db', stop_after_the_decision)
+
+    with pytest.raises(OSError, match='the seeding decision is made'):
+        pipeline.run_candidate_pipeline(
+            SimpleNamespace(), workspaces=(), candidate_path=tmp_path / 'candidate.db',
+            serving_path=path, contract=_contract(), source_revision=None,
+            compatibility=None, target_encryption_key=b'k' * 32, embedder=None, geometry=None,
+        )
+
+    assert copied == []
 
 
 def _memory_record(content: str) -> MemoryRecord:

@@ -10,7 +10,7 @@ from daecore.filesystem_walk import physical_path
 from daecore.parsers.auto import parse_auto_outcome
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery
-from daecore.retrieval.build import ingest as build_ingest
+from daecore.retrieval.build import ingestion_report as build_report
 from daecore.storage.index import chunk_projection, connections, ingestion_reports, model_policy
 from daecore.workspace.registry import WorkspaceEntry
 
@@ -108,8 +108,8 @@ def test_declared_overlap_finalizes_without_redundant_discovery_admission(
     config, document = _resolved_hybrid_config(tmp_path)
     source = next(item for item in config.sources if item.origin == "declared")
     outcome = parse_auto_outcome(document, source.name, {}, config.repo_root)
-    entries = tuple(build_ingest.ingestion_report_seed_entries(config)) + tuple(
-        build_ingest.ingestion_entries_for_parse(
+    entries = tuple(build_report.ingestion_report_seed_entries(config)) + tuple(
+        build_report.ingestion_entries_for_parse(
             config,
             source,
             document,
@@ -134,7 +134,7 @@ def test_declared_overlap_finalizes_without_redundant_discovery_admission(
         chunk_projection.init_schema(conn, embed_dim=3)
         ingestion_reports.begin_ingestion_report(
             conn,
-            **build_ingest.ingestion_report_header(config),
+            **build_report.ingestion_report_header(config),
         )
         ingestion_reports.upsert_ingestion_entries(conn, entries)
         summary = ingestion_reports.finalize_ingestion_report(conn, "ws-hybrid")

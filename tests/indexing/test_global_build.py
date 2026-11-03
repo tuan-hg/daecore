@@ -100,12 +100,20 @@ def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
         conn.close()
 
 
-def _build_global(global_config, registry, *, cold=False):
-    with mock.patch.dict(os.environ), mock.patch.object(
-        embedders, "make_embedder", return_value=_FakeEmbedder()
-    ):
+def _build_global(global_config, registry, *, cold=False, make_embedder=None, **options):
+    make_embedder = make_embedder or mock.Mock(return_value=_FakeEmbedder())
+    with mock.patch.dict(os.environ), mock.patch.object(embedders, "make_embedder", make_embedder):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        return global_build.build_global_index(global_config, registry, cold=cold)
+        return global_build.build_global_index(global_config, registry, cold=cold, **options)
+
+
+def _single_workspace(tmp_path, documents):
+    root = tmp_path / "repo-a"
+    for name, body in documents.items():
+        _make_workspace(root, doc_name=name, body=body)
+    register_workspace(_entry("ws-a", root, "repo-a"))
+    _sync_stanzas()
+    return load_config(repo_root=root)
 
 
 def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
@@ -834,6 +842,118 @@ def test_a_build_stopped_between_windows_leaves_no_frozen_input_plan_behind(tmp_
     assert stopped.value is not None
     assert resumed["metrics"]["candidate_adopted"] is True
     assert _chunks_by_workspace(cfg.index_path) == {"ws-a": 3}
+
+
+def test_a_long_run_of_files_without_passages_keeps_its_evidence_bounded(tmp_path, monkeypatch):
+    """Files that yield no window never reach a chunk batch, so their report entries need their own flush."""
+    from daecore.retrieval.build import pipeline
+
+    cfg = _single_workspace(tmp_path, {
+        **{f"empty-{index}.md": "" for index in range(4)},
+        "real.md": "# Real\n\nOne passage keeps the workspace populated.\n",
+    })
+    flushed = []
+    stage_entries = pipeline.stage_ingestion_entry_batch
+
+    def counted(conn, entries, **options):
+        flushed.append(len(entries))
+        return stage_entries(conn, entries, **options)
+
+    monkeypatch.setattr(pipeline, "_INGESTION_ENTRY_BATCH", 2)
+    monkeypatch.setattr(pipeline, "stage_ingestion_entry_batch", counted)
+    _build_global(cfg, load_registry())
+
+    assert len(flushed) >= 4
+    assert max(flushed) <= 2
+
+
+def test_a_cancel_is_seen_as_soon_as_a_file_finishes(tmp_path, monkeypatch):
+    """A file with no passages has no window to stop at, so its own completion must stop the walk."""
+    from daecore.retrieval.build import pipeline
+    from daecore.retrieval.build import source as build_source
+    from daecore.retrieval.build.vectors import BuildCancelled
+
+    cfg = _single_workspace(tmp_path, {"a-empty.md": "", "b-empty.md": "", "c.md": "# C\n\nNever reached.\n"})
+    finished = []
+    parsed = []
+    walk = pipeline.iter_workspace_chunk_windows
+    parse = build_source.parse_source_path
+
+    def noting_completion(config, **options):
+        completed = options["on_completed"]
+
+        def note(*args):
+            finished.append(True)
+            completed(*args)
+
+        return walk(config, **{**options, "on_completed": note})
+
+    def noting_parse(source, path, repo_root):
+        parsed.append(Path(path).name)
+        return parse(source, path, repo_root)
+
+    @contextmanager
+    def stop_once_a_file_finishes():
+        yield lambda: bool(finished)
+
+    monkeypatch.setattr(pipeline, "iter_workspace_chunk_windows", noting_completion)
+    monkeypatch.setattr(build_source, "parse_source_path", noting_parse)
+    monkeypatch.setattr(pipeline, "defer_first_sigint", stop_once_a_file_finishes)
+    with pytest.raises(BuildCancelled, match="durable source batch"):
+        _build_global(cfg, load_registry())
+
+    assert parsed == ["a-empty.md"]
+
+
+def test_only_a_build_that_opted_in_steps_aside_for_a_manual_refresh(tmp_path, monkeypatch):
+    """One operator command must never cancel another, while automatic work gives way to it."""
+    from daecore.retrieval.build import pipeline
+    from daecore.retrieval.build.vectors import BuildCancelled
+
+    cfg = _single_workspace(tmp_path, {"a.md": "# A\n\nWords for an index.\n"})
+    monkeypatch.setattr(pipeline, "manual_build_priority_requested_by_other", lambda: True)
+
+    with pytest.raises(BuildCancelled, match="durable source batch"):
+        _build_global(cfg, load_registry(), yield_to_manual_priority=True)
+
+    assert _build_global(cfg, load_registry())["chunk_count"] == 1
+
+
+def test_a_rebuild_with_nothing_to_embed_never_builds_an_embedder(tmp_path):
+    """Loading a model is the slowest step of a build, and an unchanged corpus has no use for one."""
+    cfg = _single_workspace(tmp_path, {"a.md": "# A\n\nWords that stay embedded.\n"})
+    _build_global(cfg, load_registry())
+    make_embedder = mock.Mock(side_effect=AssertionError("nothing needed an embedder"))
+
+    _build_global(cfg, load_registry(), make_embedder=make_embedder)
+
+    make_embedder.assert_not_called()
+
+
+def test_memory_projection_reuses_the_embedder_the_corpus_loaded(tmp_path, monkeypatch):
+    """One build loads its model once; a second load would hold two copies of it in memory."""
+    from daecore.retrieval.build import pipeline
+
+    cfg = _single_workspace(tmp_path, {"a.md": "# A\n\nWords that need embedding.\n"})
+    corpus_embedders, memory_embedders = [], []
+    embed_missing_vectors = pipeline.embed_missing_vectors
+    project_memories = pipeline._project_memories
+
+    def noting_the_corpus(conn, embedder, **options):
+        corpus_embedders.append(embedder)
+        return embed_missing_vectors(conn, embedder, **options)
+
+    def noting_memory(conn, **options):
+        memory_embedders.append(options["embedder"])
+        return project_memories(conn, **options)
+
+    monkeypatch.setattr(pipeline, "embed_missing_vectors", noting_the_corpus)
+    monkeypatch.setattr(pipeline, "_project_memories", noting_memory)
+
+    _build_global(cfg, load_registry())
+
+    assert len(corpus_embedders) == 1
+    assert memory_embedders == corpus_embedders
 
 
 def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):

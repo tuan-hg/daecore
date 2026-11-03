@@ -158,6 +158,30 @@ class BuildSemanticContract:
     def sha256(self) -> str:
         return sha256_text(self.canonical_json)
 
+    def serving_meta(self) -> dict[str, str]:
+        """The stamps a published generation carries for this contract.
+
+        Only a whole build stamps the parser rules. Scoped builds and per-file
+        updates leave other files as they were, so the stamp names the rules
+        every file not parsed since still carries.
+        """
+        from daecore.chunking.contract import GEOMETRY_VERSION
+
+        return {
+            "embedding_semantic_sha256": self.embedding_sha256,
+            "embed_compat_contract": self.embed_compat_contract,
+            "corpus_embed_provider": self.corpus_embed_provider,
+            "corpus_embed_realization": self.corpus_embed_realization,
+            "query_embed_realization": self.query_embed_realization,
+            "execution_profile": self.execution_profile,
+            "chunking_contract_version": str(self.chunking_contract_version),
+            "parser_contract_version": str(self.parser_contract_version),
+            "geometry_version": GEOMETRY_VERSION,
+            "passage_counter_sha256": self.passage_counter_sha256,
+            "passage_total_tokens": str(self.passage_total_tokens),
+            "resolver_contract_version": str(self.resolver_contract_version),
+        }
+
     @property
     def embedding_sha256(self) -> str:
         """Exact dense-vector semantics safe for byte-for-byte cache reuse."""

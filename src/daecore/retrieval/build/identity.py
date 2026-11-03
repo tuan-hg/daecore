@@ -17,7 +17,7 @@ from daecore.retrieval.build.contract import (
     SourceSnapshotItem,
     embedding_semantic_sha256,
 )
-from daecore.storage.index import model_policy, schema
+from daecore.storage.index import metadata, model_policy, schema
 
 
 class BuildIdentityError(ValueError):
@@ -369,6 +369,30 @@ def semantic_contract_for_build(
     )
 
 
+def stamp_index_identity(
+    conn,
+    config,
+    *,
+    embedder_model: str,
+    embedder_dim: int,
+    watermark: metadata.IndexWatermark,
+    config_hash: str,
+) -> None:
+    """Stamp what every whole or scoped build records: embedder, freshness and configuration."""
+    from daecore.config import AUTHORITY_GEOMETRY_HASH_META, effective_embedder_max_seq
+    from daecore.inference.model.registry import embed_model_fingerprint
+
+    metadata.set_meta(conn, "embedder_model", embedder_model)
+    metadata.set_meta(conn, "embedder_fingerprint", embed_model_fingerprint(embedder_model))
+    metadata.set_meta(conn, "embedder_dim", str(embedder_dim))
+    metadata.set_meta(conn, "embedder_max_seq", str(effective_embedder_max_seq(embedder_model)))
+    watermark.stamp(conn)
+    metadata.set_meta(conn, "config_hash", config_hash)
+    authority_geometry_hash = getattr(config, "authority_geometry_hash", None)
+    if authority_geometry_hash:
+        metadata.set_meta(conn, AUTHORITY_GEOMETRY_HASH_META, authority_geometry_hash)
+
+
 __all__ = [
     "BuildIdentityError",
     "embedding_semantic_sha256_for_config",
@@ -379,4 +403,5 @@ __all__ = [
     "source_revision_from_configs",
     "stage_embedder_bundle",
     "stage_passage_tokenizer",
+    "stamp_index_identity",
 ]

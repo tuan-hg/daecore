@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import sys
+import time
 from collections import deque
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
@@ -51,23 +52,19 @@ class CapturedSources:
         """Use the same parser/document meaning without embeddings or ranking."""
         from daecore.documents.record_units import record_dependency_texts
         from daecore.retrieval.build.source import iter_workspace_chunk_windows
-        from daecore.retrieval.document_projection import document_for_file
-        from daecore.retrieval.projection import CorpusProjector
-        from daecore.time_utils import format_time, utc_now
+        from daecore.retrieval.document_projection import CorpusPass
 
-        observed_at = format_time(utc_now())
-        projector = CorpusProjector(updated_at=observed_at)
+        corpus = CorpusPass.opened(None, at=time.time())
         for item in self.workspaces:
             discovery.validated_source_snapshots(item.config)
             documents = deque()
 
             def projected(_source, _path, outcome, chunks, *, workspace=item.entry.workspace_id, collected=documents):
-                document = document_for_file(workspace_id=workspace, outcome=outcome,
-                                              projected_chunks=chunks, observed_at=observed_at)
+                document = corpus.document(workspace_id=workspace, outcome=outcome, chunks=chunks)
                 if document is not None:
                     collected.append(document)
 
-            with closing(iter_workspace_chunk_windows(item.config, max_groups=1, projector=projector,
+            with closing(iter_workspace_chunk_windows(item.config, max_groups=1, projector=corpus.projector,
                                                       on_projected=projected)) as windows:
                 for _window in windows:
                     while documents:

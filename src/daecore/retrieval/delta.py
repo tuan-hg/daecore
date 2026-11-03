@@ -13,6 +13,7 @@ from daecore.inference import profile as execution_profile
 from daecore.retrieval import embedders, freshness, workspace_resolution
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import ingest as build_ingest
+from daecore.retrieval.build import ingestion_report as build_report
 from daecore.retrieval.build import source as build_source
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import (
@@ -411,7 +412,7 @@ def _readmission_evidence(config: Config, source_path_str: str) -> tuple[list, b
     admits the file."""
     readmission_entries = [
         entry
-        for entry in build_ingest.ingestion_report_seed_entries(config)
+        for entry in build_report.ingestion_report_seed_entries(config)
         if entry.source_path == source_path_str
         and entry.entry_kind in {"admission", "walker"}
     ]
@@ -527,35 +528,16 @@ def _project_file(
     resolved_workspace_id = str(workspace_id)
     for chunk in canonical_chunks:
         chunk["workspace_id"] = resolved_workspace_id
-    from datetime import UTC, datetime
+    from daecore.retrieval.document_projection import CorpusPass
 
-    from daecore.retrieval.projection import (
-        CorpusProjector,
-        read_previous_source_revisions,
-    )
-
-    projection_time = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-    CorpusProjector(
-        updated_at=projection_time,
-        previous_revisions=read_previous_source_revisions(conn),
-    ).project_source(canonical_chunks, source)
+    corpus = CorpusPass.opened(conn, at=time.time())
+    corpus.projector.project_source(canonical_chunks, source)
     if geometry is None:
         raise AssertionError("projected source has no passage geometry")
     projection = geometry.project(canonical_chunks)
     passages = projection.passages
     overflow_parents = projection.overflow_parents
-    from daecore.retrieval.document_projection import (
-        document_for_file,
-        read_previous_document_dates,
-    )
-
-    document = document_for_file(
-        workspace_id=resolved_workspace_id,
-        outcome=parse_outcome,
-        projected_chunks=canonical_chunks,
-        observed_at=projection_time,
-        previous_dates=read_previous_document_dates(conn),
-    )
+    document = corpus.document(workspace_id=resolved_workspace_id, outcome=parse_outcome, chunks=canonical_chunks)
     return passages, overflow_parents, document
 
 
@@ -608,14 +590,14 @@ def _record_ingestion_evidence(
         ingestion_reports.refresh_ingestion_report_header(
             conn,
             previous_report_sha256=previous_report.report_sha256,
-            **build_ingest.ingestion_report_header(config),
+            **build_report.ingestion_report_header(config),
         )
     if file_is_projected:
         ingestion_reports.upsert_ingestion_entries(
             conn,
             [
                 *readmission_entries,
-                *build_ingest.ingestion_entries_for_parse(
+                *build_report.ingestion_entries_for_parse(
                     config,
                     source,
                     abs_path,
@@ -735,10 +717,7 @@ def _write_delta_meta(
     stamped the watermark, as publication's reconciliation does.
     """
     if bump_watermark:
-        from uuid import uuid4 as _uuid4
-        metadata.set_meta(conn, 'indexed_at', str(now_epoch))
-        metadata.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-        metadata.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+        metadata.IndexWatermark(now_epoch, time.time()).stamp(conn)
     if refresh_discovered_admission:
         metadata.set_meta(
             conn,

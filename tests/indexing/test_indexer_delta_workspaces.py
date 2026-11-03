@@ -10,7 +10,7 @@ import pytest
 
 from daecore.config import Config
 from daecore.retrieval import delta
-from daecore.retrieval.build import ingest as build_ingest
+from daecore.retrieval.build import ingestion_report as build_report
 from daecore.retrieval.build import source as build_source
 from daecore.storage.index import chunk_projection, connections, ingestion_reports
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
@@ -78,11 +78,11 @@ class WorkspaceAwareDeltaTests:
                 )
                 ingestion_reports.begin_ingestion_report(
                     conn,
-                    **build_ingest.ingestion_report_header(config),
+                    **build_report.ingestion_report_header(config),
                 )
                 ingestion_reports.upsert_ingestion_entries(
                     conn,
-                    build_ingest.ingestion_entries_for_parse(
+                    build_report.ingestion_entries_for_parse(
                         config,
                         source,
                         source_file,

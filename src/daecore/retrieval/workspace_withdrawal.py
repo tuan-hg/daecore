@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import time
-import uuid
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -121,9 +120,7 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
                 # on another workspace must remain pending after withdrawal.
                 if metadata.get_meta(conn, 'config_hash') == expected_config_hash:
                     metadata.set_meta(conn, 'config_hash', config.registry_signature or '')
-                metadata.set_meta(conn, 'indexed_at', str(int(time.time())))
-                metadata.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-                metadata.set_meta(conn, 'rebuild_nonce', uuid.uuid4().hex)
+                metadata.IndexWatermark.now().stamp(conn)
                 # IndexConnection.commit owns native lexical synchronization
                 # and catalog payload durability; never bypass it with SQL COMMIT.
                 conn.commit()

@@ -3,13 +3,15 @@
 Every file whose passages the index projects gets exactly one document, built
 from the same parse: a text document's outline comes from the text its
 passages were cut from, and every document binds the parser input's hash. Full,
-cold, workspace and per-file builds all call this one function, so each of them
-records the same document for the same bytes.
+cold, workspace and per-file builds each open one :class:`CorpusPass`, so each of
+them records the same document for the same bytes.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
@@ -17,7 +19,9 @@ from daecore.documents.identity import normalize_path
 from daecore.documents.outline import outline_document
 from daecore.documents.text import normalize_document_text
 from daecore.evidence_dates import source_date
+from daecore.retrieval.projection import CorpusProjector, read_previous_source_revisions
 from daecore.storage.index.document_writers import IndexedDocument
+from daecore.time_utils import format_time
 
 
 @dataclass(frozen=True)
@@ -98,4 +102,32 @@ def document_for_file(
     )
 
 
-__all__ = ['document_for_file', 'read_previous_document_dates']
+@dataclass(frozen=True)
+class CorpusPass:
+    """One build's reading of its source files: when it saw them, and what it inherits."""
+
+    observed_at: str
+    projector: CorpusProjector
+    previous_dates: Mapping[tuple[str, str], PreviousDocumentDate]
+
+    @classmethod
+    def opened(cls, predecessor, *, at: float) -> CorpusPass:
+        """Start a pass at ``at``, in epoch seconds, over a connection; None means no predecessor."""
+        observed_at = format_time(datetime.fromtimestamp(at, tz=UTC))
+        if predecessor is None:
+            return cls(observed_at, CorpusProjector(updated_at=observed_at), {})
+        return cls(
+            observed_at,
+            CorpusProjector(updated_at=observed_at, previous_revisions=read_previous_source_revisions(predecessor)),
+            read_previous_document_dates(predecessor),
+        )
+
+    def document(self, *, workspace_id: str, outcome, chunks: list[dict]) -> IndexedDocument | None:
+        """The document for one file's projected passages; None when it has none."""
+        return document_for_file(
+            workspace_id=workspace_id, outcome=outcome, projected_chunks=chunks,
+            observed_at=self.observed_at, previous_dates=self.previous_dates,
+        )
+
+
+__all__ = ['CorpusPass', 'document_for_file', 'read_previous_document_dates']

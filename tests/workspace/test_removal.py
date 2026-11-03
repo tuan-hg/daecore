@@ -112,6 +112,22 @@ def test_withdrawal_never_attests_an_unapplied_policy(installation, pending_othe
         assert actual == load_config().registry_signature
 
 
+def test_withdrawal_marks_the_index_as_rewritten(installation):
+    """Readers compare these stamps to notice that the served index changed under them."""
+    first, _second, base, _memory = installation
+
+    def stamps():
+        with closing(connections.open_db_readonly(base, encryption_key=KEY, allow_wal=True)) as conn:
+            return metadata.get_meta(conn, 'rebuild_nonce'), metadata.get_meta(conn, 'indexed_at_micro')
+
+    before = stamps()
+    finish_removal(first)
+    nonce, indexed_at_micro = stamps()
+
+    assert nonce != before[0]
+    assert indexed_at_micro != before[1]
+
+
 def test_read_only_preflight_excludes_missing_roots_without_changing_registry(installation):
     from pathlib import Path
 

@@ -305,6 +305,7 @@ TEST_INTERNALS = {
         'daecore.retrieval.build.capture',
         'daecore.retrieval.build.contract',
         'daecore.retrieval.build.ingest',
+        'daecore.retrieval.build.ingestion_report',
         'daecore.retrieval.build.inventory',
         'daecore.retrieval.build.memory',
         'daecore.retrieval.build.metrics',

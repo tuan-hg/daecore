@@ -30,6 +30,7 @@ from daecore.storage.index import chunk_projection, connections, metadata, model
 # connections.open_db.
 from daecore.storage.index.generations import index_exists
 from daecore.workspace.registry import Registry, WorkspaceEntry
+from tests._helpers.chunk_geometry import character_geometry
 from tests._helpers.model_stubs import model_free_release_stack
 
 # Run every test in this module under the registered store+index write capability; index builds and
@@ -555,7 +556,8 @@ def test_first_workspace_joins_a_memory_index_without_a_full_rebuild(tmp_path, m
 
     registry = Registry(workspaces=(_make_entry("ws-a", root),))
     _persist_registry_and_stanzas(registry)
-    with _patch_embedder(seed=2), mock.patch(
+    # Memory has no passages to cut, so this first build sets their geometry.
+    with _patch_embedder(seed=2, geometry=character_geometry(2048)), mock.patch(
         "daecore.retrieval.build.global_build.build_global_index",
         side_effect=AssertionError("the first workspace must not rebuild memory"),
     ):
@@ -565,6 +567,59 @@ def test_first_workspace_joins_a_memory_index_without_a_full_rebuild(tmp_path, m
     assert result["workspace_chunks"] == {"ws-a": 1}
     assert _memory_rows(index_path) == memory
     assert _citation_statuses(index_path) == ["current"]
+    with closing(connections.open_db(index_path)) as conn:
+        assert metadata.get_meta(conn, "passage_total_tokens") == "2048"
+
+
+def test_a_scoped_build_keeps_each_passage_its_own_vector(tmp_path, monkeypatch):
+    """Unchanged passages reuse their stored vectors, and each must stay with its own passage."""
+    from contextlib import closing
+
+    from tests.indexing.build.equivalence import _vectors
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
+    root = _make_ws_root(tmp_path, "ws-a", "# A\n\nFirst words.\n")
+    (root / "docs" / "other.md").write_text("# B\n\nOther words.\n", encoding="utf-8")
+    index_path = tmp_path / "home" / "index.db"
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    registry = Registry(workspaces=(_make_entry("ws-a", root),))
+    _persist_registry_and_stanzas(registry)
+    with _patch_embedder(seed=1):
+        build_global_index(_load_config(root, index_path), registry)
+    with closing(connections.open_db(index_path)) as conn:
+        before = _vectors(conn)
+    assert len(set(before.values())) == 2
+
+    with _patch_embedder(seed=2):
+        result = build_workspace_index(_load_config(root, index_path), registry, "ws-a")
+
+    assert result.get("scoped") is True
+    assert result["cached"] == 2
+    with closing(connections.open_db(index_path)) as conn:
+        assert _vectors(conn) == before
+
+
+def test_a_discovery_only_workspace_that_empties_is_refused(tmp_path, monkeypatch):
+    """No declared source collapsed here, so only the empty-result guard stands before the delete."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DAECORE_CLASSIFIER_DIR", "")
+    monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
+    root = _make_ws_root(tmp_path, "ws-a", "# A\n\nDiscovered words.\n")
+    index_path = tmp_path / "home" / "index.db"
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    registry = Registry(workspaces=(_make_entry("ws-a", root),))
+    _persist_registry_and_stanzas(registry, overrides={"ws-a": ""})
+    with _patch_embedder():
+        build_global_index(_load_config(root, index_path), registry)
+    before = _corpus_row_ids(index_path, "ws-a")
+    assert before
+    (root / "docs" / "main.md").unlink()
+
+    with _patch_embedder(), pytest.raises(EmptyRebuildError, match="refusing to wipe"):
+        build_workspace_index(_load_config(root, index_path), registry, "ws-a")
+
+    assert _corpus_row_ids(index_path, "ws-a") == before
 
 
 # ---------------------------------------------------------------------------
