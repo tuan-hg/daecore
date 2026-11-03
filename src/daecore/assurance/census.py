@@ -9,7 +9,8 @@ from enum import Enum
 # tables the schemas expect.
 STORE_TABLES = frozenset({
     "canonical_citations", "daecore_meta", "durable_reference_index", "event_activity", "events",
-    "facet_label_attempts", "facet_labels", "mirror_reconcile_state", "mutation_invocation_references", "mutation_invocations", "projection_outbox",
+    "facet_label_attempts", "facet_labels", "mirror_reconcile_state", "mutation_invocation_references", "mutation_invocations",
+    "name_coverage", "name_observations", "name_targets", "projection_outbox",
     "query_occurrences", "query_result_links", "record_holds", "record_queries", "records", "records_fts",
     "records_fts_config", "records_fts_data", "records_fts_docsize", "records_fts_idx", "response_writes",
     "runtime_state", "stamp_ledger",

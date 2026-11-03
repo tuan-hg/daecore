@@ -266,11 +266,21 @@ def _route_under_new_policy(corpus, request, stanza):
         load_authority_document,
         resolve_workspace_policy,
     )
-    from daecore.storage.index.generations import generation_lease
+    from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
 
     held = ExitStack()
     request.addfinalizer(held.close)
-    held.enter_context(generation_lease(corpus.base))
+
+    def leased() -> bool:
+        # The watcher's startup replay of the fixture's edit holds the lease
+        # while it applies; a slow host can still be applying it here.
+        try:
+            held.enter_context(generation_lease(corpus.base))
+        except GenerationLeaseHeldError:
+            return False
+        return True
+
+    wait_for(leased)
     corpus.guide.write_bytes(b'# Guide\n\nEdited notes.\n')
     corpus.harness.emit(FileModifiedEvent(str(corpus.guide)))
     authority = authority_config_path()

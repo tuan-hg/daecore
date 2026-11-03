@@ -23,9 +23,9 @@ def test_authority_open_is_bounded_and_recovers(tmp_path, canonical_store_author
             path = writer.store_path
         key = KEY
 
-        def read():
+        def read(seconds):
             with closing(SqlcipherBackend(path.parent, KEY, mode='recovery-ro')) as reader:
-                with reader.metadata_snapshot(timeout_seconds=.1) as connection:
+                with reader.metadata_snapshot(timeout_seconds=seconds) as connection:
                     return connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]
         expected_error = DB_OPERATIONAL_ERRORS
     else:
@@ -33,18 +33,20 @@ def test_authority_open_is_bounded_and_recovers(tmp_path, canonical_store_author
             pass
         path, key = tmp_path / 'erasure.enc', derive_erasure_ledger_key(KEY)
 
-        def read():
+        def read(seconds):
             with ErasureAuthority.open(tmp_path, master_key=KEY, read_only=True,
-                                      deadline=time.monotonic() + .1) as authority:
+                                      deadline=time.monotonic() + seconds) as authority:
                 return authority.generation()
         expected_error = ErasureAuthorityError
     with exclusive_database(path, key):
         started = time.monotonic()
         with pytest.raises(expected_error, match='locked|busy') as refused:
-            read()
+            read(.1)
         assert time.monotonic() - started < 1.0  # native default previously waited five seconds
         assert 'corrupt' not in str(refused.value) and 'incorrect' not in str(refused.value)
-    assert read() == 0
+    # Recovery is a new reader validating the store's schema; a short budget
+    # bounds only the refusal above, so a slow host is not mistaken for a fault.
+    assert read(5.) == 0
 
 
 @pytest.mark.parametrize('surface', ['status', 'sources', 'remove'])

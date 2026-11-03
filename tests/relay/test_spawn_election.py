@@ -54,7 +54,13 @@ relay.daemon_spawn_election = observe
 wait_file('begin')
 port = int(os.environ['RELAY_TEST_PORT'])
 assert relay.maybe_spawn_daemon('127.0.0.1', port, 20)
-credentials = relay.attachment_credentials('127.0.0.1', port)
+# Like the relay's lease loop, retry while the shared stand-in is busy
+# answering the other relays' health and attach requests.
+deadline = time.monotonic() + 20
+credentials = relay.attachment_credentials('127.0.0.1', port, timeout=2)
+while credentials is None and time.monotonic() < deadline:
+    time.sleep(.05)
+    credentials = relay.attachment_credentials('127.0.0.1', port, timeout=2)
 assert credentials is not None
 status, body = relay._post_attachment(*credentials[:2], '/attach', credentials[2],
                                      {'kind': 'conversation'}, timeout=2)

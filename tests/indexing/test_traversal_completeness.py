@@ -140,6 +140,7 @@ def test_declared_recursive_limit_raises_instead_of_returning_partial_files(
     tmp_path, monkeypatch,
 ):
     from daecore import filesystem_walk
+    from daecore.parsers import visit_source_files
 
     _write_documents(tmp_path, 2)
     monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
@@ -149,7 +150,12 @@ def test_declared_recursive_limit_raises_instead_of_returning_partial_files(
 
     assert raised.value.report.complete is False
     assert raised.value.report.files_seen == 2
-    assert raised.value.report.files_returned == 1
+    # Declared members stream to their visitor instead of collecting in the walk's
+    # result, so only the member within the limit arrives before the walk fails.
+    visited = []
+    with pytest.raises(TraversalIncompleteError):
+        visit_source_files('.', ('*.md',), tmp_path, visited.append)
+    assert len(visited) == 1
 
 
 def test_unreadable_subtree_does_not_stop_sibling_enumeration(tmp_path, monkeypatch):

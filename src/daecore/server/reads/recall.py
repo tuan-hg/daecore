@@ -52,9 +52,12 @@ def search_channels(
     """
 
 
+    import time
+
     from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
+    from daecore.request_deadline import current_deadline
     from daecore.retrieval.channel_fusion import RerankChannel
-    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.retrieval.searcher import RetrievalDataChanged, RetrievalStateChanged
     from daecore.retrieval.selection import ChunkSelection
 
     config = get_context().config()
@@ -66,7 +69,9 @@ def search_channels(
         workspace_scope = resolved_scoping.predicate()
     query_embedding = query_pairs[0][1]
     memory_unavailable = False
-    for attempt in range(2):
+    request = current_deadline()
+    state_retried = False
+    while True:
         try:
             searcher = get_context().query_searcher()
             if searcher is None:
@@ -141,14 +146,23 @@ def search_channels(
                     records=ranked.memory_observations,
                 )
                 return corpus_results, memory_hits, memory_rank_metadata
-        except (RetrievalStateChanged, MemoryQueryChanged):
-            if attempt:
+        except (RetrievalStateChanged, MemoryQueryChanged) as exc:
+            # Saved memory or withdrawn evidence changing under the snapshot is
+            # read again within the caller's original deadline, as exact reads
+            # are; any other state change, such as a reloading reader, once.
+            if request is not None and isinstance(exc, (MemoryQueryChanged, RetrievalDataChanged)):
+                request.check()
+                time.sleep(request.wait_seconds(0.01))
+                request.check()
+            elif state_retried:
                 raise
+            else:
+                state_retried = True
         except MemoryStoreReadError:
             # A canonical reader can fail after the initial store probe.
             # Retry the corpus against a fresh index snapshot with memory
             # excluded before either lane fills its candidate window.
-            if attempt:
+            if memory_unavailable:
                 raise
             memory_unavailable = True
 

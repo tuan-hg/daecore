@@ -29,10 +29,11 @@ def search():
 
     response = SimpleNamespace(
         items=[{'reference': 'mem_' + 'a' * 64, 'rank': 1, 'kind': 'owned_memory',
-                'usefulness_probability': .92,
+                'usefulness_probability': .92, 'recorded_at': '2026-10-20T15:04:00Z', 'time_basis': 'recorded',
                 'excerpt': 'Verify the changed behavior before committing. Keep failure and recovery evidence together.'},
                {'reference': 'corp_' + 'b' * 64, 'rank': 2, 'kind': 'corpus',
-                'usefulness_probability': .86, 'source_path': 'docs/release.md',
+                'usefulness_probability': .86, 'recorded_at': '2026-10-18', 'time_basis': 'dated_in_document',
+                'source_path': 'docs/release.md',
                 'section_path': 'Verification', 'excerpt': 'A passing check proves only the behavior it exercises.'}],
         pending=[], selection={'status': 'confident'}, notices=[],
     )
@@ -165,7 +166,7 @@ def memory_health():
                    ('changed', 'Backups are encrypted with the store key')))]
     render_memory_health({
         'observed_at': '2026-10-24T09:00:00-05:00',
-        'names': {'state': 'available', 'flagged_memories': 0},
+        'names': {'state': 'available', 'flagged_memories': 0, 'unknown_memories': 0},
         'citations': {'state': 'available', 'memories': flagged,
                       'counts': {'needs_rechecking': 5, 'gone': 1, 'changed': 4, 'moved': 0, 'pending': 0,
                                  'current': 40, 'checked': 45}},

@@ -426,20 +426,16 @@ def test_a_failed_model_execution_lock_is_the_same_operator_error(monkeypatch, t
     _await_released_slots()
 
 
-def _stalled_gpu_worker(connection):
-    connection.send({'kind': 'ready'})
-    connection.recv()
-    time.sleep(60)
-
-
 def test_gpu_worker_timeout_returns_its_cause_without_arming_daemon_exit(monkeypatch, tmp_path):
     from daecore.inference.sessions.accelerator_worker import _WorkerClient
+    from tests._helpers.accelerator_workers import stalled_after_ready
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 3.0)
     exits = []
     monkeypatch.setattr(os, '_exit', exits.append)
-    client = _WorkerClient(worker_main=_stalled_gpu_worker, start_timeout_sec=5.)
+    # The child imports only the stand-in's module, never this test's server stack.
+    client = _WorkerClient(worker_main=stalled_after_ready, start_timeout_sec=5.)
     try:
         client._start_locked(deadline=time.perf_counter() + 5)
         wrapped = tool_runtime.mcp_tool_guard('recall')(
