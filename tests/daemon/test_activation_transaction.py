@@ -262,3 +262,21 @@ def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_p
     else:
         assert result.status == 'refused-state'
         assert not seams.calls
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='extended-length spellings exist only on Windows')
+def test_an_extended_length_spelling_of_the_current_runtime_is_not_foreign(monkeypatch):
+    from daecore.daemon import update_transaction
+
+    root = _runtime_root()
+    target = root / 'daecore-1.0.0'
+    target.mkdir()
+    # A Windows symbolic link reads back in this spelling.
+    (root / 'current').write_text('\\\\?\\' + str(target.resolve()), encoding='utf-8')
+    monkeypatch.setattr(update_transaction, 'verify_protocol', lambda candidate: None)
+    monkeypatch.setattr(update_transaction, 'prepare_request', lambda *a, **k: 'a' * 32)
+    monkeypatch.setattr(update_transaction, 'dispatch', lambda **k:
+                        switching.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
+    seams = _Seams()
+    assert _run(_request(), seams).status == 'committed'
+    assert any(call[0] == 'install' for call in seams.calls)

@@ -263,16 +263,20 @@ def _classify_current_pointer(runtime_root: Path) -> tuple[Path | None, str | No
                 "`daecore doctor` before updating"
             )
         return None, None
+    from daecore.filesystem_walk import logical_path
+
     try:
-        resolved = Path(target).resolve()
+        # Both sides through one path identity: a Windows symbolic link reads
+        # back with an extended-length prefix that a plain path never carries.
+        resolved = logical_path(Path(target).resolve())
         # Resolve the containing directory, never the pointer itself: a valid
         # POSIX symlink necessarily resolves to its selected runtime.
-        if resolved == pointer.parent.resolve() / pointer.name:
+        if resolved == logical_path(pointer.parent.resolve()) / pointer.name:
             return target, (
                 "the runtime pointer targets itself; run `daecore doctor` "
                 "before updating"
             )
-        resolved.relative_to(runtime_root.resolve())
+        resolved.relative_to(logical_path(runtime_root.resolve()))
     except ValueError:
         return target, (
             f"the runtime pointer targets {target}, outside the managed "
