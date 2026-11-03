@@ -3,7 +3,10 @@
 An identical call (same tool, arguments, agent and workspace) within one hour
 of the first attempt is a retry: it returns that attempt's committed outcome
 instead of writing again. After the hour an identical call is a new action, and
-an attempt still running when the hour ends commits nothing.
+an attempt still running when the hour ends commits nothing. Acknowledging
+written names, or withdrawing that, is never recognized: it changes no memory
+revision, so a retry looks like a repeat after the opposite change. Each sets
+the named state, so it simply runs again.
 
 A short reservation binds the request. Preparation and inference run without
 the canonical writer lock. The first domain write opens one private transaction
@@ -22,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import secrets
 import time
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -246,6 +250,10 @@ class MutationInvocation:
             # receipts must still recognize an ordinary save after this
             # optional argument is added to the tool's bound defaults.
             arguments.pop('readopt', None)
+        if tool == 'annotate_memory' and arguments.get('names') is not None:
+            # A name acknowledgment or its withdrawal: a fresh key makes every
+            # call new, as the module docstring explains.
+            arguments['attempt'] = secrets.token_hex(16)
         # Attribution scopes recognition to one agent and workspace; it
         # authenticates nothing.
         try:

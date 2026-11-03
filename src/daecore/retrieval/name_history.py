@@ -225,7 +225,12 @@ def change_name_reviews(
     boot_id: str | None,
     now: datetime,
 ) -> dict:
-    """Acknowledge flagged names, or withdraw acknowledgments, on one reviewed memory."""
+    """Acknowledge flagged names, or withdraw their acknowledgments, on one reviewed memory.
+
+    Each sets the requested state, so a name may already hold it and a repeat
+    changes nothing more. A name the memory neither flags nor acknowledges
+    now is refused, as every name is on a memory that is no longer current.
+    """
     from daecore.memory.name_state import NameReview, assertion_basis, current_targets
     from daecore.memory.name_support import latest_sighting
     from daecore.memory.support_reads import upkeep_snapshot
@@ -239,20 +244,17 @@ def change_name_reviews(
                                   'can be acknowledged now; retry after the next complete scan')
         flagged = {name.name: name for name in view.missing(record)}
         acknowledged = {name.name: name for name, _review in view.acknowledged.get(record.id, ())}
+        unknown = [name for name in requested if name not in flagged and name not in acknowledged]
+        if unknown:
+            raise NameReviewError('names_not_missing', 'these names are neither flagged nor acknowledged on this '
+                                  'memory now', names=unknown)
+        # A flagged or acknowledged name means the memory was assessed, so its events are loaded.
         events = view.events[record.id]
         basis = assertion_basis(record, events)
         keys = {target.reference.value: target.key for target in current_targets(record, events)}
     if withdraw:
-        unknown = [name for name in requested if name not in acknowledged]
-        if unknown:
-            raise NameReviewError('names_not_acknowledged', 'these names have no acknowledgment on this memory',
-                                  names=unknown)
-        entries, withdrawn = {}, [keys[name] for name in requested]
+        entries, withdrawn = {}, [keys[name] for name in requested if name in acknowledged]
     else:
-        unknown = [name for name in requested if name not in flagged and name not in acknowledged]
-        if unknown:
-            raise NameReviewError('names_not_missing', 'these names are not currently flagged on this memory',
-                                  names=unknown)
         reviewed_at = now.timestamp()
         entries = {keys[name]: NameReview(latest_sighting(flagged.get(name) or acknowledged[name]),
                                           reason, reviewed_at, client, model)

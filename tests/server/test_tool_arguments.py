@@ -147,7 +147,7 @@ def test_a_self_referring_argument_type_fails_construction():
      'citations.0.note: Extra inputs are not permitted'),
     ('annotate_memory', {'id': 'mem_1', 'content': None, 'model': None, 'operation': 'remove',
                          'memory_revision': 'mrv1_' + '0' * 64},
-     "operation: Input should be 'add', 'edit' or 'withdraw'"),
+     "operation: Input should be 'add', 'edit', 'withdraw' or 'acknowledge'"),
     # Each target carries the revision it was reviewed at; none can be left out.
     ('correct_memory', {'operation': 'merge', 'correction_reason': 'Combine.', 'model': None,
                         'new_content': 'A combined claim.',

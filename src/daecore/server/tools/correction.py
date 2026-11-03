@@ -513,7 +513,8 @@ def annotate_memory(
     `memory_revision` unchanged. Notes leave the memory's body,
     lifecycle, tier, classification and ranking unchanged; recall shows a
     bounded preview and inspect every note. An identical retry within an hour
-    replays the committed result (`retry.replayed`).
+    replays the committed result (`retry.replayed`); an acknowledgment or its
+    withdrawal sets the names' state and runs again instead.
 
     Refusals: an unknown memory (`action_preflight.target_missing`) or a
     `corp_` passage (`action_preflight.invalid_target`): use an owned or
@@ -523,10 +524,9 @@ def annotate_memory(
     changed since you read it (`annotation_revision_stale`) or a changed
     memory (`memory_changed`): inspect again and decide again. An unknown
     note (`annotation_unknown`): copy its `note_id` from inspect's `notes`.
-    Names that are not flagged (`names_not_missing`), not acknowledged
-    (`names_not_acknowledged`) or unknown while scan coverage is
-    (`names_unavailable`): the refusal lists them in `names`; inspect with
-    include ["names"] again.
+    Names the memory neither flags nor acknowledges now (`names_not_missing`)
+    or unknown while scan coverage is (`names_unavailable`): the refusal lists
+    them in `names`; inspect with include ["names"] again.
     """
 
     from daecore.memory.action_preflight import (

@@ -506,13 +506,15 @@ def _resolve_daemon_url() -> tuple[str, str, int, bool]:
 
 
 def tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:
-    import socket
-
+    """Whether a listener accepts a connection within ``timeout``, name resolution included."""
+    attempt = pinned_http.HttpAttempt(time.monotonic() + timeout)
     try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
+        attempt.connect_socket((host, port)).close()
     except OSError:
         return False
+    finally:
+        attempt.finish()
+    return True
 
 
 def read_daemon_health(

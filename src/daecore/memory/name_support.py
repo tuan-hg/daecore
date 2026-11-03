@@ -81,8 +81,10 @@ class AcknowledgedName(TypedDict):
 class NamesDetails(TypedDict):
     items: list[MissingNameDetail]
     total: int
-    # Disappearances a reader acknowledged as leaving the memory valid.
+    # Disappearances a reader acknowledged as leaving the memory valid. They
+    # page after the missing names; `acknowledged_total` counts all of them.
     acknowledged: NotRequired[list[AcknowledgedName]]
+    acknowledged_total: NotRequired[int]
 
 
 class NamesHealth(TypedDict):

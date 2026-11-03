@@ -147,6 +147,31 @@ def test_stalled_dns_is_bounded_without_retaining_sender_threads(monkeypatch):
             assert done.wait_for(lambda: counts['finished'] == counts['started'], timeout=5)
 
 
+def test_a_failed_proof_read_ends_its_wait_while_a_name_lookup_stalls(monkeypatch):
+    import socket
+    import threading
+
+    relay = load_relay()
+    release, finished = threading.Event(), threading.Event()
+
+    def stalled(*_a):
+        try:
+            assert release.wait(5)  # Outlasts the wait, so only the probe's own bound can end it.
+        finally:
+            finished.set()
+        raise socket.gaierror('no address')
+
+    monkeypatch.setattr(socket, 'getaddrinfo', stalled)
+    started = time.monotonic()
+    try:
+        health = relay.await_daemon_health('unresolved.invalid', 7424, timeout=.3, read=lambda *_a, **_k: None)
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        assert finished.wait(5)
+    assert health is None and elapsed < 2, elapsed
+
+
 def test_a_busy_new_daemon_is_proven_within_the_request_budget(monkeypatch, tmp_path):
     relay = load_relay()
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

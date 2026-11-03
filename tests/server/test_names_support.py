@@ -1,4 +1,5 @@
 """Names evidence reaches every served view without changing result selection."""
+import json
 from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
@@ -346,8 +347,11 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
     refused = _acknowledge(tools, record, store, ['NeverWritten'])
     assert refused['outcome'] == 'refused' and refused['error']['code'] in {'names_not_missing', 'names_unavailable'}
     flag(served)
-    refused = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
-    assert refused['error']['code'] == 'names_not_acknowledged' and refused.get('names') == ['OldInstaller'], refused
+    refused = _acknowledge(tools, record, store, ['OldInstaller', 'NeverWritten'], operation='withdraw')
+    assert refused['error']['code'] == 'names_not_missing' and refused.get('names') == ['NeverWritten'], refused
+    # A flagged name already holds the state a withdrawal sets.
+    reply = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
+    assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 1), reply
     # An acknowledgment of an earlier sighting does not cover the current disappearance.
     events = store.backend.subject_events_for_record(record.id)
     [target] = current_targets(store.get(record.id), events)
@@ -356,3 +360,60 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
         assertion_id=assertion_basis(store.get(record.id), events).identity,
         entries={target.key: NameReview(1.0, 'An older disappearance.', 2.0, None, None)})
     assert rendered(tools['health']())['names']['flagged_memories'] == 1
+    # A memory that is no longer current flags nothing, so it has nothing to acknowledge.
+    retired = rendered(tools['correct_memory'](
+        operation='retire', correction_reason='The installer was replaced.', model=None,
+        targets=[{'id': record.id, 'memory_revision': store.observe(record.id).memory_revision}]))
+    assert retired['outcome'] == 'retired', retired
+    for operation in ('acknowledge', 'withdraw'):
+        refused = _acknowledge(tools, record, store, ['OldInstaller'], operation=operation)
+        assert (refused['error']['code'], refused.get('names')) == ('names_not_missing', ['OldInstaller']), refused
+
+
+def test_acknowledgment_changes_always_run_so_a_repeat_follows_the_latest_change(served):
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+
+    def change(operation, content='Dated report; the code moved later.'):
+        reply = _acknowledge(tools, record, store, ['OldInstaller'], operation=operation, content=content)
+        # Identical arguments cannot tell a lost reply's retry from a repeat
+        # after the opposite change, so no acknowledgment reply is replayed.
+        assert not reply.get('retry', {}).get('replayed'), reply
+        return reply['outcome'], reply['still_flagged']
+
+    def flagged():
+        return rendered(tools['health']())['names']['flagged_memories']
+
+    assert change('acknowledge') == ('acknowledged', 0)
+    assert change('withdraw') == ('withdrawn', 1)
+    assert change('acknowledge') == ('acknowledged', 0) and flagged() == 0
+    assert change('acknowledge', 'Checked again; still a dated report.') == ('acknowledged', 0)
+    assert change('withdraw') == ('withdrawn', 1) and flagged() == 1
+    # A repeat, as a retry after a lost reply sends it, changes nothing more.
+    assert change('withdraw') == ('withdrawn', 1) and flagged() == 1
+
+
+def test_acknowledged_names_page_after_missing_ones_within_the_budget(served):
+    from daecore.server.reads.inspection_pages import INSPECTION_BUDGET_BYTES
+
+    tools, _, store = served
+    # Long names and full-length reasons make bytes, not rows, end each page.
+    expected = [f'old_name_{number:03}_' + 'x' * 300 for number in range(60)]
+    record = remember(served, 'The installer uses ' + ' '.join(f'`{name}`' for name in expected))
+    flag(served)
+    reply = _acknowledge(tools, record, store, expected[:50], content='Dated report. ' + 'r' * 498)
+    assert reply['still_flagged'] == 10, reply
+    page = rendered(tools['inspect'](id=record.id, include=['names']))
+    pages, missing, acknowledged = 0, [], []
+    while True:
+        pages += 1
+        names = page['names']
+        assert len(json.dumps(names, separators=(',', ':'))) <= INSPECTION_BUDGET_BYTES
+        assert (names['total'], names.get('acknowledged_total')) == (10, 50)
+        missing.extend(row['name'] for row in names['items'])
+        acknowledged.extend(row['name'] for row in names.get('acknowledged', ()))
+        if not page.get('cursor'):
+            break
+        page = rendered(tools['inspect'](id=record.id, include=['names'], cursor=page['cursor']))
+    assert missing == expected[50:] and acknowledged == expected[:50] and pages > 2

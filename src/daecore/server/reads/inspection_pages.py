@@ -182,20 +182,41 @@ class InspectionPager:
     def _names_page(self, result, payload, names, pending, continuation):
         # A page can split a name's workspace group. Its spelling stays exact;
         # offsets and totals make the split explicit without counting it twice.
+        # Acknowledged names follow the missing ones, one position each.
         after = self.page['after'].get('names', '0:0') if self.page is not None else '0:0'
         parts = after.split(':')
         if len(parts) != 2 or not all(part.isascii() and part.isdecimal() for part in parts):
             raise PageError('invalid_cursor', 'invalid names position; restart without a cursor')
         name_at, workspace_at = map(int, parts)
-        items = names['items']
-        if (name_at >= len(items) and (name_at or workspace_at or items)
-                or name_at < len(items) and workspace_at >= len(items[name_at]['workspaces'])):
+        items, acknowledged = names['items'], names.get('acknowledged', [])
+        positions = len(items) + len(acknowledged)
+        if (name_at >= positions and (name_at or workspace_at or positions)
+                or name_at < len(items) and workspace_at >= len(items[name_at]['workspaces'])
+                or name_at >= len(items) and workspace_at):
             raise PageError('invalid_cursor', 'the names position is outside the current details')
         selected = []
         payload['names'] = {'items': selected, 'total': names['total']}
-        if names.get('acknowledged') and after == '0:0':
-            payload['names']['acknowledged'] = names['acknowledged']
+        if acknowledged:
+            payload['names']['acknowledged_total'] = len(acknowledged)
         rows = 0
+
+        def admit(following):
+            """Keep the row just added and continue, keep it and stop, or drop it and stop."""
+            nonlocal rows
+            previous = pending.pop('names', None)
+            if following is not None:
+                pending['names'] = following
+            continuation()
+            oversized = serialized_size(result.packet, result.view, fields=('names', 'continuation'),
+                                        automatic=False) > INSPECTION_BUDGET_BYTES
+            if oversized and rows:
+                pending['names'] = previous
+                return 'drop'
+            rows += 1
+            # Like exact bodies, one oversized exact row is allowed alone;
+            # truncating it would lose the evidence.
+            return 'stop' if oversized or rows == INSPECTION_BODY_LIMIT else 'keep'
+
         for number in range(name_at, len(items)):
             name = items[number]
             first = workspace_at if number == name_at else 0
@@ -204,27 +225,28 @@ class InspectionPager:
             selected.append(group)
             for position in range(first, len(name['workspaces'])):
                 group['workspaces'].append(name['workspaces'][position])
-                following = (f'{number}:{position + 1}' if position + 1 < len(name['workspaces']) else
-                             f'{number + 1}:0' if number + 1 < len(items) else None)
-                previous = pending.pop('names', None)
-                if following is not None:
-                    pending['names'] = following
-                continuation()
-                oversized = serialized_size(result.packet, result.view, fields=('names', 'continuation'),
-                                            automatic=False) > INSPECTION_BUDGET_BYTES
-                if oversized and rows:
+                verdict = admit(f'{number}:{position + 1}' if position + 1 < len(name['workspaces']) else
+                                f'{number + 1}:0' if number + 1 < positions else None)
+                if verdict == 'drop':
                     group['workspaces'].pop()
                     if not group['workspaces']:
                         selected.pop()
-                    pending['names'] = previous
+                if verdict != 'keep':
                     continuation()
                     return
-                rows += 1
-                if oversized or rows == INSPECTION_BODY_LIMIT:
-                    # Like exact bodies, one oversized exact name/workspace
-                    # is allowed alone; truncating it would lose the evidence.
-                    continuation()
-                    return
+        shown = []
+        for number in range(max(name_at, len(items)), positions):
+            if not shown:
+                payload['names']['acknowledged'] = shown
+            shown.append(acknowledged[number - len(items)])
+            verdict = admit(f'{number + 1}:0' if number + 1 < positions else None)
+            if verdict == 'drop':
+                shown.pop()
+                if not shown:
+                    del payload['names']['acknowledged']
+            if verdict != 'keep':
+                continuation()
+                return
 
 
 __all__ = ['InspectionPager', 'INSPECTION_BUDGET_BYTES', 'INSPECTION_BODY_LIMIT']

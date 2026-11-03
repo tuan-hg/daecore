@@ -36,23 +36,36 @@ edit it in place instead of adding another. A note is there or gone: an
 edit overwrites its text and a withdrawal deletes it, and neither keeps
 the earlier text.
 
+Acknowledge: when health or inspect flags written names that disappeared
+from the scanned files but the memory still holds, such as a dated report
+or a lesson about code that later moved, `acknowledge` those `names` with
+the reason in `content`, after checking the code. The flag then leaves
+every view until the text changes or a name is seen and disappears again.
+Correct a memory whose advice the change made wrong instead. `withdraw`
+with `names` undoes an acknowledgment. It needs no free note slot.
+
 Arguments: `id` (required): the owned `mem_` or imported `imp_` memory;
 the short form or a unique prefix of at least 8 characters works. `model`
 (required): the model making the change, as your request, session or
 instructions name it, or null when nothing names it. `memory_revision`
 (required): the token of the memory you reviewed. `operation` (default
-`add`): `add`, `edit` or `withdraw`. `content` (required for `add` and
-`edit`, omitted for `withdraw`): the note, at most 512 characters.
-`note_id` and `note_revision` (required for `edit` and `withdraw`): the
-note's handles, as inspect's `notes` or your last result show them.
+`add`): `add`, `edit`, `withdraw` or `acknowledge`. `content` (required
+for `add`, `edit` and `acknowledge`, omitted for `withdraw`): the note or
+the reason, at most 512 characters. `note_id` and `note_revision`
+(required for `edit` and for `withdraw` of a note): the note's handles,
+as inspect's `notes` or your last result show them. `names` (required for
+`acknowledge` and for `withdraw` of an acknowledgment): the flagged names.
 
-Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn` or
-`unchanged` (a note with the same text, or no change), with the memory's
-short `id`, the note's `note_id`, unless withdrawn its new
-`note_revision`, and `active_notes`. Notes leave the memory's body,
+Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`,
+`acknowledged` or `unchanged` (a note with the same text, or no change),
+with the memory's short `id`, the note's `note_id`, unless withdrawn its
+new `note_revision`, and `active_notes`; an acknowledgment or its
+withdrawal instead counts the memory's names `still_flagged` and leaves
+`memory_revision` unchanged. Notes leave the memory's body,
 lifecycle, tier, classification and ranking unchanged; recall shows a
 bounded preview and inspect every note. An identical retry within an hour
-replays the committed result (`retry.replayed`).
+replays the committed result (`retry.replayed`); an acknowledgment or its
+withdrawal sets the names' state and runs again instead.
 
 Refusals: an unknown memory (`action_preflight.target_missing`) or a
 `corp_` passage (`action_preflight.invalid_target`): use an owned or
@@ -62,6 +75,9 @@ with their handles; edit one, or withdraw one before adding. A note
 changed since you read it (`annotation_revision_stale`) or a changed
 memory (`memory_changed`): inspect again and decide again. An unknown
 note (`annotation_unknown`): copy its `note_id` from inspect's `notes`.
+Names the memory neither flags nor acknowledges now (`names_not_missing`)
+or unknown while scan coverage is (`names_unavailable`): the refusal lists
+them in `names`; inspect with include ["names"] again.
 ```
 
 <details>
@@ -72,7 +88,7 @@ note (`annotation_unknown`): copy its `note_id` from inspect's `notes`.
   "additionalProperties": false,
   "properties": {
     "content": {
-      "description": "The note, at most 512 characters, for add and edit; omit it when withdrawing.",
+      "description": "The note, at most 512 characters, for add and edit, or for acknowledge the reason the memory still holds; omit it when withdrawing.",
       "type": "string"
     },
     "id": {
@@ -94,6 +110,13 @@ note (`annotation_unknown`): copy its `note_id` from inspect's `notes`.
       ],
       "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
     },
+    "names": {
+      "description": "For acknowledge, and for withdraw of an acknowledgment instead of a note: the disappeared names exactly as health or inspect shows them.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "note_id": {
       "description": "For edit and withdraw: the note's `note_id`, as inspect's `notes` or its last result shows it.",
       "type": "string"
@@ -104,11 +127,12 @@ note (`annotation_unknown`): copy its `note_id` from inspect's `notes`.
     },
     "operation": {
       "default": "add",
-      "description": "`add` (default), `edit` or `withdraw`.",
+      "description": "`add` (default), `edit`, `withdraw` or `acknowledge`.",
       "enum": [
         "add",
         "edit",
-        "withdraw"
+        "withdraw",
+        "acknowledge"
       ],
       "type": "string"
     }
@@ -1100,11 +1124,16 @@ a recheck with their repairs, memories with missing names, and problems
 found. `names.flagged_memories` is null while current complete workspace
 coverage is unknown. `names.unknown_memories` counts memories with names
 that lack comparable observations, including ones with another flagged
-name; it is also null without current coverage. Read-only; no model runs.
+name; it is also null without current coverage. `names.review` lists the
+first flagged memories with the written names that disappeared from the
+scanned files, and `names.review_more` counts the rest. Read-only; no
+model runs.
 
 Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
 a write could not confirm its outcome, and to find memories whose
-citations need rechecking. It is not a routine check or a prerequisite for
+citations need rechecking or whose written names disappeared. A missing
+name is evidence, not a verdict: dated reports and still-valid history
+often name code that later moved. It is not a routine check or a prerequisite for
 recall, and a healthy report does not prove that relevant evidence exists.
 Not for counting memory or passages by filters (`fetch_stats`); the
 operator's `daecore doctor` checks integrity.

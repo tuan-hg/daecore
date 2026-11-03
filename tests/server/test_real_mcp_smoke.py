@@ -159,7 +159,7 @@ class RealMcpImportTests:
             "annotate = tools['annotate_memory']\n"
             "assert set(annotate.parameters['properties']) == "
             "{'id', 'content', 'model', 'memory_revision', 'operation', 'note_id', "
-            "'note_revision'}, annotate.parameters\n"
+            "'note_revision', 'names'}, annotate.parameters\n"
             "try:\n"
             "    annotate.fn_metadata.arg_model.model_validate({"
             "'id': 'mem_' + 'a' * 64, 'content': 'note', "
