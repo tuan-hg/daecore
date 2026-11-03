@@ -388,7 +388,7 @@ def move_home_payload(
         runtime_relocation_changes,
     )
     from daecore.inference.model.cache import apply_runtime_lease_copies, plan_runtime_lease_copies
-    from daecore.operations.rollback_snapshot import verify_tree_copy
+    from daecore.operations.tree_snapshot import verify_tree_copy
     from daecore.storage.index.diagnostics import copied_diagnostic_changes
 
     move_journal_id = journal_id or uuid.uuid4().hex

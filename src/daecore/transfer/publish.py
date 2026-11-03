@@ -42,7 +42,6 @@ from daecore.transfer.receipt import (
 from daecore.transfer.recovery import (
     ROLLBACK_FAMILY,
     restore_publication_targets,
-    rollback_dir_path,
     snapshot_publication_targets,
 )
 from daecore.transfer.request import (
@@ -187,7 +186,7 @@ def publish_received_transfer(
     if manifest is None or digest is None:
         raise TransferError('publication needs a bound manifest')
     journal_id = uuid.uuid4().hex
-    rollback_dir = rollback_dir_path(home, journal_id)
+    rollback_dir = ROLLBACK_FAMILY.rollback_dir_path(home, journal_id)
 
     try:
         with yield_operation_admission():

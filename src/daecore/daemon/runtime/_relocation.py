@@ -61,7 +61,7 @@ def require_relocation_execution(source: Path, target: Path, original_fingerprin
     maintenance operations or accepting an arbitrary same-version install.
     """
     from daecore.daemon.identity import runtime_fingerprint, runtime_fingerprint_for_install
-    from daecore.operations.rollback_snapshot import tree_snapshot_entries
+    from daecore.operations.tree_snapshot import tree_snapshot_entries
 
     current = runtime_fingerprint()
     if current == original_fingerprint:

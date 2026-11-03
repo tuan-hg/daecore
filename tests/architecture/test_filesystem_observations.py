@@ -17,7 +17,7 @@ SAFETY_OWNERS = (
     'assurance_runtime/authority.py', 'config/application.py', 'config/loader.py',
     'memory/canonical/', 'memory/store.py', 'memory/forget.py',
     'memory/native_import/discovery.py', 'memory/assurance_provider.py',
-    'operations/rollback_snapshot.py', 'security/key_material/', 'security/posture.py',
+    'operations/rollback_snapshot.py', 'operations/tree_snapshot.py', 'security/key_material/', 'security/posture.py',
     'workspace/registry.py', 'workspace/recovery.py', 'workspace/reattach.py', 'workspace/intake.py',
     'retrieval/build/', 'retrieval/assurance_provider.py', 'retrieval/rebuild.py',
     'retrieval/workspace_resolution.py', 'retrieval/watch_specs.py', 'parsers/__init__.py',
@@ -46,7 +46,7 @@ SUPPRESSED = frozenset({
 # These are os.scandir DirEntry values, whose type checks already raise. They
 # retain cached metadata and the domain's explicit link-following policy.
 DIRECTORY_ENTRIES = {
-    ('operations/rollback_snapshot.py', 'tree_snapshot_entries', 'child'),
+    ('operations/tree_snapshot.py', '_describe_entry', 'child'),
     ('relay_support/spawn_records.py', 'sweep_spawn_artifacts', 'entry'),
     ('memory/native_import/discovery.py', '_discover_claude_sources', 'entry'),
 }

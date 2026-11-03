@@ -21,7 +21,7 @@ from daecore.daemon.relocation_state import (
 )
 from daecore.lifecycle_gate import lifecycle_state_dir
 from daecore.operation_files import WorkArea, replace_file, sync_parent
-from daecore.operations.rollback_snapshot import tree_snapshot_entries, tree_snapshot_sha256
+from daecore.operations.tree_snapshot import tree_snapshot_entries, tree_snapshot_sha256
 from daecore.private_files import control_directory, open_private, read_control_bytes
 from daecore.relay_support.protocol import canonical_json_bytes, is_lower_hex
 from daecore.time_utils import format_time, utc_now

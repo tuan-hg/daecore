@@ -12,7 +12,7 @@ from typing import Any, Final, Literal
 from daecore import file_probe
 from daecore._atomic_file import atomic_write_bytes
 from daecore.file_read import read_bounded_regular
-from daecore.operations.rollback_snapshot import tree_snapshot_sha256
+from daecore.operations.tree_snapshot import tree_snapshot_sha256
 from daecore.relay_support.protocol import (
     canonical_json_bytes,
     is_lower_hex,

@@ -645,7 +645,7 @@ def test_restore_recovery_adapter_restores_only_its_bound_snapshot(tmp_path) -> 
     records.parent.mkdir(parents=True)
     records.write_text("before\n", encoding="utf-8")
     journal_id = "a" * 32
-    with backup_core._RESTORE_ROLLBACK_FAMILY.allocate(config.memory_root.parent, journal_id) as work:
+    with backup_core.RESTORE_ROLLBACK_FAMILY.allocate(config.memory_root.parent, journal_id) as work:
         rollback = work.payload
         rollback.mkdir()
         backup_core.snapshot_restore_targets(config, rollback, journal_id=journal_id)
@@ -982,3 +982,27 @@ def test_trusted_restore_boundary_clears_a_stale_external_breach(
     _restore(engine, _config(home), checkpoint)
 
     assert watcher.current_state().active is False
+
+
+def test_rollback_restores_keys_before_it_reads_the_index_snapshot(tmp_path, monkeypatch) -> None:
+    """The encrypted index descriptor in a rollback snapshot opens with the keys restored just before it."""
+    from daecore.backup import core as backup_core
+    from daecore.storage.index import snapshots
+
+    config = _config(tmp_path / "ordered")
+    home = config.memory_root.parent
+    key = home / ".keystore" / "key"
+    key.parent.mkdir(parents=True)
+    key.write_bytes(b"key before")
+    journal_id = "d" * 32
+    with backup_core.RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as work:
+        rollback = work.payload
+        backup_core.snapshot_restore_targets(config, rollback, journal_id=journal_id)
+        work.retain('resumable', reason='restore recovery is pending', reference=journal_id)
+    key.write_bytes(b"key after")
+    seen = []
+    monkeypatch.setattr(snapshots, "restore_families", lambda _rows, _directory: seen.append(key.read_bytes()))
+
+    backup_core.restore_rollback(rollback, journal_id=journal_id)
+
+    assert seen == [b"key before"]

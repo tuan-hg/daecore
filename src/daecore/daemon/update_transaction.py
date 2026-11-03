@@ -33,7 +33,7 @@ from daecore.relay_support.environment import capture_handoffs, child_environmen
 
 OPERATION = "daecore.internal.runtime.update"
 JOURNAL_KIND = "runtime-update-v1"
-_FAMILY = RollbackSnapshotFamily("runtime-update", OPERATION, RuntimeError)
+_FAMILY = RollbackSnapshotFamily("runtime-update", OPERATION, RuntimeError, plain_copies=True)
 #: Outcomes that finish a runtime change and leave none pending, so a new one may start.
 RESOLVED_RECOVERY = frozenset({"committed", "failed-restored"})
 
@@ -896,7 +896,7 @@ def _rollback(config, journal: _Journal, fence) -> None:
         raise RuntimeError("update predecessor snapshot failed its byte verification")
     if fence.manifest.phase is not MaintenancePhase.ROLLBACK:
         fence.begin_rollback(reason="normal update did not complete before reopening")
-    core.restore_rollback(config, journal.directory / "preimage", journal_id=journal.id, family=_FAMILY)
+    core.restore_rollback(journal.directory / "preimage", journal_id=journal.id, family=_FAMILY)
     crashpoint("update-predecessor-data-restored")
     runtime.restore_current_target(journal.old_runtime)
     previous = state["previous_profile"]

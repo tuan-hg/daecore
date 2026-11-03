@@ -40,33 +40,22 @@ class CopiedPathChange:
 
 
 @contextmanager
-def _child_directory(path: Path, parent: int | None):
+def _held_child(path: Path, parent: int | None, *, directory: bool):
+    """Hold one child through its held parent; Windows checks the path, which holds no parent."""
     if parent is None:
-        with control_directory(path) as directory:
-            yield directory
-    else:
-        directory = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-        try:
-            yield directory
-        finally:
-            os.close(directory)
-
-
-@contextmanager
-def _input(path: Path, parent: int | None):
-    if parent is None:
-        with open_checked_regular(path) as fd:
-            yield fd
-    else:
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        try:
-            yield fd
-        finally:
-            os.close(fd)
+        with (control_directory(path) if directory else open_checked_regular(path)) as held:
+            yield held
+        return
+    kind = os.O_DIRECTORY if directory else os.O_NONBLOCK
+    held = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | kind, dir_fd=parent)
+    try:
+        yield held
+    finally:
+        os.close(held)
 
 
 def _copy_file(source: Path, target: Path, source_parent: int | None, target_parent: int | None) -> None:
-    with _input(source, source_parent) as input_fd:
+    with _held_child(source, source_parent, directory=False) as input_fd:
         before = os.fstat(input_fd)
         if not stat.S_ISREG(before.st_mode):
             raise OSError(f'recovery source is not a regular file: {source}')
@@ -120,7 +109,8 @@ def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = 
                         create_private_directory(target_path)
                     else:
                         os.mkdir(entry.name, 0o700, dir_fd=dst_fd)
-                    with _child_directory(source_path, src_fd) as child_src, _child_directory(target_path, dst_fd) as child_dst:
+                    with (_held_child(source_path, src_fd, directory=True) as child_src,
+                          _held_child(target_path, dst_fd, directory=True) as child_dst):
                         walk(source_path, target_path, child_src, child_dst)
                 elif stat.S_ISREG(info.st_mode):
                     _copy_file(source_path, target_path, src_fd, dst_fd)
@@ -129,6 +119,15 @@ def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = 
 
     with control_directory(source) as source_fd, control_directory(target, private=True) as target_fd:
         walk(source, target, source_fd, target_fd)
+
+
+def remove_control_file(path: Path) -> None:
+    """Remove one selected recovery file under its held parent; an absent file is already gone."""
+    try:
+        with control_directory(path.parent, trusted=True) as parent:
+            os.unlink(path if parent is None else path.name, dir_fd=parent)
+    except FileNotFoundError:
+        pass
 
 
 def remove_control_tree(path: Path) -> None:

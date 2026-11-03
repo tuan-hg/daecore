@@ -429,6 +429,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'daemon.maintenance-intent',
             'src/daecore/daemon/maintenance/records.py:'
             'MAINTENANCE_MANIFEST_SCHEMA_VERSION': 'daemon.maintenance-manifest',
+            'src/daecore/operations/rollback_snapshot.py:_MANIFEST_SCHEMA_VERSION':
+                'operations.rollback-manifest',
             'src/daecore/daemon/scheduler.py:SCHEDULER_STATE_VERSION':
                 'daemon.scheduler-state',
             'src/daecore/doctor/contracts.py:DOCTOR_JSON_SCHEMA_VERSION':
@@ -679,9 +681,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/backup/checkpoint/inspection.py:reader:version=1': 1,
         'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
         'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,
-        'src/daecore/backup/core.py:writer:schema_version=1': 1,
         'src/daecore/daemon/relocation.py:writer:schema_version=1': 3,
-        'src/daecore/operations/rollback_snapshot.py:reader:schema_version=1': 1,
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,
     }),
@@ -714,7 +714,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/transfer/publish.py:writer:schema_version=1': 1,
         'src/daecore/transfer/completion.py:writer:schema_version=1': 2,
         # The journal-bound rollback manifest.
-        'src/daecore/transfer/recovery.py:writer:schema_version=1': 1,
     }),
     **_literal_group(disposition='external', rows={
         "src/daecore/relay_support/transport.py:writer:version='0'": 1,

@@ -2,10 +2,12 @@
 
 A rollback snapshot is the durable pre-mutation copy an offline operation
 publishes before touching its targets, bound to exactly one journal id.
-Every family (import, restore, ...) shares the same integrity surface: a
-hex-validated journal id in the directory name, a manifest whose
+Every family (restore, runtime update, transfer) shares the same integrity
+surface: a hex-validated journal id in the directory name, a manifest whose
 ``journal_hash`` seals its own fields, and a full-content digest that never
-trusts the manifest. Keeping that surface in one place keeps every family's
+trusts the manifest. The family also owns how sections are copied in,
+checked and copied back, so each operation only names its targets and its
+restore order. Keeping that surface in one place keeps every family's
 guarantee identical — a hardening fix lands for all owners at once.
 """
 
@@ -14,211 +16,18 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import os
-import stat
+import shutil
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
 from daecore import file_probe
-from daecore.file_hash import sha256_file
+from daecore.operations.tree_snapshot import tree_snapshot_sha256
+from daecore.private_files import control_directory, create_private_directory
+from daecore.tree_copy import copy_private_tree, remove_control_file, remove_control_tree
 
-
-@dataclass(frozen=True)
-class TreeSnapshotEntry:
-    relative_path: str
-    kind: str
-    size: int | None = None
-    content_sha256: str | None = None
-    symlink_target: str | None = None
-
-
-@dataclass(frozen=True)
-class VerifiedTreeCopy:
-    """Equal tree contents plus the physical files observed during verification."""
-
-    source: Path
-    destination: Path
-    source_stamps: MappingProxyType
-    destination_stamps: MappingProxyType
-
-    def copied_identity(self, relative_path: str, expected: tuple[int, ...] | None = None) -> tuple[int, int, int, int]:
-        before = self.source_stamps.get(relative_path)
-        after = self.destination_stamps.get(relative_path)
-        if before is None or after is None or (expected is not None and before != expected):
-            raise RuntimeError(f'copied ownership does not match the verified source: {relative_path}')
-        for root, observed in ((self.source, before), (self.destination, after)):
-            info = (root / relative_path).lstat()
-            current = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-            if current != observed or not stat.S_ISREG(info.st_mode):
-                raise RuntimeError(f'copied file changed after verification: {relative_path}')
-        return after
-
-
-def _copy_stamps(root: Path, excluded: frozenset[str]) -> dict[str, tuple[int, int, int, int]]:
-    if file_probe.path_is_symlink(root) or file_probe.path_is_junction(root) or not file_probe.path_is_dir(root):
-        raise RuntimeError('copied tree root is not a physical directory')
-    result = {}
-
-    def walk(directory: Path) -> None:
-        with os.scandir(directory) as children:
-            for child in children:
-                path = Path(child.path)
-                relative = path.relative_to(root).as_posix()
-                if relative in excluded:
-                    continue
-                info = path.lstat()
-                if stat.S_ISDIR(info.st_mode):
-                    if getattr(info, 'st_file_attributes', 0) & 0x400:
-                        raise RuntimeError(f'copied tree contains a directory junction: {relative}')
-                    walk(path)
-                elif stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
-                    result[relative] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-                else:
-                    raise RuntimeError(f'copied tree contains an unsupported path: {relative}')
-
-    walk(root)
-    return result
-
-
-def verify_tree_copy(source: Path, destination: Path, *, excluded: frozenset[str] = frozenset()) -> VerifiedTreeCopy:
-    """Verify independent copy contents before any owner rebinds file identity."""
-    source, destination = Path(source), Path(destination)
-    before = _copy_stamps(source, excluded)
-    copied = _copy_stamps(destination, excluded)
-    original_entries = tree_snapshot_entries(source, label='copy source', excluded_relative_paths=excluded, allow_empty=True)
-    copied_entries = tree_snapshot_entries(destination, label='copied payload', excluded_relative_paths=excluded, allow_empty=True)
-    if original_entries != copied_entries:
-        raise RuntimeError('copied payload does not match its source')
-    if before != _copy_stamps(source, excluded) or copied != _copy_stamps(destination, excluded):
-        raise RuntimeError('copied payload changed during verification')
-    return VerifiedTreeCopy(source, destination, MappingProxyType(before), MappingProxyType(copied))
-
-
-def tree_snapshot_entries(
-    snapshot_root: Path,
-    *,
-    label: str,
-    error: type[Exception] = RuntimeError,
-    excluded_relative_paths: set[str] | frozenset[str] = frozenset(),
-    allow_empty: bool = False,
-) -> tuple[TreeSnapshotEntry, ...]:
-    """Describe a complete tree without following symlinks."""
-    root = Path(snapshot_root)
-    if file_probe.path_is_symlink(root) or file_probe.path_is_junction(root) or not file_probe.path_is_dir(root):
-        raise error(f"{label} root is not a real directory")
-
-    excluded: set[str] = set()
-    for value in excluded_relative_paths:
-        normalized = Path(value).as_posix()
-        if (
-            not normalized
-            or normalized.startswith("/")
-            or normalized in {".", ".."}
-            or any(part in {"", ".", ".."} for part in normalized.split("/"))
-        ):
-            raise error(f"{label} exclusion is invalid")
-        excluded.add(normalized)
-
-    entries: list[TreeSnapshotEntry] = []
-
-    def walk(directory: Path, relative_parent: Path) -> None:
-        try:
-            children = sorted(os.scandir(directory), key=lambda item: item.name)
-        except OSError as exc:
-            raise error(f"{label} could not be read: {exc}") from exc
-        for child in children:
-            relative_path = relative_parent / child.name
-            relative = relative_path.as_posix()
-            if relative in excluded:
-                continue
-            path = Path(child.path)
-            try:
-                is_link = child.is_symlink()
-                is_directory = child.is_dir(follow_symlinks=False)
-                is_file = child.is_file(follow_symlinks=False)
-            except OSError as exc:
-                raise error(f"{label} contains an unreadable path") from exc
-            if is_link:
-                try:
-                    target = os.readlink(path)
-                except OSError as exc:
-                    raise error(f"{label} contains an unreadable symlink") from exc
-                entries.append(TreeSnapshotEntry(relative, "symlink", symlink_target=target))
-            elif is_directory:
-                if getattr(child.stat(follow_symlinks=False), 'st_file_attributes', 0) & 0x400:
-                    raise error(f'{label} contains a directory junction: {relative}')
-                entries.append(TreeSnapshotEntry(relative, "directory"))
-                walk(path, relative_path)
-            elif is_file:
-                try:
-                    size = child.stat(follow_symlinks=False).st_size
-                    content_sha256 = sha256_file(path)
-                except OSError as exc:
-                    raise error(f"{label} contains an unreadable file") from exc
-                entries.append(
-                    TreeSnapshotEntry(
-                        relative,
-                        "file",
-                        size=size,
-                        content_sha256=content_sha256,
-                    )
-                )
-            else:
-                raise error(f"{label} contains an unsupported path")
-
-    walk(root, Path())
-    if not entries and not allow_empty:
-        raise error(f"{label} is empty")
-    return tuple(entries)
-
-
-def tree_snapshot_sha256(
-    snapshot_root: Path,
-    *,
-    label: str,
-    error: type[Exception] = RuntimeError,
-    excluded_relative_paths: set[str] | frozenset[str] = frozenset(),
-    allow_empty: bool = False,
-) -> str:
-    """Digest a complete directory tree without following symlinks.
-
-    Relative path, entry kind, empty directories, symlink targets, file size,
-    and file content are bound. Timestamps and other host-specific metadata are
-    deliberately excluded. Exclusions are exact POSIX-style relative paths;
-    excluding a directory excludes its complete subtree.
-    """
-    entries = tree_snapshot_entries(
-        snapshot_root,
-        label=label,
-        error=error,
-        excluded_relative_paths=excluded_relative_paths,
-        allow_empty=allow_empty,
-    )
-
-    digest = hashlib.sha256()
-    for entry in entries:
-        relative = entry.relative_path.encode("utf-8")
-        digest.update(len(relative).to_bytes(8, "big"))
-        digest.update(relative)
-        if entry.kind == "symlink":
-            digest.update(b"L")
-            target = os.fsencode(entry.symlink_target or "")
-            digest.update(len(target).to_bytes(8, "big"))
-            digest.update(target)
-        elif entry.kind == "directory":
-            digest.update(b"D")
-        elif entry.kind == "file":
-            digest.update(b"F")
-            size = entry.size
-            if size is None or entry.content_sha256 is None:
-                raise error(f"{label} contains an invalid file record")
-            digest.update(size.to_bytes(8, "big"))
-            digest.update(bytes.fromhex(entry.content_sha256))
-        else:
-            raise error(f"{label} contains an unsupported path")
-    return digest.hexdigest()
+_MANIFEST_SCHEMA_VERSION = 1
 
 
 def rollback_journal_hash(manifest: dict[str, Any]) -> str:
@@ -235,12 +44,104 @@ def rollback_journal_hash(manifest: dict[str, Any]) -> str:
 
 
 @dataclass(frozen=True)
+class SnapshotLayout:
+    """The sections one operation's rollback manifest records beside the shared header.
+
+    A ``rows`` section lists copied files as ``{name, target, existed}``; index
+    families, which storage copies, add their ``format``. A ``trees`` section
+    records one directory as ``{target, existed}``. Each section's copies live in
+    a subdirectory named after it, with underscores written as hyphens.
+    """
+
+    rows: tuple[str, ...]
+    trees: tuple[str, ...] = ()
+
+    def defect(self, root: Path, manifest: Mapping[str, Any]) -> str | None:
+        """The first thing wrong with a manifest or its recorded copies, or ``None``."""
+        for section in self.rows:
+            defect = _rows_defect(root, manifest, section)
+            if defect is not None:
+                return defect
+        for section in self.trees:
+            defect = _tree_defect(root, manifest, section)
+            if defect is not None:
+                return defect
+        return None
+
+
+def _section_directory(root: Path, section: str) -> Path:
+    return Path(root) / section.replace('_', '-')
+
+
+def _section_words(section: str) -> str:
+    return section.replace('_', ' ')
+
+
+def _recorded(entry: object, *names: str) -> bool:
+    """Whether a manifest entry records text under ``names`` and whether its target existed."""
+    return (
+        isinstance(entry, dict)
+        and all(isinstance(entry.get(name), str) for name in names)
+        and type(entry.get('existed')) is bool
+    )
+
+
+def _rows_defect(root: Path, manifest: Mapping[str, Any], section: str) -> str | None:
+    rows = manifest.get(section)
+    if not isinstance(rows, list):
+        return f'recovery journal section {section} is invalid'
+    for row in rows:
+        if not _recorded(row, 'name', 'target'):
+            return f'recovery journal section {section} is invalid'
+        copy = _section_directory(root, section) / row['name']
+        if row['existed'] and (not file_probe.path_is_file(copy) or file_probe.path_is_symlink(copy)):
+            return f'recovery snapshot is incomplete: {copy}'
+    return None
+
+
+def _tree_defect(root: Path, manifest: Mapping[str, Any], section: str) -> str | None:
+    entry = manifest.get(section)
+    if not _recorded(entry, 'target'):
+        return f'recovery journal {section} metadata is invalid'
+    if entry['existed'] and not file_probe.path_is_dir(_section_directory(root, section)):
+        return f'recovery {section} snapshot is incomplete'
+    return None
+
+
+@dataclass(frozen=True)
 class RollbackSnapshotFamily:
-    """One operation's rollback-snapshot naming, binding, and error surface."""
+    """One operation's rollback-snapshot naming, binding, copying, and error surface."""
 
     label: str
     operation_type: str
     error: type[Exception]
+    #: Restore and runtime update still copy with plain file operations; transfer
+    #: copies privately and checks the custody of every folder it deletes from.
+    plain_copies: bool = False
+
+    def capture(
+        self,
+        root: Path,
+        layout: SnapshotLayout,
+        *,
+        journal_id: str,
+        owner_home: Path,
+        fields: Mapping[str, Any] | None = None,
+    ) -> RollbackCapture:
+        """Start a snapshot in a new directory; nothing is a rollback source until it is sealed."""
+        return RollbackCapture(
+            self, Path(root), layout,
+            journal_id=journal_id, owner_home=Path(owner_home), fields=fields or {},
+        )
+
+    def load(self, root: Path, layout: SnapshotLayout, *, journal_id: str) -> RollbackSnapshot:
+        """Read a sealed snapshot and prove every copy its manifest records is present."""
+        root = Path(root)
+        manifest = self.load_manifest_header(root, journal_id=journal_id)
+        defect = layout.defect(root, manifest)
+        if defect is not None:
+            raise self.error(f'{self.label} {defect}')
+        return RollbackSnapshot(self, root, manifest)
 
     def rollback_dir_path(self, root: Path, journal_id: str) -> Path:
         normalized = str(journal_id).strip()
@@ -327,13 +228,170 @@ class RollbackSnapshotFamily:
             raise self.error(f"{self.label} recovery journal is unreadable") from exc
         if (
             not isinstance(manifest, dict)
-            or manifest.get("schema_version") != 1
+            or manifest.get("schema_version") != _MANIFEST_SCHEMA_VERSION
             or manifest.get("operation_type") != self.operation_type
             or manifest.get("journal_id") != journal_id
             or manifest.get("journal_hash") != rollback_journal_hash(manifest)
         ):
             raise self.error(f"{self.label} recovery journal is invalid")
         return manifest
+
+
+class RollbackCapture:
+    """Copy one operation's restore targets into a new snapshot, then seal its manifest.
+
+    Created by :meth:`RollbackSnapshotFamily.capture`. Every row section of the
+    layout starts empty; every tree section must be copied before :meth:`seal`.
+    """
+
+    def __init__(
+        self,
+        family: RollbackSnapshotFamily,
+        root: Path,
+        layout: SnapshotLayout,
+        *,
+        journal_id: str,
+        owner_home: Path,
+        fields: Mapping[str, Any],
+    ) -> None:
+        self.family = family
+        self.root = root
+        self._layout = layout
+        self._owner_home = owner_home
+        self._manifest: dict[str, Any] = {
+            'schema_version': _MANIFEST_SCHEMA_VERSION,
+            'operation_type': family.operation_type,
+            'journal_id': journal_id,
+            **fields,
+            **{section: [] for section in layout.rows},
+        }
+        self._create_root()
+
+    def section(self, name: str) -> Path:
+        """The directory that holds one section's copies."""
+        return _section_directory(self.root, name)
+
+    def record(self, section: str, rows: Iterable[Mapping[str, Any]]) -> None:
+        """Add rows another owner already copied into :meth:`section`, such as index families."""
+        self._rows(section).extend(dict(row) for row in rows)
+
+    def copy_files(self, section: str, sources: Iterable[Path]) -> None:
+        """Copy each existing file; a missing one is recorded so restore removes it."""
+        rows = self._rows(section)
+        directory = self.section(section)
+        for source in sources:
+            directory.mkdir(parents=True, exist_ok=True)
+            existed = file_probe.path_exists(source)
+            if existed:
+                self._copy_file(source, directory / source.name, section)
+            rows.append({'name': source.name, 'target': str(source), 'existed': existed})
+
+    def copy_tree(self, section: str, source: Path) -> None:
+        """Copy one directory if it exists; restore then recreates or removes it."""
+        if section not in self._layout.trees:
+            raise ValueError(f'{section} is not a tree section of this snapshot')
+        existed = file_probe.path_exists(source)
+        if existed:
+            target = self.section(section)
+            if self.family.plain_copies:
+                shutil.copytree(source, target)
+            else:
+                create_private_directory(target)
+                copy_private_tree(source, target)
+        self._manifest[section] = {'target': str(source), 'existed': existed}
+
+    def seal(self) -> Path:
+        """Publish the sealed manifest that makes this snapshot a rollback source."""
+        from daecore._atomic_file import publish_bytes
+
+        missing = [section for section in self._layout.trees if section not in self._manifest]
+        if missing:
+            raise ValueError(f'snapshot sections were never copied: {", ".join(missing)}')
+        self._manifest['journal_hash'] = rollback_journal_hash(self._manifest)
+        payload = (json.dumps(self._manifest, indent=2, sort_keys=True) + '\n').encode('utf-8')
+        path = self.root / 'manifest.json'
+        try:
+            publish_bytes(path, payload, owner_home=self._owner_home)
+        except OSError as exc:
+            raise self.family.error(f'{self.family.label} recovery journal could not be published') from exc
+        return path
+
+    def _create_root(self) -> None:
+        if self.family.plain_copies:
+            self.root.mkdir(parents=True, exist_ok=True)
+            return
+        if file_probe.path_exists(self.root):
+            raise self.family.error(f'{self.family.label} recovery snapshot already exists')
+        with control_directory(self.root.parent, create=True, trusted=True):
+            create_private_directory(self.root)
+
+    def _copy_file(self, source: Path, target: Path, section: str) -> None:
+        from daecore._atomic_file import atomic_copy_file
+
+        if self.family.plain_copies:
+            shutil.copy2(source, target)
+        elif not atomic_copy_file(source, target):
+            raise self.family.error(f'could not capture {_section_words(section)} for rollback')
+
+    def _rows(self, section: str) -> list[dict[str, Any]]:
+        if section not in self._layout.rows:
+            raise ValueError(f'{section} is not a row section of this snapshot')
+        return self._manifest[section]
+
+
+@dataclass(frozen=True)
+class RollbackSnapshot:
+    """A sealed snapshot whose manifest and recorded copies were checked when it was loaded."""
+
+    family: RollbackSnapshotFamily
+    root: Path
+    manifest: Mapping[str, Any]
+
+    def section(self, name: str) -> Path:
+        """The directory that holds one section's copies."""
+        return _section_directory(self.root, name)
+
+    def rows(self, section: str) -> list[dict[str, Any]]:
+        """One row section's recorded files, as the manifest lists them."""
+        return self.manifest[section]
+
+    def restore_files(self, section: str) -> None:
+        """Put each recorded file back, and remove each one that did not exist."""
+        directory = self.section(section)
+        for row in self.rows(section):
+            target = Path(row['target'])
+            if row['existed']:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                self._copy_back(directory / row['name'], target, section)
+            elif self.family.plain_copies:
+                target.unlink(missing_ok=True)
+            else:
+                remove_control_file(target)
+
+    def restore_tree(self, section: str) -> None:
+        """Replace one directory with its recorded copy, or remove it if it did not exist."""
+        entry = self.manifest[section]
+        target = Path(entry['target'])
+        if file_probe.path_exists(target):
+            if self.family.plain_copies:
+                shutil.rmtree(target)
+            else:
+                remove_control_tree(target)
+        if not entry['existed']:
+            return
+        if self.family.plain_copies:
+            shutil.copytree(self.section(section), target)
+        else:
+            create_private_directory(target)
+            copy_private_tree(self.section(section), target)
+
+    def _copy_back(self, source: Path, target: Path, section: str) -> None:
+        from daecore._atomic_file import atomic_copy_file
+
+        if self.family.plain_copies:
+            shutil.copy2(source, target)
+        elif not atomic_copy_file(source, target):
+            raise self.family.error(f'could not restore {_section_words(section)} from rollback')
 
 
 def rollback_preserved_message(
@@ -356,10 +414,10 @@ def rollback_preserved_message(
 
 
 __all__ = [
+    "RollbackCapture",
+    "RollbackSnapshot",
     "RollbackSnapshotFamily",
-    "TreeSnapshotEntry",
+    "SnapshotLayout",
     "rollback_journal_hash",
     "rollback_preserved_message",
-    "tree_snapshot_entries",
-    "tree_snapshot_sha256",
 ]

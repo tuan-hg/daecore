@@ -16,7 +16,7 @@ from daecore.transfer.request import new_receive_request
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_index_rollback_copy_lands_under_home(tmp_path, monkeypatch):
-    from daecore.transfer.recovery import rollback_dir_path, snapshot_publication_targets
+    from daecore.transfer.recovery import ROLLBACK_FAMILY, snapshot_publication_targets
 
     home, index = tmp_path / 'home', tmp_path / 'external-index' / 'index.db'
     home.mkdir()
@@ -24,7 +24,7 @@ def test_index_rollback_copy_lands_under_home(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(home))
     payload = b'opaque index rollback bytes' * 200
     index.write_bytes(payload)
-    rollback = rollback_dir_path(home, 'a' * 32)
+    rollback = ROLLBACK_FAMILY.rollback_dir_path(home, 'a' * 32)
     snapshot_publication_targets(SimpleNamespace(index_path=index), home, rollback,
                                  journal_id='a' * 32, request_id='request')
     assert rollback.is_relative_to(home)

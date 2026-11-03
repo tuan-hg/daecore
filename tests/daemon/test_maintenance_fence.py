@@ -109,7 +109,7 @@ def serving_daemon(tmp_path, monkeypatch):
 
 def _completed_restore_with_snapshot(tmp_path, monkeypatch):
     """Use the real fence and work protocol with fixed installation proof inputs."""
-    from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
+    from daecore.backup.core import RESTORE_ROLLBACK_FAMILY
 
     home = tmp_path / 'owner-home'
     monkeypatch.setenv('DAECORE_HOME', str(home))
@@ -120,7 +120,7 @@ def _completed_restore_with_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(fence_module, 'capture_installation_identity', lambda _config: _identity())
     monkeypatch.setattr(fence_module, 'verify_reopen_state', lambda *_a, **_k: _verification('a'))
     journal_id = uuid4().hex
-    with _RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as group:
+    with RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as group:
         snapshot = group.payload
         snapshot.mkdir()
         (snapshot / 'store.enc').write_bytes(b'recovery bytes')
@@ -131,12 +131,12 @@ def _completed_restore_with_snapshot(tmp_path, monkeypatch):
 def test_completed_restore_reopens_while_its_reader_keeps_the_snapshot(
     isolated_control, tmp_path, monkeypatch,
 ):
-    from daecore.backup.core import _RESTORE_ROLLBACK_FAMILY
+    from daecore.backup.core import RESTORE_ROLLBACK_FAMILY
     from daecore.daemon.recovery import collect_completed_operation_work
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
     home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
-    with _RESTORE_ROLLBACK_FAMILY.read(home, journal_id):
+    with RESTORE_ROLLBACK_FAMILY.read(home, journal_id):
         with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
             with enter_offline_maintenance(config, operation_context=operation,
                                           operation_journal_kind='store-restore-v1',

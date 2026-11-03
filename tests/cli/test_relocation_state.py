@@ -17,7 +17,7 @@ from daecore.daemon.relocation_state import (
     relocation_staging_path,
     remove_relocation_residual,
 )
-from daecore.operations.rollback_snapshot import tree_snapshot_sha256
+from daecore.operations.tree_snapshot import tree_snapshot_sha256
 
 _JOURNAL_ID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 

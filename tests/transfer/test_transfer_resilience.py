@@ -832,8 +832,8 @@ def test_publication_rollback_restores_the_exact_generation_set(tmp_path, linked
         pointer_path,
     )
     from daecore.transfer.recovery import (
+        ROLLBACK_FAMILY,
         restore_publication_targets,
-        rollback_dir_path,
         snapshot_publication_targets,
     )
 
@@ -849,7 +849,7 @@ def test_publication_rollback_restores_the_exact_generation_set(tmp_path, linked
     generation_activation_marker(base).write_text('activation-before', encoding='utf-8')
     config = SimpleNamespace(index_path=str(base))
     journal_id = 'a' * 32
-    rollback = rollback_dir_path(home, journal_id)
+    rollback = ROLLBACK_FAMILY.rollback_dir_path(home, journal_id)
     snapshot_publication_targets(
         config,
         home,

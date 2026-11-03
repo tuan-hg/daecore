@@ -222,7 +222,7 @@ ALLOWED: dict[str, set[str]] = {
     # adapter binds the journal-bound rollback-snapshot primitives, while its
     # wire validator uses memory's canonical record/reference rules; its
     # fresh-process verifier runs without a window.
-    "transfer": {"_atomic_file", "memory", "operations", "subprocesses", "operation_files"},
+    "transfer": {"memory", "operations", "subprocesses", "operation_files"},
     # operations: canonical-store and recovery-artifact guards on writers.
     # Reader acquisition contributes to the shared content-free call timing collector.
     "storage": {"_atomic_file", "assurance", "evidence_dates", "operations", "operation_files", "observability",
