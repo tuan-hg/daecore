@@ -129,9 +129,83 @@ def test_update_models_stay_publishable_when_the_metal_mapping_raises(verify_ins
         verify_installation._EXERCISES[profiles.UPDATE](
             None, args, result, manifest=Path("candidate.json"),
             payload={"package": {"version": "1.0"}}, baseline=(Path("w.whl"), Path("s.tar.gz"), {}),
+            tooling_root=Path("tooling"),
         )
 
     assert result.cacheable is True
+
+
+def test_every_profile_ends_with_the_full_removal() -> None:
+    removal = profiles.FULL_REMOVAL_SCENARIOS
+    for name in profiles.names():
+        tail = profiles.resolve(name).scenarios[-len(removal) - 1:]
+        assert tail == (*removal, "no_daemon_left_listening"), name
+
+
+@pytest.mark.parametrize("profile", profiles.names())
+def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
+    verify_installation, monkeypatch, profile,
+) -> None:
+    """A sandbox kept for diagnosis must still hold the failed installation."""
+    for name in ("exercise_quick", "exercise_update", "exercise_removal"):
+        monkeypatch.setattr(verify_installation.scenarios, name, lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(verify_installation, "_exercise_lifecycle", lambda *_args: True)
+    monkeypatch.setattr(verify_installation, "_measure_envelope", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(verify_installation.scenarios, "exercise_full_removal",
+                        lambda *_args, **_kwargs: pytest.fail("a failed exercise must not be removed"))
+    claims = []
+    drive = SimpleNamespace(receipt=SimpleNamespace(open_claim=lambda **claim: claims.append(claim)))
+    args = SimpleNamespace(
+        baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
+        accelerator="cpu", dependency_wheel=[], baseline_dependency_wheel=[],
+    )
+
+    verify_installation._EXERCISES[profile](
+        drive, args, verify_installation._ExerciseResult(), manifest=Path("candidate.json"),
+        payload={"package": {"version": "1.0"}}, baseline=(Path("w.whl"), Path("s.tar.gz"), {}),
+        tooling_root=Path("tooling"),
+    )
+
+    assert [claim["name"] for claim in claims] == list(profiles.FULL_REMOVAL_SCENARIOS)
+    assert {claim["status"] for claim in claims} == {"not_run"}
+
+
+def test_update_publishes_the_models_it_kept_before_the_purge(verify_installation, tmp_path, monkeypatch) -> None:
+    box = SimpleNamespace(root=tmp_path / "box", models_home=tmp_path / "box" / "home" / "models")
+    blob = box.models_home / "blobs" / "sha256" / "ab" / ("ab" * 32)
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(b"model bytes")
+    monkeypatch.setattr(verify_installation.scenarios, "exercise_update", lambda *_args, **_kwargs: True)
+    removed = []
+
+    def purge(drive, *, installer_python):
+        removed.append(installer_python)
+        shutil.rmtree(drive.box.root / "home")
+
+    @contextlib.contextmanager
+    def installer(*_args):
+        yield SimpleNamespace(python=Path("installer-python"))
+
+    monkeypatch.setattr(verify_installation.scenarios, "exercise_full_removal", purge)
+    monkeypatch.setattr(verify_installation.tooling, "ensure_installer", installer)
+    args = SimpleNamespace(
+        baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
+        accelerator="cpu", dependency_wheel=[], baseline_dependency_wheel=[], installer="pipx", pipx_python=None,
+    )
+    result = verify_installation._ExerciseResult()
+
+    verify_installation._EXERCISES[profiles.UPDATE](
+        SimpleNamespace(box=box), args, result, manifest=Path("candidate.json"),
+        payload={"package": {"version": "1.0"}}, baseline=(Path("w.whl"), Path("s.tar.gz"), {}),
+        tooling_root=tmp_path / "tooling",
+    )
+
+    assert removed == [Path("installer-python")]
+    assert not box.models_home.exists()
+    assert result.cacheable is True
+    assert result.model_blobs is not None and not result.model_blobs.is_relative_to(box.root / "home")
+    kept = result.model_blobs / "blobs" / "sha256" / "ab" / ("ab" * 32)
+    assert kept.read_bytes() == b"model bytes"
 
 
 def test_update_doctor_campaign_rejects_a_complete_but_failed_campaign() -> None:

@@ -20,6 +20,9 @@ INTERRUPTED_UPDATE_SCENARIO = "candidate_update_interrupted"
 MACOS_KEYCHAIN_SCENARIOS = ("macos_keychain_isolated", "macos_keychain_roundtrip", "macos_keychain_restored")
 #: Owed by a Metal run whose profile maps a recall back to the memory it seeded.
 RELEVANCE_MAPPING_SCENARIO = "qualified_relevance_mapping"
+#: Owed by every profile: its exercise ends as a user leaves, with a purge, the
+#: installer's own removal, and proof that nothing setup installed remains.
+FULL_REMOVAL_SCENARIOS = ("purge_removes_installation", "installer_removes_package", "no_installation_residue")
 
 
 @dataclass(frozen=True)
@@ -69,6 +72,7 @@ _PROFILES = {
             "first_mcp_recall",
             "unauthenticated_routes_refused",
             "doctor_campaign",
+            *FULL_REMOVAL_SCENARIOS,
             "no_daemon_left_listening",
         ),
         use_model_blob_cache=False,
@@ -111,6 +115,7 @@ _PROFILES = {
             "post_update_memory_readback",
             "candidate_doctor_campaign",
             "candidate_storage_retirement",
+            *FULL_REMOVAL_SCENARIOS,
             "no_daemon_left_listening",
         ),
         use_model_blob_cache=True,
@@ -138,6 +143,7 @@ _PROFILES = {
             "doctor_provisioned",
             "uninstall_retains_memory_bundle",
             "setup_adopts_retained_memory",
+            *FULL_REMOVAL_SCENARIOS,
             "no_daemon_left_listening",
         ),
         use_model_blob_cache=False,
@@ -182,6 +188,7 @@ def resolve(name: str) -> Profile:
 
 
 __all__ = [
+    "FULL_REMOVAL_SCENARIOS",
     "INTERRUPTED_UPDATE_SCENARIO",
     "MACOS_KEYCHAIN_SCENARIOS",
     "QUICK",

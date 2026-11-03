@@ -11,7 +11,7 @@ import tomllib
 from datetime import datetime
 from pathlib import Path
 
-from installation_verifier import equivalence, runner, sandbox, storage_rehearsal
+from installation_verifier import equivalence, profiles, runner, sandbox, storage_rehearsal
 from installation_verifier.receipt import (
     STATUS_FAILED,
     STATUS_NOT_RUN,
@@ -1185,6 +1185,66 @@ def _exact_memory_matches(payload: dict, reference: object, content: str) -> boo
                 and record.get('content') == content)
 
 
+#: Synthetic user content in the isolated Codex host files. Every removal, and
+#: any later managed-template refresh, must keep it.
+_FOREIGN_CONFIG_KEY = 'daecore_verifier_foreign'
+_FOREIGN_NOTE = 'Verifier sample user instruction: retain this paragraph.'
+
+
+def _codex_host_files(drive) -> tuple[Path, Path]:
+    codex = drive.box.profile / 'codex'
+    return codex / 'config.toml', codex / 'AGENTS.md'
+
+
+def _foreign_config_present(text: str) -> bool:
+    try:
+        return tomllib.loads(text).get(_FOREIGN_CONFIG_KEY) == 'retained'
+    except tomllib.TOMLDecodeError:
+        return False
+
+
+def _plant_foreign_host_content(drive) -> None:
+    """Add the synthetic user content once; a later removal finds it already there."""
+    config, agents = _codex_host_files(drive)
+    text = config.read_text(encoding='utf-8')
+    if not _foreign_config_present(text):
+        config.write_text(f'{_FOREIGN_CONFIG_KEY} = "retained"\n' + text, encoding='utf-8')
+    text = agents.read_text(encoding='utf-8')
+    if _FOREIGN_NOTE not in text:
+        agents.write_text(_FOREIGN_NOTE + '\n\n' + text, encoding='utf-8')
+
+
+def _foreign_host_content_survived(drive) -> bool:
+    config, agents = _codex_host_files(drive)
+    try:
+        return (_foreign_config_present(config.read_text(encoding='utf-8'))
+                and _FOREIGN_NOTE in agents.read_text(encoding='utf-8'))
+    except OSError:
+        return False
+
+
+def _codex_instructions_unwired(drive) -> bool:
+    _config, agents = _codex_host_files(drive)
+    return not agents.exists() or 'daecore-setup:begin' not in agents.read_text(encoding='utf-8')
+
+
+def _codex_mcp_unwired(drive) -> bool:
+    """Whether the isolated Codex config provably names no ``daecore`` MCP server.
+
+    Any ``daecore`` entry counts, even an empty one; a config that cannot be
+    read or parsed proves nothing.
+    """
+    config, _agents = _codex_host_files(drive)
+    try:
+        parsed = tomllib.loads(config.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return True
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    servers = parsed.get('mcp_servers')
+    return not (isinstance(servers, dict) and 'daecore' in servers)
+
+
 def exercise_removal(drive: runner.Runner) -> bool:
     """Remove an installed system, then adopt its retained memory through setup."""
     content = 'The archivellis marker survives uninstall and later setup.'
@@ -1196,22 +1256,7 @@ def exercise_removal(drive: runner.Runner) -> bool:
                      detail='no committed memory identity was available for the retention proof')
         return False
 
-    config = drive.box.profile / 'codex' / 'config.toml'
-    agents = drive.box.profile / 'codex' / 'AGENTS.md'
-    # Both are synthetic user content inside this run's isolated host files.
-    # They must survive removal and subsequent managed-template refresh.
-    foreign_note = 'Verifier sample user instruction: retain this paragraph.'
-    config.write_text('daecore_verifier_foreign = "retained"\n' + config.read_text(encoding='utf-8'),
-                      encoding='utf-8')
-    agents.write_text(foreign_note + '\n\n' + agents.read_text(encoding='utf-8'), encoding='utf-8')
-
-    def foreign_content_survived() -> bool:
-        try:
-            return (tomllib.loads(config.read_text(encoding='utf-8')).get('daecore_verifier_foreign') == 'retained'
-                    and foreign_note in agents.read_text(encoding='utf-8'))
-        except (OSError, tomllib.TOMLDecodeError):
-            return False
-
+    _plant_foreign_host_content(drive)
     removed = drive.run('uninstall', '--yes', timeout=300)
     manifest = drive.box.home / 'orphaned.json'
     evidence = {
@@ -1220,9 +1265,9 @@ def exercise_removal(drive: runner.Runner) -> bool:
         'key_identity_retained': (drive.box.home / '.keystore' / 'home-id.json').is_file(),
         'runtime_removed': not (drive.box.home / 'runtime').exists(),
         'authority_removed': not (drive.box.home / 'daecore.toml').exists(),
-        'mcp_unwired': not _codex_mcp_server(drive),
-        'instructions_unwired': not agents.exists() or 'daecore-setup:begin' not in agents.read_text(encoding='utf-8'),
-        'foreign_host_content_retained': foreign_content_survived(),
+        'mcp_unwired': _codex_mcp_unwired(drive),
+        'instructions_unwired': _codex_instructions_unwired(drive),
+        'foreign_host_content_retained': _foreign_host_content_survived(drive),
         'daemon_stopped': not _port_settles(drive.box.port, expected=False),
     }
     retained = removed.ok and all(evidence.values())
@@ -1246,16 +1291,155 @@ def exercise_removal(drive: runner.Runner) -> bool:
                                     proof='normal setup rewired the retained home')
     inspected = drive.run('search', '--inspect', reference, '--json') if host_ready else adopted
     body_matches = inspected.ok and _exact_memory_matches(_search_payload(inspected) or {}, reference, content)
-    adopted_ok = (host_ready and body_matches and not manifest.exists() and foreign_content_survived())
+    adopted_ok = (host_ready and body_matches and not manifest.exists() and _foreign_host_content_survived(drive))
     if not adopted_ok:
         drive.retain_for_diagnosis(inspected)
     drive.record('setup_adopts_retained_memory', status=STATUS_PASSED if adopted_ok else STATUS_FAILED,
                  detail='setup adopted the bundle and exact inspection decrypted the original memory' if adopted_ok
                  else 'the retained memory or host content did not survive normal re-setup',
                  data={'exact_body_returned': body_matches, 'orphan_manifest_consumed': not manifest.exists(),
-                       'foreign_host_content_retained': foreign_content_survived(),
+                       'foreign_host_content_retained': _foreign_host_content_survived(drive),
                        **inspected.receipt_evidence()}, duration_ms=inspected.duration_ms)
     return adopted_ok
+
+
+#: Text that marks content setup installed: markdown sections, whole-file
+#: ownership lines and JSON stamps. A removed installation leaves none of it.
+_SETUP_OWNERSHIP_MARKERS = ('daecore-setup:', '_daecore_owned', '_daecore_setup_')
+#: The purge has already proved the daemon stopped; this only waits out exits.
+_REMOVAL_QUIET_SEC = 120
+# Asked of the installed product before the purge, so the record's location
+# comes from the code that writes it rather than from a copy of its rules.
+_UNINSTALL_RECORD_PATH = (
+    'import json\n'
+    'from daecore.daemon.uninstall_transaction import uninstall_journal_path\n'
+    'print(json.dumps({"path": str(uninstall_journal_path())}))\n'
+)
+
+
+def _uninstall_record_path(drive) -> Path | None:
+    # The active runtime is the code the uninstall command hands off to.
+    probe = drive.probe_python(_UNINSTALL_RECORD_PATH, python=drive.active_runtime_python())
+    try:
+        path = json.loads(probe.stdout).get('path') if probe.ok else None
+    except (ValueError, AttributeError):
+        path = None
+    if not isinstance(path, str) or not path:
+        drive.retain_for_diagnosis(probe)
+        return None
+    return Path(path)
+
+
+def _read_record(path: Path | None) -> dict:
+    try:
+        record = json.loads(path.read_text(encoding='utf-8')) if path is not None else {}
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _files_with_setup_markers(root: Path, *, skip: Path | None) -> tuple[list[str], list[str]]:
+    """``(marked, unreadable)`` paths under ``root``, relative to it.
+
+    A file or directory that cannot be read cannot be shown free of setup
+    content, so it counts against the removal as well. ``os.walk`` reports a
+    directory it cannot list, where ``Path.rglob`` would pass over it silently.
+    """
+    marked, unreadable = [], []
+
+    def relative(path) -> str:
+        return Path(path).relative_to(root).as_posix() if path else '<unnamed>'
+
+    if not root.is_dir():
+        return marked, unreadable
+    for directory, subdirectories, files in os.walk(root, onerror=lambda error: unreadable.append(
+            relative(error.filename))):
+        here = Path(directory)
+        subdirectories[:] = [name for name in subdirectories
+                             if skip is None or not (here / name).is_relative_to(skip)]
+        for name in files:
+            path = here / name
+            try:
+                text = path.read_bytes().decode('utf-8', 'ignore')
+            except OSError:
+                unreadable.append(relative(path))
+                continue
+            if any(marker in text for marker in _SETUP_OWNERSHIP_MARKERS):
+                marked.append(relative(path))
+    return sorted(marked), sorted(unreadable)
+
+
+def exercise_full_removal(drive: runner.Runner, *, installer_python: Path) -> bool:
+    """Remove everything as a user does, then prove nothing setup installed remains.
+
+    ``uninstall --purge`` deletes the home with its memory, keys and models,
+    unwires the hosts and stops the daemon, leaving only its per-user record of
+    the purge, which keeps a stale launcher from starting a daemon again. The
+    installer then removes the package, which product uninstall cannot do for
+    itself. Synthetic user content in the host files must survive both.
+    """
+    purge_scenario, package_scenario, residue_scenario = profiles.FULL_REMOVAL_SCENARIOS
+    box = drive.box
+    _plant_foreign_host_content(drive)
+    record_path = _uninstall_record_path(drive)
+    purged = drive.run('uninstall', '--purge', '--yes', '--confirm-purge', 'PURGE', timeout=600)
+    record = _read_record(record_path)
+    # The product's own interpreter, which the purge leaves for the installer.
+    quiet = _await_quiet(drive, box.venv_python, seconds=_REMOVAL_QUIET_SEC)
+    evidence = {
+        'home_removed': not os.path.lexists(box.home),
+        'mcp_unwired': _codex_mcp_unwired(drive),
+        'instructions_unwired': _codex_instructions_unwired(drive),
+        'foreign_host_content_retained': _foreign_host_content_survived(drive),
+        'purge_recorded': record.get('phase') == 'complete' and record.get('disposition') == 'purged',
+        'daemon_stopped': not _port_settles(box.port, expected=False),
+        'sandbox_quiet': quiet['quiet'],
+    }
+    purge_ok = purged.ok and all(evidence.values())
+    if not purge_ok:
+        drive.retain_for_diagnosis(purged)
+    drive.record(purge_scenario, status=STATUS_PASSED if purge_ok else STATUS_FAILED,
+                 detail='the purge removed the home, the host wiring and every process, and recorded itself'
+                 if purge_ok else 'the purge did not remove the installation completely',
+                 data={**evidence, 'processes': quiet['processes'], **purged.receipt_evidence()},
+                 duration_ms=purged.duration_ms)
+    if not purge_ok:
+        for scenario in (package_scenario, residue_scenario):
+            drive.receipt.open_claim(name=scenario, status=STATUS_NOT_RUN,
+                                     reason='the purge did not remove the installation')
+        return False
+
+    removed = drive.uninstall_package(installer_python)
+    # A POSIX launcher is a link into the tool environment: once that is gone,
+    # following the link would report a leftover launcher as removed.
+    package_evidence = {
+        'launcher_removed': not os.path.lexists(box.daecore_exe),
+        'mcp_launcher_removed': not os.path.lexists(box.mcp_exe),
+        'tool_environment_removed': not os.path.lexists(box.venv_python.parent.parent),
+    }
+    package_ok = removed.ok and all(package_evidence.values())
+    if not package_ok:
+        drive.retain_for_diagnosis(removed)
+    drive.record(package_scenario, status=STATUS_PASSED if package_ok else STATUS_FAILED,
+                 detail=f'{box.installer} removed both launchers and the tool environment' if package_ok
+                 else f'{box.installer} did not remove the package completely',
+                 data={**package_evidence, **removed.receipt_evidence()}, duration_ms=removed.duration_ms)
+
+    control = record_path.parent if record_path is not None else None
+    marked, unreadable = _files_with_setup_markers(box.profile, skip=control)
+    entries = sorted(path.relative_to(control).as_posix() for path in control.rglob('*')) if control else []
+    # Checked again because the installer ran after the purge's own check.
+    user_content_kept = _foreign_host_content_survived(drive)
+    clean = (control is not None and not marked and not unreadable and user_content_kept
+             and not os.path.lexists(box.home))
+    drive.record(residue_scenario, status=STATUS_PASSED if clean else STATUS_FAILED,
+                 detail='no host file carries setup content, user content is kept and the home is gone; '
+                 'the control directory keeps the purge record' if clean
+                 else 'setup content or the home outlived the removal, or user content did not',
+                 data={'host_files_with_setup_content': marked, 'unreadable_host_paths': unreadable,
+                       'foreign_host_content_retained': user_content_kept,
+                       'control_directory_located': control is not None, 'control_entries': entries})
+    return package_ok and clean
 
 
 def exercise_quick(drive: runner.Runner) -> bool:
@@ -1788,7 +1972,7 @@ def _predecessor_probe(drive, predecessor: Path, script: str) -> dict:
     return observed if isinstance(observed, dict) else {}
 
 
-def _await_quiet(drive, predecessor: Path) -> dict:
+def _await_quiet(drive, predecessor: Path, *, seconds: int = _RECOVERY_SPAWN_TIMEOUT_SEC) -> dict:
     """Wait until every process in the sandbox has exited: ``{'quiet', 'processes'}``.
 
     A relay answers the host within its handshake allowance and leaves the
@@ -1803,7 +1987,7 @@ def _await_quiet(drive, predecessor: Path) -> dict:
     ran out.
     """
     observed = _predecessor_probe(
-        drive, predecessor, _SANDBOX_QUIET.format(root=str(drive.box.root), seconds=_RECOVERY_SPAWN_TIMEOUT_SEC),
+        drive, predecessor, _SANDBOX_QUIET.format(root=str(drive.box.root), seconds=seconds),
     )
     processes = observed.get('processes')
     return {
@@ -2476,6 +2660,7 @@ def _exercise_forward_update(
 
 
 __all__ = [
+    "exercise_full_removal",
     "exercise_quick",
     "exercise_removal",
     "exercise_update",

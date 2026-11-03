@@ -98,6 +98,26 @@ def test_installer_uses_its_own_layout_and_downloads_requested_python(box, tmp_p
     drive.receipt.close()
 
 
+@pytest.mark.parametrize(('installer', 'removal'), [
+    ('uv', ('-m', 'uv', '--no-config', 'tool', 'uninstall', 'daecore')),
+    ('pipx', ('-m', 'pipx', 'uninstall', 'daecore')),
+])
+def test_package_removal_uses_the_installer_that_installed_it(box, tmp_path, monkeypatch, installer, removal):
+    """The one step product uninstall leaves to the user, through the sandbox's installer."""
+    from dataclasses import replace
+
+    box = replace(box, installer=installer)
+    drive = runner.Runner(box, _receipt(tmp_path, roles=box.roles()))
+    calls = []
+    monkeypatch.setattr(drive, '_launch', lambda command, **kwargs: calls.append((command, kwargs)) or 'outcome')
+
+    assert drive.uninstall_package(Path(sys.executable)) == 'outcome'
+    command, kwargs = calls[0]
+    assert command == (str(Path(sys.executable)), *removal)
+    assert kwargs['cwd'] == box.root
+    drive.receipt.close()
+
+
 # --- environment containment ------------------------------------------------
 
 def test_operator_daecore_variables_never_reach_a_child(box, monkeypatch) -> None:

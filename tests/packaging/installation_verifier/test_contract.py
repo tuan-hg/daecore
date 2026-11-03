@@ -1567,11 +1567,14 @@ def test_a_clean_run_removes_the_previous_runs_transcript(
     assert 'failure_transcript' not in recorded
 
 
+@pytest.mark.parametrize('kept', [False, True])
 def test_model_cache_publication_happens_only_after_daemon_shutdown(
     tmp_path,
     monkeypatch,
     verify_installation,
+    kept,
 ) -> None:
+    """A purged run publishes the blobs it kept; any other run reads the home."""
     from installation_verifier import receipt as receipt_mod
 
     events = []
@@ -1619,15 +1622,18 @@ def test_model_cache_publication_happens_only_after_daemon_shutdown(
         '_port_settles',
         lambda *_args, **_kwargs: False,
     )
+    published_from = []
     monkeypatch.setattr(
         verify_installation.tooling,
         'publish_model_blobs',
-        lambda *_args, **_kwargs: (
+        lambda _root, source: (
             events.append(('publish',))
+            or published_from.append(source)
             or tooling.BlobTransfer(files=1, bytes=3)
         ),
     )
     monkeypatch.setattr(verify_installation, '_say', lambda _line: None)
+    model_blobs = tmp_path / 'box' / 'model-cache' if kept else None
 
     verify_installation._finish(
         FakeReceipt(),
@@ -1640,12 +1646,14 @@ def test_model_cache_publication_happens_only_after_daemon_shutdown(
         ),
         tooling_root=tooling_root,
         publish_model_cache=True,
+        model_blobs=model_blobs,
     )
 
     assert events.index(('run', ('disable',))) < events.index(('publish',))
     assert events.index(('record', 'no_daemon_left_listening')) < events.index(
         ('publish',)
     )
+    assert published_from == [model_blobs if kept else box.models_home]
 
 
 # --- update-profile Doctor attention --------------------------------------

@@ -209,8 +209,9 @@ the matching profile through `scripts/verify_installation.py`:
 `--profile quick` is the normal development gate. It installs the exact
 wheel through pipx or uv into a disposable tool environment, converges an isolated Codex host, proves
 the first MCP recall call succeeds once without a verifier retry, writes and
-reads back synthetic memory, seals a bounded Doctor campaign, and proves
-shutdown. It deliberately skips model download and corpus construction. A
+reads back synthetic memory, seals a bounded Doctor campaign, removes the
+installation completely, and proves shutdown. It deliberately skips model
+download and corpus construction. A
 quick receipt proves a fresh install only; it never authorizes promotion over
 an existing installation.
 
@@ -385,6 +386,26 @@ The receipt requires strong-key readback, restoration of the sandbox preferences
 and removal of the owned keychain, with the final state checked before sealing.
 This option refuses other hosts. A keychain
 path environment variable alone does not isolate the current macOS backend.
+
+#### Complete removal
+
+Every profile ends a passed exercise the way a user leaves. Public
+`uninstall --purge` must exit cleanly and leave no home, no Codex MCP entry or
+instruction block, no process running from the sandbox and nothing listening on
+its port. Synthetic user content in the host files must survive, and the
+uninstall record must read `purged`. The installer that installed the package
+then runs its own removal (`pipx uninstall daecore` or `uv tool uninstall
+daecore`), which must remove both launchers and the tool environment. Finally,
+no file under the sandbox's host roots may still carry setup's ownership
+markers.
+
+The per-user control directory is not part of the home. It keeps the purge
+record by design, so a stale launcher cannot start a daemon again, along with
+its lock files; the receipt lists those entries without judging them. A run
+whose exercise failed skips the removal, so a sandbox kept with
+`--keep-sandbox` still holds the failed installation. The update profile
+first copies its proved model blobs out of the home, so the warm model cache
+is still published after shutdown.
 
 #### Isolation and cleanup
 

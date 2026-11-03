@@ -603,6 +603,19 @@ class Runner:
             data={'wheel': wheel.name, 'installer': self.box.installer},
         )
 
+    def uninstall_package(self, installer_python: Path) -> Outcome:
+        """Remove the installed package through the installer that installed it.
+
+        This is the step product uninstall leaves to the user: a running
+        interpreter cannot remove its own environment on Windows.
+        """
+        command = (
+            (str(installer_python), '-m', 'uv', '--no-config', 'tool', 'uninstall', 'daecore')
+            if self.box.installer == 'uv' else
+            (str(installer_python), '-m', 'pipx', 'uninstall', 'daecore')
+        )
+        return self._launch(command, timeout=600.0, cwd=self.box.root)
+
     def prove_not_shadowed(
         self, *, artifact_role: str, python: Path | None = None,
         expected_python: str | None = None,

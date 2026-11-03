@@ -1,9 +1,145 @@
 """Removal receipts require filesystem, host and decrypted-memory readback."""
 import json
+import os
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from installation_verifier import runner, scenarios
+from installation_verifier import profiles, runner, scenarios
+
+_PURGE_DEFECTS = ('failed-purge', 'home-left', 'still-wired', 'empty-mcp-entry', 'still-instructions',
+                  'lost-host-content', 'unrecorded-purge', 'record-unknown', 'daemon-running', 'process-left')
+_PACKAGE_DEFECTS = ('failed-package-removal', 'launcher-left', 'dangling-launcher', 'environment-left')
+_RESIDUE_DEFECTS = ('setup-content-left', 'content-lost-in-package-removal', 'unlistable-host-directory')
+
+
+@pytest.mark.parametrize('defect', [None, *_PURGE_DEFECTS, *_PACKAGE_DEFECTS, *_RESIDUE_DEFECTS])
+def test_full_removal_requires_purge_package_removal_and_no_setup_residue(tmp_path, monkeypatch, defect):
+    if defect == 'dangling-launcher':
+        try:
+            (tmp_path / 'link-probe').symlink_to(tmp_path / 'absent')
+        except OSError as exc:
+            pytest.skip(f'file symlinks are unavailable: {exc}')
+    profile, home = tmp_path / 'profile', tmp_path / 'home'
+    config, agents = profile / 'codex/config.toml', profile / 'codex/AGENTS.md'
+    config.parent.mkdir(parents=True)
+    config.write_text('[mcp_servers.daecore]\ncommand = "relay"\n', encoding='utf-8')
+    agents.write_text('<!-- daecore-setup:begin -->\nContinuity constitution digest\n', encoding='utf-8')
+    skill = profile / 'codex/skills/daecore-management/SKILL.md'
+    skill.parent.mkdir(parents=True)
+    skill.write_text('---\n_daecore_owned: shared.skill.daecore-management@1\n---\n', encoding='utf-8')
+    if defect == 'unlistable-host-directory':
+        # Setup content the scan cannot see, because the directory cannot be listed.
+        locked = profile / 'codex/skills/locked'
+        locked.mkdir()
+        (locked / 'SKILL.md').write_text('_daecore_owned: shared.skill.locked@1\n', encoding='utf-8')
+        listing = os.scandir
+
+        def denied(path='.'):
+            if Path(path) == locked:
+                raise PermissionError(13, 'Access is denied', str(path))
+            return listing(path)
+
+        monkeypatch.setattr(os, 'scandir', denied)
+    (home / 'models').mkdir(parents=True)
+    control = profile / 'Local/DaecoreControl/control'
+    control.mkdir(parents=True)
+    record = control / 'uninstall-transaction.json'
+    bin_dir, venv = tmp_path / 'bin', tmp_path / 'pipx/venvs/daecore'
+    (venv / 'Scripts').mkdir(parents=True)
+    bin_dir.mkdir()
+    box = SimpleNamespace(profile=profile, home=home, port=61234, root=tmp_path, installer='pipx',
+                          daecore_exe=bin_dir / 'daecore.exe', mcp_exe=bin_dir / 'daecore-mcp.exe',
+                          venv_python=venv / 'Scripts/python.exe')
+    for launcher in (box.daecore_exe, box.mcp_exe, box.venv_python):
+        launcher.touch()
+    records, claims, removals = {}, [], []
+
+    def outcome(command, rc=0, payload=None):
+        return runner.Outcome(tuple(command), rc, json.dumps(payload or {}), '', 1.0)
+
+    class Drive:
+        def __init__(self):
+            self.box = box
+            self.receipt = SimpleNamespace(open_claim=lambda **claim: claims.append(claim))
+
+        def active_runtime_python(self):
+            return home / 'runtime/python.exe'
+
+        def probe_python(self, script, *, python=None, timeout=120.0):
+            if 'uninstall_journal_path' in script:
+                assert python == home / 'runtime/python.exe'
+                return outcome(['probe'], 1 if defect == 'record-unknown' else 0, {'path': str(record)})
+            assert 'psutil' in script and python == box.venv_python
+            return outcome(['probe'], 0, {'quiet': defect != 'process-left',
+                                          'processes': ['python.exe'] if defect == 'process-left' else []})
+
+        def run(self, *args, **kwargs):
+            assert args == ('uninstall', '--purge', '--yes', '--confirm-purge', 'PURGE')
+            if defect != 'home-left':
+                shutil.rmtree(home)
+            if defect != 'still-wired':
+                text = config.read_text(encoding='utf-8').split('[mcp_servers.daecore]')[0]
+                empty_entry = '[mcp_servers.daecore]\n' if defect == 'empty-mcp-entry' else ''
+                config.write_text(text + empty_entry, encoding='utf-8')
+            if defect != 'still-instructions':
+                agents.write_text(agents.read_text(encoding='utf-8').split('<!--')[0], encoding='utf-8')
+            if defect == 'lost-host-content':
+                config.write_text('', encoding='utf-8')
+            if defect != 'setup-content-left':
+                shutil.rmtree(skill.parent)
+            # The purge record's own intent names the setup content it removed.
+            record.write_text(json.dumps({
+                'phase': 'complete', 'disposition': 'uninstalled' if defect == 'unrecorded-purge' else 'purged',
+                'intent': {'removed': '<!-- daecore-setup:begin -->'},
+            }), encoding='utf-8')
+            return outcome(args, 1 if defect == 'failed-purge' else 0)
+
+        def uninstall_package(self, installer_python):
+            removals.append(installer_python)
+            if defect != 'launcher-left':
+                box.daecore_exe.unlink()
+                box.mcp_exe.unlink()
+            if defect != 'environment-left':
+                shutil.rmtree(venv)
+            if defect == 'dangling-launcher':
+                # POSIX launchers are links into the environment just removed.
+                box.daecore_exe.symlink_to(venv / 'Scripts/daecore.exe')
+                box.mcp_exe.symlink_to(venv / 'Scripts/daecore-mcp.exe')
+            if defect == 'content-lost-in-package-removal':
+                config.write_text('', encoding='utf-8')
+            return outcome(['pipx', 'uninstall', 'daecore'], 1 if defect == 'failed-package-removal' else 0)
+
+        def record(self, name, **fields):
+            records[name] = fields
+
+        def retain_for_diagnosis(self, _outcome):
+            pass
+
+    monkeypatch.setattr(scenarios, '_port_settles', lambda *a, **k: defect == 'daemon-running')
+
+    removed = scenarios.exercise_full_removal(Drive(), installer_python=Path('installer-python'))
+
+    purge, package, residue = profiles.FULL_REMOVAL_SCENARIOS
+    assert removed is (defect is None)
+    if defect in _PURGE_DEFECTS:
+        assert records[purge]['status'] == 'failed'
+        assert removals == [] and package not in records and residue not in records
+        assert [(claim['name'], claim['status']) for claim in claims] == [(package, 'not_run'), (residue, 'not_run')]
+        return
+    assert records[purge]['status'] == 'passed'
+    assert removals == [Path('installer-python')]
+    assert records[package]['status'] == ('failed' if defect in _PACKAGE_DEFECTS else 'passed')
+    assert records[residue]['status'] == ('failed' if defect in _RESIDUE_DEFECTS else 'passed')
+    evidence = records[residue]['data']
+    assert evidence['control_entries'] == ['uninstall-transaction.json']
+    marked = ['codex/skills/daecore-management/SKILL.md'] if defect == 'setup-content-left' else []
+    assert evidence['host_files_with_setup_content'] == marked
+    assert evidence['unreadable_host_paths'] == (
+        ['codex/skills/locked'] if defect == 'unlistable-host-directory' else [])
+    assert evidence['foreign_host_content_retained'] is (defect != 'content-lost-in-package-removal')
+    assert claims == []
 
 
 @pytest.mark.parametrize('defect', [

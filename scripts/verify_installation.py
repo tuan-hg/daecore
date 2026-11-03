@@ -577,6 +577,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             _EXERCISES[profile.name](
                 drive, args, exercised, manifest=manifest, payload=payload, baseline=baseline,
+                tooling_root=tooling_root,
             )
     except BaseException as exc:
         # The traceback goes to a console nobody keeps. Without this the
@@ -608,6 +609,7 @@ def main(argv: list[str] | None = None) -> int:
                 args,
                 tooling_root=tooling_root,
                 publish_model_cache=(profile.use_model_blob_cache and exercised.cacheable),
+                model_blobs=exercised.model_blobs,
             )
         except BaseException as exc:
             # Finalization itself is evidence. Preserve the original failure
@@ -647,12 +649,45 @@ class _ExerciseResult:
 
     #: Whether finalization may publish the run's models to the warm cache.
     cacheable: bool = False
+    #: Where finalization reads those models when the home no longer holds them.
+    model_blobs: Path | None = None
+
+
+def _remove_completely(
+    drive: runner.Runner, args: argparse.Namespace, *, tooling_root: Path, passed: bool, reason: str,
+) -> None:
+    """End a passed exercise as a user leaves: purge, then remove the package.
+
+    A failed exercise skips the removal and leaves its obligations open with
+    the reason, so a sandbox kept with ``--keep-sandbox`` still holds the
+    failed installation; the ordinary teardown removes it otherwise.
+    """
+    if not passed:
+        for name in profiles.FULL_REMOVAL_SCENARIOS:
+            drive.receipt.open_claim(name=name, status=STATUS_NOT_RUN, reason=reason)
+        return
+    with tooling.ensure_installer(args.installer, tooling_root, args.pipx_python) as installer_runtime:
+        scenarios.exercise_full_removal(drive, installer_python=installer_runtime.python)
+
+
+def _keep_model_blobs(box: sandbox.Sandbox) -> Path | None:
+    """Copy the model blobs out of the home the purge deletes, for publication."""
+    source = box.models_home / 'blobs' / 'sha256'
+    if not source.is_dir():
+        return None
+    kept = box.root / 'model-cache'
+    shutil.copytree(source, kept / 'blobs' / 'sha256')
+    return kept
 
 
 def _exercise_quick(
-    drive: runner.Runner, args: argparse.Namespace, result: _ExerciseResult, **_artifacts,
+    drive: runner.Runner, args: argparse.Namespace, result: _ExerciseResult, *, tooling_root: Path,
+    **_artifacts,
 ) -> None:
-    result.cacheable = scenarios.exercise_quick(drive)
+    passed = scenarios.exercise_quick(drive)
+    result.cacheable = passed
+    _remove_completely(drive, args, tooling_root=tooling_root, passed=passed,
+                       reason='the quick exercise did not pass')
 
 
 def _exercise_update(
@@ -663,6 +698,7 @@ def _exercise_update(
     manifest: Path,
     payload: dict,
     baseline: tuple[Path, Path, dict] | None,
+    tooling_root: Path,
 ) -> None:
     if baseline is None:
         raise RuntimeError('update profile reached execution without its baseline')
@@ -680,23 +716,29 @@ def _exercise_update(
         # The baseline this exercise seeded holds the promotaris memory. A
         # mapping that fails revokes the cache; one that raises leaves it.
         result.cacheable = scenarios.record_relevance_mapping(drive, mode='metal', token='promotaris')
+    if result.cacheable:
+        result.model_blobs = _keep_model_blobs(drive.box)
+    _remove_completely(drive, args, tooling_root=tooling_root, passed=result.cacheable,
+                       reason='the update exercise did not pass')
 
 
 def _exercise_release(
-    drive: runner.Runner, args: argparse.Namespace, result: _ExerciseResult, **_artifacts,
+    drive: runner.Runner, args: argparse.Namespace, result: _ExerciseResult, *, tooling_root: Path,
+    **_artifacts,
 ) -> None:
     index_published = _exercise_lifecycle(drive, args)
     _measure_envelope(drive, args, index_published=index_published)
     if index_published and args.accelerator == 'metal':
         # The lifecycle wrote and indexed the zarvintel memory.
         scenarios.record_relevance_mapping(drive, mode='metal', token='zarvintel')
-    if index_published:
-        scenarios.exercise_removal(drive)
+    adopted = index_published and scenarios.exercise_removal(drive)
+    _remove_completely(drive, args, tooling_root=tooling_root, passed=adopted,
+                       reason='the release exercise did not re-adopt its retained memory')
 
 
 #: How each closed profile is driven. Each exercise records in its result
-#: whether the run may publish its models to the warm cache; a release run
-#: never does.
+#: whether the run may publish its models to the warm cache (a release run
+#: never does), then removes the installation completely if it passed.
 _EXERCISES = {
     profiles.QUICK: _exercise_quick,
     profiles.UPDATE: _exercise_update,
@@ -1630,6 +1672,7 @@ def _finish(
     *,
     tooling_root: Path | None = None,
     publish_model_cache: bool = False,
+    model_blobs: Path | None = None,
 ) -> int:
     # Closed here rather than at the end of the measurement phase, because the
     # phase is skipped entirely when the install fails or a step raises — the
@@ -1683,7 +1726,7 @@ def _finish(
         else:
             try:
                 published = tooling.publish_model_blobs(
-                    tooling_root, box.models_home,
+                    tooling_root, model_blobs or box.models_home,
                 )
             except tooling.ToolingError as exc:
                 drive.record(
