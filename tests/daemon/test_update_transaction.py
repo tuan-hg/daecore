@@ -869,6 +869,7 @@ def test_failed_preparation_reopens_unchanged_predecessor(installation, monkeypa
         monkeypatch.setattr(CanonicalCheckpointEngine, "ensure_pre_mutation", fail)
     elif failure == "snapshot":
         def partial_snapshot(config, staging, **kw):
+            staging.mkdir()
             (staging / 'partial').write_bytes(b'incomplete snapshot')
             fail()
         monkeypatch.setattr(core, "snapshot_restore_targets", partial_snapshot)

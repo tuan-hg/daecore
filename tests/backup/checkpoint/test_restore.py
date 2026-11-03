@@ -636,6 +636,56 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
     assert km.resolve_master(config=config, home=destination).key == master.key
 
 
+def test_rollback_replaces_a_linked_store_file_without_writing_through_it(tmp_path) -> None:
+    from daecore.backup import core as backup_core
+
+    config = _config(tmp_path / "linked")
+    home = config.memory_root.parent
+    home.mkdir(parents=True, exist_ok=True)
+    meta = home / "meta.enc"
+    meta.write_bytes(b"meta before")
+    journal_id = "c" * 32
+    with backup_core.RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as work:
+        rollback = work.payload
+        backup_core.snapshot_restore_targets(config, rollback, journal_id=journal_id)
+        work.retain('resumable', reason='restore recovery is pending', reference=journal_id)
+    protected = tmp_path / "protected"
+    protected.write_bytes(b"protected original")
+    meta.unlink()
+    meta.hardlink_to(protected)
+
+    backup_core.restore_rollback(config, rollback, journal_id=journal_id)
+
+    assert meta.read_bytes() == b"meta before"
+    assert protected.read_bytes() == b"protected original"
+
+
+def test_rollback_of_a_configured_home_needs_nothing_outside_it(tmp_path, monkeypatch) -> None:
+    """A configured home need not be the environment's, and recovery must not depend on another directory."""
+    from daecore.backup import core as backup_core
+
+    not_a_directory = tmp_path / "not-a-directory"
+    not_a_directory.write_bytes(b"")
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "environment-home"))
+    monkeypatch.setenv("LOCALAPPDATA", str(not_a_directory))
+    monkeypatch.setenv("XDG_STATE_HOME", str(not_a_directory))
+    config = _config(tmp_path / "configured")
+    home = config.memory_root.parent
+    home.mkdir(parents=True)
+    meta = home / "meta.enc"
+    meta.write_bytes(b"meta before")
+    journal_id = "e" * 32
+    with backup_core.RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as work:
+        rollback = work.payload
+        backup_core.snapshot_restore_targets(config, rollback, journal_id=journal_id)
+        work.retain('resumable', reason='restore recovery is pending', reference=journal_id)
+    meta.write_bytes(b"meta after")
+
+    backup_core.restore_rollback(config, rollback, journal_id=journal_id)
+
+    assert meta.read_bytes() == b"meta before"
+
+
 def test_restore_recovery_adapter_restores_only_its_bound_snapshot(tmp_path) -> None:
     from daecore.backup import core as backup_core
     from daecore.operations.recovery_contracts import OperationRecoveryRequest
@@ -647,7 +697,6 @@ def test_restore_recovery_adapter_restores_only_its_bound_snapshot(tmp_path) -> 
     journal_id = "a" * 32
     with backup_core.RESTORE_ROLLBACK_FAMILY.allocate(config.memory_root.parent, journal_id) as work:
         rollback = work.payload
-        rollback.mkdir()
         backup_core.snapshot_restore_targets(config, rollback, journal_id=journal_id)
         work.retain('resumable', reason='restore recovery is pending', reference=journal_id)
     request = OperationRecoveryRequest(
@@ -1003,6 +1052,6 @@ def test_rollback_restores_keys_before_it_reads_the_index_snapshot(tmp_path, mon
     seen = []
     monkeypatch.setattr(snapshots, "restore_families", lambda _rows, _directory: seen.append(key.read_bytes()))
 
-    backup_core.restore_rollback(rollback, journal_id=journal_id)
+    backup_core.restore_rollback(config, rollback, journal_id=journal_id)
 
     assert seen == [b"key before"]

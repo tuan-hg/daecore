@@ -1,8 +1,10 @@
 """Rollback snapshots hold what restore needs, and readers keep them until the final dependency ends."""
 
+import contextlib
 import json
 import os
 import shutil
+import stat
 
 import pytest
 
@@ -12,6 +14,8 @@ from daecore.operations.rollback_snapshot import (
     SnapshotLayout,
     rollback_journal_hash,
 )
+from daecore.private_files import control_refusal
+from tests._helpers.access import grant_others_write
 
 LAYOUT = SnapshotLayout(rows=('index', 'index_control'), trees=('projects',))
 JOURNAL = 'd' * 32
@@ -29,6 +33,10 @@ def _capture(tmp_path):
     return _family().capture(
         tmp_path / 'work' / 'snapshot', LAYOUT, journal_id=JOURNAL, owner_home=tmp_path, fields={'request_id': 'r'},
     )
+
+
+def _load(root, home):
+    return _family().load(root, LAYOUT, journal_id=JOURNAL, owner_home=home)
 
 
 def _sealed(tmp_path):
@@ -58,7 +66,7 @@ def _reseal(root, mutate):
 def test_a_sealed_snapshot_records_each_section_and_its_fields(tmp_path):
     live, root = _sealed(tmp_path)
 
-    snapshot = _family().load(root, LAYOUT, journal_id=JOURNAL)
+    snapshot = _load(root, tmp_path)
 
     assert snapshot.manifest['request_id'] == 'r'
     assert snapshot.manifest['journal_hash'] == rollback_journal_hash(snapshot.manifest)
@@ -80,7 +88,7 @@ def test_restore_puts_back_the_recorded_files_and_tree(tmp_path):
     shutil.rmtree(live / 'projects' / 'one')
     (live / 'projects' / 'added').write_bytes(b'added later')
 
-    snapshot = _family().load(root, LAYOUT, journal_id=JOURNAL)
+    snapshot = _load(root, tmp_path)
     snapshot.restore_files('index_control')
     snapshot.restore_tree('projects')
 
@@ -99,9 +107,151 @@ def test_restore_removes_a_tree_that_did_not_exist(tmp_path):
     (live / 'projects').mkdir()
     (live / 'projects' / 'added').write_bytes(b'added later')
 
-    _family().load(capture.root, LAYOUT, journal_id=JOURNAL).restore_tree('projects')
+    _load(capture.root, tmp_path).restore_tree('projects')
 
     assert not (live / 'projects').exists()
+
+
+def _directory_alias(link, target):
+    if os.name == 'nt':
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_restore_replaces_a_linked_file_without_writing_through_it(tmp_path):
+    live, root = _sealed(tmp_path)
+    protected = tmp_path / 'protected'
+    protected.write_bytes(b'protected original')
+    (live / 'pointer').unlink()
+    (live / 'pointer').hardlink_to(protected)
+
+    _load(root, tmp_path).restore_files('index_control')
+
+    assert (live / 'pointer').read_bytes() == b'pointer before'
+    assert protected.read_bytes() == b'protected original'
+
+
+def test_restore_frees_each_file_before_copying_its_replacement(tmp_path, monkeypatch):
+    """A snapshot budgets one copy of each file, so rollback cannot need a second beside the current one."""
+    import daecore._atomic_file as atomic
+
+    live, root = _sealed(tmp_path)
+    (live / 'pointer').write_bytes(b'pointer after')
+    snapshot = _load(root, tmp_path)
+    copy_file = atomic.atomic_copy_file
+    still_present = []
+
+    def observed(source, target, **options):
+        still_present.append(target.exists())
+        return copy_file(source, target, **options)
+
+    monkeypatch.setattr(atomic, 'atomic_copy_file', observed)
+    snapshot.restore_files('index_control')
+
+    assert still_present == [False]
+    assert (live / 'pointer').read_bytes() == b'pointer before'
+
+
+def test_a_snapshot_of_another_home_never_needs_the_shared_publication_owner(tmp_path, monkeypatch):
+    """Rollback of a home the environment does not name works when the shared directory cannot be made."""
+    not_a_directory = tmp_path / 'not-a-directory'
+    not_a_directory.write_bytes(b'')
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'environment-home'))
+    monkeypatch.setenv('LOCALAPPDATA', str(not_a_directory))
+    monkeypatch.setenv('XDG_STATE_HOME', str(not_a_directory))
+
+    live, root = _sealed(tmp_path)
+    (live / 'pointer').write_bytes(b'pointer after')
+    _load(root, tmp_path).restore_files('index_control')
+
+    assert (live / 'pointer').read_bytes() == b'pointer before'
+
+
+def test_a_target_outside_the_home_keeps_its_shared_publication_owner(tmp_path):
+    """An external index is not the home's to publish into, and its pointer must still come back."""
+    home, external = tmp_path / 'home', tmp_path / 'external-index'
+    home.mkdir()
+    external.mkdir()
+    (external / 'pointer').write_bytes(b'pointer before')
+    capture = _family().capture(home / 'work' / 'snapshot', LAYOUT, journal_id=JOURNAL, owner_home=home)
+    capture.copy_files('index_control', (external / 'pointer',))
+    capture.copy_tree('projects', home / 'projects')
+    capture.seal()
+    (external / 'pointer').write_bytes(b'pointer after')
+
+    _load(capture.root, home).restore_files('index_control')
+
+    assert (external / 'pointer').read_bytes() == b'pointer before'
+
+
+def test_capture_makes_the_homes_own_folders_private(tmp_path):
+    """A group-writable umask leaves an update's folders failing the custody its snapshot needs."""
+    home = tmp_path / 'home'
+    journal = home / 'recovery' / 'updates' / JOURNAL
+    journal.mkdir(parents=True)
+    for folder in (home / 'recovery', home / 'recovery' / 'updates', journal):
+        grant_others_write(folder)
+    assert control_refusal(journal) is not None
+
+    capture = _family().capture(journal / 'stage', LAYOUT, journal_id=JOURNAL, owner_home=home)
+
+    assert capture.root.is_dir()
+    assert control_refusal(journal) is None
+
+
+def test_capture_never_changes_the_home_itself(tmp_path):
+    """Who may reach the home is the operator's setting; only the folders below it are Daecore's."""
+    home = tmp_path / 'home'
+    (home / 'recovery').mkdir(parents=True)
+    grant_others_write(home)
+
+    # POSIX refuses here because an ancestor fails custody; Windows checks only the snapshot's parent.
+    with contextlib.suppress(OSError):
+        _family().capture(home / 'recovery' / 'stage', LAYOUT, journal_id=JOURNAL, owner_home=home)
+
+    assert control_refusal(home) is not None
+
+
+def test_capture_refuses_a_directory_alias(tmp_path):
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'secret').write_bytes(b'not part of this home')
+    live = tmp_path / 'live'
+    live.mkdir()
+    _directory_alias(live / 'projects', outside)
+
+    capture = _capture(tmp_path)
+    with pytest.raises(OSError):
+        capture.copy_tree('projects', live / 'projects')
+
+
+def test_restore_refuses_to_follow_a_directory_alias(tmp_path):
+    live, root = _sealed(tmp_path)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'kept').write_bytes(b'not part of this home')
+    shutil.rmtree(live / 'projects')
+    _directory_alias(live / 'projects', outside)
+
+    with pytest.raises(OSError):
+        _load(root, tmp_path).restore_tree('projects')
+
+    assert (outside / 'kept').read_bytes() == b'not part of this home'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX permission bits')
+def test_snapshots_and_restored_trees_are_private(tmp_path):
+    live, root = _sealed(tmp_path)
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    assert stat.S_IMODE((root / 'projects').stat().st_mode) == 0o700
+
+    _load(root, tmp_path).restore_tree('projects')
+
+    assert stat.S_IMODE((live / 'projects').stat().st_mode) == 0o700
+    assert stat.S_IMODE((live / 'projects' / 'one' / 'store.enc').stat().st_mode) == 0o600
 
 
 def test_a_snapshot_never_reuses_an_existing_directory(tmp_path):
@@ -142,35 +292,52 @@ def test_loading_refuses_a_manifest_that_lost_its_shape(tmp_path, mutate, refusa
     _live, root = _sealed(tmp_path)
     _reseal(root, mutate)
     with pytest.raises(SnapshotError, match=f'restore recovery journal {refusal}'):
-        _family().load(root, LAYOUT, journal_id=JOURNAL)
+        _load(root, tmp_path)
 
 
 def test_loading_refuses_a_recorded_copy_that_is_gone(tmp_path):
     _live, root = _sealed(tmp_path)
     (root / 'index-control' / 'pointer').unlink()
     with pytest.raises(SnapshotError, match='restore recovery snapshot is incomplete'):
-        _family().load(root, LAYOUT, journal_id=JOURNAL)
+        _load(root, tmp_path)
 
 
 def test_loading_refuses_a_recorded_tree_that_is_gone(tmp_path):
     _live, root = _sealed(tmp_path)
     shutil.rmtree(root / 'projects')
     with pytest.raises(SnapshotError, match='restore recovery projects snapshot is incomplete'):
-        _family().load(root, LAYOUT, journal_id=JOURNAL)
+        _load(root, tmp_path)
 
 
 def test_a_failed_copy_names_the_section_it_stopped_in(tmp_path, monkeypatch):
     import daecore._atomic_file as atomic
 
     live, root = _sealed(tmp_path)
-    snapshot = _family().load(root, LAYOUT, journal_id=JOURNAL)
-    monkeypatch.setattr(atomic, 'atomic_copy_file', lambda _source, _target: False)
+    snapshot = _load(root, tmp_path)
+    monkeypatch.setattr(atomic, 'atomic_copy_file', lambda *_args, **_kwargs: False)
 
-    with pytest.raises(SnapshotError, match='could not restore index control from rollback'):
-        snapshot.restore_files('index_control')
     capture = _family().capture(tmp_path / 'work' / 'second', LAYOUT, journal_id=JOURNAL, owner_home=tmp_path)
     with pytest.raises(SnapshotError, match='could not capture index control for rollback'):
         capture.copy_files('index_control', (live / 'pointer',))
+    with pytest.raises(SnapshotError, match='could not restore index control from rollback'):
+        snapshot.restore_files('index_control')
+
+
+def test_a_rollback_that_failed_after_freeing_a_file_runs_again_from_the_snapshot(tmp_path, monkeypatch):
+    """Rollback gives up atomic replacement because the snapshot, not the current file, is its source."""
+    import daecore._atomic_file as atomic
+
+    live, root = _sealed(tmp_path)
+    (live / 'pointer').write_bytes(b'pointer after')
+    with monkeypatch.context() as failing:
+        failing.setattr(atomic, 'atomic_copy_file', lambda *_args, **_kwargs: False)
+        with pytest.raises(SnapshotError):
+            _load(root, tmp_path).restore_files('index_control')
+    assert not (live / 'pointer').exists()
+
+    _load(root, tmp_path).restore_files('index_control')
+
+    assert (live / 'pointer').read_bytes() == b'pointer before'
 
 
 def test_an_unpublished_manifest_leaves_no_rollback_source(tmp_path, monkeypatch):

@@ -121,9 +121,9 @@ def snapshot_publication_targets(
     return capture.seal()
 
 
-def publication_snapshot(rollback_dir: Path, *, journal_id: str) -> RollbackSnapshot:
+def publication_snapshot(home: Path, rollback_dir: Path, *, journal_id: str) -> RollbackSnapshot:
     """Load a sealed publication snapshot, which must name its receive request."""
-    snapshot = ROLLBACK_FAMILY.load(rollback_dir, _PUBLICATION_LAYOUT, journal_id=journal_id)
+    snapshot = ROLLBACK_FAMILY.load(rollback_dir, _PUBLICATION_LAYOUT, journal_id=journal_id, owner_home=home)
     request_id = snapshot.manifest.get('request_id')
     if not isinstance(request_id, str) or not request_id:
         raise TransferError('transfer recovery journal names no receive request')
@@ -133,11 +133,11 @@ def publication_snapshot(rollback_dir: Path, *, journal_id: str) -> RollbackSnap
     return snapshot
 
 
-def restore_publication_targets(rollback_dir: Path, *, journal_id: str) -> None:
+def restore_publication_targets(home: Path, rollback_dir: Path, *, journal_id: str) -> None:
     """Put back everything publication may have changed, starting with the index."""
     from daecore.storage.index.snapshots import restore_families
 
-    snapshot = publication_snapshot(rollback_dir, journal_id=journal_id)
+    snapshot = publication_snapshot(home, rollback_dir, journal_id=journal_id)
     if snapshot.manifest['index_base']:
         _remove_current_generations(Path(snapshot.manifest['index_base']))
     for section in ('index_generations', 'index'):
@@ -243,7 +243,7 @@ class _TransferPublicationRecoveryAdapter:
         try:
             rollback_dir = ROLLBACK_FAMILY.rollback_dir_path(home, request.journal_id)
             with ROLLBACK_FAMILY.read(home, request.journal_id):
-                request_id = publication_snapshot(rollback_dir, journal_id=request.journal_id).manifest['request_id']
+                request_id = publication_snapshot(home, rollback_dir, journal_id=request.journal_id).manifest['request_id']
                 artifact_sha256 = ROLLBACK_FAMILY.snapshot_sha256(rollback_dir)
         except TransferError as exc:
             raise OperationRecoveryError(str(exc)) from exc
@@ -291,7 +291,7 @@ class _TransferPublicationRecoveryAdapter:
         try:
             if plan.disposition == 'roll_forward':
                 with ROLLBACK_FAMILY.read(home, plan.request.journal_id):
-                    snapshot = publication_snapshot(rollback_dir, journal_id=plan.request.journal_id)
+                    snapshot = publication_snapshot(home, rollback_dir, journal_id=plan.request.journal_id)
                 request_id = snapshot.manifest['request_id']
                 if not _publication_recorded(config, home, request_id):
                     from daecore.security.key_material import derive_transfer_key, resolve_master
@@ -317,7 +317,7 @@ class _TransferPublicationRecoveryAdapter:
                         source = validate_publication_source(state)
                         # Reset only the partial payload/index, keeping both
                         # exclusion authority and the maintenance fence intact.
-                        restore_publication_targets(rollback_dir, journal_id=plan.request.journal_id)
+                        restore_publication_targets(home, rollback_dir, journal_id=plan.request.journal_id)
                         recover_admitted_authority(home=home, master_key=master_key, admission=admission)
                         publication_plan = plan_publication(config, home=home, state=state, master_key=master_key,
                                                             source=source, at=parse_time(admission['arrival_at']))
@@ -333,7 +333,7 @@ class _TransferPublicationRecoveryAdapter:
             operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
             operation_context.require(Authority.RECOVERY_ARTIFACT, Effect.MUTATE)
             with store_access(home, operation='memory receive recovery'), ROLLBACK_FAMILY.read(home, plan.request.journal_id):
-                restore_publication_targets(rollback_dir, journal_id=plan.request.journal_id)
+                restore_publication_targets(home, rollback_dir, journal_id=plan.request.journal_id)
         except (TransferError, OperationAuthorityError, OSError) as exc:
             raise OperationRecoveryError(f'transfer recovery could not be completed: {exc}') from exc
 
@@ -411,7 +411,7 @@ def _release_completed_transfer(home: Path, completion):
                                           'the transfer journal is missing while receive input still needs completion proof'))
         return (ROLLBACK_FAMILY.release(home, journal_id),)
     with ROLLBACK_FAMILY.read(home, journal_id):
-        request_id = publication_snapshot(rollback_dir, journal_id=journal_id).manifest['request_id']
+        request_id = publication_snapshot(home, rollback_dir, journal_id=journal_id).manifest['request_id']
     directory = request_dir(home, request_id)
     if not file_probe.path_exists(directory):
         return (ROLLBACK_FAMILY.release(home, journal_id),)

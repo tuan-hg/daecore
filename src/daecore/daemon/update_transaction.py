@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import sys
 import uuid
 from dataclasses import asdict, dataclass
@@ -30,10 +29,11 @@ from daecore.daemon.update_protocol import validate_request as _validate_request
 from daecore.daemon.update_protocol import write_record as _write
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
 from daecore.relay_support.environment import capture_handoffs, child_environment
+from daecore.tree_copy import remove_control_tree
 
 OPERATION = "daecore.internal.runtime.update"
 JOURNAL_KIND = "runtime-update-v1"
-_FAMILY = RollbackSnapshotFamily("runtime-update", OPERATION, RuntimeError, plain_copies=True)
+_FAMILY = RollbackSnapshotFamily("runtime-update", OPERATION, RuntimeError)
 #: Outcomes that finish a runtime change and leave none pending, so a new one may start.
 RESOLVED_RECOVERY = frozenset({"committed", "failed-restored"})
 
@@ -496,15 +496,14 @@ def _capture_preimage(config, journal: _Journal, fence, *, next_phase) -> None:
     _progress_stage("Saving the previous index for recovery")
     staging = directory / ".preimage-stage"
     if file_probe.path_exists(staging):
-        shutil.rmtree(staging)
-    staging.mkdir()
+        remove_control_tree(staging)
     with measure_update_step('preimage', update_id=journal.id):
         core.snapshot_restore_targets(
             config, staging, journal_id=journal.id, family=_FAMILY,
             measure_index=lambda: measure_update_step('preimage_index', update_id=journal.id),
         )
     if file_probe.path_exists(directory / "preimage"):
-        shutil.rmtree(directory / "preimage")
+        remove_control_tree(directory / "preimage")
     from daecore.storage.index.snapshots import protect_snapshot_move
 
     index_items = _FAMILY.load_manifest_header(staging, journal_id=journal.id)['index']
@@ -896,7 +895,7 @@ def _rollback(config, journal: _Journal, fence) -> None:
         raise RuntimeError("update predecessor snapshot failed its byte verification")
     if fence.manifest.phase is not MaintenancePhase.ROLLBACK:
         fence.begin_rollback(reason="normal update did not complete before reopening")
-    core.restore_rollback(journal.directory / "preimage", journal_id=journal.id, family=_FAMILY)
+    core.restore_rollback(config, journal.directory / "preimage", journal_id=journal.id, family=_FAMILY)
     crashpoint("update-predecessor-data-restored")
     runtime.restore_current_target(journal.old_runtime)
     previous = state["previous_profile"]

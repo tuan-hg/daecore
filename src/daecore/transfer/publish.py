@@ -353,7 +353,7 @@ def _publish_fenced(
                     ) from exc
                 try:
                     fence.begin_rollback(reason=f'publication did not commit: {term.error_kind(exc)}')
-                    restore_publication_targets(rollback_dir, journal_id=journal_id)
+                    restore_publication_targets(home, rollback_dir, journal_id=journal_id)
                 except BaseException as rollback_exc:
                     from daecore.operations.rollback_snapshot import rollback_preserved_message
 

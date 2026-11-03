@@ -19,7 +19,6 @@ RESTORE_ROLLBACK_FAMILY = RollbackSnapshotFamily(
     label='restore',
     operation_type='daecore.cli.store.restore',
     error=BackupRestoreError,
-    plain_copies=True,
 )
 #: The home state a restore or runtime update may replace: the served index with
 #: its pointer and activation marker, the canonical store files, projects and keys.
@@ -144,6 +143,7 @@ def snapshot_restore_targets(
 
 
 def restore_rollback(
+    config,
     rollback_dir: Path,
     *,
     journal_id: str,
@@ -152,7 +152,7 @@ def restore_rollback(
     """Put back the home state a restore snapshot recorded."""
     from daecore.storage.index.snapshots import restore_families
 
-    snapshot = family.load(rollback_dir, _HOME_LAYOUT, journal_id=journal_id)
+    snapshot = family.load(rollback_dir, _HOME_LAYOUT, journal_id=journal_id, owner_home=_daecore_home(config))
     snapshot.restore_files('canonical_files')
     snapshot.restore_tree('projects')
     snapshot.restore_tree('keystore')
@@ -180,7 +180,7 @@ class _StoreRestoreRecoveryAdapter:
         rollback_dir = RESTORE_ROLLBACK_FAMILY.rollback_dir_path(home, request.journal_id)
         try:
             with RESTORE_ROLLBACK_FAMILY.read(home, request.journal_id):
-                RESTORE_ROLLBACK_FAMILY.load(rollback_dir, _HOME_LAYOUT, journal_id=request.journal_id)
+                RESTORE_ROLLBACK_FAMILY.load(rollback_dir, _HOME_LAYOUT, journal_id=request.journal_id, owner_home=home)
                 artifact_sha256 = RESTORE_ROLLBACK_FAMILY.snapshot_sha256(rollback_dir)
         except BackupRestoreError as exc:
             raise OperationRecoveryError(str(exc)) from exc
@@ -213,7 +213,7 @@ class _StoreRestoreRecoveryAdapter:
             rollback_dir = RESTORE_ROLLBACK_FAMILY.rollback_dir_path(home, plan.request.journal_id)
             with (_store_access_for(config, operation='memory restore recovery'),
                   RESTORE_ROLLBACK_FAMILY.read(home, plan.request.journal_id)):
-                restore_rollback(rollback_dir, journal_id=plan.request.journal_id)
+                restore_rollback(config, rollback_dir, journal_id=plan.request.journal_id)
         except (BackupRestoreError, OperationAuthorityError, OSError) as exc:
             raise OperationRecoveryError(
                 f'restore rollback could not be applied: {exc}'

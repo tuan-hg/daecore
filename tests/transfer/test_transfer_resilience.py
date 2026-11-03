@@ -871,7 +871,7 @@ def test_publication_rollback_restores_the_exact_generation_set(tmp_path, linked
             control.unlink()
             control.hardlink_to(protected)
 
-    restore_publication_targets(rollback, journal_id=journal_id)
+    restore_publication_targets(home, rollback, journal_id=journal_id)
 
     assert first.read_bytes() == b'first-generation'
     assert second.read_bytes() == b'second-generation'

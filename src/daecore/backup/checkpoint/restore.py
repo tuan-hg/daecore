@@ -847,7 +847,6 @@ def _restore_checkpoint_owned(
             WorkArea(home).allocate('restore-stage', work_id=journal_id, reason='restore stage is no longer in use') as stage_work,
         ):
             rollback_dir = rollback_work.payload
-            rollback_dir.mkdir()
             stage = stage_work.payload
             kept_aside = None
             with backup_core._store_access_for(config, operation="memory restore"):
@@ -899,7 +898,11 @@ def _restore_checkpoint_owned(
                             fence.begin_rollback(
                                 reason=f"restore did not commit: {exception_text.error_kind(exc)}"
                             )
-                            backup_core.restore_rollback(rollback_dir, journal_id=journal_id)
+                            backup_core.restore_rollback(
+                                config,
+                                rollback_dir,
+                                journal_id=journal_id,
+                            )
                     except BaseException as rollback_exc:
                         from daecore.operations.rollback_snapshot import rollback_preserved_message
 

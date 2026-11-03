@@ -16,7 +16,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +23,12 @@ from typing import Any
 
 from daecore import file_probe
 from daecore.operations.tree_snapshot import tree_snapshot_sha256
-from daecore.private_files import control_directory, create_private_directory
+from daecore.private_files import (
+    control_directory,
+    control_refusal,
+    create_private_directory,
+    restrict_owned_directory,
+)
 from daecore.tree_copy import copy_private_tree, remove_control_file, remove_control_tree
 
 _MANIFEST_SCHEMA_VERSION = 1
@@ -99,6 +103,25 @@ def _rows_defect(root: Path, manifest: Mapping[str, Any], section: str) -> str |
     return None
 
 
+def _protect_own_folders(home: Path, directory: Path) -> None:
+    """Make the existing folders between a home and ``directory`` private, top down.
+
+    They all belong to Daecore, but ordinary creation follows the umask, and a
+    group-writable one leaves them failing the custody a snapshot needs.
+    """
+    home, directory = Path(home).resolve(), Path(directory).resolve()
+    own = [folder for folder in (directory, *directory.parents) if folder != home and folder.is_relative_to(home)]
+    for folder in reversed(own):
+        refusal = control_refusal(folder)
+        if refusal is not None and refusal.kind == 'write':
+            restrict_owned_directory(folder)
+
+
+def _publication_home(home: Path, target: Path) -> Path | None:
+    """The home that replaces ``target``; None leaves an external one with its shared owner."""
+    return home if target.parent.resolve().is_relative_to(home.resolve()) else None
+
+
 def _tree_defect(root: Path, manifest: Mapping[str, Any], section: str) -> str | None:
     entry = manifest.get(section)
     if not _recorded(entry, 'target'):
@@ -115,9 +138,6 @@ class RollbackSnapshotFamily:
     label: str
     operation_type: str
     error: type[Exception]
-    #: Restore and runtime update still copy with plain file operations; transfer
-    #: copies privately and checks the custody of every folder it deletes from.
-    plain_copies: bool = False
 
     def capture(
         self,
@@ -134,14 +154,14 @@ class RollbackSnapshotFamily:
             journal_id=journal_id, owner_home=Path(owner_home), fields=fields or {},
         )
 
-    def load(self, root: Path, layout: SnapshotLayout, *, journal_id: str) -> RollbackSnapshot:
+    def load(self, root: Path, layout: SnapshotLayout, *, journal_id: str, owner_home: Path) -> RollbackSnapshot:
         """Read a sealed snapshot and prove every copy its manifest records is present."""
         root = Path(root)
         manifest = self.load_manifest_header(root, journal_id=journal_id)
         defect = layout.defect(root, manifest)
         if defect is not None:
             raise self.error(f'{self.label} {defect}')
-        return RollbackSnapshot(self, root, manifest)
+        return RollbackSnapshot(self, root, Path(owner_home), manifest)
 
     def rollback_dir_path(self, root: Path, journal_id: str) -> Path:
         normalized = str(journal_id).strip()
@@ -238,10 +258,11 @@ class RollbackSnapshotFamily:
 
 
 class RollbackCapture:
-    """Copy one operation's restore targets into a new snapshot, then seal its manifest.
+    """Copy one operation's restore targets into a new private snapshot, then seal its manifest.
 
-    Created by :meth:`RollbackSnapshotFamily.capture`. Every row section of the
-    layout starts empty; every tree section must be copied before :meth:`seal`.
+    Created by :meth:`RollbackSnapshotFamily.capture`, which refuses a directory
+    that already exists. Every row section of the layout starts empty; every tree
+    section must be copied before :meth:`seal`.
     """
 
     def __init__(
@@ -265,7 +286,11 @@ class RollbackCapture:
             **fields,
             **{section: [] for section in layout.rows},
         }
-        self._create_root()
+        if file_probe.path_exists(root):
+            raise family.error(f'{family.label} recovery snapshot already exists')
+        _protect_own_folders(owner_home, root.parent)
+        with control_directory(root.parent, create=True, trusted=True):
+            create_private_directory(root)
 
     def section(self, name: str) -> Path:
         """The directory that holds one section's copies."""
@@ -277,13 +302,15 @@ class RollbackCapture:
 
     def copy_files(self, section: str, sources: Iterable[Path]) -> None:
         """Copy each existing file; a missing one is recorded so restore removes it."""
+        from daecore._atomic_file import atomic_copy_file
+
         rows = self._rows(section)
         directory = self.section(section)
         for source in sources:
             directory.mkdir(parents=True, exist_ok=True)
             existed = file_probe.path_exists(source)
-            if existed:
-                self._copy_file(source, directory / source.name, section)
+            if existed and not atomic_copy_file(source, directory / source.name, owner_home=self._owner_home):
+                raise self.family.error(f'could not capture {_section_words(section)} for rollback')
             rows.append({'name': source.name, 'target': str(source), 'existed': existed})
 
     def copy_tree(self, section: str, source: Path) -> None:
@@ -293,11 +320,8 @@ class RollbackCapture:
         existed = file_probe.path_exists(source)
         if existed:
             target = self.section(section)
-            if self.family.plain_copies:
-                shutil.copytree(source, target)
-            else:
-                create_private_directory(target)
-                copy_private_tree(source, target)
+            create_private_directory(target)
+            copy_private_tree(source, target)
         self._manifest[section] = {'target': str(source), 'existed': existed}
 
     def seal(self) -> Path:
@@ -316,23 +340,6 @@ class RollbackCapture:
             raise self.family.error(f'{self.family.label} recovery journal could not be published') from exc
         return path
 
-    def _create_root(self) -> None:
-        if self.family.plain_copies:
-            self.root.mkdir(parents=True, exist_ok=True)
-            return
-        if file_probe.path_exists(self.root):
-            raise self.family.error(f'{self.family.label} recovery snapshot already exists')
-        with control_directory(self.root.parent, create=True, trusted=True):
-            create_private_directory(self.root)
-
-    def _copy_file(self, source: Path, target: Path, section: str) -> None:
-        from daecore._atomic_file import atomic_copy_file
-
-        if self.family.plain_copies:
-            shutil.copy2(source, target)
-        elif not atomic_copy_file(source, target):
-            raise self.family.error(f'could not capture {_section_words(section)} for rollback')
-
     def _rows(self, section: str) -> list[dict[str, Any]]:
         if section not in self._layout.rows:
             raise ValueError(f'{section} is not a row section of this snapshot')
@@ -345,6 +352,7 @@ class RollbackSnapshot:
 
     family: RollbackSnapshotFamily
     root: Path
+    owner_home: Path
     manifest: Mapping[str, Any]
 
     def section(self, name: str) -> Path:
@@ -356,42 +364,34 @@ class RollbackSnapshot:
         return self.manifest[section]
 
     def restore_files(self, section: str) -> None:
-        """Put each recorded file back, and remove each one that did not exist."""
+        """Replace each recorded file, and remove each one that did not exist.
+
+        The current file goes first. A snapshot budgets one copy of each file,
+        so rollback must not need room for a second beside it, and an interrupted
+        rollback simply runs again from the snapshot.
+        """
+        from daecore._atomic_file import atomic_copy_file
+
         directory = self.section(section)
         for row in self.rows(section):
             target = Path(row['target'])
-            if row['existed']:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                self._copy_back(directory / row['name'], target, section)
-            elif self.family.plain_copies:
-                target.unlink(missing_ok=True)
-            else:
-                remove_control_file(target)
+            remove_control_file(target)
+            if not row['existed']:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            owner_home = _publication_home(self.owner_home, target)
+            if not atomic_copy_file(directory / row['name'], target, owner_home=owner_home):
+                raise self.family.error(f'could not restore {_section_words(section)} from rollback')
 
     def restore_tree(self, section: str) -> None:
         """Replace one directory with its recorded copy, or remove it if it did not exist."""
         entry = self.manifest[section]
         target = Path(entry['target'])
         if file_probe.path_exists(target):
-            if self.family.plain_copies:
-                shutil.rmtree(target)
-            else:
-                remove_control_tree(target)
-        if not entry['existed']:
-            return
-        if self.family.plain_copies:
-            shutil.copytree(self.section(section), target)
-        else:
+            remove_control_tree(target)
+        if entry['existed']:
             create_private_directory(target)
             copy_private_tree(self.section(section), target)
-
-    def _copy_back(self, source: Path, target: Path, section: str) -> None:
-        from daecore._atomic_file import atomic_copy_file
-
-        if self.family.plain_copies:
-            shutil.copy2(source, target)
-        elif not atomic_copy_file(source, target):
-            raise self.family.error(f'could not restore {_section_words(section)} from rollback')
 
 
 def rollback_preserved_message(

@@ -8,19 +8,21 @@ from pathlib import Path
 from daecore import file_probe
 
 
-def atomic_copy_file(source: Path, dest: Path) -> bool:
+def atomic_copy_file(source: Path, dest: Path, *, owner_home: Path | None = None) -> bool:
     """Copy ``source`` through a durable same-directory temp and replace.
 
     Any I/O failure returns ``False`` after best-effort descriptor and temp-file
     cleanup. The existing destination is left unchanged unless the fully
     written and fsynced temp file reaches the final ``os.replace``.
+    ``owner_home`` names the home holding ``dest`` when it may not be the
+    environment's, as in :func:`publication_area`.
     """
     from daecore.file_read import open_checked_regular
     from daecore.operation_files import replace_file, sync_parent
 
     try:
         dest = Path(dest).absolute()
-        with publication_area(dest).atomic_file() as staged:
+        with publication_area(dest, owner_home=owner_home).atomic_file() as staged:
             with open_checked_regular(source) as fd:
                 remaining = os.fstat(fd).st_size
                 while remaining:
