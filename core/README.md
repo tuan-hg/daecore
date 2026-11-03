@@ -78,9 +78,10 @@ successful runtime selection. Older entries without that evidence rebuild.
 
 `core-build.yml` builds and tests CPython 3.12, 3.13 and 3.14 wheels on
 Windows x64, Linux x64, and both macOS architectures. A wheel set is cached by
-the exact core build inputs that produced it, so the verification workflow rebuilds
-only when those inputs change, and then only for Linux and Windows; macOS is
-proven on a release, or by running that workflow directly. Linux wheels use the manylinux 2.28 baseline. A source archive
+the exact core build inputs that produced it, so per-push verification rebuilds
+only when those inputs change, then for Linux, Windows and Apple silicon macOS;
+Intel macOS is built on a release, or by running that workflow directly. Linux
+wheels use the manylinux 2.28 baseline. A source archive
 remains available to source builders. Package metadata limits installation to
 these three Python minors.
 

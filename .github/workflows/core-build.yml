@@ -1,11 +1,11 @@
-name: native storage wheels
+name: core build
 
 # Builds the compiled core (daecore-core) for the platforms it is asked for.
 #
-# Full verification calls this with Linux, Windows and macOS; routine Dependabot
-# Python PRs omit it. Releases and manual runs build every platform by default.
-# A wheel set is cached by
-# the exact native inputs that produced it, so unchanged inputs cost no build,
+# Full verification calls this with Linux, Windows and macOS, and the nightly
+# full suite with Windows; routine Dependabot Python PRs omit it. Releases and
+# manual runs build every platform by default. A wheel set is cached by the
+# exact core build inputs that produced it, so unchanged inputs cost no build,
 # and the OpenSSL build cache is kept beside the checkout so a changed core
 # still reuses its encryption dependency. Both caches are keyed on this file
 # too, so a builder or image change never serves stale wheels.
@@ -47,7 +47,7 @@ jobs:
         id: python
         with:
           python-version: '3.12'
-      - name: Restore wheels built from these exact native inputs
+      - name: Restore wheels built from these exact core build inputs
         id: wheels
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -79,7 +79,7 @@ jobs:
         run: |
           python -m pip install cibuildwheel==4.2.1
           python -m cibuildwheel core --output-dir core-wheels
-      - name: Keep the wheel set for unchanged native inputs
+      - name: Keep the wheel set for unchanged core build inputs
         # Saved only after a complete, exercised build. A single cache step
         # saves in its post-job hook whatever the build left behind, so a
         # build that died halfway would be served as complete forever after.

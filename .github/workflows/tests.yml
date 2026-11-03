@@ -4,9 +4,11 @@ name: tests
 # Python PRs use only lint, dependency constraints and third-party resolution;
 # scripts/ci_policy.py selects that exception from the actual tested diff.
 #
-#   lint       ruff over the source, tests and scripts, and actionlint over
-#              the workflow files: six runs in August 2026 never started
-#              because a workflow file was invalid.
+#   lint       ruff over the source, tests, tools, scripts and core, and
+#              actionlint over the workflow files: six runs in August 2026
+#              never started because a workflow file was invalid.
+#   core       the compiled core's wheels, from core-build.yml, for each
+#              tested operating system.
 #   contracts  on each of the three operating systems: the architecture,
 #              packaging and contract tests, the event semantic-convention
 #              contract, database failure regressions, and the operational
@@ -20,10 +22,9 @@ name: tests
 # scripts/verify_installation.py. Every supported operating system and Python
 # version is exercised by the publish workflow on a release candidate.
 #
-# The compiled core comes from the native workflow for each tested operating
-# system. Wheels are cached by their exact native inputs, so an unchanged core
-# costs no build; a native change rebuilds all three, and macOS runners bill
-# at a multiple of the Linux rate (operator ruling, 2026-10-28).
+# Core wheels are cached by their exact core build inputs, so an unchanged core
+# costs no build; a core change rebuilds all three, and macOS runners bill at a
+# multiple of the Linux rate (operator ruling, 2026-10-28).
 #
 # ci-gate is the only aggregator and the only name a branch rule should
 # require: matrix job names change with the supported set, and a required
@@ -52,7 +53,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  native:
+  core:
     needs: lint
     if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' }}
     uses: ./.github/workflows/core-build.yml
@@ -86,7 +87,7 @@ jobs:
         id: policy
         run: python scripts/ci_policy.py plan
       - name: Ruff
-        run: ruff check src tests scripts core
+        run: ruff check src tests tools scripts core
       - name: Workflow files
         run: actionlint
       - name: Dependency constraints and coverage policy
@@ -103,7 +104,7 @@ jobs:
             tests/packaging/test_pyproject_dependencies.py::test_direct_runtime_imports_are_declared_directly \
             tests/packaging/test_pyproject_dependencies.py::test_cpu_onnx_runtime_matches_the_execution_profile_contract \
             tests/packaging/test_pyproject_dependencies.py::test_rich_is_declared_as_base_runtime_dependency \
-            tests/packaging/test_pyproject_dependencies.py::test_native_storage_is_one_pinned_runtime_dependency \
+            tests/packaging/test_pyproject_dependencies.py::test_compiled_core_is_one_pinned_runtime_dependency \
             tests/packaging/test_pyproject_dependencies.py::test_uv_is_declared_as_base_runtime_dependency \
             tests/packaging/test_pyproject_dependencies.py::test_sqlcipher_extra_is_retired \
             tests/packaging/test_pyproject_dependencies.py::test_retired_optional_runtime_surfaces_are_absent
@@ -118,13 +119,13 @@ jobs:
             --output-file "$RUNNER_TEMP/resolved.txt"
 
   contracts:
-    needs: [lint, native]
+    needs: [lint, core]
     if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' }}
     name: contracts and smoke gate (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        # The platforms the native job builds; keep the two lists equal.
+        # The platforms the core job builds; keep the two lists equal.
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -231,7 +232,7 @@ jobs:
     # A genuine data dependency, not a serialization: this job exercises the
     # exact artifact the custody job attested to rather than rebuilding an
     # unbound substitute.
-    needs: [lint, package, native]
+    needs: [lint, package, core]
     if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' && needs.package.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -297,7 +298,7 @@ jobs:
     # upstream job fails. Only jobs deliberately omitted by the selected tier
     # may report skipped; every required job must succeed.
     if: always()
-    needs: [native, lint, contracts, package, wheel]
+    needs: [core, lint, contracts, package, wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

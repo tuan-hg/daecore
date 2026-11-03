@@ -179,7 +179,7 @@ def test_release_accepts_bound_optional_source_metadata_and_directories(release)
     module.check(directory, '0.1.0')
 
 
-def test_native_ci_builds_the_same_wheels_consumed_by_source_ci():
+def test_core_ci_builds_the_same_wheels_consumed_by_source_ci():
     import yaml
 
     workflow = yaml.safe_load((ROOT.parent / '.github/workflows/core-build.yml').read_text())

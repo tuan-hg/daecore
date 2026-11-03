@@ -136,7 +136,7 @@ def test_native_qualified_and_unknown_updates_keep_full_ci(pr_checkout, dependen
     assert ci_policy.select_coverage('pull_request', event, root)[0] == 'full'
 
 
-@pytest.mark.parametrize('path', ['core/Cargo.lock', '.github/workflows/test.yml', 'src/example.py'])
+@pytest.mark.parametrize('path', ['core/Cargo.lock', '.github/workflows/tests.yml', 'src/example.py'])
 def test_mixed_changes_keep_full_ci(pr_checkout, path) -> None:
     root, event = pr_checkout(extra_file=path)
     assert ci_policy.select_coverage('pull_request', event, root)[0] == 'full'

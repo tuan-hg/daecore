@@ -71,7 +71,7 @@ jobs:
             exit 1
           fi
           python scripts/build_release.py --release-tag "$RELEASE_TAG"
-      - name: Upload release custody bundle
+      - name: Upload the custody bundle
         # Every later job re-verifies these exact bytes against the manifest
         # instead of trusting this process or the artifact transfer.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -235,7 +235,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
-      - name: Download release custody bundle
+      - name: Download the custody bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: release-custody

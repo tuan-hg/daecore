@@ -105,7 +105,7 @@ For an implementation change:
 3. run the smoke gate (`pytest -m smoke`);
 4. run the full suite only for a release sweep or when the blast radius cannot
    be bounded, with `python scripts/run_full_suite.py --basetemp <dir>`;
-5. run `ruff check src tests tools scripts` and `git diff --check`.
+5. run `ruff check src tests tools scripts core` and `git diff --check`.
 
 ### Full-suite runs
 
@@ -128,7 +128,7 @@ developer's gate above for a release; CI runs it once a night.
   Linux, Windows and macOS; on Linux,
   lint of the source and the workflow files and the attested wheel installed
   with the compiled core and its entry points loaded. The compiled core is
-  built for those three systems; wheels are cached by their exact native
+  built for those three systems; wheels are cached by their exact core build
   inputs, so only a change to those inputs costs a build.
 - **Routine Dependabot Python pull requests**: Linux lint, workflow validation,
   dependency-constraint tests and resolution of third-party runtime and development
@@ -166,9 +166,9 @@ that the updated libraries behave correctly. Routine updates can therefore
 first expose a runtime or platform regression on main after merge; they are
 not approved for automatic merging by this policy.
 
-Per-push verification retains its native wheels, source distribution and rehearsal
+Per-push verification retains its core wheels, source distribution and rehearsal
 custody bundle for one day. These artifacts pass exact build bytes between jobs;
-they are not a long-term release archive. Direct native builds and release callers
+they are not a long-term release archive. Direct core builds and release callers
 keep the repository's default retention unless they request an override. Published
 package assets and release-custody retention in the release workflow are unchanged.
 

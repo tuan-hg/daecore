@@ -22,14 +22,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  native:
+  core:
     uses: ./.github/workflows/core-build.yml
     with:
       platforms: '["windows-latest"]'
       artifact-retention-days: 1
 
   suite:
-    needs: native
+    needs: core
     name: full suite (${{ matrix.part }})
     strategy:
       fail-fast: false

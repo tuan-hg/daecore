@@ -80,7 +80,7 @@ def test_rich_is_declared_as_base_runtime_dependency() -> None:
     assert any(dep.startswith('rich>=') for dep in deps)
 
 
-def test_native_storage_is_one_pinned_runtime_dependency() -> None:
+def test_compiled_core_is_one_pinned_runtime_dependency() -> None:
     """Encryption and keyword search ship together, with no alternate driver."""
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 

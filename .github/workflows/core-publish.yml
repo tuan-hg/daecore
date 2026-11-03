@@ -1,4 +1,4 @@
-name: publish native storage
+name: core publish
 
 # Two release events on one `core-v<version>` tag of the compiled core:
 #
@@ -145,7 +145,7 @@ jobs:
           python core/check_release.py core-dist --tag "$RELEASE_TAG"
           python -m pip install twine
           python -m twine check core-dist/*
-      - name: Publish verified native distributions
+      - name: Publish to PyPI
         # The step repeats the release condition so a trigger added to `on:`
         # later still cannot reach it.
         if: github.event_name == 'release'

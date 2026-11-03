@@ -28,7 +28,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / '.github' / 'workflows'
-TEST_WORKFLOW = WORKFLOWS / 'test.yml'
+TEST_WORKFLOW = WORKFLOWS / 'tests.yml'
 PUBLISH_WORKFLOW = WORKFLOWS / 'publish.yml'
 CORE_PUBLISH_WORKFLOW = WORKFLOWS / 'core-publish.yml'
 CORE_BUILD_WORKFLOW = WORKFLOWS / 'core-build.yml'
@@ -187,16 +187,16 @@ def test_artifacts_are_built_only_by_the_canonical_builder(test_workflow, publis
 
 
 def test_verification_artifacts_expire_after_the_job_handoff(test_workflow, core_build_workflow):
-    assert test_workflow['jobs']['native']['with']['artifact-retention-days'] == 1
+    assert test_workflow['jobs']['core']['with']['artifact-retention-days'] == 1
     uploads = [step for _, step in _steps(test_workflow)
                if 'actions/upload-artifact@' in step.get('uses', '')]
     assert uploads and all(step['with']['retention-days'] == 1 for step in uploads)
     option = core_build_workflow['on']['workflow_call']['inputs']['artifact-retention-days']
     assert option['type'] == 'number' and option['default'] == 0
-    native_uploads = [step for _, step in _steps(core_build_workflow)
+    core_uploads = [step for _, step in _steps(core_build_workflow)
                       if 'actions/upload-artifact@' in step.get('uses', '')]
-    assert native_uploads and all(step['with']['retention-days'] == '${{ inputs.artifact-retention-days || 0 }}'
-                                  for step in native_uploads)
+    assert core_uploads and all(step['with']['retention-days'] == '${{ inputs.artifact-retention-days || 0 }}'
+                                  for step in core_uploads)
 
 
 def test_every_downloaded_custody_bundle_is_verified_before_use(test_workflow, publish_workflow) -> None:
@@ -281,7 +281,7 @@ def test_the_per_push_tier_tests_every_platform_and_never_the_whole_suite(test_w
     assert set(test_workflow['on']) == {'push', 'pull_request', 'schedule', 'workflow_dispatch'}
     assert test_workflow['on']['schedule'] == [{'cron': '0 6 * * 1'}]
     jobs = test_workflow['jobs']
-    assert set(jobs) == {'native', 'lint', 'contracts', 'package', 'wheel', 'ci-gate'}
+    assert set(jobs) == {'core', 'lint', 'contracts', 'package', 'wheel', 'ci-gate'}
     contracts = jobs['contracts']
     assert contracts['runs-on'] == '${{ matrix.os }}'
     assert contracts['strategy'] == {'fail-fast': False, 'matrix': {'os': TESTED_PLATFORMS}}
@@ -304,10 +304,10 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     build must not suppress evidence from the other platforms or packaging.
     """
     allowed = {
-        'native': {'lint'},
+        'core': {'lint'},
         'package': {'lint'},
-        'contracts': {'lint', 'native'},
-        'wheel': {'lint', 'package', 'native'},
+        'contracts': {'lint', 'core'},
+        'wheel': {'lint', 'package', 'core'},
     }
     coupled = {
         name: set([job['needs']] if isinstance(job['needs'], str) else job['needs'])
@@ -316,7 +316,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     }
     assert coupled == allowed, coupled
     selected = "!cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full'"
-    for name in ('native', 'package', 'contracts'):
+    for name in ('core', 'package', 'contracts'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
     assert test_workflow['jobs']['wheel']['if'] == '${{ ' + selected + " && needs.package.result == 'success' }}"
     steps = test_workflow['jobs']['contracts']['steps']
@@ -375,7 +375,7 @@ def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_wo
     assert 'if' not in constraints
     for check in ('test_ci_policy.py', 'test_model_transfer_dependencies.py',
                   'test_cpu_onnx_runtime_matches_the_execution_profile_contract',
-                  'test_native_storage_is_one_pinned_runtime_dependency'):
+                  'test_compiled_core_is_one_pinned_runtime_dependency'):
         assert check in constraints['run']
     resolution = next(step for step in lint['steps'] if 'uv pip compile' in step.get('run', ''))
     assert resolution['if'] == "steps.policy.outputs.coverage == 'light'"
@@ -529,26 +529,26 @@ def test_packaging_tests_carry_the_ci_marker(request) -> None:
     assert request.node.get_closest_marker('ci') is not None
 
 
-def test_native_builds_every_tested_platform(test_workflow, core_build_workflow) -> None:
+def test_core_builds_every_tested_platform(test_workflow, core_build_workflow) -> None:
     """Every push builds the compiled core for exactly the platforms the
     contracts job tests, and every platform by default, which is what a
     release calls.
 
-    Until 2026-10-28 a push built Windows only when native sources changed.
+    Until 2026-10-28 a push built Windows only when core sources changed.
     Now every tested platform needs its wheel on every push; wheels are cached
-    by their exact native inputs, so an unchanged core still costs no build.
+    by their exact core build inputs, so an unchanged core still costs no build.
     """
-    native = test_workflow['jobs']['native']
-    assert native['uses'] == './.github/workflows/core-build.yml'
-    assert yaml.safe_load(native['with']['platforms']) == TESTED_PLATFORMS
-    assert native['needs'] == 'lint'
+    core = test_workflow['jobs']['core']
+    assert core['uses'] == './.github/workflows/core-build.yml'
+    assert yaml.safe_load(core['with']['platforms']) == TESTED_PLATFORMS
+    assert core['needs'] == 'lint'
     platforms = core_build_workflow['on']['workflow_call']['inputs']['platforms']
     assert yaml.safe_load(platforms['default']) == ALL_PLATFORMS
     matrix = core_build_workflow['jobs']['wheels']['strategy']['matrix']['os']
     assert 'fromJSON(inputs.platforms' in matrix
 
 
-def test_a_native_wheel_set_is_cached_only_after_a_complete_build(core_build_workflow) -> None:
+def test_a_core_wheel_set_is_cached_only_after_a_complete_build(core_build_workflow) -> None:
     """A single cache step saves whatever a failed build left behind."""
     steps = core_build_workflow['jobs']['wheels']['steps']
     restore = next(i for i, s in enumerate(steps) if 'actions/cache/restore@' in str(s.get('uses', '')))
@@ -626,7 +626,7 @@ def test_the_release_candidate_is_exercised_on_every_supported_platform_and_pyth
     assert 'core/smoke.py' in body
 
 
-def test_the_native_release_builds_every_platform(core_publish_workflow) -> None:
+def test_the_core_release_builds_every_platform(core_publish_workflow) -> None:
     build = core_publish_workflow['jobs']['build']
     assert build['uses'] == './.github/workflows/core-build.yml'
     assert 'with' not in build, 'a release builds the default, complete platform set'
