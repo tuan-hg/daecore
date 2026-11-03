@@ -103,7 +103,6 @@ def _memory_context(
 
     from daecore.memory.search import pending_context_hit
     from daecore.retrieval.context_composer import PENDING_SCAN, prepare_memory_context
-    from daecore.server.reads.links import optional_name_support
     from daecore.server.reads.recall import MEMORY_STORE_UNAVAILABLE
 
     if not request.memory_prefixes:
@@ -163,8 +162,7 @@ def _memory_context(
             hits=None if index_degradation else memory_hits,
             now=operation_now,
             pending_hit=pending_context_hit(store, request.query or '', limit=PENDING_SCAN,
-                                            admits=pending_admits, seen={hit.record.id for hit in memory_hits or ()},
-                                            open_names=optional_name_support),
+                                            admits=pending_admits, seen={hit.record.id for hit in memory_hits or ()}),
         )
         for item in context.get('items') or []:
             metadata = memory_rank_metadata.get(item.get('memory_id'), {})

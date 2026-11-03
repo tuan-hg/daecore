@@ -114,15 +114,6 @@ def optional_support_index():
         yield index
 
 
-@contextmanager
-def optional_name_support(reader):
-    """Compose pending memory's optional name evidence under the held reads."""
-    from daecore.retrieval.name_history import current_name_support
-
-    with optional_support_index() as index:
-        yield current_name_support(reader, index)
-
-
 def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
     """The access of the reader a request describes, and its notices: a
     request whose workspace does not resolve sees no workspace's documents, and
@@ -415,7 +406,6 @@ def recall_support(
     from daecore.memory.index_projection import current_memory_linkers
     from daecore.memory.records.citations import cites_document, record_citations
     from daecore.memory.support import memory_support
-    from daecore.retrieval.name_history import current_name_support
     from daecore.server.reads.browse_links import cited_memories, mentioned_memories
     from daecore.storage.index.citation_reading import IndexCitationView
 
@@ -437,7 +427,6 @@ def recall_support(
             observation = observation_for(identity)
             return observation.record if observation is not None else None
         view = IndexCitationView(conn, access.scopes, roots=access.roots)
-        names = current_name_support(snapshot.backend, conn) if memories else None
         selected = []
         records = []
         for memory_id in memories:
@@ -452,11 +441,9 @@ def recall_support(
             records.append(record)
             selected.append((memory_id, record_citations(record)))
         view.prefetch(entry for _memory, citations in selected for _owner, entry in citations)
-        if names is not None:
-            names.prefetch(records)
         for memory_id, citations in selected:
-            repair = memory_support(observation_for(memory_id), view, record_for, access.admit,
-                                    missing_names=names.missing(record_for(memory_id)) if names is not None else ())
+            # Recall carries no name-change signal; browse, inspect and health show it for upkeep.
+            repair = memory_support(observation_for(memory_id), view, record_for, access.admit)
             if repair is not None:
                 flags[memory_id] = repair
             if any(_followable(entry, view, record_for, access, cites_document(entry)) for _owner, entry in citations):
@@ -545,7 +532,7 @@ __all__ = [
     'link_access',
     'link_snapshot',
     'mentions_uncited_files',
-    'optional_support_index', 'optional_name_support',
+    'optional_support_index',
     'reader_access',
     'recall_support',
 ]

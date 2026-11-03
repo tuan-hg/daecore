@@ -61,7 +61,7 @@ def flag(served):
     observe(served)
 
 
-def test_all_served_memory_views_keep_the_same_flag_and_date(served, monkeypatch):
+def test_upkeep_views_share_one_flag_and_recall_carries_none(served, monkeypatch):
     from datetime import timezone
 
     from daecore import time_utils
@@ -75,6 +75,10 @@ def test_all_served_memory_views_keep_the_same_flag_and_date(served, monkeypatch
     supports = []
     for name, item in _views(tools, record.id):
         assert item['recorded_at'] and item['time_basis'] == 'recorded', (name, item)
+        if name == 'recall':
+            # Recall carries no name-change signal; the upkeep views show it.
+            assert 'names' not in item.get('support', {}), item
+            continue
         support = item['support']['names']
         assert support['status'] == 'gone' and support['total'] == 2, name
         assert [row['name'] for row in support['items']] == ['OldInstaller', 'old.py'], name
@@ -96,7 +100,7 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
     flag(served)
     before = rendered(tools['recall'](query='installer', workspaces='all'))
     revisions = (store.backend.query_revision(), store.observe(first.id).memory_revision)
-    assert all(item['support']['names'] for item in before['items'])
+    assert all(item['support']['names'] for name, item in _views(tools, first.id) if name != 'recall')
     observe(served, present=True)
     after = rendered(tools['recall'](query='installer', workspaces='all'))
     assert [(item['id'], item['rank']) for item in before['items']] == [
@@ -143,8 +147,7 @@ def test_memory_flag_does_not_depend_on_resolving_a_document_workspace(served, t
     record = remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
     ctx, _ = request_context(meta={'cwd': str(tmp_path)})
-    for tool, arguments in [('recall', {'query': 'installer'}),
-                            ('browse', {'filters': {'id_prefix': ['mem_']}}),
+    for tool, arguments in [('browse', {'filters': {'id_prefix': ['mem_']}}),
                             ('recent_context', {})]:
         page = rendered(tools[tool](**arguments, ctx=ctx))
         item = next(item for item in page['items'] if item['id'] == shown(record.id))
@@ -252,14 +255,15 @@ def test_one_oversized_name_stays_exact_and_does_not_hide_the_next(served):
     assert 'cursor' not in second and second['names']['total'] == 2
 
 
-def test_pending_memory_keeps_its_names_warning_before_projection(served):
+def test_pending_memory_shows_its_names_in_inspect_but_not_recall(served):
     tools, _, _ = served
     record = remember(served, 'The installer uses `OldInstaller`.', project=False)
     flag(served)
     page = rendered(tools['recall'](query='installer', workspaces='all'))
     [item] = [item for item in page['pending'] if item['id'] == shown(record.id)]
-    assert item['support']['names']['total'] == 1
+    assert 'names' not in item.get('support', {}), item
     assert item['recorded_at'] and item['time_basis'] == 'recorded'
+    assert rendered(tools['inspect'](id=record.id))['support']['names']['total'] == 1
 
 
 def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monkeypatch):

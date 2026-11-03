@@ -116,22 +116,17 @@ def test_a_maximal_next_line_comes_out_of_the_evidence_never_past_the_bound():
 
 
 @pytest.mark.parametrize('unit', ['plain_name_', '界', '\\"\n\t'])
-def test_names_and_dates_survive_twenty_long_results_and_a_pending_memory(unit):
-    from daecore.memory.name_state import NameHistory
-    from daecore.memory.name_support import MissingName, MissingWorkspace, names_preview
+def test_dates_survive_twenty_long_results_and_a_pending_memory(unit):
+    # Recall carries no name-change signal (operator, 2026-11-03), so only dates
+    # need to survive its response budget.
     from tests._helpers.evidence_ids import mem_ref
     from tests._helpers.memory_revisions import ABSENT_REVISION
 
-    missing = tuple(MissingName(unit * 1500 + str(number), frozenset({'code'}), tuple(
-        MissingWorkspace(unit * 500 + str(workspace), NameHistory(
-            f'ws-{workspace}', 'absent', 'a' * 64, 1., 2., 3., 90_000., 90_001., 'scan', 'boot',
-            moved_to=unit * 500, first_seen_basis='scan', missing_basis='scan'))
-        for workspace in range(6))) for number in range(9))
     atoms = with_recording_dates([{
         'memory_id': mem_ref(str(number)), 'text': 'installer ' + unit * 4000,
         'memory_revision': ABSENT_REVISION,
         'selection_confident': True,
-        'support': {'status': 'unavailable', 'names': names_preview(missing, mem_ref(str(number)))},
+        'support': {'status': 'unavailable'},
     } for number in range(21)])
     bundle = compose_context_bundle('installer', atoms[:20], memory_context={'pending': atoms[20:]},
                                     selection={'status': 'confident', 'depth': 20})
@@ -147,8 +142,3 @@ def test_names_and_dates_survive_twenty_long_results_and_a_pending_memory(unit):
     assert len(body['pending']) == 1
     for item in body['items'] + body['pending']:
         assert item['recorded_at'] and item['time_basis']
-        support = item['support']['names']
-        assert support['status'] == 'gone' and support['total'] == 9
-        assert 1 <= len(support['items']) <= 5
-        assert all(name['workspaces'][0]['missing_since'] and name['workspaces_total'] == 6
-                   for name in support['items'])
