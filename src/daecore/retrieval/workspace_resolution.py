@@ -14,7 +14,6 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import sys
 import threading
 from pathlib import Path
 
@@ -22,13 +21,12 @@ from daecore import file_probe
 from daecore.config import Config, SourceConfig
 from daecore.document_extraction import DocumentExtractionError
 from daecore.filesystem_walk import resolved_logical_path
-from daecore.ignore_policy import WorkspaceIgnore
 from daecore.input_budget import InputBudgetExceeded
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.build import discovery
-from daecore.storage.index import connections, metadata, model_policy
+from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
+from daecore.storage.index import connections, metadata
 from daecore.storage.index.generations import index_exists
-from daecore.term import task as _term_task
 
 _AUTHORITY_MEMO_LOCK = threading.Lock()
 _AUTHORITY_MEMO: dict = {"identity": None, "doc": None}
@@ -135,83 +133,9 @@ def sources_from_admission_report(
     return tuple(rebuilt)
 
 
-def _classify_discovery_workspace(
-    root: Path,
-    *,
-    embedder_model: str | None,
-    embed_for_admission: bool,
-    task_message: str,
-    persistent_admission_cache: bool,
-    reuse_admission_decisions: bool,
-    embed_lease,
-    ignore_rules,
-    policy_hash: str | None,
-):
-    """Run the one convention-discovery admission mechanism.
-
-    Source-less stanzas and the additive remainder of declared-source stanzas
-    differ only in how their report is consumed. Model leasing, lazy fallback,
-    cache identity, snapshots, and policy inputs must stay identical here.
-    """
-    import daecore.admission.cascade as _admission
-    from daecore.admission.identity import admission_embedder_fingerprint
-    from daecore.admission.prototypes import admission_bands
-    from daecore.retrieval import embedders
-
-    effective_model = embedder_model or model_policy.EMBED_MODEL
-    fingerprint = (
-        admission_embedder_fingerprint(effective_model)
-        if persistent_admission_cache else None
-    )
-    model_holder: list = []
-
-    def _embed_fn(texts: list[str]):
-        if embed_lease is not None:
-            return list(
-                embed_lease.embed_admission(
-                    texts,
-                    batch_size=embedders.EMBED_BATCH_SIZE,
-                )
-            )
-        if not model_holder:
-            model_holder.append(embedders.make_admission_embedder(
-                model_id=effective_model,
-            ))
-        model = model_holder[0]
-        return list(
-            model.embed(
-                texts,
-                batch_size=embedders.EMBED_BATCH_SIZE,
-                parallel=None,
-            )
-        )
-
-    kwargs = {
-        'bands': admission_bands(effective_model),
-        'embedder_fingerprint': fingerprint,
-        'reuse_decisions': reuse_admission_decisions,
-        'ignore_rules': ignore_rules,
-        'policy_hash': policy_hash,
-    }
-    if not embed_for_admission:
-        return _admission.classify_workspace(root, embed_fn=None, **kwargs)
-    with _term_task(task_message, stream=sys.stderr):
-        return _admission.classify_workspace(
-            root,
-            embed_fn=_embed_fn,
-            capture_content_snapshot=True,
-            **kwargs,
-        )
-
-
 def autodetect_workspace_config(
-    root: Path, *, embedder_model: str | None = None, embed_for_admission: bool = False,
-    scope_label: str | None = None, persistent_admission_cache: bool = True,
-    reuse_admission_decisions: bool = True,
-    embed_lease=None,
-    ignore_rules=None,
-    policy_hash: str | None = None,
-    base_config=None,
+    admission: WorkspaceAdmission, *, admission_pass: AdmissionPass | None = None,
+    scope_label: str | None = None, base_config=None,
 ):
     """Build a Config for a source-less authority workspace stanza.
 
@@ -222,7 +146,8 @@ def autodetect_workspace_config(
     the admitted files). Admission is a knowledge-vs-junk
     gate, not parser-shape inference, and emits no repository file.
 
-    `embed_for_admission` gates the Stage-3 prototype teacher (the model cost). It is
+    `admission_pass.embed` gates the Stage-3 prototype teacher (the model cost); the
+    default pass embeds nothing. It is
     True ONLY on the index BUILD path, where knowledge-vs-junk filtering is the
     job. The recall-tool surface and the watcher's routing map resolve sources
     without embedding, leaving this False: student abstentions fail open (and
@@ -246,22 +171,19 @@ def autodetect_workspace_config(
     from daecore.config import load_config
     from daecore.retrieval.build import discovery as discovery_module
 
+    if admission_pass is None:
+        admission_pass = AdmissionPass()
+    root = admission.root
+    # Read the ignore rules before the skip-the-workspace fallback below: a
+    # repository whose ignore settings cannot be read fails the resolution.
+    rules = admission.ignore_rules()
     try:
-        report = _classify_discovery_workspace(
-            root,
-            embedder_model=embedder_model,
-            embed_for_admission=embed_for_admission,
-            task_message=(
-                f'detecting relevant files ({scope_label or root.name})'
-            ),
-            persistent_admission_cache=persistent_admission_cache,
-            reuse_admission_decisions=reuse_admission_decisions,
-            embed_lease=embed_lease,
-            ignore_rules=ignore_rules,
-            policy_hash=policy_hash,
+        report = admission.classify_workspace(
+            admission_pass, rules=rules,
+            task_message=f'detecting relevant files ({scope_label or root.name})',
         )
         snapshot_store = report.content_snapshot_store
-        if not embed_for_admission and snapshot_store is not None:
+        if not admission_pass.embed and snapshot_store is not None:
             snapshot_store.close()
             snapshot_store = None
         # Discovery contributes only source rows. Every installation-wide
@@ -280,7 +202,7 @@ def autodetect_workspace_config(
             base,
             discovery_inventory=report.discovery_inventory,
             admission_report=report,
-            discovery_snapshot_required=embed_for_admission,
+            discovery_snapshot_required=admission_pass.embed,
             discovery_content_snapshot_store=snapshot_store,
         )
         return discovery_module.freeze_build_source_plan(resolved)
@@ -639,13 +561,7 @@ def configured_source_entries(
 
 
 def _discovery_lane_report(
-    root: Path, *, embedder_model: str, embed_for_admission: bool,
-    scope_label: str | None,
-    persistent_admission_cache: bool = True,
-    reuse_admission_decisions: bool = True,
-    embed_lease=None,
-    ignore_rules=None,
-    policy_hash: str | None = None,
+    *, admission: WorkspaceAdmission, rules, admission_pass: AdmissionPass, scope_label: str | None,
 ):
     """Resolve the additive discovery report for a declared-source stanza.
 
@@ -653,26 +569,17 @@ def _discovery_lane_report(
     Authority, input-budget and decoder faults propagate: a declared-only
     fallback would otherwise withdraw previously discovered content.
 
-    Admission itself is owned by ``_classify_discovery_workspace`` so both
-    convention and additive discovery use identical model/cache semantics.
+    ``admission`` runs the same cascade a source-less stanza runs, so
+    convention and additive discovery share one model and cache policy.
     """
     from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.retrieval.build import discovery as discovery_module
 
+    root = admission.root
     try:
-        return _classify_discovery_workspace(
-            root,
-            embedder_model=embedder_model,
-            embed_for_admission=embed_for_admission,
-            task_message=(
-                'discovery lane: sweeping repo remainder '
-                f'({scope_label or root.name})'
-            ),
-            persistent_admission_cache=persistent_admission_cache,
-            reuse_admission_decisions=reuse_admission_decisions,
-            embed_lease=embed_lease,
-            ignore_rules=ignore_rules,
-            policy_hash=policy_hash,
+        return admission.classify_workspace(
+            admission_pass, rules=rules,
+            task_message=f'discovery lane: sweeping repo remainder ({scope_label or root.name})',
         )
     except (UnqualifiedAdmissionEmbedder, discovery_module.DiscoveryInputsChangedError,
             InputBudgetExceeded, DocumentExtractionError):
@@ -687,11 +594,8 @@ def _discovery_lane_report(
 
 
 def _merge_discovery_lane(
-    cfg: Config, *, embedder_model: str, embed_for_admission: bool,
+    cfg: Config, *, admission: WorkspaceAdmission, admission_pass: AdmissionPass,
     scope_label: str | None, skip_discovery_lane: bool,
-    persistent_admission_cache: bool = True,
-    reuse_admission_decisions: bool = True,
-    embed_lease=None,
 ) -> Config:
     """Two-lane hybrid discovery.
 
@@ -714,8 +618,8 @@ def _merge_discovery_lane(
     lane only (Stage-1, `admission.stage1_classify`, plus walk-time pruning).
     Declared sources are authoritative allowlists — ignore never suppresses
     them; each source's `files` lines choose what it takes. The policy itself is
-    the composed authority layers carried on `cfg` (`ignore_patterns` /
-    `policy_hash`); the repository holds no policy file to read.
+    the composed authority layers in ``admission``, the same `ignore_patterns` /
+    `policy_hash` carried on `cfg`; the repository holds no policy file to read.
 
     Unexpected discovery failures fall back to `cfg` unchanged. Authority,
     input-budget and decoder faults stop resolution to preserve membership.
@@ -731,15 +635,8 @@ def _merge_discovery_lane(
 
     try:
         report = _discovery_lane_report(
-            cfg.repo_root, embedder_model=embedder_model,
-            embed_for_admission=embed_for_admission, scope_label=scope_label,
-            persistent_admission_cache=persistent_admission_cache,
-            reuse_admission_decisions=reuse_admission_decisions,
-            embed_lease=embed_lease,
-            ignore_rules=WorkspaceIgnore(
-                Path(cfg.repo_root), tuple(cfg.ignore_patterns),
-            ),
-            policy_hash=cfg.policy_hash,
+            admission=admission, rules=admission.ignore_rules(),
+            admission_pass=admission_pass, scope_label=scope_label,
         )
         if report is None:
             return cfg
@@ -751,14 +648,14 @@ def _merge_discovery_lane(
                 "corpus policy changed while resolving workspace sources"
             )
         snapshot_store = report.content_snapshot_store
-        if not embed_for_admission and snapshot_store is not None:
+        if not admission_pass.embed and snapshot_store is not None:
             snapshot_store.close()
             snapshot_store = None
         cfg = dataclasses.replace(
             cfg,
             discovery_inventory=report.discovery_inventory,
             admission_report=report,
-            discovery_snapshot_required=embed_for_admission,
+            discovery_snapshot_required=admission_pass.embed,
             discovery_content_snapshot_store=snapshot_store,
         )
         declared_paths = {
@@ -910,6 +807,15 @@ def resolve_workspace_config(
     installation = config_from_authority(
         doc, root, validate_registry=False,
     )
+    # Both discovery lanes admit under the stanza's composed policy, judged
+    # by the resolving embedder, and run admission the way the caller asked.
+    admission = WorkspaceAdmission.from_policy(root, policy, embedder_model)
+    admission_pass = AdmissionPass(
+        embed=embed_for_admission,
+        persistent_cache=persistent_admission_cache,
+        reuse_decisions=reuse_admission_decisions,
+        lease=embed_lease,
+    )
 
     def _discovery_only_config():
         if manifest_index_path is not None:
@@ -924,13 +830,7 @@ def resolve_workspace_config(
         if manifest_only:
             return None
         return autodetect_workspace_config(
-            root, embedder_model=embedder_model, embed_for_admission=embed_for_admission,
-            scope_label=scope_label,
-            persistent_admission_cache=persistent_admission_cache,
-            reuse_admission_decisions=reuse_admission_decisions,
-            embed_lease=embed_lease,
-            ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns),
-            policy_hash=policy.policy_hash,
+            admission, admission_pass=admission_pass, scope_label=scope_label,
             base_config=installation,
         )
 
@@ -990,13 +890,8 @@ def resolve_workspace_config(
             # and always takes this branch. A manifest MISS (cold index /
             # pre-update) falls here too.
             cfg = _merge_discovery_lane(
-                cfg, embedder_model=embedder_model,
-                embed_for_admission=embed_for_admission,
-                scope_label=scope_label,
-                skip_discovery_lane=skip_discovery_lane,
-                persistent_admission_cache=persistent_admission_cache,
-                reuse_admission_decisions=reuse_admission_decisions,
-                embed_lease=embed_lease,
+                cfg, admission=admission, admission_pass=admission_pass,
+                scope_label=scope_label, skip_discovery_lane=skip_discovery_lane,
             )
     else:
         cfg = _discovery_only_config()

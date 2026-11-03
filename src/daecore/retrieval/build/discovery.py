@@ -100,18 +100,9 @@ def ws_discovery_inventory_key(workspace_id: str) -> str:
 
 def discovery_candidate_inventory(config: Config) -> dict:
     """Return a fresh content-addressed candidate inventory."""
-    from daecore.admission.discovery import capture_discovery_inventory
-    from daecore.ignore_policy import WorkspaceIgnore
+    from daecore.retrieval.workspace_admission import WorkspaceAdmission
 
-    return _discovery_inventory_payload(
-        capture_discovery_inventory(
-            Path(config.repo_root),
-            ignore_rules=WorkspaceIgnore(
-                Path(config.repo_root), tuple(getattr(config, 'ignore_patterns', ())),
-            ),
-            policy_hash=getattr(config, 'policy_hash', None),
-        ),
-    )
+    return _discovery_inventory_payload(WorkspaceAdmission.of(config).capture_inventory())
 
 
 def discovery_inventory_drift(config: Config, stored_inventory: str | None) -> str | None:
@@ -287,16 +278,9 @@ def validated_discovery_inventory(config: Config) -> dict:
     frozen = require_complete_discovery_snapshot(config)
     if frozen is None:
         return _frozen_discovery_inventory(config)
-    from daecore.admission.discovery import capture_discovery_inventory
-    from daecore.ignore_policy import WorkspaceIgnore
+    from daecore.retrieval.workspace_admission import WorkspaceAdmission
 
-    current = capture_discovery_inventory(
-        Path(config.repo_root),
-        ignore_rules=WorkspaceIgnore(
-            Path(config.repo_root), tuple(getattr(config, 'ignore_patterns', ())),
-        ),
-        policy_hash=getattr(config, 'policy_hash', None),
-    )
+    current = WorkspaceAdmission.of(config).capture_inventory()
     if current != frozen:
         raise DiscoveryInputsDriftedError(
             'workspace discovery inputs changed after admission; retry the build'

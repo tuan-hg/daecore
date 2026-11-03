@@ -7,6 +7,8 @@ revision advancing between the hybrid lanes aborts the resolve.
 """
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 import daecore.admission.cascade as admission
@@ -70,7 +72,7 @@ def test_policy_revision_drift_between_hybrid_lanes_aborts_resolution(
     def _stale_policy_report(*args, **kwargs):
         # The sweep runs under an older policy identity than the resolve
         # carries — exactly the state a mid-resolve authority save creates.
-        kwargs["policy_hash"] = "f" * 64
+        kwargs["admission"] = dataclasses.replace(kwargs["admission"], policy_hash="f" * 64)
         return real_report(*args, **kwargs)
 
     monkeypatch.setattr(

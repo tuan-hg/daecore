@@ -10,9 +10,9 @@ from daecore import input_budget
 from daecore.chunk_identity import canonical_json
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path, resolved_logical_path
-from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import source as build_source
+from daecore.retrieval.workspace_admission import WorkspaceAdmission
 from daecore.retrieval.workspace_resolution import sources_to_manifest_data
 
 
@@ -186,9 +186,12 @@ def reconcile_discovered_admission(
     *,
     present: bool,
 ) -> Config:
-    """Re-admit one discovery-owned path without enumerating its workspace."""
+    """Re-admit one discovery-owned path without enumerating its workspace.
 
-    import daecore.admission.cascade as admission
+    The file is judged under the policy the build pinned on ``config``, by the
+    same `WorkspaceAdmission` a full sweep runs; any other rules would stamp
+    another inventory identity and read as spurious policy drift.
+    """
 
     previous_report = getattr(config, "admission_report", None)
     previous_inventory = getattr(previous_report, "discovery_inventory", None)
@@ -197,54 +200,21 @@ def reconcile_discovered_admission(
             "discovery-owned bytes have no admission receipt; retry the build"
         )
 
-    model_holder: list = []
-
-    def _embed_fn(texts: list[str]):
-        if not model_holder:
-            model_holder.append(embedders.make_admission_embedder(
-                model_id=config.embedder_model,
-            ))
-        return list(model_holder[0].embed(
-            texts,
-            batch_size=embedders.EMBED_BATCH_SIZE,
-            parallel=None,
-        ))
-
-    from daecore.admission.identity import admission_embedder_fingerprint
-    from daecore.admission.prototypes import admission_bands
-
+    policy = WorkspaceAdmission.of(config)
     # An embedder without qualified bands is a permanent configuration fault;
     # it must not be relabelled as a transient build retry below.
-    bands = admission_bands(config.embedder_model)
-    embedder_fingerprint = admission_embedder_fingerprint(config.embedder_model)
+    policy.bands()
     # Refuse a receipt decided under another policy before any model loads.
     drifted = discovery.admission_identity_drift(previous_report, config.embedder_model)
     if drifted:
         raise discovery.DiscoveryPolicyDriftError(drifted)
     try:
-        from daecore.ignore_policy import WorkspaceIgnore
-
-        # Re-admission must run under the SAME carried corpus policy the
-        # build pinned; the fallback rules would stamp a different inventory
-        # identity and read as spurious policy drift.
-        current_report = admission.classify_discovery_file(
-            Path(config.repo_root),
-            Path(config.repo_root) / source_path,
-            embed_fn=_embed_fn,
-            embedder_fingerprint=embedder_fingerprint,
-            bands=bands,
-            ignore_rules=WorkspaceIgnore(
-                Path(config.repo_root), tuple(getattr(config, 'ignore_patterns', ())),
-            ),
-            policy_hash=getattr(config, 'policy_hash', None),
-        )
+        current_report = policy.classify_file(Path(config.repo_root) / source_path)
     except Exception as exc:
         raise discovery.DiscoveryInputsChangedError(
             f"discovery-owned file {source_path!r} could not be re-admitted; "
             "retry the build"
         ) from exc
-    finally:
-        model_holder.clear()
 
     current_inventory = current_report.discovery_inventory
     if current_inventory is None or not current_inventory.complete:

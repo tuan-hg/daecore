@@ -22,6 +22,7 @@ from daecore.retrieval.build import (
 )
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import source as build_source
+from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
 from daecore.storage.index import generations as gens
 from daecore.storage.index import model_policy, pointer
 
@@ -362,8 +363,8 @@ class DiscoveryInventoryPublicationTests:
             )
             guide.write_text(original, encoding='utf-8')
             config = workspace_resolution.autodetect_workspace_config(
-                root,
-                embed_for_admission=True,
+                WorkspaceAdmission(root, model_policy.EMBED_MODEL),
+                admission_pass=AdmissionPass(embed=True),
             )
             assert config is not None
             snapshot_store = config.discovery_content_snapshot_store
@@ -472,8 +473,8 @@ class DiscoveryInventoryPublicationTests:
             (docs / 'a.md').write_text('# A\n\nApproved source.\n', encoding='utf-8')
             late = docs / 'late.md'
             config = workspace_resolution.autodetect_workspace_config(
-                root,
-                embed_for_admission=True,
+                WorkspaceAdmission(root, model_policy.EMBED_MODEL),
+                admission_pass=AdmissionPass(embed=True),
             )
             assert config is not None
             snapshot = config.discovery_content_snapshot_store
@@ -509,8 +510,7 @@ class DiscoveryInventoryPublicationTests:
             (docs / 'guide.md').write_text('# Guide\n\nStable notes.\n', encoding='utf-8')
 
             config = workspace_resolution.autodetect_workspace_config(
-                root,
-                embed_for_admission=False,
+                WorkspaceAdmission(root, model_policy.EMBED_MODEL),
             )
 
             assert config is not None

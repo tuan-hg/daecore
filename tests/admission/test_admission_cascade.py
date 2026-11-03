@@ -46,6 +46,7 @@ from daecore.admission.cascade import (
 from daecore.admission.discovery import discover_candidates_with_report
 from daecore.admission.prototypes import RELEASE_BANDS
 from daecore.ignore_policy import WorkspaceIgnore
+from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
 from tests._helpers.embedders import FakeEmbedder
 from tests.admission._support import (
     _JUNK,
@@ -1070,23 +1071,24 @@ def test_autodetect_loads_embedder_once_for_stage3(tmp_path):
             return_value=_AbstainingStudent(),
         ),
     ):
-        # Stage-3 embedding is opt-in: `embed_for_admission=True` is the index
+        # Stage-3 embedding is opt-in: an embedding `AdmissionPass` is the index
         # BUILD path; the signature-fold / recall / watcher callers resolve
         # without it. This test pins the model memoization ON that opt-in path.
         cfg = workspace_resolution.autodetect_workspace_config(
-            repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2", embed_for_admission=True,
+            WorkspaceAdmission(repo, "daecore/embeddinggemma-300m-memory-ft-v2"),
+            admission_pass=AdmissionPass(embed=True),
         )
 
     assert cfg is not None, "autodetect must build a config for a toml-less repo"
     assert calls["n"] == 1, (
-        f"embedder built {calls['n']} times; the Stage-3 _embed_fn closure must "
-        "memoize the model so both embed_fn calls reuse one instance"
+        f"embedder built {calls['n']} times; the Stage-3 teacher must "
+        "memoize the model so both embed calls reuse one instance"
     )
 
 
 def test_autodetect_default_does_not_load_embedder(tmp_path):
     """REGRESSION (daemon crash-loop / `/mcp` timeout): autodetect WITHOUT
-    `embed_for_admission` must never load the embedder, even with UNSURE files.
+    an embedding pass must never load the embedder, even with UNSURE files.
 
     The registry-signature fold, the recall-tool surface, and the watcher's
     routing map all resolve toml-less workspaces on hot paths (every CLI call,
@@ -1120,8 +1122,10 @@ def test_autodetect_default_does_not_load_embedder(tmp_path):
         return FakeEmbedder(dim=_DIM, value=1.0)
 
     with mock.patch.object(embedders, "make_embedder", side_effect=_factory):
-        # Default path (embed_for_admission omitted) -- the hot-path callers.
-        cfg = workspace_resolution.autodetect_workspace_config(repo, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
+        # Default pass (no embedding) -- the hot-path callers.
+        cfg = workspace_resolution.autodetect_workspace_config(
+            WorkspaceAdmission(repo, "daecore/embeddinggemma-300m-memory-ft-v2"),
+        )
 
     assert cfg is not None, "autodetect must still build a config (fail-open admit)"
     assert calls["n"] == 0, (
@@ -1139,4 +1143,6 @@ def test_an_unqualified_embedder_stops_the_build_instead_of_skipping_the_workspa
     repo.mkdir()
     (repo / 'README.md').write_text('# Note\n\nRoot-level prose left UNSURE by Stage-1.\n', encoding='utf-8')
     with pytest.raises(UnqualifiedAdmissionEmbedder):
-        workspace_resolution.autodetect_workspace_config(repo, embedder_model='daecore/unqualified', embed_for_admission=True)
+        workspace_resolution.autodetect_workspace_config(
+            WorkspaceAdmission(repo, 'daecore/unqualified'), admission_pass=AdmissionPass(embed=True),
+        )

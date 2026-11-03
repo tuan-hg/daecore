@@ -18,6 +18,7 @@ from daecore.retrieval import delta as delta_module
 from daecore.retrieval import embedders, workspace_resolution
 from daecore.retrieval.build import discovery, global_build
 from daecore.retrieval.build import pipeline as pipeline_mod
+from daecore.retrieval.workspace_admission import WorkspaceAdmission
 from daecore.storage.index import connections, ingestion_reports
 from daecore.workspace.registry import (
     WorkspaceEntry,
@@ -139,11 +140,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
     assert report.admission_snapshot_sha256 == expected_snapshot
 
     watcher_config = workspace_resolution.autodetect_workspace_config(
-        repo,
-        embedder_model=config.embedder_model,
-        embed_for_admission=False,
-        ignore_rules=WorkspaceIgnore(repo, policy.ignore_patterns),
-        policy_hash=policy.policy_hash,
+        WorkspaceAdmission.from_policy(repo, policy, config.embedder_model),
     )
     assert watcher_config is not None
     watcher_config = replace(

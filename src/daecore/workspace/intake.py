@@ -305,9 +305,9 @@ class WorkspaceIntakeDisabled(ValueError):
 def resolve_intake(path=None, *, reattach=None, preview=False):
     """One resolver for preview and apply; captured source bytes live through approval."""
     from daecore.config import authority_config_path, load_authority, load_config
-    from daecore.ignore_policy import WorkspaceIgnore
     from daecore.retrieval import workspace_resolution
     from daecore.retrieval.build.discovery import collect_source_files
+    from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
     from daecore.workspace.filesystem import root_identity
     from daecore.workspace.identity import (
         default_display_name,
@@ -379,14 +379,15 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
     root_config = load_config()
     policy = None if registered else prospective_workspace_policy(load_authority('exact'), entry.workspace_id, (), None)
     with ExitStack() as resources:
-        kwargs = dict(embedder_model=root_config.embedder_model, embed_for_admission=not preview,
-                      persistent_admission_cache=not preview, scope_label=root.name)
         if registered:
-            cfg = workspace_resolution.resolve_workspace_config(registered, **kwargs)
+            cfg = workspace_resolution.resolve_workspace_config(
+                registered, embedder_model=root_config.embedder_model, embed_for_admission=not preview,
+                persistent_admission_cache=not preview, scope_label=root.name)
         else:
             cfg = workspace_resolution.autodetect_workspace_config(
-                root, **kwargs, ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns),
-                policy_hash=policy.policy_hash)
+                WorkspaceAdmission.from_policy(root, policy, root_config.embedder_model),
+                admission_pass=AdmissionPass(embed=not preview, persistent_cache=not preview),
+                scope_label=root.name)
         if cfg is None:
             raise ValueError('workspace source resolution returned no configuration')
         if cfg.discovery_content_snapshot_store is not None:

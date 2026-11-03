@@ -46,15 +46,14 @@ pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
 
 def test_discovery_read_and_build_use_the_same_embedder_threshold_identity(tmp_path, monkeypatch):
     from daecore.admission.prototypes import RELEASE_BANDS
-    from daecore.retrieval.workspace_resolution import _classify_discovery_workspace
+    from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
 
     calls = []
     monkeypatch.setattr(admission, 'classify_workspace', lambda root, **kwargs: calls.append(kwargs))
+    policy = WorkspaceAdmission(tmp_path, 'daecore/embeddinggemma-300m-memory-ft-v2', policy_hash='policy')
     for enabled in (False, True):
-        _classify_discovery_workspace(
-            tmp_path, embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
-            embed_for_admission=enabled, task_message='admission check', persistent_admission_cache=True,
-            reuse_admission_decisions=True, embed_lease=None, ignore_rules=None, policy_hash='policy',
+        policy.classify_workspace(
+            AdmissionPass(embed=enabled), rules=policy.ignore_rules(), task_message='admission check',
         )
     assert len(calls) == 2
     assert calls[0]['bands'] == calls[1]['bands'] == RELEASE_BANDS

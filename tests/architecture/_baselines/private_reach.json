@@ -187,7 +187,6 @@
  ],
  "daecore.retrieval.workspace_resolution": [
   "_cached_authority_document",
-  "_classify_discovery_workspace",
   "_discovery_lane_report",
   "_workspace_config_from_manifest"
  ],

@@ -88,9 +88,9 @@ def test_source_less_resolution_uses_the_approved_authority_document(
     )
     seen = {}
 
-    def autodetect(root, *, base_config, **_kwargs):
+    def autodetect(admission, *, base_config, **_kwargs):
         seen['base'] = base_config
-        return replace(base_config, repo_root=root, sources=())
+        return replace(base_config, repo_root=admission.root, sources=())
 
     monkeypatch.setattr(workspace_resolution, 'autodetect_workspace_config', autodetect)
 

@@ -22,6 +22,7 @@ from unittest import mock
 
 from daecore.admission import prototypes
 from daecore.retrieval import workspace_resolution
+from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
 
 
 @dataclasses.dataclass
@@ -62,7 +63,8 @@ class AdmissionLoaderTuiTests:
                 buf = io.StringIO()
                 with redirect_stderr(buf):
                     cfg = workspace_resolution.autodetect_workspace_config(
-                        root, embedder_model='m', embed_for_admission=embed_for_admission,
+                        WorkspaceAdmission(root, 'm'),
+                        admission_pass=AdmissionPass(embed=embed_for_admission),
                     )
                 return cfg, buf.getvalue(), classify
 
@@ -94,6 +96,6 @@ class AdmissionLoaderTuiTests:
                 buf = io.StringIO()
                 with redirect_stderr(buf):
                     workspace_resolution.autodetect_workspace_config(
-                        root, embedder_model='m', embed_for_admission=True,
+                        WorkspaceAdmission(root, 'm'), admission_pass=AdmissionPass(embed=True),
                     )
                 assert root.name in buf.getvalue()
