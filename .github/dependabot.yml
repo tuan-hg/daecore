@@ -16,10 +16,11 @@ updates:
         exclude-patterns: ['onnxruntime']
     ignore:
       # fastembed and tokenizers require huggingface-hub below 2.0, so a wider
-      # range could not be tested and would hold back the whole group. Remove
+      # range could not be tested and would hold back the whole group. Ignore by
+      # version: an update-type rule still let the group widen the range. Remove
       # this once both admit the next major.
       - dependency-name: huggingface-hub
-        update-types: ['version-update:semver-major']
+        versions: ['>=2']
   - package-ecosystem: cargo
     directory: /core
     schedule:
