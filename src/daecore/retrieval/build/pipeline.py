@@ -599,7 +599,10 @@ def run_candidate_pipeline(
                             "candidate remains resumable"
                         )
 
-                windows = iter(
+                # A suspended walk keeps its frozen input plan active for this
+                # whole context, so a stop between windows must end it here,
+                # not whenever its frame happens to be collected.
+                with closing(
                     iter_workspace_chunk_windows(
                         pcfg,
                         max_groups=ROW_WINDOW_GROUPS,
@@ -612,34 +615,34 @@ def run_candidate_pipeline(
                         on_projected=_record_projected,
                         on_completed=_record_completed,
                     )
-                )
-                while True:
-                    with metrics.measure("parse"):
-                        try:
-                            window = next(windows)
-                        except StopIteration:
-                            break
-                    for chunk in window:
-                        chunk["workspace_id"] = entry.workspace_id
-                    projection = geometry.project(window)
-                    workspace_count += len(projection.passages)
-                    with metrics.measure("write"):
-                        stage_chunk_batch(
-                            conn,
-                            projection.passages,
-                            now_epoch=started_epoch,
-                            checkpoint_cadence=checkpoint_cadence,
-                            ingestion_entries=tuple(pending_ingestion_entries),
-                            overflow_parents=projection.overflow_parents,
-                            documents=tuple(pending_documents),
-                        )
-                        pending_ingestion_entries.clear()
-                        pending_documents.clear()
-                    if cancel_requested():
-                        raise BuildCancelled(
-                            "build cancelled after a durable source batch; "
-                            "candidate remains resumable"
-                        )
+                ) as windows:
+                    while True:
+                        with metrics.measure("parse"):
+                            try:
+                                window = next(windows)
+                            except StopIteration:
+                                break
+                        for chunk in window:
+                            chunk["workspace_id"] = entry.workspace_id
+                        projection = geometry.project(window)
+                        workspace_count += len(projection.passages)
+                        with metrics.measure("write"):
+                            stage_chunk_batch(
+                                conn,
+                                projection.passages,
+                                now_epoch=started_epoch,
+                                checkpoint_cadence=checkpoint_cadence,
+                                ingestion_entries=tuple(pending_ingestion_entries),
+                                overflow_parents=projection.overflow_parents,
+                                documents=tuple(pending_documents),
+                            )
+                            pending_ingestion_entries.clear()
+                            pending_documents.clear()
+                        if cancel_requested():
+                            raise BuildCancelled(
+                                "build cancelled after a durable source batch; "
+                                "candidate remains resumable"
+                            )
                 if pending_documents:
                     raise RuntimeError(
                         "a projected source document was never staged with its passages"

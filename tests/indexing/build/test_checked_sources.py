@@ -84,6 +84,28 @@ def test_record_parser_units_keep_links_whole_in_a_proof_without_an_index(tmp_pa
         assert not config.index_path.exists()
 
 
+def test_a_failed_proof_leaves_no_frozen_input_plan_behind(tmp_path, monkeypatch):
+    """A proof that stops part-way holds the walk open, which refuses every other read in this process."""
+    from daecore import parsers
+    from daecore.memory import correction_dependencies
+
+    config, registry, path = _setup(tmp_path / 'workspace', '.md')
+    path.write_text('# Source\n\nWords for a proof.\n', encoding='utf-8')
+
+    def out_of_budget(texts, *, deadline):
+        next(iter(texts))
+        raise TimeoutError('the proof ran out of budget')
+
+    monkeypatch.setattr(correction_dependencies, 'source_dependencies', out_of_budget)
+    with capture_sources(config, registry, workspace_config_overrides={'ws-checked': config}) as captured:
+        # Holding the failure keeps its frames alive, as a caller that logs it would.
+        with pytest.raises(TimeoutError, match='out of budget') as failed:
+            with captured.dependency_view():
+                pass
+        parsers.resolve_source_path(path.parent / 'written-later.md')
+        assert failed.value is not None
+
+
 @pytest.fixture
 def persisted_sources(tmp_path):
     from daecore.retrieval.workspace_resolution import resolve_workspace_config

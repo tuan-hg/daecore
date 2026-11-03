@@ -5,7 +5,7 @@ import dataclasses
 import hashlib
 import sys
 from collections import deque
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from daecore import term
@@ -67,16 +67,17 @@ class CapturedSources:
                 if document is not None:
                     collected.append(document)
 
-            for _window in iter_workspace_chunk_windows(item.config, max_groups=1, projector=projector,
-                                                       on_projected=projected):
-                while documents:
-                    document = documents.popleft()
-                    units = (record_dependency_texts(document.id, document.record_units)
-                             if document.outline is None else
-                             [(document.id, hashlib.sha256(document.outline.text.encode('utf-8')).hexdigest(),
-                               document.outline.text)])
-                    for identity, digest, text in units:
-                        yield identity, document.id, document.format, digest, text
+            with closing(iter_workspace_chunk_windows(item.config, max_groups=1, projector=projector,
+                                                      on_projected=projected)) as windows:
+                for _window in windows:
+                    while documents:
+                        document = documents.popleft()
+                        units = (record_dependency_texts(document.id, document.record_units)
+                                 if document.outline is None else
+                                 [(document.id, hashlib.sha256(document.outline.text.encode('utf-8')).hexdigest(),
+                                   document.outline.text)])
+                        for identity, digest, text in units:
+                            yield identity, document.id, document.format, digest, text
             discovery.validated_source_snapshots(item.config)
 
     @contextmanager
@@ -86,7 +87,9 @@ class CapturedSources:
 
         context = current_operation_context()
         deadline = context.deadline_monotonic if context is not None else None
-        yield source_dependencies(self.dependency_texts(), deadline=deadline), deadline
+        with closing(self.dependency_texts()) as texts:
+            references = source_dependencies(texts, deadline=deadline)
+        yield references, deadline
 
     def export(self, root, *, registry, config, authority_payload=None):
         """Persist checked inputs beneath the caller's leased private work area."""

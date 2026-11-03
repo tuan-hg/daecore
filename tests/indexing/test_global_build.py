@@ -797,6 +797,45 @@ def test_source_preparation_cancel_stops_at_durable_boundary_and_resumes(
     assert read_pointer(cfg.index_path) is not None
 
 
+def test_a_build_stopped_between_windows_leaves_no_frozen_input_plan_behind(tmp_path, monkeypatch):
+    """A walk suspended at a window still holds its plan, which refuses every other read in this process."""
+    from daecore import parsers
+    from daecore.retrieval.build import pipeline
+    from daecore.retrieval.build.vectors import BuildCancelled
+
+    root = tmp_path / "repo-a"
+    for name in ("a.md", "b.md", "c.md"):
+        _make_workspace(root, doc_name=name, body=f"# {name}\n\nDistinct words so {name} earns its own passage.\n")
+    register_workspace(_entry("ws-a", root, "repo-a"))
+    _sync_stanzas()
+    cfg = load_config(repo_root=root)
+    committed = []
+    stage_chunk_batch = pipeline.stage_chunk_batch
+
+    def stage_then_note(*args, **kwargs):
+        result = stage_chunk_batch(*args, **kwargs)
+        committed.append(True)
+        return result
+
+    @contextmanager
+    def stop_after_first_window():
+        yield lambda: bool(committed)
+
+    with monkeypatch.context() as stopping:
+        stopping.setattr(pipeline, "stage_chunk_batch", stage_then_note)
+        stopping.setattr(pipeline, "defer_first_sigint", stop_after_first_window)
+        # Holding the failure keeps the stopped frames alive, as a caller that logs it would.
+        with pytest.raises(BuildCancelled, match="durable source batch") as stopped:
+            _build_global(cfg, load_registry())
+
+    parsers.resolve_source_path(root / "docs" / "written-later.md")
+    resumed = _build_global(cfg, load_registry())
+
+    assert stopped.value is not None
+    assert resumed["metrics"]["candidate_adopted"] is True
+    assert _chunks_by_workspace(cfg.index_path) == {"ws-a": 3}
+
+
 def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
     root = tmp_path / "repo-a"
     _make_workspace(
