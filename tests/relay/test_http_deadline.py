@@ -120,23 +120,25 @@ def test_stalled_dns_is_bounded_without_retaining_sender_threads(monkeypatch):
     def stalled(*_a):
         with lock:
             counts['started'] += 1
-        assert release.wait(5)
+        assert release.wait(20)  # Outlasts every call, so only the relay can end one.
         with done:
             counts['finished'] += 1
             done.notify_all()
         raise socket.gaierror('no address')
 
     def send():
+        # Sixteen first calls spend about 0.2 s on imports and TLS setup before
+        # resolving; the budget must outlast that so resolution is exercised.
         with pytest.raises(relay._DaemonUnreachable):
             relay.post_jsonrpc('https://unresolved.invalid:7424/mcp',
-                               {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, timeout=.1, explicit=True)
+                               {'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}, timeout=2., explicit=True)
 
     monkeypatch.setattr(socket, 'getaddrinfo', stalled)
     try:
         with ThreadPoolExecutor(16) as senders:
             calls = [senders.submit(send) for _ in range(16)]
             for call in calls:
-                call.result(2)
+                call.result(10)
         assert 0 < counts['started'] <= relay.MAX_INFLIGHT_REQUESTS
     finally:
         release.set()

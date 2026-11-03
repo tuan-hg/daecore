@@ -481,15 +481,22 @@ def test_one_empty_scan_never_counts_as_quiet(tmp_path):
     # A parent that has exited before its child appears leaves one empty scan.
     (stub / 'psutil.py').write_text(
         'from types import SimpleNamespace\n'
+        'class NoSuchProcess(Exception):\n'
+        '    pass\n'
         'scans = []\n'
+        f'CHILD = {{"pid": 1, "name": "child", "exe": {str(box / "python.exe")!r}, "cmdline": [], "environ": None}}\n'
+        'class Process:\n'
+        '    def __init__(self, pid):\n'
+        '        self.pid = pid\n'
+        '    def as_dict(self, _attrs):\n'
+        '        return dict(CHILD)\n'
         'def pids():\n'
         '    return [1]\n'
         'def process_iter(_attrs):\n'
         '    scans.append(1)\n'
         '    if len(scans) == 1:\n'
         '        return iter([])\n'
-        f'    info = {{"pid": 1, "name": "child", "exe": {str(box / "python.exe")!r}, "cmdline": [], "environ": None}}\n'
-        '    return iter([SimpleNamespace(info=info)])\n',
+        '    return iter([SimpleNamespace(info=dict(CHILD))])\n',
         encoding='utf-8',
     )
     script = scenarios._SANDBOX_QUIET.format(root=str(box), seconds=2)
@@ -504,10 +511,15 @@ def test_an_empty_scan_while_processes_change_never_counts_as_quiet(tmp_path):
     # Every scan finds nothing, but a process starts or exits during each one:
     # a handoff could have happened between its id snapshot and its reads.
     (stub / 'psutil.py').write_text(
+        'class NoSuchProcess(Exception):\n'
+        '    pass\n'
         'calls = []\n'
         'def pids():\n'
         '    calls.append(1)\n'
         '    return [len(calls)]\n'
+        'class Process:\n'
+        '    def __init__(self, pid):\n'
+        '        raise NoSuchProcess(pid)\n'
         'def process_iter(_attrs):\n'
         '    return iter([])\n',
         encoding='utf-8',
@@ -516,6 +528,33 @@ def test_an_empty_scan_while_processes_change_never_counts_as_quiet(tmp_path):
     env = {**os.environ, 'PYTHONPATH': str(stub)}
     ran = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, check=True)
     assert json.loads(ran.stdout) == {'quiet': False, 'processes': []}
+
+
+def test_processes_started_outside_after_each_snapshot_do_not_prevent_quiet(tmp_path):
+    stub = tmp_path / 'stub'
+    stub.mkdir()
+    # On a busy machine a new outside process appears after every pass's ID
+    # snapshot. Reading it individually lets the pass complete.
+    (stub / 'psutil.py').write_text(
+        'class NoSuchProcess(Exception):\n'
+        '    pass\n'
+        'started = [0]\n'
+        'def process_iter(_attrs):\n'
+        '    started[0] += 1\n'
+        '    return iter([])\n'
+        'def pids():\n'
+        '    return [started[0]]\n'
+        'class Process:\n'
+        '    def __init__(self, pid):\n'
+        '        self.pid = pid\n'
+        '    def as_dict(self, _attrs):\n'
+        '        return {"pid": self.pid, "name": "outside", "exe": "/outside/python", "cmdline": [], "environ": {}}\n',
+        encoding='utf-8',
+    )
+    script = scenarios._SANDBOX_QUIET.format(root=str(tmp_path / 'box'), seconds=3)
+    ran = subprocess.run([sys.executable, '-c', script], env={**os.environ, 'PYTHONPATH': str(stub)},
+                         capture_output=True, text=True, check=True)
+    assert json.loads(ran.stdout) == {'quiet': True, 'processes': []}
 
 
 def test_unrelated_process_turnover_does_not_prevent_sandbox_quiet(tmp_path):
