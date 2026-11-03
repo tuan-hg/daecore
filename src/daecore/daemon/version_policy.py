@@ -1,7 +1,18 @@
-"""Version ordering for daemon handoffs: whether a caller's version is older than the running one."""
+"""Version identity for runtime handoffs: whether two versions name one release, and whether one is older."""
 from __future__ import annotations
 
 from packaging.version import InvalidVersion, Version
+
+
+def same_public_version(actual: str, expected: str) -> bool:
+    """Whether two installed package versions name one release, ignoring build-local labels.
+
+    A malformed version names no release, so it never matches.
+    """
+    try:
+        return Version(Version(actual).public) == Version(Version(expected).public)
+    except InvalidVersion:
+        return False
 
 
 def is_downgrade(target: str, current: str) -> bool:

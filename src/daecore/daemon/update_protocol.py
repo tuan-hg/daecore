@@ -112,13 +112,13 @@ def _validate_options(request) -> None:
 
 def _validate_provenance(request, candidate: Path) -> None:
     from daecore.daemon import update_state
-    from daecore.daemon.switching import _same_public_version
+    from daecore.daemon.version_policy import same_public_version
 
     receipt = update_state.update_state_from_payload(request["new_update_state"])
     if (
         Path(receipt.runtime_target).resolve() != candidate
         or not isinstance(request["candidate_version"], str)
-        or not _same_public_version(receipt.installed_version, request["candidate_version"])
+        or not same_public_version(receipt.installed_version, request["candidate_version"])
     ):
         raise RuntimeError("update provenance does not match the candidate")
 

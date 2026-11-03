@@ -15,8 +15,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from packaging.version import InvalidVersion, Version
-
 from daecore import file_probe, paths, runtime_use
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.filesystem_walk import logical_path
@@ -35,23 +33,6 @@ def update_lock_path(home: Path | None = None) -> Path:
     whether its recorded pid has been recycled.
     """
     return (home if home is not None else paths.home()) / "update.lock"
-
-
-def profile_payload_matches(actual: dict, expected: dict) -> bool:
-    """Compare profile authority while allowing recovery's write timestamp."""
-    left = dict(actual)
-    right = dict(expected)
-    left.pop("updated_at", None)
-    right.pop("updated_at", None)
-    return left == right
-
-
-def _same_public_version(actual: str, expected: str) -> bool:
-    """Compare installed package releases while ignoring build-local labels."""
-    try:
-        return Version(Version(actual).public) == Version(Version(expected).public)
-    except InvalidVersion:
-        return False
 
 
 def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
@@ -634,7 +615,6 @@ __all__ = [
     "candidate_exe",
     "durable_pending_target",
     "gc_runtimes",
-    "profile_payload_matches",
     "restart_runtime_daemon",
     "update_lock_path",
     "verify_activated_daemon",

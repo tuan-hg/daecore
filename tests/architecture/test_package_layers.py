@@ -25,7 +25,8 @@ Daemon: the pidfile, daemon identity, drain, the sealed relocation state, the
 update state record, the automatic-sync choice the update checks before
 switching, and the version helpers; the maintenance records, runtime
 custody and the uninstall transaction, whose loops stay inside them; the runtime
-switch steps, the update's staging, status and the spawn guard; process control;
+switch steps, what a runtime change must leave selected, the update's staging,
+status and the spawn guard; process control;
 the maintenance drivers above it (the fence, recovery, quiescence, and the
 home-relocation and offline-refresh recovery adapters); background labeling; the update transaction; the flows that start it, activation and automatic recovery;
 and the retrieval client, which demand-starts the daemon. The daemon's services
@@ -60,6 +61,7 @@ LAYERS = {
             'daecore.daemon.uninstall_transaction',
         ),
         'switching': (
+            'daecore.daemon.runtime_change',
             'daecore.daemon.spawn_guard',
             'daecore.daemon.status',
             'daecore.daemon.switching',

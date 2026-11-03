@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING
 
 from daecore import file_probe, package_build, runtime_use, term
 from daecore.cli import data, update_build, update_profile, update_receipt
-from daecore.daemon.profile_setup import reconcile_assurance_intents as _reconcile_assurance_intents
+from daecore.daemon import runtime_change
 from daecore.package_install import runtime_executable as _exe
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import console_handoff_kwargs, no_window_kwargs
@@ -626,36 +626,6 @@ def _repair_models(args) -> int:
     return rc
 
 
-def _assurance_intent_reconciliation_pending() -> bool:
-    """Return whether update-owned acceleration intent needs reconciliation."""
-    from daecore.assurance.intent import (
-        ActivationIntent,
-        intent_registry_path,
-        read_intent_registry,
-    )
-
-    registry = read_intent_registry(intent_registry_path())
-    record = registry.records.get("models.acceleration")
-    return (
-        record is None
-        or (
-            record.source != "operator"
-            and record.intent is not ActivationIntent.ENABLED
-        )
-    )
-
-
-
-def _pending_update_target() -> Path | None:
-    """The runtime dir a pending update record still names, if any."""
-    from daecore.daemon import update_state
-
-    state = update_state.read_pending_update_state()
-    if state is None or not state.runtime_target:
-        return None
-    return Path(state.runtime_target)
-
-
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle rail for mutating convergence."""
     from daecore import exit_codes
@@ -690,11 +660,11 @@ def cmd_update(args) -> int:
         if sys.stdout.isatty():
             checking = preflight.enter_context(term.ChildFlow(stream=sys.stdout))
             checking.stage('preflight', 'Checking the installed version and update requirements')
-        from daecore.daemon.update_transaction import recover_pending
+        from daecore.daemon import update_transaction
 
-        recovered = recover_pending(update_lock=update_lock)
-        if recovered is not None and recovered.status not in {'committed', 'failed-restored'}:
-            term.step('fail', 'Update recovery', detail=recovered.detail, stream=sys.stderr)
+        blocked = update_transaction.unresolved_recovery(update_lock)
+        if blocked is not None:
+            term.step('fail', 'Update recovery', detail=blocked, stream=sys.stderr)
             return exit_codes.FAILED
         with ExitStack() as build_resources:
             rc = _cmd_update(
@@ -873,7 +843,7 @@ def _inspect_update_currency(plan: UpdatePlan, args) -> _UpdateResolution | int:
     templates_stale = False
     reconcile_pending = False
     try:
-        intent_pending = _assurance_intent_reconciliation_pending()
+        intent_pending = runtime_change.assurance_intent_pending()
     except (OSError, ValueError, RuntimeError):
         intent_pending = True
     reconcile_rules: list[_ReconcileAction] | None = []
@@ -945,7 +915,7 @@ def _publish_update_artifact(publish, runtime_dir: Path, label: str) -> str | No
 
 def _reconcile_update_intents() -> str | None:
     """Use one reconciliation and diagnostic path before or after activation."""
-    error = _reconcile_assurance_intents()
+    error = runtime_change.reconcile_assurance_intents()
     if error is not None:
         term.step('fail', 'Health-check settings', detail=error, stream=sys.stderr)
     return error
@@ -1014,7 +984,7 @@ def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flo
 def _prepare_update(args, resolved: _UpdateResolution, build_resources: ExitStack, flow) -> _PreparedUpdate | int:
     """Build the candidate while its source wheels remain owned by the command."""
     from daecore import exit_codes
-    from daecore.daemon import activation, switching, update, update_state
+    from daecore.daemon import activation, update, update_state
 
     if resolved.adopting_runtime:
         term.step(
@@ -1069,27 +1039,14 @@ def _prepare_update(args, resolved: _UpdateResolution, build_resources: ExitStac
     # The suffix names a directory, never a published distribution.
     requirement_version = target_version
     runtime_root = update.default_runtime_root()
-    repair_needed = resolved.execution.accelerator_pending or resolved.runtime_repair_pending
-    if repair_needed:
+    if resolved.execution.accelerator_pending or resolved.runtime_repair_pending:
         # A provider switch or same-version runtime repair must land beside the
-        # active directory. The suffix names a directory only; the installer still receives
-        # the real published/source version above.
-        separator = '.' if '+' in target_version else '+'
-        target_version = f'{target_version}{separator}{resolved.execution.accelerator_mode}'
-        protected = [
-            target
-            for target in (
-                switching.durable_pending_target(),
-                _pending_update_target(),
-            )
-            if target is not None
-        ]
+        # active directory; the installer still receives the real version above.
         try:
-            target_version, naming_notes = update.resolve_candidate_target(
-                runtime_root,
+            target_version, naming_notes = runtime_change.flavored_candidate(
                 target_version,
+                resolved.execution.accelerator_mode,
                 current_runtime=resolved.installed.runtime,
-                protected=protected,
             )
         except (OSError, RuntimeError) as exc:
             term.step('fail', 'Could not prepare the new version', detail=str(exc), stream=sys.stderr)
@@ -1247,21 +1204,25 @@ def _finish_committed_update(resolved: _UpdateResolution, prepared: _PreparedUpd
 
 
 def _committed_receipt_error(expected_payload, version: str | None, current_runtime: Path | None) -> str | None:
-    """Compare the committed source record with the selected runtime identity."""
+    """Prove the committed source record names the selected runtime and its package version.
+
+    Only the receipt is read here: the caller already read the runtime pointer
+    and the promoted version, and a second pointer read could disagree with it.
+    """
     from daecore.daemon import update_state
 
     if version is None or current_runtime is None:
         return 'the promoted runtime identity could not be read'
+    expected = update_state.update_state_from_payload(expected_payload)
     try:
-        state = update_state.read_update_state()
+        mismatch = runtime_change.RuntimeSelection(receipt=expected).mismatch()
     except (OSError, update_state.UpdateStateError, ValueError) as exc:
         return str(exc)
-    expected = update_state.update_state_from_payload(expected_payload)
+    # A matching receipt has the expected target and version: provenance compares both.
     if (
-        state is None
-        or not update_state.same_update_provenance(state, expected)
-        or Path(state.runtime_target).resolve() != current_runtime.resolve()
-        or version != state.installed_version
+        mismatch is not None
+        or Path(expected.runtime_target).resolve() != current_runtime.resolve()
+        or version != expected.installed_version
     ):
         return 'the committed update receipt does not match the active runtime'
     return None

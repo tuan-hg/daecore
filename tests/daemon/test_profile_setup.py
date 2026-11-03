@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.daemon import profile_setup as setup
-from daecore.daemon import update_state
+from daecore.daemon import runtime_change, update_state, update_transaction
 from daecore.inference import profile
 from daecore.operations.registry import descriptor_for, operation_type_for_cli
 from daecore.setup.cli import parse_args
@@ -67,7 +67,7 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(setup.runtime, 'current_target', lambda: current[0])
     monkeypatch.setattr(setup.update_state, 'read_update_state', lambda: receipt[0])
     monkeypatch.setattr(setup.update_state, 'read_pending_update_state', lambda: None)
-    monkeypatch.setattr(setup.update_transaction, 'recover_pending', lambda **kw: None)
+    monkeypatch.setattr(update_transaction, 'recover_pending', lambda **kw: None)
     monkeypatch.setattr(setup.switching, 'durable_pending_target', lambda: None)
     monkeypatch.setattr(profile, 'load_state_strict', lambda: None)
     monkeypatch.setattr(profile, 'resolve_requested', lambda mode: SimpleNamespace(profile=profile.FLOOR_PROFILE))
@@ -76,7 +76,7 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(setup.runtime, 'publish_seed_launcher', lambda *a: None)
     def reconcile(*, source):
         assert source == 'setup'
-    monkeypatch.setattr(setup, 'reconcile_assurance_intents', reconcile)
+    monkeypatch.setattr(runtime_change, 'reconcile_assurance_intents', reconcile)
     def forbidden(*a, **kw):
         pytest.fail('same-release setup must not resolve a release or checkout')
     monkeypatch.setattr(setup.update, 'poll_pypi_latest', forbidden)
@@ -109,7 +109,7 @@ def test_same_release_uses_transaction_and_reports_recovery(environment, monkeyp
 
 
 def test_pending_recovery_failure_prevents_a_fresh_candidate(environment, monkeypatch, capsys):
-    monkeypatch.setattr(setup.update_transaction, 'recover_pending',
+    monkeypatch.setattr(update_transaction, 'recover_pending',
                         lambda **kw: SimpleNamespace(status='restoration-failed', detail='still fenced'))
     monkeypatch.setattr(setup, 'capture_packages', lambda *a: pytest.fail('must finish recovery first'))
     assert setup.configure_accelerator('cpu') == 1
@@ -130,7 +130,7 @@ def test_cpu_seed_builds_and_managed_retry_finishes_publication(environment, mon
     probes, transitions, reconciled, publications = [], [], [], []
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
                         lambda *a, **kw: probes.append(kw['python_executable']) or (True, 'verified'))
-    monkeypatch.setattr(setup, 'reconcile_assurance_intents', lambda **kw: reconciled.append(kw))
+    monkeypatch.setattr(runtime_change, 'reconcile_assurance_intents', lambda **kw: reconciled.append(kw))
     def publish(target):
         publications.append(target)
         if managed and len(publications) == 1:

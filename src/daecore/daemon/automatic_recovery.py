@@ -77,10 +77,10 @@ def attempt_automatic_maintenance_recovery(
 
         manifest = read_maintenance_manifest()
         if manifest is not None and manifest.operation_journal_kind == 'runtime-update-v1':
-            from daecore.daemon.update_transaction import recover_pending
+            from daecore.daemon.update_transaction import RESOLVED_RECOVERY, recover_pending
 
             outcome = recover_pending(restart_service=restart_daemon)
-            if outcome is None or outcome.status not in {'committed', 'failed-restored'}:
+            if outcome is None or outcome.status not in RESOLVED_RECOVERY:
                 raise RuntimeError(outcome.detail if outcome is not None else 'update request is missing')
             return AutomaticRecoveryResult(
                 AutomaticRecoveryState.RECOVERED, operation=manifest.operation_type,

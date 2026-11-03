@@ -9,7 +9,15 @@ from dataclasses import replace
 from pathlib import Path
 
 from daecore import term
-from daecore.daemon import activation, runtime, switching, update, update_state, update_transaction
+from daecore.daemon import (
+    activation,
+    runtime,
+    runtime_change,
+    switching,
+    update,
+    update_state,
+    update_transaction,
+)
 from daecore.daemon.runtime.packages import capture_packages
 
 
@@ -48,9 +56,9 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
     from daecore.package_install import install_wheels, runtime_executable
     from daecore.paths import home
 
-    recovered = update_transaction.recover_pending(update_lock=lock)
-    if recovered is not None and recovered.status not in {'committed', 'failed-restored'}:
-        raise RuntimeError(f'earlier runtime change still requires recovery: {recovered.detail}')
+    blocked = update_transaction.unresolved_recovery(lock)
+    if blocked is not None:
+        raise RuntimeError(f'earlier runtime change still requires recovery: {blocked}')
     resolution = profile.resolve_requested(mode)
     if expected_profile is not None and resolution.profile.profile_id != expected_profile:
         raise RuntimeError('the available profile changed after approval; review installation again')
@@ -66,7 +74,7 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
             and profile.effective_suspect(profile.active_profile()) is None
             and verify_runtime_provider(runtime_install_plan(resolution.profile.mode), python_executable=pre_python)[0]):
         runtime.publish_seed_launcher(current)
-        intent_error = reconcile_assurance_intents(source='setup')
+        intent_error = runtime_change.reconcile_assurance_intents(source='setup')
         if intent_error is not None:
             raise RuntimeError(f'acceleration health registration failed: {intent_error}')
         flow.finish('complete', detail=f'{resolution.profile.label} is already configured and verified')
@@ -90,12 +98,9 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
                 runtime_target=str(predecessor),
             )
         root = update.default_runtime_root()
-        separator = '.' if '+' in snapshot.version else '+'
-        name = f'{snapshot.version}{separator}{resolution.profile.mode}'
-        pending = update_state.read_pending_update_state()
-        protected = [path for path in (switching.durable_pending_target(),
-                     Path(pending.runtime_target) if pending is not None else None) if path is not None]
-        name, _notes = update.resolve_candidate_target(root, name, current_runtime=current, protected=protected)
+        name, _notes = runtime_change.flavored_candidate(
+            snapshot.version, resolution.profile.mode, current_runtime=current,
+        )
         core_identity = package_build.installed_core_identity(predecessor)
 
         def install(candidate, _version):
@@ -128,30 +133,17 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
             flow.finish('failed', detail='previous runtime restored' if outcome.status == 'failed-restored'
                         else 'the recovery result above describes what remains')
             return 1
-        if outcome.target_dir is None or runtime.current_target() != outcome.target_dir:
+        selected = (
+            'runtime' if outcome.target_dir is None
+            else runtime_change.RuntimeSelection(runtime=outcome.target_dir, receipt=next_state).mismatch()
+        )
+        if selected == 'runtime':
             raise RuntimeError('the configured runtime did not become current')
-        observed = update_state.read_update_state()
-        if not update_state.same_update_provenance(observed, next_state):
+        if selected == 'receipt':
             raise RuntimeError('the configured runtime receipt did not verify')
         runtime.publish_seed_launcher(outcome.target_dir)
-        intent_error = reconcile_assurance_intents(source='setup')
+        intent_error = runtime_change.reconcile_assurance_intents(source='setup')
         if intent_error is not None:
             raise RuntimeError(f'acceleration is active, but its health registration failed: {intent_error}')
         flow.finish('complete', detail=f'{resolution.profile.label} configured · Daecore {snapshot.version} retained')
         return 0
-
-
-def reconcile_assurance_intents(*, source='update') -> str | None:
-    """Register the verified acceleration capability after a runtime change."""
-    from daecore import __version__
-    from daecore.assurance_runtime.builtin import reconcile_builtin_intents
-
-    try:
-        reconcile_builtin_intents(
-            source=source, source_version=__version__,
-            managed_capability_ids=frozenset({'models.acceleration'}),
-            enabled_capability_ids=frozenset({'models.acceleration'}),
-        )
-    except (OSError, ValueError, RuntimeError) as exc:
-        return term.reason(exc)
-    return None

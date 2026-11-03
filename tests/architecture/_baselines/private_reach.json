@@ -37,7 +37,6 @@
  ],
  "daecore.cli.commands.update": [
   "_ReconcileAction",
-  "_assurance_intent_reconciliation_pending",
   "_cmd_update",
   "_code_current",
   "_converge_data_migrations",

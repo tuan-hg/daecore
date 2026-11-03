@@ -300,6 +300,7 @@ def run_update_transition(
     """Stage only, then let the exact candidate own fenced activation and data."""
     from daecore.daemon import update as daemon_update
     from daecore.daemon import update_state, update_transaction
+    from daecore.daemon.version_policy import is_downgrade, same_public_version
 
     notify = _guarded_notify(notify or _noop_notify)
     resolved = _resolved_seams(seams)
@@ -322,7 +323,6 @@ def run_update_transition(
             if refusal:
                 return switching.ActivationOutcome('refused-state', refusal)
             if current is not None and file_probe.path_exists(current):
-                from daecore.daemon.version_policy import is_downgrade
                 version = _current_runtime_version(resolved, current)
                 if version is None:
                     return switching.ActivationOutcome('refused-state', 'active package identity is unreadable')
@@ -332,10 +332,10 @@ def run_update_transition(
             def validate(candidate):
                 resolved.validate_candidate(candidate)
                 version = resolved.runtime_version(candidate)
-                if version is None or not switching._same_public_version(version, request.candidate_version):
+                if version is None or not same_public_version(version, request.candidate_version):
                     raise RuntimeError('candidate package version does not match the selected artifact')
                 provenance = update_state.update_state_from_payload(request.new_update_state)
-                if not _paths_match(provenance.runtime_target, candidate) or not switching._same_public_version(provenance.installed_version, version):
+                if not _paths_match(provenance.runtime_target, candidate) or not same_public_version(provenance.installed_version, version):
                     raise RuntimeError('candidate provenance does not match its installed payload')
                 update_transaction.verify_protocol(candidate)
 

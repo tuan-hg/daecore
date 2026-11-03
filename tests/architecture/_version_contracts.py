@@ -738,7 +738,7 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     'src/daecore/observability/usage.py:reader:version=0': LiteralExclusion(
         1, 'uninitialized SQLite database sentinel',
     ),
-    "src/daecore/daemon/profile_setup.py:reader:version='+'": LiteralExclusion(
+    "src/daecore/daemon/runtime_change.py:reader:version='+'": LiteralExclusion(
         1, 'local-version string inspection',
     ),
     'src/daecore/workspace/registry.py:default:availability_revision=0': LiteralExclusion(
@@ -762,9 +762,6 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     ),
     'src/daecore/assurance/intent.py:reader:revision=0': LiteralExclusion(
         1, 'mutable registry revision default',
-    ),
-    "src/daecore/cli/commands/update.py:reader:target_version='+'": LiteralExclusion(
-        1, 'local-version string inspection',
     ),
     "src/daecore/setup/bootstrap/_acceleration.py:default:runtime_version='unverified'": (
         LiteralExclusion(1, 'unknown-version state marker')

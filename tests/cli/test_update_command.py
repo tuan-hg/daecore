@@ -17,7 +17,7 @@ import pytest
 
 from daecore import package_build
 from daecore.cli.commands import update as up
-from daecore.daemon import activation, runtime, switching, update, update_state
+from daecore.daemon import activation, runtime, runtime_change, switching, update, update_state
 from daecore.daemon import update as daemon_update
 from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 
@@ -340,7 +340,7 @@ class CmdUpdateFlowTests:
              mock.patch.object(up, '_templates_current', return_value=True), \
              mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
              mock.patch.object(
-                 up, '_assurance_intent_reconciliation_pending', return_value=False), \
+                 runtime_change, 'assurance_intent_pending', return_value=False), \
              mock.patch('daecore.daemon.activation.run_update_transition') as run, \
              mock.patch.object(up, '_run') as child, \
              mock.patch.object(up.sys, 'stderr', stderr), \
@@ -952,7 +952,7 @@ class CmdUpdateFlowTests:
              mock.patch.object(au, 'validate_runtime_candidate'), \
              mock.patch.object(up, '_templates_current', return_value=True), \
              mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
-             mock.patch.object(up, '_assurance_intent_reconciliation_pending', return_value=False), \
+             mock.patch.object(runtime_change, 'assurance_intent_pending', return_value=False), \
              mock.patch('daecore.daemon.runtime.detect_seed_drift', return_value=None), \
              mock.patch.object(au, 'acquire_update_lock') as update_lock, \
              mock.patch(
@@ -1137,7 +1137,7 @@ class CmdUpdateFlowTests:
                                  mock.patch.object(up, '_venv_root', return_value=root), \
                                  mock.patch.object(up, '_templates_current', return_value=True), \
                                  mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
-                                 mock.patch.object(up, '_assurance_intent_reconciliation_pending', return_value=False), \
+                                 mock.patch.object(runtime_change, 'assurance_intent_pending', return_value=False), \
                                  mock.patch.object(activation, 'run_update_transition') as transition, \
                                  mock.patch.object(up, '_run') as child, \
                                  mock.patch('sys.stdout', stdout), mock.patch('sys.stderr', stderr):

@@ -391,8 +391,8 @@ def test_actual_allocation_contention_cannot_revoke_update_completion(installati
     started = []
 
     with contextlib.ExitStack() as held, monkeypatch.context() as fault:
-        def contended(config, request, state, **kwargs):
-            result = verify(config, request, state, **kwargs)
+        def contended(config, journal, **kwargs):
+            result = verify(config, journal, **kwargs)
             if kwargs.get('check_data') is False:
                 held.enter_context(WorkArea(item.home)._guard())
                 started.append(time.monotonic())
@@ -751,19 +751,19 @@ def test_candidate_verification_rejects_a_later_configuration_save(installation,
     verify = transaction._verify_candidate
     checked = []
 
-    def inspect(config, request, state, *, check_data=True, **kwargs):
+    def inspect(config, journal, *, check_data=True, **kwargs):
         if check_data:
             original = active.read_bytes()
             authored = original + b'\n# Changed after candidate preparation\n'
             active.write_bytes(authored)
             try:
                 with pytest.raises(RuntimeError, match='configuration changed during update'):
-                    verify(config, request, state, **kwargs)
+                    verify(config, journal, **kwargs)
                 assert active.read_bytes() == authored
                 checked.append(True)
             finally:
                 active.write_bytes(original)
-        return verify(config, request, state, check_data=check_data, **kwargs)
+        return verify(config, journal, check_data=check_data, **kwargs)
 
     monkeypatch.setattr(transaction, '_verify_candidate', inspect)
     transaction._execute(item.payload, item.directory)
@@ -817,7 +817,7 @@ def test_clean_failure_restores_predecessor_and_never_reports_success(installati
     state = transaction._state(item.directory)
     assert state["rolled_back"] and state["decided"]
     assert runtime.current_target() == item.old
-    from daecore.daemon.switching import profile_payload_matches
+    from daecore.daemon.runtime_change import profile_payload_matches
 
     assert profile_payload_matches(profile.load_state_strict().payload(), item.record.payload())
     assert update_state.read_update_state() == item.receipt
@@ -1005,12 +1005,11 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
     item.payload["restart_daemon"] = restart
     capture = transaction._capture_preimage
 
-    def previous_daemon(config, request, directory, state, fence, *, next_phase):
-        capture(config, request, directory, state, fence, next_phase=next_phase)
+    def previous_daemon(config, journal, fence, *, next_phase):
+        capture(config, journal, fence, next_phase=next_phase)
         # Isolate the external service boundary while keeping the real
         # checkpoint, mutation, decision and reopen sequence.
-        state["daemon_was_running"] = True
-        transaction._write(directory / "state.json", state)
+        journal.record(daemon_was_running=True)
 
     monkeypatch.setattr(transaction, "_capture_preimage", previous_daemon)
     monkeypatch.setattr(

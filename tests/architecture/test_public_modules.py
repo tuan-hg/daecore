@@ -105,6 +105,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.resource_observation',
         'daecore.daemon.runtime',
         'daecore.daemon.runtime.packages',
+        'daecore.daemon.runtime_change',
         'daecore.daemon.scheduler',
         'daecore.daemon.serve',
         'daecore.daemon.services',
