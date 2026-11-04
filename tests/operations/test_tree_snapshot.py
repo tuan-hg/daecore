@@ -3,6 +3,7 @@
 import pytest
 
 from daecore.operations.tree_snapshot import tree_snapshot_sha256, verify_tree_copy
+from daecore.private_files import create_private_directory
 from daecore.tree_copy import copy_private_tree
 
 
@@ -23,7 +24,7 @@ def test_the_digest_recipe_stays_exact(tmp_path):
 def test_verified_copy_binds_original_and_destination_file_identities(tmp_path):
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
-    target.mkdir()
+    create_private_directory(target)
     (source / 'record').write_bytes(b'original bytes')
     copy_private_tree(source, target)
     proof = verify_tree_copy(source, target)

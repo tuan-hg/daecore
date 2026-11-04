@@ -48,6 +48,11 @@ def test_worker_keeps_the_forwarded_terminal_encoding(installation, monkeypatch,
     assert samples == [('verified · café' + os.linesep).encode(encoding)]
 
 
+def _scans(path, directory) -> bool:
+    """Whether a scan reads this directory; POSIX copies scan held descriptors, which are never paths."""
+    return not isinstance(path, int) and Path(path) == directory
+
+
 @pytest.fixture
 def installation(tmp_path, monkeypatch):
     home = tmp_path / "home"
@@ -330,7 +335,7 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
     scandir = transaction.os.scandir
 
     def no_rescan(path):
-        if Path(path) == item.directory.parent:
+        if _scans(path, item.directory.parent):
             pytest.fail('ordinary completion must not rescan all old update receipts')
         return scandir(path)
 
@@ -422,7 +427,7 @@ def test_failed_order_bootstrap_still_publishes_a_protected_success(installation
     scandir = transaction.os.scandir
 
     def unavailable(path):
-        if Path(path) == item.directory.parent:
+        if _scans(path, item.directory.parent):
             raise PermissionError('receipt inventory is temporarily unreadable')
         return scandir(path)
 
