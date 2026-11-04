@@ -4,7 +4,8 @@ from __future__ import annotations
 import ssl
 from datetime import UTC, datetime, timedelta
 
-from daecore import file_probe
+#: How long startup waits to remove the private key from disk before refusing to listen.
+STAGING_REMOVAL_SECONDS = 10.0
 
 
 def generate_identity() -> tuple[str, bytes]:
@@ -36,7 +37,8 @@ def server_config(app, *, host: str, port: int, certificate: str, private_key: b
     """Load the server TLS context, then retire its private staging before bind."""
     import uvicorn
 
-    from daecore.operation_files import WorkArea
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.operation_files import WorkArea, WorkError
     from daecore.paths import home
 
     area = WorkArea(home())
@@ -49,8 +51,11 @@ def server_config(app, *, host: str, port: int, certificate: str, private_key: b
         )
         config.load()
         config.ssl.minimum_version = ssl.TLSVersion.TLSv1_3
-    if file_probe.path_exists(cert.path) or file_probe.path_exists(key.path):
-        raise OSError('daemon TLS staging could not be removed; listener was not started')
+        try:
+            key.discard(timeout=STAGING_REMOVAL_SECONDS)
+            cert.discard(timeout=STAGING_REMOVAL_SECONDS)
+        except (OSError, WorkError, LockHeldError) as exc:
+            raise OSError('daemon TLS staging could not be removed; listener was not started') from exc
     return config
 
 

@@ -41,6 +41,7 @@ from ._files import (
     _regular_identity,
     _remove_payload,
     _rmdir,
+    remove_file,
     replace_file,
     sync_parent,
 )
@@ -178,6 +179,17 @@ class _PublicationFile:
         self.handle.write(payload)
         self.handle.flush()
         os.fsync(self.handle.fileno())
+
+    def discard(self, *, timeout: float = 10.0) -> None:
+        """Remove this unpublished file now, for bytes that must not outlive their use.
+
+        Leaving the context does not promise that: its cleanup waits for no one, so
+        that writes stay independent, and leaves a busy file for collection. This
+        waits for its turn and raises if the file cannot be removed.
+        """
+        started = time.monotonic()
+        with self.publication(timeout=timeout) as path:
+            remove_file(path, timeout=max(0.0, timeout - (time.monotonic() - started)))
 
     @contextlib.contextmanager
     def publication(self, *, timeout: float = 10.0):

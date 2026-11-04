@@ -79,6 +79,8 @@ def test_pidfile_written_after_bind(tmp_path):
         port_live = False
 
         while time.monotonic() < deadline:
+            # A daemon that exited will never open its port: report why at once.
+            assert proc.poll() is None, proc.stderr.read().decode("utf-8", "replace")
             if pidfile_ts is None and pidfile.exists():
                 pidfile_ts = time.monotonic()
 

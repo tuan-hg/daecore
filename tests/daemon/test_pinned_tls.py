@@ -2,19 +2,25 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request
 
 import pytest
+import uvicorn
 from starlette.applications import Starlette
 
+from daecore.daemon import tls
 from daecore.daemon.pidfile import running_record, write_pidfile
 from daecore.daemon.ticket_auth import DaemonIdentityError, daemon_http_client
 from daecore.daemon.tls import generate_identity, server_config
+from daecore.operation_files import WorkArea
+from daecore.paths import home
 from daecore.relay_support import identity, protocol
 
 
@@ -150,3 +156,52 @@ def test_sdk_factory_refuses_a_different_endpoint_before_connecting(checked_daec
                 'https://[::1]:17424/mcp', 'http://127.0.0.1:17424/mcp'):
         with pytest.raises(DaemonIdentityError):
             daemon_http_client(url)
+
+
+def _start_config():
+    certificate, key = generate_identity()
+    return server_config(Starlette(), host='127.0.0.1', port=0,
+                         certificate=certificate, private_key=key, log_level='error')
+
+
+def test_a_busy_work_folder_delays_startup_instead_of_stopping_it(monkeypatch):
+    """A writer holding the folder's lock as staging ends must not strand the private key."""
+    area = WorkArea(home())
+    holding, release = threading.Event(), threading.Event()
+
+    def hold():
+        with area.atomic_file() as other, other.publication() as path:
+            holding.set()
+            release.wait(30)
+            path.unlink()
+
+    writer = threading.Thread(target=hold)
+    load = uvicorn.Config.load
+
+    def load_then_contend(config):
+        load(config)
+        writer.start()
+        assert holding.wait(30)
+        threading.Timer(0.3, release.set).start()
+
+    monkeypatch.setattr(uvicorn.Config, 'load', load_then_contend)
+    try:
+        _start_config()
+    finally:
+        release.set()
+        writer.join(30)
+    assert not tuple(area.root.glob('atomic-file-*.tmp'))
+
+
+def test_a_private_key_that_cannot_be_removed_stops_the_listener(monkeypatch):
+    monkeypatch.setattr(tls, 'STAGING_REMOVAL_SECONDS', 0.1)
+    unlink = Path.unlink
+
+    def refuse(path, *args, **kwargs):
+        if path.name.startswith('atomic-file-'):
+            raise PermissionError(errno.EACCES, 'in use', str(path))
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'unlink', refuse)
+    with pytest.raises(OSError, match='listener was not started'):
+        _start_config()

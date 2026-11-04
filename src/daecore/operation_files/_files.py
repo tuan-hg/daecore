@@ -52,13 +52,26 @@ def sync_parent(path: Path) -> None:
 
 
 def _is_transient_replace_error(exc: OSError) -> bool:
-    """Return whether a Windows file observer may have briefly blocked replace."""
+    """Return whether a Windows file observer may have briefly blocked a replace or removal."""
     if os.name != 'nt':
         return False
     return (
         exc.errno in {errno.EACCES, errno.EPERM, errno.EBUSY}
         or getattr(exc, 'winerror', None) in {5, 32, 33}
     )
+
+
+def remove_file(path: Path, *, timeout: float) -> None:
+    """Remove a file, retrying Windows sharing errors until ``timeout`` has passed."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            path.unlink()
+            return
+        except OSError as exc:
+            if time.monotonic() >= deadline or not _is_transient_replace_error(exc):
+                raise
+            time.sleep(0.05)
 
 
 class PreimageChanged(OSError):
