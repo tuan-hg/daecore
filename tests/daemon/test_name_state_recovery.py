@@ -9,12 +9,17 @@ import pytest
 
 from daecore.config import SourceConfig, load_authority, resolve_workspace_policy
 from daecore.daemon.name_observation import observe_names
+from daecore.memory import name_state
 from daecore.memory.name_state import ABSENCE_SECONDS
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
-from daecore.retrieval.name_history import read_name_support, reconcile_name_history
+from daecore.retrieval.name_history import (
+    read_name_support,
+    read_names_upkeep,
+    reconcile_name_history,
+)
 from daecore.storage.index.connections import open_db, open_db_readonly
 from daecore.storage.index.metadata import get_meta, set_meta
 from daecore.workspace.filesystem import root_identity
@@ -197,3 +202,49 @@ def test_unknown_history_is_not_presented_as_nothing_to_recheck(prepared_workspa
         render_memory_health(report, stream=screen)
         summary = screen.getvalue().splitlines()[-1]
         assert 'nothing to recheck' not in summary
+
+
+def flagged_memory(config, store):
+    """One memory whose written name a real scan saw and then saw disappear."""
+    root = config.repo_root
+    git_root(root)
+    (root / 'code.py').write_text('old_name = True\n')
+    record = store.remember('Use `old_name`.', now=NOW).record
+    assert roundtrip(config, store, record, 100) == []
+    (root / 'code.py').write_text('new_name = True\n')
+    assert roundtrip(config, store, record, 200) == []
+    assert roundtrip(config, store, record, 300 + ABSENCE_SECONDS) == ['old_name']
+    return record
+
+
+def test_a_scanned_memory_is_assessed_without_extracting_its_names_again(
+    prepared_workspace, canonical_store_authority, monkeypatch,
+):
+    config, _, _ = prepared_workspace
+    with closing(MemoryStore(config)) as store:
+        flagged_memory(config, store)
+        monkeypatch.setattr(name_state, 'extract_names', lambda _text: pytest.fail('stored names were extracted again'))
+        names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
+    assert names == {'flagged_memories': 1, 'unknown_memories': 0}
+
+
+def test_a_memory_saved_after_the_last_scan_is_unresolved_not_clean(prepared_workspace, canonical_store_authority):
+    config, _, _ = prepared_workspace
+    with closing(MemoryStore(config)) as store:
+        flagged_memory(config, store)
+        store.remember('Use `later_name`.', now=NOW)
+        names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
+    assert names == {'flagged_memories': 1, 'unknown_memories': 1}
+
+
+def test_a_name_the_rules_no_longer_find_leaves_with_the_next_scan(
+    prepared_workspace, canonical_store_authority, monkeypatch,
+):
+    config, _, _ = prepared_workspace
+    with closing(MemoryStore(config)) as store:
+        record = flagged_memory(config, store)
+        assert store.backend.name_targets()
+        monkeypatch.setattr(name_state, 'extract_names', lambda _text: ())
+        assert roundtrip(config, store, record, 400 + ABSENCE_SECONDS) == []
+        assert store.backend.name_targets() == ()
+        assert store.name_histories((record.id,)) == {}

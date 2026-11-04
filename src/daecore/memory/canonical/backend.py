@@ -1592,6 +1592,9 @@ class SqlcipherBackend:
     def name_targets(self, *, cancelled=None):
         return tuple(_name_history.read_targets(self._connection(), cancelled=cancelled))
 
+    def name_assertion_targets(self, record_ids):
+        return _name_history.assertion_targets(self._connection(), record_ids)
+
     def name_histories(self, record_ids):
         return _name_history.histories(self._connection(), record_ids)
 

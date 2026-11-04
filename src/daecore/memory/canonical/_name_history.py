@@ -12,12 +12,14 @@ from daecore.memory.name_state import (
     NameReview,
     NameTarget,
     advance_round,
+    assertion_basis,
     current_targets,
 )
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference
 
 _HISTORY_COLUMNS = tuple(field.name for field in fields(NameHistory) if field.name != 'coverage')
+_TARGET_COLUMNS = 'record_id,incarnation_id,assertion_id,asserted_at,content_digest,value,kinds,name_key'
 _REVISION_KEY = 'name_history_revision'
 
 
@@ -72,15 +74,32 @@ def invalidate(conn) -> int:
     return cursor.rowcount
 
 
+def _target(row) -> NameTarget:
+    target = NameTarget(*row[:5], NamedReference(row[5], frozenset(row[6].split(','))))
+    if target.key != row[7]:
+        raise MemoryStoreIntegrityError('a stored name target has a mismatched identity')
+    return target
+
+
 def read_targets(conn, *, cancelled=None):
-    for row in conn.execute('SELECT record_id,incarnation_id,assertion_id,asserted_at,content_digest,'
-                            'value,kinds,name_key FROM name_targets ORDER BY record_id,assertion_id,name_key'):
+    for row in conn.execute(f'SELECT {_TARGET_COLUMNS} FROM name_targets '
+                            'ORDER BY record_id,assertion_id,name_key'):
         if cancelled is not None and cancelled():
             raise InterruptedError('name target capture cancelled')
-        target = NameTarget(*row[:5], NamedReference(row[5], frozenset(row[6].split(','))))
-        if target.key != row[7]:
-            raise MemoryStoreIntegrityError('a stored name target has a mismatched identity')
-        yield target
+        yield _target(row)
+
+
+def assertion_targets(conn, record_ids) -> dict[tuple[str, str], list[NameTarget]]:
+    """Stored names by record and assertion, so a read need not extract them again."""
+    result = defaultdict(list)
+    ids = tuple(dict.fromkeys(record_ids))
+    for offset in range(0, len(ids), 400):
+        batch = ids[offset:offset + 400]
+        marks = ','.join('?' for _ in batch)
+        for row in conn.execute(f'SELECT {_TARGET_COLUMNS} FROM name_targets WHERE record_id IN ({marks})', batch):
+            target = _target(row)
+            result[target.record_id, target.assertion_id].append(target)
+    return dict(result)
 
 
 def reviews(conn, record_ids) -> dict[tuple[str, str, str], NameReview]:
@@ -140,12 +159,18 @@ def histories(conn, record_ids):
     return dict(result)
 
 
+def _forget_name(conn, key) -> int:
+    return sum(conn.execute(f'DELETE FROM {table} WHERE record_id=? AND assertion_id=? AND name_key=?', key).rowcount
+               for table in ('name_observations', 'name_targets', 'name_reviews'))
+
+
 def apply_round(conn, targets, observations, *, record_reader, event_reader, cancelled=None) -> int:
     """Commit captured evidence only while its record instance/text still exists.
 
     Previously tracked assertions keep their evidence through later assertions
     and undo. A newly captured assertion that changed before this transaction
-    cannot start history under an obsolete binding.
+    cannot start history under an obsolete binding. Reads trust the stored names
+    of a current assertion, so one the extraction rules no longer find leaves here.
     """
     targets = tuple(targets)
     by_record = defaultdict(list)
@@ -161,10 +186,15 @@ def apply_round(conn, targets, observations, *, record_reader, event_reader, can
         if record is None:
             continue
         digest = hashlib.sha256(record.content.encode('utf-8')).hexdigest()
+        events = event_reader(record_id)
+        assertion = assertion_basis(record, events).identity
         current = {(target.record_id, target.assertion_id, target.key): target
-                   for target in current_targets(record, event_reader(record_id))}
+                   for target in current_targets(record, events)}
         for target in selected:
             key = (record_id, target.assertion_id, target.key)
+            if target.assertion_id == assertion and key not in current:
+                changed += _forget_name(conn, key)
+                continue
             received = observations.get(target, ())
             if not received:
                 continue

@@ -132,7 +132,7 @@ class NameSupportRead:
         self.entries = {entry.workspace_id: entry for entry in registry.workspaces if not entry.disabled}
         self.labels = {key: display_label(entry, registry) for key, entry in self.entries.items()}
         self.scans = {}
-        self.events, self.histories, self.reviews = {}, {}, {}
+        self.events, self.histories, self.reviews, self.targets = {}, {}, {}, {}
         # Per record: names whose current disappearance a reader acknowledged.
         self.acknowledged = {}
         if index is None or not boot_id or not self.entries:
@@ -166,6 +166,7 @@ class NameSupportRead:
             self.events.update(self.reader.subject_events_for_records(batch))
             self.histories.update(self.reader.name_histories(batch))
             self.reviews.update(self.reader.name_reviews(batch))
+            self.targets.update(self.reader.name_assertion_targets(batch))
 
     def missing(self, record) -> tuple[MissingName, ...]:
         return self.assess(record)[0] if self.scans else ()
@@ -180,7 +181,8 @@ class NameSupportRead:
         events = self.events[record.id]
         basis = assertion_basis(record, events)
         result, unknown, acknowledged = [], False, []
-        for target in current_targets(record, events):
+        # No stored row means no names or none scanned yet; only extraction can tell.
+        for target in self.targets.get((record.id, basis.identity)) or current_targets(record, events):
             rows = self.histories.get((record.id, basis.identity, target.key), {})
             if any(key in rows and self._matches(rows[key], scan) and rows[key].state == 'present'
                    and rows[key].checked_start > basis.recheck_after for key, scan in self.scans.items()):
@@ -227,6 +229,7 @@ class NameSupportRead:
             self.events.clear()
             self.histories.clear()
             self.reviews.clear()
+            self.targets.clear()
             self.acknowledged.clear()
 
     @staticmethod
