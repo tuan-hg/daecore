@@ -125,14 +125,15 @@ developer's gate above for a release; CI runs it once a night.
 
 - **Every push to main, ordinary pull request, Monday and manual run**, in
   minutes: the architecture and packaging contracts and the smoke gate on
-  Linux, Windows and macOS; on Linux,
+  Linux, Windows and macOS with Python 3.14, the default, and on Linux with 3.12
+  and 3.13 too; on Linux,
   lint of the source and the workflow files and the attested wheel installed
   with the compiled core and its entry points loaded. The compiled core is
   built for those three systems; wheels are cached by their exact core build
   inputs, so only a change to those inputs costs a build.
 - **Routine Dependabot Python pull requests**: Linux lint, workflow validation,
   dependency-constraint tests and resolution of third-party runtime and development
-  dependencies for Linux/Python 3.12. No core build or platform jobs run before
+  dependencies for Linux on each supported Python. No core build or platform jobs run before
   merge for these updates. The merge push to main runs the full per-push tier.
   [The coverage policy](../../scripts/ci_policy.py) allows only version-constraint
   changes to listed routine runtime and development packages in `pyproject.toml`,
@@ -216,7 +217,7 @@ quick receipt proves a fresh install only; it never authorizes promotion over
 an existing installation.
 
 Choose `--installer uv` or `--installer pipx` (the default), and use
-`--python-version 3.13` to exercise automatic Python selection and installation.
+`--python-version 3.14` to exercise automatic Python selection and installation.
 The accepted versions are 3.12, 3.13 and 3.14. The receipt records the installer
 and the actual tool interpreter, and refuses an interpreter that does not match
 the requested version. Supply a compiled dependency wheel for that Python version

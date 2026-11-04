@@ -12,7 +12,8 @@ name: tests
 #   contracts  on each of the three operating systems: the architecture,
 #              packaging and contract tests, the event semantic-convention
 #              contract, database failure regressions, and the operational
-#              smoke gate.
+#              smoke gate. Every system runs Python 3.14, the default; Linux,
+#              the cheapest runner, also covers 3.12 and 3.13.
 #   package    the release custody bundle, built by the canonical builder.
 #   wheel      the exact attested wheel installed with the compiled core,
 #              its console entry points loaded, its version reported.
@@ -111,22 +112,29 @@ jobs:
       - name: Resolve third-party runtime and development dependencies
         if: steps.policy.outputs.coverage == 'light'
         # The repository-built core is verified in the full tier. Resolve the
-        # remaining closure for the same Linux/Python target used by contracts.
+        # remaining closure for each Python the contracts job tests on Linux, so a
+        # dependency that drops a supported version fails here, not after merging.
         run: |
           python scripts/ci_policy.py requirements > "$RUNNER_TEMP/dependencies.in"
-          uv pip compile "$RUNNER_TEMP/dependencies.in" --only-binary :all: \
-            --python-version 3.12 --python-platform x86_64-unknown-linux-gnu \
-            --output-file "$RUNNER_TEMP/resolved.txt"
+          for python in 3.12 3.13 3.14; do
+            uv pip compile "$RUNNER_TEMP/dependencies.in" --only-binary :all: \
+              --python-version "$python" --python-platform x86_64-unknown-linux-gnu \
+              --output-file "$RUNNER_TEMP/resolved-$python.txt"
+          done
 
   contracts:
     needs: [lint, core]
     if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' }}
-    name: contracts and smoke gate (${{ matrix.os }})
+    name: contracts and smoke gate (${{ matrix.os }}, Python ${{ matrix.python }})
     strategy:
       fail-fast: false
       matrix:
         # The platforms the core job builds; keep the two lists equal.
         os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.14']
+        include:
+          - {os: ubuntu-latest, python: '3.12'}
+          - {os: ubuntu-latest, python: '3.13'}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -136,7 +144,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
       - name: Use a Python that can load SQLite extensions
         # The python.org macOS build that setup-python installs is compiled
         # without loadable SQLite extensions, and the keyword index loads the
@@ -144,7 +152,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           python -m pip install uv
-          uv venv --seed --managed-python --python 3.12 "$RUNNER_TEMP/python"
+          uv venv --seed --managed-python --python "${{ matrix.python }}" "$RUNNER_TEMP/python"
           echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -157,8 +165,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-py312-${{ hashFiles('pyproject.toml') }}
-          restore-keys: uv-${{ runner.os }}-py312-
+          key: uv-${{ runner.os }}-py${{ matrix.python }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: uv-${{ runner.os }}-py${{ matrix.python }}-
       - name: Install the compiled core and the collection dependencies
         id: dependencies
         env:
@@ -240,7 +248,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: '3.12'
+          python-version: '3.14'
           cache: pip
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:

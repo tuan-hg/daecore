@@ -15,7 +15,7 @@ repository's security settings.
 
 | Update | Before it lands |
 |---|---|
-| A routine Dependabot Python pin or range | Lint, dependency-constraint tests and third-party dependency resolution on Linux/Python 3.12; the merge push runs the three-platform verification. Only packages listed in the [coverage policy](../../scripts/ci_policy.py) qualify. |
+| A routine Dependabot Python pin or range | Lint, dependency-constraint tests and third-party dependency resolution on Linux for each supported Python; the merge push runs the three-platform verification. Only packages listed in the [coverage policy](../../scripts/ci_policy.py) qualify. |
 | Other Python updates, native packages or workflow changes | Full per-push verification before merge, plus the affected tests for the changed dependency. Unknown and mixed changes use this tier. |
 | `mcp` | One exact pin; the server suite's real transport and request-boundary tests. |
 | `huggingface-hub`, `tokenizers`, `fastembed` | Routine hub-only Dependabot updates use the lightweight tier; other updates also need the model staging and download tests. The `huggingface-hub` range stops below its next major until that major is tested, and the [evaluation tools'](../../eval/README.md) `transformers` pin can hold the development environment on an older release. Dependabot skips `huggingface-hub` majors while `fastembed` and `tokenizers` require an older one. |

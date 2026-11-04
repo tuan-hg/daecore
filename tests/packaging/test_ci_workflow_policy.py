@@ -38,6 +38,8 @@ PYTEST_CLASS_PATTERNS = tomllib.loads((REPO / 'pyproject.toml').read_text(encodi
 ]['pytest']['ini_options']['python_classes']
 
 SUPPORTED_PYTHONS = {'3.12', '3.13', '3.14'}
+# The newest Python every dependency publishes wheels for (operator ruling, 2026-11-03).
+DEFAULT_PYTHON = '3.14'
 ALL_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest', 'macos-15-intel']
 # What every push builds and tests (operator ruling, 2026-10-28); the Intel
 # macOS runner stays release-only.
@@ -284,7 +286,11 @@ def test_the_per_push_tier_tests_every_platform_and_never_the_whole_suite(test_w
     assert set(jobs) == {'core', 'lint', 'contracts', 'package', 'wheel', 'ci-gate'}
     contracts = jobs['contracts']
     assert contracts['runs-on'] == '${{ matrix.os }}'
-    assert contracts['strategy'] == {'fail-fast': False, 'matrix': {'os': TESTED_PLATFORMS}}
+    assert contracts['strategy'] == {'fail-fast': False, 'matrix': {
+        'os': TESTED_PLATFORMS, 'python': [DEFAULT_PYTHON],
+        'include': [{'os': 'ubuntu-latest', 'python': python}
+                    for python in sorted(SUPPORTED_PYTHONS - {DEFAULT_PYTHON})],
+    }}
     for name, job in jobs.items():
         if 'uses' in job or name == 'contracts':
             continue
@@ -295,6 +301,25 @@ def test_the_per_push_tier_tests_every_platform_and_never_the_whole_suite(test_w
         for invocation in re.findall(r'pytest[^\n]*', body):
             if re.search(r'\btests/\s', invocation + ' '):
                 assert '-m smoke' in invocation, f'{job_name} runs the whole suite: {invocation}'
+
+
+def test_the_default_python_is_the_one_ci_tests_and_the_guides_install(test_workflow) -> None:
+    """An installation follows the guides, so CI must prove that same Python.
+
+    Every system runs the default on each push; Linux covers the rest of the
+    range at the lowest rate, and the nightly suite and the wheel check use it.
+    """
+    def installed(steps):
+        return next(step['with']['python-version'] for step in steps
+                    if str(step.get('uses', '')).startswith('actions/setup-python'))
+
+    nightly = yaml.safe_load((WORKFLOWS / 'full-suite.yml').read_text(encoding='utf-8'))
+    assert installed(nightly['jobs']['suite']['steps']) == DEFAULT_PYTHON
+    assert installed(test_workflow['jobs']['wheel']['steps']) == DEFAULT_PYTHON
+    assert installed(test_workflow['jobs']['contracts']['steps']) == '${{ matrix.python }}'
+    assert '--managed-python --python "${{ matrix.python }}"' in _runs(test_workflow, 'contracts')
+    for guide in ('README.md', 'docs/quickstart.md'):
+        assert f'uv tool install --python {DEFAULT_PYTHON} daecore' in (REPO / guide).read_text(encoding='utf-8')
 
 
 def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_workflow) -> None:
@@ -379,9 +404,10 @@ def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_wo
         assert check in constraints['run']
     resolution = next(step for step in lint['steps'] if 'uv pip compile' in step.get('run', ''))
     assert resolution['if'] == "steps.policy.outputs.coverage == 'light'"
-    for argument in ('ci_policy.py requirements', '--only-binary :all:', '--python-version 3.12',
+    for argument in ('ci_policy.py requirements', '--only-binary :all:', '--python-version "$python"',
                      '--python-platform x86_64-unknown-linux-gnu'):
         assert argument in resolution['run']
+    assert f"for python in {' '.join(sorted(SUPPORTED_PYTHONS))}; do" in resolution['run']
 
 
 def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> None:

@@ -14,7 +14,7 @@ Retrieval and model inference run on your machine. Connected agents receive the 
 | Requirement | What to check |
 |---|---|
 | Windows 11 x64 | This is the launch support target. Apple Silicon Metal has [hosted qualification limits](limitations.md#supported-operating-conditions); Linux has portability checks. |
-| Python `>=3.12,<3.15` | Both packages require this range. The installer can supply Python 3.13 without changing the system default. |
+| Python `>=3.12,<3.15` | Both packages require this range. The installer can supply Python 3.14 without changing the system default. |
 | uv or pipx | Choose one persistent tool installer. The pipx route uses version 1.12 or later for automatic Python downloads. |
 | Local storage | Keep Daecore's home outside cloud-sync folders and network drives. Allow space for runtime packages, models, indexes and checkpoints. |
 | Download access | Package and model downloads are needed during preparation and some updates. Local inference requires no LLM API key. |
@@ -53,10 +53,10 @@ py -m pipx ensurepath
 ```
 
 If Python itself is missing and pipx is preferred, install the 64-bit Python
-3.13 first, then run the commands above:
+3.14 first, then run the commands above:
 
 ```powershell
-winget install --exact --id Python.Python.3.13 --architecture x64
+winget install --exact --id Python.Python.3.14 --architecture x64
 ```
 
 The [Python Windows installer](https://www.python.org/downloads/windows/) is
@@ -71,18 +71,18 @@ Once the release is available, use the chosen installer.
 **uv:**
 
 ```bash
-uv tool install --python 3.13 daecore
+uv tool install --python 3.14 daecore
 daecore setup
 ```
 
 **pipx:**
 
 ```bash
-pipx install --python 3.13 --fetch-python=missing daecore
+pipx install --python 3.14 --fetch-python=missing daecore
 daecore setup
 ```
 
-The commands select Python 3.13 and obtain it when missing. A system default
+The commands select Python 3.14 and obtain it when missing. A system default
 of Python 3.15 can remain unchanged. If Python downloads are disabled by local
 policy, install a supported interpreter first and supply its path with `--python`.
 
@@ -206,7 +206,7 @@ removes host wiring and the managed runtime, and is not part of this handover.
 
 ```bash
 pipx uninstall daecore
-uv tool install --python 3.13 daecore
+uv tool install --python 3.14 daecore
 daecore setup --refresh-templates
 daecore setup --check
 ```
@@ -215,7 +215,7 @@ daecore setup --check
 
 ```bash
 uv tool uninstall daecore
-pipx install --python 3.13 --fetch-python=missing daecore
+pipx install --python 3.14 --fetch-python=missing daecore
 daecore setup --refresh-templates
 daecore setup --check
 ```

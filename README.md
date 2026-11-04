@@ -38,7 +38,7 @@ share the same memory.
 > and its compiled core package to be published.
 
 The supported platform is **Windows 11 x64**, using **uv or pipx**.
-Both can install Python 3.13 for Daecore while leaving your system Python unchanged.
+Both can install Python 3.14 for Daecore while leaving your system Python unchanged.
 Daecore runs on Python **3.12–3.14**; a system default of 3.15 is fine when
 the installation selects a supported version as shown below.
 Use local storage outside cloud-sync folders. A GPU is optional; setup checks
@@ -69,11 +69,11 @@ has alternatives when WinGet is unavailable. Python does not need a separate ins
 **Install the release and run setup:**
 
 ```bash
-uv tool install --python 3.13 daecore
+uv tool install --python 3.14 daecore
 daecore setup
 ```
 
-uv supplies Python 3.13 if needed. If the command is not found after installation,
+uv supplies Python 3.14 if needed. If the command is not found after installation,
 run `uv tool update-shell` and reopen the terminal.
 
 <details open>
@@ -82,7 +82,7 @@ run `uv tool update-shell` and reopen the terminal.
 With pipx 1.12 or later:
 
 ```bash
-pipx install --python 3.13 --fetch-python=missing daecore
+pipx install --python 3.14 --fetch-python=missing daecore
 daecore setup
 ```
 
