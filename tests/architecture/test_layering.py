@@ -439,7 +439,7 @@ _GENERATED_RELAY_STRING = re.compile(r"^daecore\.relay(?:\.|$)|\b(?:from|import)
 # from that runtime's own interpreter.
 _RELAY_ARTIFACT_READERS = frozenset({
     "scripts/installation_verifier/runner.py",
-    "scripts/installation_verifier/scenarios.py",
+    "scripts/installation_verifier/update_drills.py",
 })
 
 

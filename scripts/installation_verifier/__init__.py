@@ -21,7 +21,10 @@ Modules:
   digest-checked model transfer cache, and local failure diagnostics;
 * :mod:`~installation_verifier.runner` — installed command execution and
   measurement; and
-* :mod:`~installation_verifier.scenarios` — profile-owned behavioral flows.
+* the exercises a profile runs, each module named for what it proves: `lifecycle`,
+  `removal`, `update_exercise`, `update_drills`, with the readbacks they share in
+  `memory_readback`, `host_wiring`, `doctor_readback`, `daemon_readiness`,
+  `payload_identity`, `update_pipeline` and `measurements`.
 
 This package builds nothing. ``scripts/build_release.py`` remains the only
 release builder, and every artifact this package consumes arrives with the

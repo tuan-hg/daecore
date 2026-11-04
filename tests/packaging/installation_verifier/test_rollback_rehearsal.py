@@ -11,7 +11,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from installation_verifier import runner, scenarios
+from installation_verifier import (
+    daemon_readiness,
+    payload_identity,
+    runner,
+    sandbox,
+    update_drills,
+    update_pipeline,
+)
 from installation_verifier.receipt import STATUS_FAILED, STATUS_PASSED
 from test_update_pipelines import complete_pipeline
 
@@ -252,22 +259,22 @@ def rehearsal(tmp_path, monkeypatch):
         states.append(python)
         return _outcome('{}'), _predecessor_state()
 
-    monkeypatch.setattr(scenarios, '_update_pipeline_readback', readback)
-    monkeypatch.setattr(scenarios, '_installed_payload_identity', lambda python: payloads.get(python))
-    monkeypatch.setattr(scenarios, '_manifest_payload_identity', lambda manifest: manifests.get(manifest))
+    monkeypatch.setattr(update_pipeline, 'update_pipeline_readback', readback)
+    monkeypatch.setattr(payload_identity, 'installed_payload_identity', lambda python: payloads.get(python))
+    monkeypatch.setattr(payload_identity, 'manifest_payload_identity', lambda manifest: manifests.get(manifest))
     monkeypatch.setattr(
-        scenarios, '_runtime_fingerprint_readback', lambda _drive, _python: (_outcome(), 'f' * 32),
+        payload_identity, 'runtime_fingerprint_readback', lambda _drive, _python: (_outcome(), 'f' * 32),
     )
     monkeypatch.setattr(
-        scenarios.sandbox, 'wait_for_owned_daemon',
+        sandbox, 'wait_for_owned_daemon',
         lambda _box: {'pid': 4242, 'runtime_fingerprint': 'f' * 32},
     )
-    monkeypatch.setattr(scenarios, '_stable_relay_readback', lambda _drive, _python: (True, {}))
+    monkeypatch.setattr(daemon_readiness, 'stable_relay_readback', lambda _drive, _python: (True, {}))
     return SimpleNamespace(drive=drive, states=states, tmp_path=tmp_path)
 
 
 def _rehearse(rehearsal) -> dict | None:
-    return scenarios._exercise_forced_rollbacks(
+    return update_drills.exercise_forced_rollbacks(
         rehearsal.drive, source=rehearsal.tmp_path / 'source',
         baseline_manifest=rehearsal.tmp_path / 'baseline.json',
         candidate_manifest=rehearsal.tmp_path / 'candidate.json',
@@ -292,7 +299,7 @@ def test_every_switch_boundary_rolls_back_to_a_serving_unchanged_predecessor(reh
     assert all(fields['status'] == STATUS_PASSED for _name, fields in drive.rows)
     crashes = [call for call in drive.calls if call[0] == 'update']
     assert [call[-1] for call in crashes] == [
-        ('crash_at', boundary) for boundary in scenarios.ROLLBACK_BOUNDARIES
+        ('crash_at', boundary) for boundary in update_drills.ROLLBACK_BOUNDARIES
     ]
     # Each phase sends the host's request first and runs the remedy the
     # relay names only when the server cannot recover: once with the
@@ -305,7 +312,7 @@ def test_every_switch_boundary_rolls_back_to_a_serving_unchanged_predecessor(reh
     ] * 4
     # Each request runs the host's configured relay, not the launcher, with
     # the host's environment and a longer spawn wait.
-    assert drive.servers == [(HOST_COMMAND, HOST_ENV, scenarios._RECOVERY_SPAWN_TIMEOUT_SEC)] * 12
+    assert drive.servers == [(HOST_COMMAND, HOST_ENV, update_drills._RECOVERY_SPAWN_TIMEOUT_SEC)] * 12
     assert drive.config.read_bytes() == CONFIG
     # The predecessor read back each interrupted request and every state.
     assert drive.calls.count(('probe_python', drive.predecessor, False)) == 4
@@ -413,7 +420,7 @@ def test_the_result_wait_reads_the_journal_before_the_lock(tmp_path):
         '    return False\n',
         encoding='utf-8',
     )
-    script = scenarios._RECOVERY_ENDED.format(journal=str(journal), seconds=5)
+    script = update_drills._RECOVERY_ENDED.format(journal=str(journal), seconds=5)
     env = {**os.environ, 'PYTHONPATH': str(package.parent)}
 
     def wait():
@@ -445,7 +452,7 @@ def test_the_quiet_wait_counts_every_process_inside_the_sandbox(tmp_path):
     waiter = 'import sys; sys.stdin.buffer.read()'
 
     def quiet(seconds):
-        script = scenarios._SANDBOX_QUIET.format(root=str(box), seconds=seconds)
+        script = update_drills._SANDBOX_QUIET.format(root=str(box), seconds=seconds)
         ran = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, check=True)
         return json.loads(ran.stdout)
 
@@ -469,7 +476,7 @@ def test_the_quiet_wait_sees_a_spawn_by_its_launcher_variable(tmp_path):
         [os.environ['COMSPEC'], '/c', 'set /p DAECORE_TEST_WAIT='] if os.name == 'nt' else ['cat']
     )
     with _waiting_process(waiting, env={**os.environ, '__PYVENV_LAUNCHER__': str(box / 'python.exe')}):
-        script = scenarios._SANDBOX_QUIET.format(root=str(box), seconds=0)
+        script = update_drills._SANDBOX_QUIET.format(root=str(box), seconds=0)
         ran = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, check=True)
         assert json.loads(ran.stdout)['processes']
 
@@ -499,7 +506,7 @@ def test_one_empty_scan_never_counts_as_quiet(tmp_path):
         '    return iter([SimpleNamespace(info=dict(CHILD))])\n',
         encoding='utf-8',
     )
-    script = scenarios._SANDBOX_QUIET.format(root=str(box), seconds=2)
+    script = update_drills._SANDBOX_QUIET.format(root=str(box), seconds=2)
     env = {**os.environ, 'PYTHONPATH': str(stub)}
     ran = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, check=True)
     assert json.loads(ran.stdout) == {'quiet': False, 'processes': ['child']}
@@ -524,7 +531,7 @@ def test_an_empty_scan_while_processes_change_never_counts_as_quiet(tmp_path):
         '    return iter([])\n',
         encoding='utf-8',
     )
-    script = scenarios._SANDBOX_QUIET.format(root=str(tmp_path / 'box'), seconds=2)
+    script = update_drills._SANDBOX_QUIET.format(root=str(tmp_path / 'box'), seconds=2)
     env = {**os.environ, 'PYTHONPATH': str(stub)}
     ran = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True, check=True)
     assert json.loads(ran.stdout) == {'quiet': False, 'processes': []}
@@ -551,7 +558,7 @@ def test_processes_started_outside_after_each_snapshot_do_not_prevent_quiet(tmp_
         '        return {"pid": self.pid, "name": "outside", "exe": "/outside/python", "cmdline": [], "environ": {}}\n',
         encoding='utf-8',
     )
-    script = scenarios._SANDBOX_QUIET.format(root=str(tmp_path / 'box'), seconds=3)
+    script = update_drills._SANDBOX_QUIET.format(root=str(tmp_path / 'box'), seconds=3)
     ran = subprocess.run([sys.executable, '-c', script], env={**os.environ, 'PYTHONPATH': str(stub)},
                          capture_output=True, text=True, check=True)
     assert json.loads(ran.stdout) == {'quiet': True, 'processes': []}
@@ -575,7 +582,7 @@ def test_unrelated_process_turnover_does_not_prevent_sandbox_quiet(tmp_path):
         '        for pid in (generation - 1, generation))\n',
         encoding='utf-8',
     )
-    script = scenarios._SANDBOX_QUIET.format(root=str(tmp_path / 'box'), seconds=3)
+    script = update_drills._SANDBOX_QUIET.format(root=str(tmp_path / 'box'), seconds=3)
     ran = subprocess.run([sys.executable, '-c', script], env={**os.environ, 'PYTHONPATH': str(stub)},
                          capture_output=True, text=True, check=True)
     assert json.loads(ran.stdout) == {'quiet': True, 'processes': []}
@@ -680,11 +687,11 @@ def test_a_drill_fails_unless_the_predecessor_is_fully_restored(rehearsal, monke
     elif defect == 'committed_while_changed':
         drive.changed_outcome = 'committed'
     elif defect == 'payload_mismatch':
-        monkeypatch.setattr(scenarios, '_installed_payload_identity', lambda _python: 'q' * 64)
+        monkeypatch.setattr(payload_identity, 'installed_payload_identity', lambda _python: 'q' * 64)
     elif defect == 'no_expected_payload':
         # Nothing to compare against: an unreadable manifest must not pass as a match.
-        monkeypatch.setattr(scenarios, '_manifest_payload_identity', lambda _manifest: None)
-        monkeypatch.setattr(scenarios, '_installed_payload_identity', lambda _python: None)
+        monkeypatch.setattr(payload_identity, 'manifest_payload_identity', lambda _manifest: None)
+        monkeypatch.setattr(payload_identity, 'installed_payload_identity', lambda _python: None)
     elif defect == 'candidate_still_active':
         drive.active_runtime_python = lambda: drive.candidate
     elif defect == 'pointer_deleted':
@@ -693,21 +700,21 @@ def test_a_drill_fails_unless_the_predecessor_is_fully_restored(rehearsal, monke
     elif defect == 'another_runtime_selected':
         # Same payload in another folder: only the exact selection catches it.
         drive.active_runtime_python = lambda: drive.predecessor.parents[2] / 'daecore-copy' / 'python'
-        monkeypatch.setattr(scenarios, '_installed_payload_identity', lambda _python: 'p' * 64)
+        monkeypatch.setattr(payload_identity, 'installed_payload_identity', lambda _python: 'p' * 64)
     elif defect == 'state_changed':
         changed = _predecessor_state()
         changed['records']['mem_a']['content'] = 'e' * 64
         monkeypatch.setattr(
-            scenarios, '_update_pipeline_readback',
+            update_pipeline, 'update_pipeline_readback',
             lambda _drive, **_kwargs: (_outcome('{}'), copy.deepcopy(changed)),
         )
     elif defect == 'candidate_daemon':
         monkeypatch.setattr(
-            scenarios.sandbox, 'wait_for_owned_daemon',
+            sandbox, 'wait_for_owned_daemon',
             lambda _box: {'pid': 4242, 'runtime_fingerprint': 'a' * 32},
         )
     else:
-        monkeypatch.setattr(scenarios, '_stable_relay_readback', lambda _drive, _python: (False, {}))
+        monkeypatch.setattr(daemon_readiness, 'stable_relay_readback', lambda _drive, _python: (False, {}))
 
     assert _rehearse(rehearsal) is None
     name, fields = drive.rows[-1]
@@ -764,7 +771,7 @@ def test_lock_exclusion_needs_every_shared_lock_held_by_the_predecessor(tmp_path
         def probe_python(self, script, *, python=None, timeout=120.0):
             return _outcome(json.dumps(evidence))
 
-    _outcome_, verdict, _evidence_ = scenarios._lock_exclusion_readback(
+    _outcome_, verdict, _evidence_ = update_drills._lock_exclusion_readback(
         Drive(), candidate=tmp_path / 'candidate', predecessor=tmp_path / 'predecessor',
     )
 
@@ -811,7 +818,7 @@ def test_the_baseline_must_reproduce_the_installed_runtime(tmp_path, installed, 
     drive, rows = _baseline_drive(tmp_path, _BASELINE)
     runtime = _runtime(tmp_path / 'installed' / 'daecore-0.2.0+src1234', installed)
 
-    matched = scenarios.record_baseline_matches_installed_runtime(drive, runtime)
+    matched = payload_identity.record_baseline_matches_installed_runtime(drive, runtime)
 
     assert matched is (status == STATUS_PASSED)
     name, fields = rows[0]
@@ -828,7 +835,7 @@ def test_an_identical_but_incomplete_runtime_does_not_match(tmp_path, files):
     drive, rows = _baseline_drive(tmp_path, files)
     runtime = _runtime(tmp_path / 'installed' / 'daecore-0.2.0+src1234', files)
 
-    assert scenarios.record_baseline_matches_installed_runtime(drive, runtime) is False
+    assert payload_identity.record_baseline_matches_installed_runtime(drive, runtime) is False
     assert rows[0][1]['status'] == STATUS_FAILED
 
 

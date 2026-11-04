@@ -15,12 +15,24 @@ from types import SimpleNamespace
 
 import pytest
 from installation_verifier import (
+    daemon_readiness,
+    doctor_readback,
+    equivalence,
+    host_wiring,
+    lifecycle,
     mcp_probe,
+    measurements,
+    memory_readback,
+    payload_identity,
     profiles,
+    removal,
     runner,
     sandbox,
-    scenarios,
+    storage_rehearsal,
     tooling,
+    update_drills,
+    update_exercise,
+    update_pipeline,
 )
 from installation_verifier.receipt import STATUS_FAILED, STATUS_PASSED, Receipt, Step
 
@@ -81,9 +93,9 @@ def test_each_profile_owes_its_option_dependent_scenarios() -> None:
 
     assert required(quick) == quick.scenarios
     assert required(quick, macos_keychain=True) == quick.scenarios + keychain
-    assert required(update, crash_at=scenarios.UPDATE_CRASH_BOUNDARIES[0]) == update.scenarios + interrupted
+    assert required(update, crash_at=update_drills.UPDATE_CRASH_BOUNDARIES[0]) == update.scenarios + interrupted
     assert required(update, accelerator="metal") == update.scenarios + mapping
-    assert required(update, crash_at=scenarios.UPDATE_CRASH_BOUNDARIES[0], macos_keychain=True,
+    assert required(update, crash_at=update_drills.UPDATE_CRASH_BOUNDARIES[0], macos_keychain=True,
                     accelerator="metal") == update.scenarios + interrupted + keychain + mapping
     assert required(release, accelerator="metal") == release.scenarios + metal + mapping
     assert required(release, macos_keychain=True, accelerator="metal") == release.scenarios + keychain + metal + mapping
@@ -92,7 +104,7 @@ def test_each_profile_owes_its_option_dependent_scenarios() -> None:
 
 
 @pytest.mark.parametrize(("arguments", "message"), [
-    (["--update-crash-at", scenarios.UPDATE_CRASH_BOUNDARIES[0]], "--update-crash-at requires --profile update"),
+    (["--update-crash-at", update_drills.UPDATE_CRASH_BOUNDARIES[0]], "--update-crash-at requires --profile update"),
     (["--accelerator", next(mode for mode in runtime_modes() if mode != "cpu")],
      "--accelerator requires --profile update or release for accelerated qualification"),
     (["--baseline-manifest", "baseline.json"], "--baseline-manifest is accepted only by --profile update"),
@@ -117,8 +129,8 @@ def test_update_models_stay_publishable_when_the_metal_mapping_raises(verify_ins
     def interrupted(*_args, **_kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(verify_installation.scenarios, "exercise_update", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(verify_installation.scenarios, "record_relevance_mapping", interrupted)
+    monkeypatch.setattr(update_exercise, "exercise_update", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(memory_readback, "record_relevance_mapping", interrupted)
     args = SimpleNamespace(
         baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
         accelerator="metal", dependency_wheel=[], baseline_dependency_wheel=[],
@@ -147,11 +159,12 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
     verify_installation, monkeypatch, profile,
 ) -> None:
     """A sandbox kept for diagnosis must still hold the failed installation."""
-    for name in ("exercise_quick", "exercise_update", "exercise_removal"):
-        monkeypatch.setattr(verify_installation.scenarios, name, lambda *_args, **_kwargs: False)
-    monkeypatch.setattr(verify_installation, "_exercise_lifecycle", lambda *_args: True)
-    monkeypatch.setattr(verify_installation, "_measure_envelope", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(verify_installation.scenarios, "exercise_full_removal",
+    for module, name in ((lifecycle, "exercise_quick"), (update_exercise, "exercise_update"),
+                         (removal, "exercise_removal")):
+        monkeypatch.setattr(module, name, lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args: True)
+    monkeypatch.setattr(measurements, "measure_envelope", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(removal, "exercise_full_removal",
                         lambda *_args, **_kwargs: pytest.fail("a failed exercise must not be removed"))
     claims = []
     drive = SimpleNamespace(receipt=SimpleNamespace(open_claim=lambda **claim: claims.append(claim)))
@@ -175,7 +188,7 @@ def test_update_publishes_the_models_it_kept_before_the_purge(verify_installatio
     blob = box.models_home / "blobs" / "sha256" / "ab" / ("ab" * 32)
     blob.parent.mkdir(parents=True)
     blob.write_bytes(b"model bytes")
-    monkeypatch.setattr(verify_installation.scenarios, "exercise_update", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(update_exercise, "exercise_update", lambda *_args, **_kwargs: True)
     removed = []
 
     def purge(drive, *, installer_python):
@@ -186,7 +199,7 @@ def test_update_publishes_the_models_it_kept_before_the_purge(verify_installatio
     def installer(*_args):
         yield SimpleNamespace(python=Path("installer-python"))
 
-    monkeypatch.setattr(verify_installation.scenarios, "exercise_full_removal", purge)
+    monkeypatch.setattr(removal, "exercise_full_removal", purge)
     monkeypatch.setattr(verify_installation.tooling, "ensure_installer", installer)
     args = SimpleNamespace(
         baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
@@ -220,7 +233,7 @@ def test_update_doctor_campaign_rejects_a_complete_but_failed_campaign() -> None
                 accept=(0, 1),
             )
 
-    _outcome, healthy, evidence = scenarios._doctor_campaign_readback(
+    _outcome, healthy, evidence = doctor_readback.doctor_campaign_readback(
         Drive(), require_no_failures=True,
     )
 
@@ -245,9 +258,9 @@ def test_doctor_waits_for_a_planned_retry_to_run(monkeypatch) -> None:
         def run(self, *_args, **_kwargs):
             return replies.pop(0)
 
-    monkeypatch.setattr(scenarios.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
 
-    scenarios._await_planned_retries(Drive())
+    doctor_readback.await_planned_retries(Drive())
 
     assert replies == []
 
@@ -258,7 +271,7 @@ def test_doctor_stops_waiting_for_a_task_that_keeps_failing() -> None:
         def run(self, *_args, **_kwargs):
             return _status({"name_observation": {}})
 
-    scenarios._await_planned_retries(Drive(), seconds=0)
+    doctor_readback.await_planned_retries(Drive(), seconds=0)
 
 
 def test_update_doctor_campaign_rejects_an_empty_complete_campaign() -> None:
@@ -275,7 +288,7 @@ def test_update_doctor_campaign_rejects_an_empty_complete_campaign() -> None:
                 duration_ms=1.0,
             )
 
-    _outcome, healthy, evidence = scenarios._doctor_campaign_readback(
+    _outcome, healthy, evidence = doctor_readback.doctor_campaign_readback(
         Drive(), require_no_failures=True,
     )
 
@@ -286,11 +299,11 @@ def test_update_doctor_campaign_rejects_an_empty_complete_campaign() -> None:
 @pytest.mark.parametrize('version', ['previous', 'future', 'noninteger'])
 def test_doctor_requires_the_current_production_schema(version):
     payload = _doctor_campaign_payload()
-    assert scenarios._doctor_checks(payload) is not None
+    assert doctor_readback._doctor_checks(payload) is not None
     current = payload['schema_version']
     payload['schema_version'] = {'previous': current - 1, 'future': current + 1,
                                  'noninteger': float(current)}[version]
-    assert scenarios._doctor_checks(payload) is None
+    assert doctor_readback._doctor_checks(payload) is None
 
 
 def test_update_doctor_campaign_accepts_complete_attention_evidence() -> None:
@@ -320,7 +333,7 @@ def test_update_doctor_campaign_accepts_complete_attention_evidence() -> None:
                 duration_ms=1.0,
             )
 
-    _outcome, complete, evidence = scenarios._doctor_campaign_readback(
+    _outcome, complete, evidence = doctor_readback.doctor_campaign_readback(
         Drive(), require_no_failures=True,
     )
 
@@ -350,7 +363,7 @@ def test_update_doctor_campaign_rejects_unapproved_attention() -> None:
                 duration_ms=1.0,
             )
 
-    _outcome, complete, _evidence = scenarios._doctor_campaign_readback(
+    _outcome, complete, _evidence = doctor_readback.doctor_campaign_readback(
         Drive(), require_no_failures=True,
     )
 
@@ -383,9 +396,9 @@ def test_daemon_readiness_polls_status_until_recall_is_ready(monkeypatch) -> Non
                 duration_ms=1.0,
             )
 
-    monkeypatch.setattr(scenarios.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
 
-    _outcome, ready, evidence = scenarios._wait_for_daemon_readiness(
+    _outcome, ready, evidence = daemon_readiness.wait_for_daemon_readiness(
         Drive(),
         require_resident=True,
         timeout=1.0,
@@ -427,9 +440,9 @@ def test_restart_waits_for_the_predecessor_to_finish_its_startup_pass(monkeypatc
             events.write_text("\n".join([_scheduler_pass("2026-10-27T21:09:10+00:00"),
                                          _scheduler_pass("2026-10-27T21:09:28+00:00")]), encoding="utf-8")
 
-    monkeypatch.setattr(scenarios.time, "sleep", sleep)
+    monkeypatch.setattr(time, "sleep", sleep)
 
-    evidence = scenarios._wait_for_startup_maintenance(_settling_drive(tmp_path), timeout=30.0)
+    evidence = daemon_readiness.wait_for_startup_maintenance(_settling_drive(tmp_path), timeout=30.0)
 
     assert evidence["ready"] is True and evidence["startup_pass_completed"] is True
     assert len(polls) == 2
@@ -437,9 +450,9 @@ def test_restart_waits_for_the_predecessor_to_finish_its_startup_pass(monkeypatc
 
 def test_a_daemon_with_no_startup_pass_is_waited_for_only_until_the_bound(monkeypatch, tmp_path) -> None:
     (tmp_path / "daemon_events.jsonl").write_text(_scheduler_pass("2026-10-27T21:09:10+00:00"), encoding="utf-8")
-    monkeypatch.setattr(scenarios.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
 
-    evidence = scenarios._wait_for_startup_maintenance(_settling_drive(tmp_path), timeout=0.05)
+    evidence = daemon_readiness.wait_for_startup_maintenance(_settling_drive(tmp_path), timeout=0.05)
 
     assert evidence["ready"] is True and evidence["startup_pass_completed"] is False
 
@@ -450,7 +463,7 @@ def test_readiness_and_the_startup_pass_share_one_bound(monkeypatch, tmp_path) -
     def spend(seconds):
         now[0] += seconds
 
-    monkeypatch.setattr(scenarios, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=spend))
+    monkeypatch.setattr(daemon_readiness, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=spend))
     drive = _settling_drive(tmp_path)
     status = drive.run
 
@@ -460,7 +473,7 @@ def test_readiness_and_the_startup_pass_share_one_bound(monkeypatch, tmp_path) -
 
     drive.run = slow_status
 
-    evidence = scenarios._wait_for_startup_maintenance(drive, timeout=60.0)
+    evidence = daemon_readiness.wait_for_startup_maintenance(drive, timeout=60.0)
 
     assert evidence["ready"] is True and evidence["startup_pass_completed"] is False
     # The last poll pause may end just past the bound.
@@ -676,10 +689,10 @@ def test_release_measurement_contract_matches_every_implemented_driver(
     verify_installation,
 ) -> None:
     driven = (
-        *verify_installation.BASELINE_MEASUREMENTS,
-        *verify_installation.INDEX_DERIVED_MEASUREMENTS,
-        *verify_installation.DAEMON_MEASUREMENTS,
-        *verify_installation.COLD_START_MEASUREMENTS,
+        *measurements.BASELINE_MEASUREMENTS,
+        *measurements.INDEX_DERIVED_MEASUREMENTS,
+        *lifecycle.DAEMON_MEASUREMENTS,
+        *lifecycle.COLD_START_MEASUREMENTS,
     )
 
     assert profiles.resolve("release").measurements == driven
@@ -1112,9 +1125,9 @@ def test_noop_runtime_identity_changes_when_installed_bytes_change(tmp_path) -> 
     module = package / "example.py"
     module.write_text("VALUE = 1\n", encoding="utf-8")
 
-    before = scenarios._installed_payload_identity(python)
+    before = payload_identity.installed_payload_identity(python)
     module.write_text("VALUE = 2\n", encoding="utf-8")
-    after = scenarios._installed_payload_identity(python)
+    after = payload_identity.installed_payload_identity(python)
 
     assert before is not None
     assert after is not None
@@ -1145,12 +1158,12 @@ def test_update_refuses_an_incapable_baseline_before_creating_state(
             pytest.fail('handoff probe must not run without --source')
 
     monkeypatch.setattr(
-        scenarios,
+        update_exercise,
         "_seed_update_baseline",
         lambda *_args, **_kwargs: pytest.fail("baseline state must not be created"),
     )
 
-    assert scenarios.exercise_update(
+    assert update_exercise.exercise_update(
         Drive(),
         candidate_manifest=tmp_path / "candidate.json",
         baseline_manifest=tmp_path / "baseline.json",
@@ -1190,12 +1203,12 @@ def test_update_refuses_a_baseline_without_offline_child_handoff(
             return None
 
     monkeypatch.setattr(
-        scenarios,
+        update_exercise,
         '_seed_update_baseline',
         lambda *_args, **_kwargs: pytest.fail('baseline state must not be created'),
     )
 
-    assert scenarios.exercise_update(
+    assert update_exercise.exercise_update(
         Drive(),
         candidate_manifest=tmp_path / 'candidate.json',
         baseline_manifest=tmp_path / 'baseline.json',
@@ -1214,7 +1227,7 @@ def _managed_baseline(tmp_path, monkeypatch, *, payload='d' * 64, fingerprint='f
     managed = tmp_path / 'home' / 'runtime' / 'daecore-0.1.0' / 'Scripts' / 'python.exe'
     seed_root = tmp_path / 'pipx'
     monkeypatch.setattr(
-        scenarios, 'installed_package_digests',
+        payload_identity, 'installed_package_digests',
         lambda root: {
             'daecore/__init__.py': 'a' * 64,
             'daecore_core/_native.pyd': 'c' * 64 if root == seed_root else core,
@@ -1222,23 +1235,23 @@ def _managed_baseline(tmp_path, monkeypatch, *, payload='d' * 64, fingerprint='f
     )
     monkeypatch.setattr(runner, 'workspace_seed', lambda _path: None)
     monkeypatch.setattr(
-        scenarios.equivalence, 'freeze_source_archive', lambda *_args: tmp_path / 'source',
+        equivalence, 'freeze_source_archive', lambda *_args: tmp_path / 'source',
     )
-    monkeypatch.setattr(scenarios, '_record_host_setup', lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(scenarios, '_manifest_payload_identity', lambda _manifest: 'd' * 64)
+    monkeypatch.setattr(host_wiring, 'record_host_setup', lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(payload_identity, 'manifest_payload_identity', lambda _manifest: 'd' * 64)
     monkeypatch.setattr(
-        scenarios, '_installed_payload_identity',
+        payload_identity, 'installed_payload_identity',
         lambda python: payload if python == managed else None,
     )
     monkeypatch.setattr(
-        scenarios, '_runtime_fingerprint_readback',
+        payload_identity, 'runtime_fingerprint_readback',
         lambda _drive, python: (
             runner.Outcome(command=('python', '-c'), returncode=0, stdout='', stderr='', duration_ms=1.0),
             fingerprint if python == managed else None,
         ),
     )
     monkeypatch.setattr(
-        scenarios.sandbox, 'wait_for_owned_daemon',
+        sandbox, 'wait_for_owned_daemon',
         lambda _box: {'pid': 4242, 'runtime_fingerprint': 'f' * 32},
     )
     return managed
@@ -1326,12 +1339,12 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
             pytest.fail('a complete baseline must not retain diagnosis state')
 
     monkeypatch.setattr(
-        scenarios,
-        '_port_settles',
+        daemon_readiness,
+        'port_settles',
         lambda *_args, **_kwargs: calls.append(('port_probe',)) or True,
     )
 
-    assert scenarios._seed_update_baseline(
+    assert update_exercise._seed_update_baseline(
         Drive(), token='promotaris', baseline_manifest=tmp_path / 'baseline.json',
         accelerator=accelerator,
     ) == managed
@@ -1393,11 +1406,11 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
     )
     if defect == 'no_files':
         # Two empty file sets are equal; that must not pass as the same runtime.
-        monkeypatch.setattr(scenarios, 'installed_package_digests', lambda _root: {})
+        monkeypatch.setattr(payload_identity, 'installed_package_digests', lambda _root: {})
     elif defect == 'no_expected_payload':
         # An unreadable manifest must not match a runtime whose payload is unreadable too.
-        monkeypatch.setattr(scenarios, '_manifest_payload_identity', lambda _manifest: None)
-        monkeypatch.setattr(scenarios, '_installed_payload_identity', lambda _python: None)
+        monkeypatch.setattr(payload_identity, 'manifest_payload_identity', lambda _manifest: None)
+        monkeypatch.setattr(payload_identity, 'installed_payload_identity', lambda _python: None)
 
     class Drive:
         box = SimpleNamespace(
@@ -1441,9 +1454,9 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
         def retain_for_diagnosis(self, *_args, **_kwargs):
             return None
 
-    monkeypatch.setattr(scenarios, '_port_settles', lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(daemon_readiness, 'port_settles', lambda *_args, **_kwargs: True)
 
-    assert scenarios._seed_update_baseline(
+    assert update_exercise._seed_update_baseline(
         Drive(), token='promotaris', baseline_manifest=tmp_path / 'baseline.json',
     ) is None
     name, fields = rows[-1]
@@ -1584,7 +1597,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         def retain_for_diagnosis(self, *_args, **_kwargs):
             pytest.fail("a passing update must not retain diagnosis state")
 
-    monkeypatch.setattr(scenarios.equivalence, 'freeze_candidate_source', lambda *args: tmp_path)
+    monkeypatch.setattr(equivalence, 'freeze_candidate_source', lambda *args: tmp_path)
     from test_update_pipelines import complete_pipeline
 
     predecessor = home / "runtime" / "daecore-0.1.0" / "Scripts" / "python.exe"
@@ -1598,7 +1611,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         return runner.Outcome(command=('python', '-c'), returncode=0, stdout='{}', stderr='', duration_ms=1.0), snapshot
 
     monkeypatch.setattr(
-        scenarios, '_update_pipeline_readback', readback,
+        update_pipeline, 'update_pipeline_readback', readback,
     )
     # The rollback drills have their own tests (test_rollback_rehearsal.py);
     # here they run between the frozen source and the forward update.
@@ -1608,7 +1621,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         rehearsed.append(kwargs)
         return before_state
 
-    monkeypatch.setattr(scenarios, '_exercise_forced_rollbacks', rollbacks)
+    monkeypatch.setattr(update_drills, 'exercise_forced_rollbacks', rollbacks)
     # The independent storage rehearsal tests own the real holder and probes.
     # This orchestration test proves they surround the forward update, only
     # after all rollback drills have completed.
@@ -1626,31 +1639,31 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
 
     def storage(_drive, held, **callbacks):
         assert held is holder
-        assert callbacks['read_state'] is scenarios._update_pipeline_readback
-        assert callbacks['state_problems'] is scenarios._unchanged_pipeline_problems
+        assert callbacks['read_state'] is update_pipeline.update_pipeline_readback
+        assert callbacks['state_problems'] is update_pipeline.unchanged_pipeline_problems
         storage_calls.append('verified')
         return True
 
-    monkeypatch.setattr(scenarios.storage_rehearsal, 'predecessor_process', hold)
-    monkeypatch.setattr(scenarios.storage_rehearsal, 'exercise', storage)
+    monkeypatch.setattr(storage_rehearsal, 'predecessor_process', hold)
+    monkeypatch.setattr(storage_rehearsal, 'exercise', storage)
     seeded_modes = []
 
     def seed(_drive, **kwargs):
         seeded_modes.append(kwargs['accelerator'])
         return predecessor
 
-    monkeypatch.setattr(scenarios, "_seed_update_baseline", seed)
+    monkeypatch.setattr(update_exercise, "_seed_update_baseline", seed)
     host = (("python.exe", "relay.py"), {"DAECORE_DAEMON_PORT": "61234"})
-    monkeypatch.setattr(scenarios, "_host_mcp_command", lambda _drive: host)
+    monkeypatch.setattr(host_wiring, "host_mcp_command", lambda _drive: host)
     monkeypatch.setattr(
-        scenarios, "_installed_payload_identity", lambda _python: "d" * 64,
+        payload_identity, "installed_payload_identity", lambda _python: "d" * 64,
     )
     monkeypatch.setattr(
-        scenarios, "_manifest_payload_identity", lambda _manifest: "d" * 64,
+        payload_identity, "manifest_payload_identity", lambda _manifest: "d" * 64,
     )
     monkeypatch.setattr(
-        scenarios,
-        "_runtime_fingerprint_readback",
+        payload_identity,
+        "runtime_fingerprint_readback",
         lambda _drive, _python: (
             runner.Outcome(
                 command=("python", "-c"),
@@ -1663,7 +1676,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         ),
     )
     monkeypatch.setattr(
-        scenarios.sandbox,
+        sandbox,
         "wait_for_owned_daemon",
         lambda _box: {
             "pid": 4242,
@@ -1671,10 +1684,10 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         },
     )
     monkeypatch.setattr(
-        scenarios, "_port_settles", lambda *_args, **_kwargs: True,
+        daemon_readiness, "port_settles", lambda *_args, **_kwargs: True,
     )
 
-    passed = scenarios.exercise_update(
+    passed = update_exercise.exercise_update(
         Drive(),
         candidate_manifest=tmp_path / "candidate.json",
         baseline_manifest=tmp_path / "baseline.json",
@@ -1820,15 +1833,15 @@ def test_enable_is_followed_by_a_real_demand_before_listener_proof(
         lambda *_args, **_kwargs: {"pid": 42},
     )
     monkeypatch.setattr(
-        verify_installation,
-        "_port_settles",
+        lifecycle,
+        "port_settles",
         lambda *_args, **_kwargs: True,
     )
     # The kill switch freed the port, so the cold probe's precondition holds.
-    monkeypatch.setattr(scenarios, "_port_settles", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(daemon_readiness, "port_settles", lambda *_args, **_kwargs: False)
 
     operations_unfenced, daemon_ready = (
-        verify_installation._exercise_daemon_lifecycle(
+        lifecycle._exercise_daemon_lifecycle(
             Drive(), SimpleNamespace(repeats=1), index_published=True,
         )
     )
@@ -1897,7 +1910,7 @@ def test_release_bootstraps_before_selecting_the_wheel_owned_profile(
             records.append((name, fields['status']))
 
     with pytest.raises(StopAfterInstall):
-        verify_installation._exercise_lifecycle(
+        lifecycle.exercise_lifecycle(
             Drive(), SimpleNamespace(repeats=1, accelerator=mode),
         )
 
@@ -2062,9 +2075,9 @@ def test_quick_profile_probes_the_first_call_once_after_a_cold_boundary(
     monkeypatch,
 ) -> None:
     drive = _QuickDrive(tmp_path, _passing_probe())
-    monkeypatch.setattr(scenarios, "_port_settles", lambda *_a, **_k: False)
+    monkeypatch.setattr(daemon_readiness, "port_settles", lambda *_a, **_k: False)
 
-    assert scenarios.exercise_quick(drive) is True
+    assert lifecycle.exercise_quick(drive) is True
     assert drive.probes == 1
     assert drive.diagnoses == []
     records = dict(drive.records)
@@ -2167,9 +2180,9 @@ def test_quick_profile_fails_when_a_route_answers_without_a_credential(
         **payload["unauthenticated_routes"], "POST /admin/replace": 200,
     }
     drive = _QuickDrive(tmp_path, payload)
-    monkeypatch.setattr(scenarios, "_port_settles", lambda *_a, **_k: False)
+    monkeypatch.setattr(daemon_readiness, "port_settles", lambda *_a, **_k: False)
 
-    assert scenarios.exercise_quick(drive) is False
+    assert lifecycle.exercise_quick(drive) is False
     sweep = dict(drive.records)["unauthenticated_routes_refused"]
     assert sweep["status"] == STATUS_FAILED
     assert sweep["data"]["mismatched"] == ["POST /admin/replace"]
@@ -2183,9 +2196,9 @@ def test_quick_profile_fails_when_public_health_leaks_a_field(
     payload = _passing_probe()
     payload["public_health_keys"] = sorted([*_PUBLIC_HEALTH_FIELDS, "daecore_home"])
     drive = _QuickDrive(tmp_path, payload)
-    monkeypatch.setattr(scenarios, "_port_settles", lambda *_a, **_k: False)
+    monkeypatch.setattr(daemon_readiness, "port_settles", lambda *_a, **_k: False)
 
-    assert scenarios.exercise_quick(drive) is False
+    assert lifecycle.exercise_quick(drive) is False
     sweep = dict(drive.records)["unauthenticated_routes_refused"]
     assert sweep["status"] == STATUS_FAILED
     assert sweep["data"]["mismatched"] == []
@@ -2201,9 +2214,9 @@ def test_quick_profile_names_an_absent_public_field_as_absent_not_leaked(
     payload = _passing_probe()
     payload["public_health_keys"] = [key for key in _PUBLIC_HEALTH_FIELDS if key != "drain"]
     drive = _QuickDrive(tmp_path, payload)
-    monkeypatch.setattr(scenarios, "_port_settles", lambda *_a, **_k: False)
+    monkeypatch.setattr(daemon_readiness, "port_settles", lambda *_a, **_k: False)
 
-    assert scenarios.exercise_quick(drive) is False
+    assert lifecycle.exercise_quick(drive) is False
     sweep = dict(drive.records)["unauthenticated_routes_refused"]
     assert sweep["status"] == STATUS_FAILED
     assert sweep["data"]["public_health_leaked"] == []
@@ -2214,9 +2227,9 @@ def test_a_failed_cold_probe_banks_no_recall_cold_sample() -> None:
     receipt = _Receipt()
     drive = SimpleNamespace(receipt=receipt)
 
-    scenarios._bank_recall_cold(drive, exact=False, payload={"first_call_ms": 42.0})
-    scenarios._bank_recall_cold(drive, exact=True, payload={"first_call_ms": True})
-    scenarios._bank_recall_cold(drive, exact=True, payload=None)
+    daemon_readiness._bank_recall_cold(drive, exact=False, payload={"first_call_ms": 42.0})
+    daemon_readiness._bank_recall_cold(drive, exact=True, payload={"first_call_ms": True})
+    daemon_readiness._bank_recall_cold(drive, exact=True, payload=None)
 
     assert [row["samples"] for row in receipt.measured] == [[], [], []]
 
@@ -2226,9 +2239,9 @@ def test_quick_profile_does_not_claim_cold_start_while_a_daemon_is_resident(
     monkeypatch,
 ) -> None:
     drive = _QuickDrive(tmp_path, _passing_probe())
-    monkeypatch.setattr(scenarios, "_port_settles", lambda *_a, **_k: True)
+    monkeypatch.setattr(daemon_readiness, "port_settles", lambda *_a, **_k: True)
 
-    assert scenarios.exercise_quick(drive) is False
+    assert lifecycle.exercise_quick(drive) is False
     assert drive.probes == 0
     row = dict(drive.records)["daemon_absent_before_first_mcp_call"]
     assert row["status"] == STATUS_FAILED
@@ -2242,7 +2255,7 @@ def test_quick_profile_refuses_a_wrong_port_in_the_generated_host(tmp_path) -> N
         encoding="utf-8",
     )
 
-    assert scenarios.exercise_quick(drive) is False
+    assert lifecycle.exercise_quick(drive) is False
     assert drive.probes == 0
     host = dict(drive.records)["host_setup"]
     assert host["status"] == STATUS_FAILED

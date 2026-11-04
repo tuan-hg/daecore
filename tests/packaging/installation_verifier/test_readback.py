@@ -1,10 +1,11 @@
 """Installed verification trusts machine-readable state, not exit zero."""
 import json
+import time
 from types import SimpleNamespace
 
 import psutil
 import pytest
-from installation_verifier import runner, scenarios
+from installation_verifier import lifecycle, measurements, memory_readback, runner, sandbox
 
 from tests._helpers.status import status_snapshot
 
@@ -14,10 +15,10 @@ from tests._helpers.status import status_snapshot
 def test_restore_waits_for_owned_daemon_exit_before_approving_a_plan(tmp_path, monkeypatch, crash_at, defect):
     events = []
     box = SimpleNamespace(port=49200)
-    monkeypatch.setattr(scenarios.sandbox, 'owned_daemon_health', lambda _box: {'pid': 123})
-    monkeypatch.setattr(scenarios.sandbox, 'port_in_use', lambda _port: defect == 'open-port')
+    monkeypatch.setattr(sandbox, 'owned_daemon_health', lambda _box: {'pid': 123})
+    monkeypatch.setattr(sandbox, 'port_in_use', lambda _port: defect == 'open-port')
     ticks = iter((0.0, 100.0))
-    monkeypatch.setattr(scenarios.time, 'monotonic', lambda: next(ticks))
+    monkeypatch.setattr(time, 'monotonic', lambda: next(ticks))
 
     class Process:
         def wait(self, *, timeout):
@@ -39,10 +40,10 @@ def test_restore_waits_for_owned_daemon_exit_before_approving_a_plan(tmp_path, m
     drive = SimpleNamespace(box=box, run=run)
     if defect:
         with pytest.raises(RuntimeError, match='idle'):
-            scenarios.restore_checkpoint(drive, tmp_path / 'checkpoint', crash_at=crash_at)
+            lifecycle.restore_checkpoint(drive, tmp_path / 'checkpoint', crash_at=crash_at)
         assert 'restore' not in events
     else:
-        assert scenarios.restore_checkpoint(drive, tmp_path / 'checkpoint', crash_at=crash_at).accepted
+        assert lifecycle.restore_checkpoint(drive, tmp_path / 'checkpoint', crash_at=crash_at).accepted
         assert events == ['exited', 'restore']
 
 
@@ -74,7 +75,7 @@ def test_only_a_positive_current_status_count_proves_publication(defect):
     elif defect == 'failed':
         payload['ok'] = False
     outcome = runner.Outcome(('daecore', 'status', '--json'), 0, json.dumps(payload), '', 3.0)
-    assert scenarios.published_index_chunks(outcome) == (2 if defect is None else None)
+    assert memory_readback.published_index_chunks(outcome) == (2 if defect is None else None)
 
 
 def test_only_the_exact_update_provenance_refusal_allows_later_claims(
@@ -107,20 +108,20 @@ def test_only_the_exact_update_provenance_refusal_allows_later_claims(
         'this runtime was installed from file:///candidate.whl, not from a '
         'package index; pass --source <local-tree>',
     ))
-    assert verify_installation._exercise_update_provenance(exact) is True
+    assert lifecycle._exercise_update_provenance(exact) is True
     assert exact.retained == []
 
     recorded = Drive(outcome(2, 'this runtime came from an exact artifact; '
                               'pass --source <local-tree> to choose an update source'))
-    assert verify_installation._exercise_update_provenance(recorded) is True
+    assert lifecycle._exercise_update_provenance(recorded) is True
     assert recorded.retained == []
 
     unrelated_usage = Drive(outcome(2, 'invalid option; see --source in help'))
-    assert verify_installation._exercise_update_provenance(unrelated_usage) is False
+    assert lifecycle._exercise_update_provenance(unrelated_usage) is False
     assert unrelated_usage.retained == [unrelated_usage.outcome]
 
     malformed = Drive(outcome(1, 'update failed after starting'))
-    assert verify_installation._exercise_update_provenance(malformed) is False
+    assert lifecycle._exercise_update_provenance(malformed) is False
     assert malformed.retained == [malformed.outcome]
 
 
@@ -151,7 +152,7 @@ def test_relevance_proof_requires_the_installed_mapping_and_a_delivered_result(d
         def retain_for_diagnosis(self, outcome):
             pass
 
-    assert scenarios.record_relevance_mapping(Drive(), mode='metal', token='marker', deadline_sec=0) is (defect is None)
+    assert memory_readback.record_relevance_mapping(Drive(), mode='metal', token='marker', deadline_sec=0) is (defect is None)
     assert records['qualified_relevance_mapping']['status'] == ('passed' if defect is None else 'failed')
 
 
@@ -177,13 +178,13 @@ def test_the_sync_check_reads_the_policy_from_the_sources_report(verify_installa
             pass
 
     rendered = Drive('automatic sync on · 1 workspace · 0 agent memory sources')
-    verify_installation._exercise_sync(rendered)
+    lifecycle._exercise_sync(rendered)
     assert rendered.commands == [('sources',), ('sync',)]
     assert rendered.rows == [('sync_status', verify_installation.STATUS_PASSED)]
     assert rendered.retained == []
 
     empty = Drive('')
-    verify_installation._exercise_sync(empty)
+    lifecycle._exercise_sync(empty)
     assert empty.rows == [('sync_status', verify_installation.STATUS_FAILED)]
     assert len(empty.retained) == 1
 
@@ -197,9 +198,9 @@ def test_release_key_storage_requires_a_readable_strong_backend(
 ) -> None:
     from daecore.security.key_material import ProviderId
 
-    monkeypatch.setattr(verify_installation, 'sys', SimpleNamespace(platform=platform))
+    monkeypatch.setattr(lifecycle, 'sys', SimpleNamespace(platform=platform))
     home = tmp_path / 'home'
-    if verify_installation.sys.platform == 'win32':
+    if lifecycle.sys.platform == 'win32':
         sealed = home / '.keystore' / 'windows-dpapi.sealed'
         sealed.parent.mkdir(parents=True)
         sealed.write_bytes(b'sealed-not-key-bytes')
@@ -226,13 +227,13 @@ def test_release_key_storage_requires_a_readable_strong_backend(
 
     strong = Drive(
         ProviderId.WINDOWS_DPAPI.value
-        if verify_installation.sys.platform == 'win32'
+        if lifecycle.sys.platform == 'win32'
         else ProviderId.OS_KEYCHAIN.value
     )
     weak = Drive(ProviderId.MACHINE_DERIVED.value)
 
-    assert verify_installation._exercise_platform_key_storage(strong) is True
-    assert verify_installation._exercise_platform_key_storage(weak) is False
+    assert lifecycle._exercise_platform_key_storage(strong) is True
+    assert lifecycle._exercise_platform_key_storage(weak) is False
     assert dict(strong.rows)['platform_key_storage']['status'] == 'passed'
     assert dict(weak.rows)['platform_key_storage']['status'] == 'failed'
     assert len(weak.retained) == 1
@@ -299,7 +300,7 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
             return True
 
     monkeypatch.setattr(
-        verify_installation, '_exercise_custody', lambda _drive: events.append(('custody',)) or True,
+        lifecycle, '_exercise_custody', lambda _drive: events.append(('custody',)) or True,
     )
 
     def daemon_lifecycle(_drive, _args, *, index_published):
@@ -307,14 +308,14 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
         return True, True
 
     monkeypatch.setattr(
-        verify_installation, '_exercise_daemon_lifecycle', daemon_lifecycle,
+        lifecycle, '_exercise_daemon_lifecycle', daemon_lifecycle,
     )
     monkeypatch.setattr(
-        verify_installation, '_exercise_sync',
+        lifecycle, '_exercise_sync',
         lambda _drive: events.append(('sync',)),
     )
     monkeypatch.setattr(
-        verify_installation, '_exercise_forget',
+        lifecycle, '_exercise_forget',
         lambda _drive: events.append(('forget',)),
     )
     monkeypatch.setattr(
@@ -324,7 +325,7 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
         verify_installation.runner, 'directory_bytes', lambda _root: 0,
     )
 
-    assert verify_installation._exercise_lifecycle(
+    assert lifecycle.exercise_lifecycle(
         Drive(), SimpleNamespace(repeats=1),
     ) is True
 
@@ -381,7 +382,7 @@ def test_an_unchanged_tree_is_measured_as_a_cache_aware_rebuild(
         def record(self, *_args, **_kwargs):
             return None
 
-    verify_installation._measure_envelope(
+    measurements.measure_envelope(
         Drive(),
         SimpleNamespace(
             repeats=1,
@@ -440,7 +441,7 @@ def test_memory_write_measurements_use_distinct_records(
         'status_warm', 'memory_write_ack', 'version_probe', 'recall_first',
         'recall_warm', 'refresh_warm_rebuild',
     )
-    verify_installation._measure_envelope(
+    measurements.measure_envelope(
         Drive(),
         SimpleNamespace(repeats=3, measurement_obligations=obligations),
         index_published=True,

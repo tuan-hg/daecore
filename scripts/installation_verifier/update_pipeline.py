@@ -1,0 +1,159 @@
+"""Read an installation's state through the update probe and compare it across an update."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+_UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
+
+
+_PROBE_SCHEMA = 4
+
+
+def update_pipeline_readback(
+    drive, *, python=None, probe_models=False, verify_vectors=True,
+):
+    script = _UPDATE_PROBE.read_text(encoding='utf-8') + (
+        f'\nprint(json.dumps(snapshot(probe_models={probe_models!r}, '
+        f'verify_vectors={verify_vectors!r}), sort_keys=True))\n'
+    )
+    outcome = drive.probe_python(script, python=python, timeout=300)
+    try:
+        payload = json.loads(outcome.stdout) if outcome.ok else None
+    except (TypeError, ValueError):
+        payload = None
+    if not isinstance(payload, dict) or payload.get('schema') != _PROBE_SCHEMA:
+        payload = None
+    return outcome, payload
+
+
+_FIELD_MAPS = frozenset({'records', 'events', 'stored_records', 'stored_events'})
+
+
+def pipeline_evidence(state):
+    """A readback for the receipt: counts, identities, and digests, never field maps."""
+    if not isinstance(state, dict):
+        return {}
+    return {key: value for key, value in state.items() if key not in _FIELD_MAPS}
+
+
+def _entry_differences(label, before, after):
+    """Field-level differences between two ``{id: {field: digest}}`` maps."""
+    problems = [f'{label} {key} is missing afterwards' for key in sorted(before.keys() - after.keys())]
+    problems += [f'{label} {key} appeared' for key in sorted(after.keys() - before.keys())]
+    for key in sorted(before.keys() & after.keys()):
+        changed = sorted(
+            field for field in before[key].keys() | after[key].keys()
+            if before[key].get(field) != after[key].get(field)
+        )
+        if changed:
+            problems.append(f'{label} {key} changed {changed}')
+    return problems
+
+
+_PRESERVED_COUNTS = (
+    'memory_records', 'memory_events', 'memory_chunks',
+    'corpus_chunks', 'corpus_parents', 'corpus_atoms',
+)
+
+
+_DERIVED_DIGESTS = ('corpus_content_sha256', 'corpus_vectors_sha256', 'memory_vectors_sha256')
+
+
+# What a rollback restores exactly, beyond the canonical memory: a forward
+# update may legitimately change each of these.
+_RESTORED_IDENTITIES = (
+    'record_holds_sha256', 'corpus_rows_sha256', 'corpus_parent_rows_sha256', 'generation_pointer',
+    'update_state_sha256', 'pending_update_state_sha256', 'profile_record_sha256',
+)
+
+
+def pipeline_problems(before, after, *, candidate):
+    """Why *after* does not preserve *before*, as named problems; empty when it does.
+
+    Canonical records and their events are compared field by field, event
+    history in order, every stored record by id, every count exactly, and the
+    corpus source atoms by digest. Content and vector digests must also hold
+    while the embedding identity is unchanged. After a candidate update the
+    state must be fully current; after a restored predecessor it must equal
+    the state before: stored bytes, stamps, profile, and every restorable
+    identity included.
+    """
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return ['a pipeline readback is missing']
+    required = (
+        'records', 'events', 'event_order_sha256', 'stored_records', 'stored_events',
+        *_PRESERVED_COUNTS, 'corpus_atoms_sha256', 'embedding_identity', *_DERIVED_DIGESTS,
+        *_RESTORED_IDENTITIES,
+    )
+    missing = [key for key in required if key not in before or key not in after]
+    if missing:
+        return [f'a pipeline readback lacks {missing}']
+    problems = _entry_differences('record', before['records'], after['records'])
+    problems += _entry_differences('event', before['events'], after['events'])
+    if (
+        before['events'].keys() == after['events'].keys()
+        and before['event_order_sha256'] != after['event_order_sha256']
+    ):
+        problems.append('the event history order changed')
+    stored_before, stored_after = before['stored_records'], after['stored_records']
+    problems += [f'stored record {key} is missing afterwards' for key in sorted(stored_before.keys() - stored_after.keys())]
+    problems += [f'stored record {key} appeared' for key in sorted(stored_after.keys() - stored_before.keys())]
+    problems += [
+        f'{key} {before[key]} -> {after[key]}'
+        for key in _PRESERVED_COUNTS if before[key] != after[key]
+    ]
+    if before['corpus_atoms'] <= 0:
+        problems.append('the baseline holds no corpus atoms')
+    if before['corpus_atoms_sha256'] != after['corpus_atoms_sha256']:
+        problems.append('corpus source atoms changed')
+    if before['embedding_identity'] == after['embedding_identity']:
+        problems += [
+            f'{key} changed under the same embedding identity'
+            for key in _DERIVED_DIGESTS if before[key] != after[key]
+        ]
+    if after.get('maintenance_active') is not False:
+        problems.append('maintenance is still active')
+    if not after.get('projection_matches'):
+        problems.append('the memory projection does not match its records')
+    if after.get('pending_projection') != 0 or after.get('pending_withdrawals') != 0:
+        problems.append('projection work is still pending')
+    if not candidate:
+        # A rollback restores bytes; loading could hide a normalized change.
+        problems += [
+            f'stored record {key} changed its bytes'
+            for key in sorted(stored_before.keys() & stored_after.keys())
+            if stored_before[key] != stored_after[key]
+        ]
+        if before['stored_events'] != after['stored_events']:
+            problems.append('stored events changed their bytes or order')
+        problems += [
+            f'{key} differs from the predecessor before the update'
+            for key in (
+                'embedding_identity', 'fingerprints', 'drift',
+                'active_profile', 'profile_mode', *_RESTORED_IDENTITIES,
+            )
+            if before.get(key) != after.get(key)
+        ]
+        return problems
+    if after.get('drift') != []:
+        problems.append(f"drift remains: {after.get('drift')}")
+    if after.get('valid_corpus_vectors') != after['corpus_chunks']:
+        problems.append('some corpus vectors are missing or invalid')
+    placements = after.get('classifier_placements')
+    if not (
+        isinstance(placements, list) and len(placements) == 1
+        and {row.get('role') for row in placements} == {'bulk_classification'}
+        and all(
+            row.get('expected_provider') == row.get('actual_provider') and row.get('actual_provider')
+            for row in placements
+        )
+    ):
+        problems.append('classifier placements do not match the selected profile')
+    return problems
+
+
+def unchanged_pipeline_problems(before, after):
+    """Cleanup owes exact preservation and a still-valid serving candidate."""
+    return (pipeline_problems(before, after, candidate=False)
+            + pipeline_problems(after, after, candidate=True))

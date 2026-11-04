@@ -23,11 +23,15 @@ from zipfile import ZipFile
 
 import pytest
 from installation_verifier import (
+    doctor_readback,
     equivalence,
+    host_wiring,
+    lifecycle,
+    measurements,
+    memory_readback,
     receipt,
     runner,
     sandbox,
-    scenarios,
     tooling,
 )
 
@@ -168,7 +172,7 @@ def test_dependency_wheels_are_captured_and_bound_for_both_installers(box, tmp_p
 
     monkeypatch.setattr(runner.subprocess, 'run', child)
     drive.run('update')
-    scenarios.setup_installed(drive, '--accelerator', 'cpu')
+    host_wiring.setup_installed(drive, '--accelerator', 'cpu')
     constraint = box.root / 'candidate-dependencies' / 'constraints.txt'
     assert observed[0]['PIP_CONSTRAINT'] == observed[0]['UV_CONSTRAINT'] == constraint.as_uri()
     # A command that reinstalls the installed bytes by path runs without the pin.
@@ -1137,7 +1141,7 @@ def test_interrupted_restore_proves_the_registered_rollback_side(
         def retain_for_diagnosis(self, outcome):
             raise AssertionError(f'unexpected failure: {outcome}')
 
-    assert verify_installation._exercise_interrupted_restore(
+    assert lifecycle._exercise_interrupted_restore(
         FakeDrive(),
         tmp_path / 'checkpoint',
         rollback_token='quolvane',
@@ -1186,7 +1190,7 @@ def test_forget_safety_check_parses_pretty_json_instead_of_matching_whitespace(
         def retain_for_diagnosis(self, outcome):
             raise AssertionError(f'unexpected failure: {outcome}')
 
-    verify_installation._exercise_forget(FakeDrive())
+    lifecycle._exercise_forget(FakeDrive())
 
     assert status_calls == 2
     assert recorded['a_refused_forget_schedules_nothing']['status'] == (
@@ -1412,7 +1416,7 @@ def test_low_free_memory_does_not_replace_the_product_residency_gate(
     monkeypatch.setattr(verify_installation.runner, 'directory_bytes', lambda _root: 0)
     monkeypatch.setattr(verify_installation.sandbox, 'port_in_use', lambda _p: False)
 
-    verify_installation._exercise_lifecycle(
+    lifecycle.exercise_lifecycle(
         FakeDrive(),
         SimpleNamespace(repeats=1),
     )
@@ -1474,7 +1478,7 @@ def test_a_failing_run_writes_and_names_its_transcript(
         verify_installation.sandbox, 'port_in_use', lambda _port: False,
     )
     monkeypatch.setattr(verify_installation.sandbox, 'remove', lambda _box: None)
-    monkeypatch.setattr(verify_installation, '_close_all_remaining', lambda _d: None)
+    monkeypatch.setattr(measurements, '_close_all_remaining', lambda _d: None)
     monkeypatch.setattr(verify_installation, '_say', said.append)
 
     receipt_path = tmp_path / 'out' / 'installation-verification.json'
@@ -1544,7 +1548,7 @@ def test_a_clean_run_removes_the_previous_runs_transcript(
     )
     monkeypatch.setattr(verify_installation.sandbox, 'remove', lambda _box: None)
     monkeypatch.setattr(
-        verify_installation, '_close_all_remaining', lambda _d: None,
+        measurements, '_close_all_remaining', lambda _d: None,
     )
     monkeypatch.setattr(verify_installation, '_say', lambda _line: None)
 
@@ -1618,8 +1622,8 @@ def test_model_cache_publication_happens_only_after_daemon_shutdown(
 
     tooling_root = tooling.ensure_root(tmp_path / 'tooling')
     monkeypatch.setattr(
-        verify_installation,
-        '_port_settles',
+        lifecycle,
+        'port_settles',
         lambda *_args, **_kwargs: False,
     )
     published_from = []
@@ -1671,7 +1675,7 @@ def test_an_unlisted_attention_reason_is_not_accepted() -> None:
         _attention('models.acceleration.health', 'acceleration_not_active'),
         _attention('background.services.health', 'service_unresponsive'),
     ]
-    assert scenarios._supported_update_attention(rows) is False
+    assert doctor_readback._supported_update_attention(rows) is False
 
 
 # --- projection poll ----------------------------------------------------------
@@ -1685,7 +1689,7 @@ def test_the_poll_returns_as_soon_as_the_answer_satisfies_the_reader() -> None:
     answers = iter([_outcome(''), _outcome(''), _outcome('1. quolvane ledger')])
     clock = iter([0.0, 0.4, 0.8, 1.2, 1.2])
     slept: list[float] = []
-    outcome, waited = scenarios.poll_until(
+    outcome, waited = memory_readback.poll_until(
         lambda: next(answers), lambda answer: 'quolvane' in answer.stdout,
         deadline_sec=20.0, interval_sec=0.5,
         clock=lambda: next(clock), sleep=slept.append,
@@ -1697,7 +1701,7 @@ def test_the_poll_returns_as_soon_as_the_answer_satisfies_the_reader() -> None:
 
 def test_the_poll_gives_up_at_the_deadline_with_the_last_output() -> None:
     clock = iter([0.0, 5.0, 25.0, 25.0])
-    outcome, waited = scenarios.poll_until(
+    outcome, waited = memory_readback.poll_until(
         lambda: _outcome('nothing yet'), lambda answer: 'quolvane' in answer.stdout,
         deadline_sec=20.0, interval_sec=0.5,
         clock=lambda: next(clock), sleep=lambda _s: None,
@@ -1714,7 +1718,7 @@ def test_the_poll_stops_on_a_command_that_did_not_run() -> None:
         calls.append(1)
         return _outcome('', accepted=False)
 
-    outcome, waited = scenarios.poll_until(
+    outcome, waited = memory_readback.poll_until(
         _run, lambda _answer: True, clock=lambda: 0.0, sleep=lambda _s: None,
     )
     assert outcome.accepted is False
@@ -1748,7 +1752,7 @@ def test_the_memory_readback_keeps_asking_while_the_write_is_only_pending() -> N
             return runner.Outcome(('daecore', *args), 0, next(answers), '', 1.0)
 
     clock = iter([0.0, 0.5, 1.0, 1.5])
-    outcome, found, evidence = scenarios.memory_search_readback(
+    outcome, found, evidence = memory_readback.memory_search_readback(
         FakeDrive(), token='promotaris',
         deadline_sec=20.0, interval_sec=0.5,
         clock=lambda: next(clock), sleep=lambda _s: None,
@@ -1769,7 +1773,7 @@ def test_the_memory_readback_gives_up_with_the_pending_write_on_record() -> None
             )
 
     clock = iter([0.0, 30.0, 30.0])
-    _outcome_, found, evidence = scenarios.memory_search_readback(
+    _outcome_, found, evidence = memory_readback.memory_search_readback(
         FakeDrive(), token='promotaris',
         deadline_sec=20.0, interval_sec=0.5,
         clock=lambda: next(clock), sleep=lambda _s: None,
@@ -1803,7 +1807,7 @@ def test_memory_readback_retries_only_the_documented_temporary_answers(code, ret
         def run(self, *_args, **_kwargs):
             return next(answers)
 
-    outcome, found, evidence = scenarios.memory_search_readback(
+    outcome, found, evidence = memory_readback.memory_search_readback(
         FakeDrive(), token='promotaris', clock=lambda: next(clock), sleep=lambda _: None,
     )
     assert cold.accepted is False and cold.ok is False
@@ -1822,7 +1826,7 @@ def test_memory_readback_fails_if_models_are_still_warming_at_the_deadline():
         def run(self, *_args, **_kwargs):
             return cold
 
-    outcome, found, evidence = scenarios.memory_search_readback(
+    outcome, found, evidence = memory_readback.memory_search_readback(
         FakeDrive(), token='promotaris', deadline_sec=1.0,
         clock=lambda: next(clock), sleep=lambda _: None,
     )

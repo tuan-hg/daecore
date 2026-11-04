@@ -4,7 +4,7 @@ import copy
 import json
 
 import pytest
-from installation_verifier import scenarios
+from installation_verifier import update_pipeline
 
 
 def complete_pipeline():
@@ -87,11 +87,11 @@ def complete_pipeline():
 def test_missing_or_divergent_pipeline_evidence_cannot_pass(field, value):
     before = complete_pipeline()
     after = copy.deepcopy(before)
-    assert scenarios._pipeline_problems(before, after, candidate=True) == []
+    assert update_pipeline.pipeline_problems(before, after, candidate=True) == []
     after[field] = value
-    assert scenarios._pipeline_problems(before, after, candidate=True)
+    assert update_pipeline.pipeline_problems(before, after, candidate=True)
     after.pop(field)
-    assert scenarios._pipeline_problems(before, after, candidate=True)
+    assert update_pipeline.pipeline_problems(before, after, candidate=True)
 
 
 def test_every_changed_record_or_event_field_is_named():
@@ -101,7 +101,7 @@ def test_every_changed_record_or_event_field_is_named():
     del after["events"]["evt_b"]
     after["events"]["evt_c"] = {"event_type": "f" * 64}
 
-    assert scenarios._pipeline_problems(before, after, candidate=True) == [
+    assert update_pipeline.pipeline_problems(before, after, candidate=True) == [
         "record mem_a changed ['updated_at']",
         "event evt_b is missing afterwards",
         "event evt_c appeared",
@@ -112,7 +112,7 @@ def test_embedding_change_still_requires_a_valid_vector_for_every_corpus_chunk()
     before = complete_pipeline()
     after = copy.deepcopy(before)
     after.update(embedding_identity={'model': 'new'}, valid_corpus_vectors=2)
-    assert scenarios._pipeline_problems(before, after, candidate=True) == [
+    assert update_pipeline.pipeline_problems(before, after, candidate=True) == [
         'some corpus vectors are missing or invalid',
     ]
 
@@ -121,7 +121,7 @@ def test_silent_classifier_provider_fallback_cannot_qualify_acceleration():
     before = complete_pipeline()
     after = copy.deepcopy(before)
     after["classifier_placements"][0]["actual_provider"] = "CPUExecutionProvider"
-    assert scenarios._pipeline_problems(before, after, candidate=True) == [
+    assert update_pipeline.pipeline_problems(before, after, candidate=True) == [
         'classifier placements do not match the selected profile',
     ]
 
@@ -134,9 +134,9 @@ def test_embedding_change_can_replace_vectors_but_cannot_change_canonical_memory
         corpus_vectors_sha256="e" * 64,
         memory_vectors_sha256="f" * 64,
     )
-    assert scenarios._pipeline_problems(before, after, candidate=True) == []
+    assert update_pipeline.pipeline_problems(before, after, candidate=True) == []
     after["records"]["mem_b"]["content"] = "e" * 64
-    assert scenarios._pipeline_problems(before, after, candidate=True) == [
+    assert update_pipeline.pipeline_problems(before, after, candidate=True) == [
         "record mem_b changed ['content']",
     ]
 
@@ -145,7 +145,7 @@ def test_embedding_change_can_replace_vectors_but_cannot_change_canonical_memory
 def test_cleanup_requires_exact_preservation_and_candidate_validity(change):
     before = complete_pipeline()
     after = copy.deepcopy(before)
-    assert scenarios._unchanged_pipeline_problems(before, after) == []
+    assert update_pipeline.unchanged_pipeline_problems(before, after) == []
     if change == 'held_bytes':
         after['stored_records']['mem_held'] = 'e' * 64
     elif change == 'embedding':
@@ -155,7 +155,7 @@ def test_cleanup_requires_exact_preservation_and_candidate_validity(change):
         after['valid_corpus_vectors'] = 0
     else:
         after['classifier_placements'][0]['actual_provider'] = 'unexpected provider'
-    assert scenarios._unchanged_pipeline_problems(before, after)
+    assert update_pipeline.unchanged_pipeline_problems(before, after)
 
 
 @pytest.mark.parametrize("defect", ["all_corpus_lost", "one_atom_lost"])
@@ -167,7 +167,7 @@ def test_embedding_change_cannot_hide_lost_corpus_content(defect):
         after.update(corpus_chunks=0, valid_corpus_vectors=0)
     else:
         after["corpus_atoms_sha256"] = "e" * 64
-    assert scenarios._pipeline_problems(before, after, candidate=True)
+    assert update_pipeline.pipeline_problems(before, after, candidate=True)
 
 
 @pytest.mark.parametrize("field,value", [
@@ -189,10 +189,10 @@ def test_a_restored_predecessor_must_equal_its_state_before_the_update(field, va
     # The predecessor probe does not check vectors or place classifiers.
     before.update(valid_corpus_vectors=None, classifier_placements=None)
     after = copy.deepcopy(before)
-    assert scenarios._pipeline_problems(before, after, candidate=False) == []
+    assert update_pipeline.pipeline_problems(before, after, candidate=False) == []
     after[field] = value
     assert f'{field} differs from the predecessor before the update' in (
-        scenarios._pipeline_problems(before, after, candidate=False)
+        update_pipeline.pipeline_problems(before, after, candidate=False)
     )
 
 
@@ -217,7 +217,7 @@ def test_a_rollback_must_restore_stored_bytes_that_loading_could_normalize(defec
     else:
         after["event_order_sha256"] = "e" * 64
 
-    assert problem in scenarios._pipeline_problems(before, after, candidate=False)
+    assert problem in update_pipeline.pipeline_problems(before, after, candidate=False)
 
 
 def test_a_forward_update_may_rewrite_stored_bytes_and_identities_but_not_lose_records():
@@ -226,17 +226,17 @@ def test_a_forward_update_may_rewrite_stored_bytes_and_identities_but_not_lose_r
     # A migration may rewrite payloads, and the update moves the selection.
     after["stored_records"] = {key: "e" * 64 for key in before["stored_records"]}
     after["stored_events"] = ["e" * 64, "f" * 64]
-    after.update({key: "e" * 64 for key in scenarios._RESTORED_IDENTITIES})
-    assert scenarios._pipeline_problems(before, after, candidate=True) == []
+    after.update({key: "e" * 64 for key in update_pipeline._RESTORED_IDENTITIES})
+    assert update_pipeline.pipeline_problems(before, after, candidate=True) == []
 
     del after["stored_records"]["mem_held"]
-    assert scenarios._pipeline_problems(before, after, candidate=True) == [
+    assert update_pipeline.pipeline_problems(before, after, candidate=True) == [
         "stored record mem_held is missing afterwards",
     ]
 
 
 def test_the_receipt_view_of_a_readback_carries_no_field_maps():
-    evidence = scenarios._pipeline_evidence(complete_pipeline())
+    evidence = update_pipeline.pipeline_evidence(complete_pipeline())
 
     assert not {'records', 'events', 'stored_records', 'stored_events'} & evidence.keys()
     assert evidence['memory_records'] == 2

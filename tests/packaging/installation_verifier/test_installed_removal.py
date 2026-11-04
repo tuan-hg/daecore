@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from installation_verifier import profiles, runner, scenarios
+from installation_verifier import daemon_readiness, profiles, removal, runner
 
 _PURGE_DEFECTS = ('failed-purge', 'home-left', 'still-wired', 'empty-mcp-entry', 'still-instructions',
                   'lost-host-content', 'unrecorded-purge', 'record-unknown', 'daemon-running', 'process-left')
@@ -40,7 +40,7 @@ def test_the_residue_check_allows_exactly_the_model_queue_lock_files():
     created = {path.name for path in lifecycle_control_dir().iterdir()}
 
     assert set(_MODEL_QUEUE_FILES) == created
-    assert scenarios._MODEL_QUEUE_LOCKS == {name for name in created if name.endswith('.lock')}
+    assert removal._MODEL_QUEUE_LOCKS == {name for name in created if name.endswith('.lock')}
 
 
 @pytest.mark.parametrize('defect', [None, *_PURGE_DEFECTS, *_PACKAGE_DEFECTS, *_RESIDUE_DEFECTS])
@@ -147,9 +147,9 @@ def test_full_removal_requires_purge_package_removal_and_no_setup_residue(tmp_pa
         def retain_for_diagnosis(self, _outcome):
             pass
 
-    monkeypatch.setattr(scenarios, '_port_settles', lambda *a, **k: defect == 'daemon-running')
+    monkeypatch.setattr(daemon_readiness, 'port_settles', lambda *a, **k: defect == 'daemon-running')
 
-    removed = scenarios.exercise_full_removal(Drive(), installer_python=Path('installer-python'))
+    removed = removal.exercise_full_removal(Drive(), installer_python=Path('installer-python'))
 
     purge, package, residue = profiles.FULL_REMOVAL_SCENARIOS
     assert removed is (defect is None)
@@ -266,8 +266,8 @@ def test_removal_requires_retention_and_real_readback(tmp_path, monkeypatch, def
         def retain_for_diagnosis(self, outcome):
             pass
 
-    monkeypatch.setattr(scenarios, '_port_settles', lambda *a, **k: defect == 'daemon-running')
-    assert scenarios.exercise_removal(Drive()) is (defect is None)
+    monkeypatch.setattr(daemon_readiness, 'port_settles', lambda *a, **k: defect == 'daemon-running')
+    assert removal.exercise_removal(Drive()) is (defect is None)
     if defect is None:
         assert records['uninstall_retains_memory_bundle']['status'] == 'passed'
         assert records['setup_adopts_retained_memory']['status'] == 'passed'
