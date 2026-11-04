@@ -422,6 +422,142 @@ def wait_for_peer_daemon(
     return False
 
 
+# One accepted child gets this many readiness intervals, none longer than the ceiling.
+_START_ATTEMPTS = 3
+_ATTEMPT_CEILING_SEC = 300.0
+
+
+class _DaemonStart:
+    """One elected spawner: its budget, and the one child it may create."""
+
+    def __init__(self, host, port, explicit_url, install_transaction_id, budget_sec, cleanup):
+        self.host, self.port, self.explicit_url = host, port, explicit_url
+        self.install_transaction_id = install_transaction_id
+        self.caller_deadline = budget_sec is not None
+        self.cleanup = cleanup
+        self.base_timeout = _spawn_timeout()
+        self.budget = SpawnBudget(
+            float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
+            if budget_sec is None
+            else max(0.0, float(budget_sec))
+        )
+        self.spawned_process = None
+        self.awaiting_peer = False
+
+    def out_of_budget(self) -> bool:
+        if not self.budget.exceeded:
+            return False
+        self._note_budget_exceeded()
+        return True
+
+    def _note_budget_exceeded(self) -> None:
+        stderr_note(budget_exceeded_message(self.host, self.port), bounded=True)
+
+    def follow_peer(self) -> bool:
+        return wait_for_peer_daemon(
+            self.host, self.port, explicit_url=self.explicit_url,
+            timeout_sec=self.budget.remaining() if self.caller_deadline else None,
+            install_transaction_id=self.install_transaction_id,
+        )
+
+    def clear_stale_daemon(self) -> bool:
+        """Replace an untrusted daemon on the endpoint; False when that failed."""
+        if (not identity.tcp_alive(self.host, self.port)
+                or trust.daemon_trusted(self.host, self.port, explicit_url=self.explicit_url)):
+            return True
+        # Election and identity probes can exhaust an explicit caller
+        # deadline. Never begin a destructive drain after it expires.
+        if self.caller_deadline and self.out_of_budget():
+            return False
+        if not replacement.recover_untrusted_daemon(self.host, self.port):
+            stderr_note(f'daecore: Daecore at {self.host}:{self.port} could not be replaced safely.', bounded=True)
+            return False
+        if not self.caller_deadline:
+            # Graceful drain can consume the whole default startup
+            # allowance. Once it stops the old daemon, retain the same
+            # startup opportunity that the former outer callers gave it.
+            self.budget = SpawnBudget(self.budget.total_seconds)
+        return True
+
+    def run_attempts(self) -> bool:
+        for attempt in range(1, _START_ATTEMPTS + 1):
+            if self.out_of_budget():
+                return False
+            allowance = min(self.base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING_SEC)
+            # Don't re-spawn if a previous attempt's daemon eventually bound
+            # while the spawner was waiting between attempts.
+            if attempt > 1 and identity.tcp_alive(self.host, self.port):
+                return wait_for_daemon(
+                    self.host, self.port, timeout_sec=self.budget.cap_timeout(allowance),
+                    explicit_url=self.explicit_url, spawned_process=self.spawned_process,
+                )
+            outcome = self._create_child()
+            if outcome is None:
+                outcome = self._await_readiness(attempt, allowance)
+            if outcome is not None:
+                return outcome
+        return False
+
+    def _create_child(self) -> bool | None:
+        """Create the one child unless it exists or something listens; an answer ends the start."""
+        from daecore.daemon.spawn_guard import is_peer_startup
+
+        if self.spawned_process is not None or self.awaiting_peer or identity.tcp_alive(self.host, self.port):
+            return None
+        if self.out_of_budget():
+            return False
+        try:
+            created = (
+                spawn_detached(self.host, self.port, install_transaction_id=self.install_transaction_id)
+                if self.install_transaction_id is not None
+                else spawn_detached(self.host, self.port)
+            )
+        except runtime_selection.DaemonRuntimeError as exc:
+            stderr_note(f'daecore: Daecore start refused — {exc}', bounded=True)
+            return False
+        if _is_spawn_process_monitor(created):
+            self.spawned_process = created
+            self.cleanup.callback(spawn_tracking.finish_spawn_attempt, created)
+            return None
+        if created is None:
+            # Acceptance without a monitor is uncertainty, not proof
+            # that no child exists. Further intervals only wait.
+            self.awaiting_peer = True
+            return None
+        return self.follow_peer() if is_peer_startup(created) else False
+
+    def _await_readiness(self, attempt: int, allowance: float) -> bool | None:
+        """Wait one interval for the daemon; None means the next attempt may run."""
+        timeout = self.budget.cap_timeout(allowance)
+        if timeout <= 0:
+            self._note_budget_exceeded()
+            return False
+        wait_kwargs = {
+            'timeout_sec': timeout,
+            'explicit_url': self.explicit_url,
+        }
+        if self.spawned_process is not None:
+            wait_kwargs['spawned_process'] = self.spawned_process
+        if wait_for_daemon(self.host, self.port, **wait_kwargs):
+            # The bounded wait already checks ownership, runtime, health and
+            # startup publication. A second probe can transiently fail after
+            # that success, outside the wait's retry and deadline handling.
+            return True
+        if spawn_tracking.spawn_wait_disposition(self.spawned_process) != 'wait':
+            stderr_note(
+                'daecore: Daecore refused or exited during startup; check '
+                f'{startup_files.boot_log_path(home())} for the startup result.',
+                bounded=True,
+            )
+            return False
+        stderr_note(
+            f"daecore:attempt {attempt} timed out after {timeout:.0f}s; "
+            f"{'retrying' if attempt < _START_ATTEMPTS else 'giving up'}.",
+            bounded=True,
+        )
+        return False if self.out_of_budget() else None
+
+
 def spawn_and_wait(
     host: str,
     port: int,
@@ -453,129 +589,22 @@ def spawn_and_wait(
         render_daemon_spawn_refusal,
     )
 
-    _ATTEMPT_CEILING = 300.0
-    base_timeout = _spawn_timeout()
-    budget = SpawnBudget(
-        float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
-        if budget_sec is None
-        else max(0.0, float(budget_sec))
-    )
-    spawned_process = None
-    awaiting_peer = False
     with contextlib.ExitStack() as cleanup:
-        if budget.exceeded:
-            stderr_note(budget_exceeded_message(host, port), bounded=True)
+        start = _DaemonStart(host, port, explicit_url, install_transaction_id, budget_sec, cleanup)
+        if start.out_of_budget():
             return False
-        elected = cleanup.enter_context(spawn_lock(timeout_sec=budget.cap_timeout(5.0)))
+        elected = cleanup.enter_context(spawn_lock(timeout_sec=start.budget.cap_timeout(5.0)))
         if not elected:
-            return wait_for_peer_daemon(
-                host, port, explicit_url=explicit_url,
-                timeout_sec=budget.remaining() if budget_sec is not None else None,
-                install_transaction_id=install_transaction_id,
-            )
+            return start.follow_peer()
         refusal = daemon_spawn_refusal(install_transaction_id=install_transaction_id)
         if refusal is not None:
             if is_peer_startup(refusal):
-                return wait_for_peer_daemon(
-                    host, port, explicit_url=explicit_url,
-                    timeout_sec=budget.remaining() if budget_sec is not None else None,
-                    install_transaction_id=install_transaction_id,
-                )
+                return start.follow_peer()
             render_daemon_spawn_refusal(refusal, bounded=True)
             return False
-        if recover_untrusted and identity.tcp_alive(host, port):
-            if not trust.daemon_trusted(host, port, explicit_url=explicit_url):
-                # Election and identity probes can exhaust an explicit caller
-                # deadline. Never begin a destructive drain after it expires.
-                if budget_sec is not None and budget.exceeded:
-                    stderr_note(budget_exceeded_message(host, port), bounded=True)
-                    return False
-                if not replacement.recover_untrusted_daemon(host, port):
-                    stderr_note(f'daecore: Daecore at {host}:{port} could not be replaced safely.', bounded=True)
-                    return False
-                if budget_sec is None:
-                    # Graceful drain can consume the whole default startup
-                    # allowance. Once it stops the old daemon, retain the same
-                    # startup opportunity that the former outer callers gave it.
-                    budget = SpawnBudget(budget.total_seconds)
-        for attempt in range(1, 4):  # 3 attempts total
-            if budget.exceeded:
-                stderr_note(budget_exceeded_message(host, port), bounded=True)
-                return False
-            if attempt > 1:
-                # Don't re-spawn if a previous attempt's daemon eventually bound
-                # while the spawner was waiting between attempts.
-                if identity.tcp_alive(host, port):
-                    ready = wait_for_daemon(
-                        host, port,
-                        timeout_sec=budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING)),
-                        explicit_url=explicit_url,
-                        spawned_process=spawned_process,
-                    )
-                    return ready
-            if spawned_process is None and not awaiting_peer and not identity.tcp_alive(host, port):
-                if budget.exceeded:
-                    stderr_note(budget_exceeded_message(host, port), bounded=True)
-                    return False
-                try:
-                    spawn_refusal = (
-                        spawn_detached(
-                            host,
-                            port,
-                            install_transaction_id=install_transaction_id,
-                        )
-                        if install_transaction_id is not None
-                        else spawn_detached(host, port)
-                    )
-                except runtime_selection.DaemonRuntimeError as exc:
-                    stderr_note(f'daecore: Daecore start refused — {exc}', bounded=True)
-                    return False
-                if _is_spawn_process_monitor(spawn_refusal):
-                    spawned_process = spawn_refusal
-                    cleanup.callback(spawn_tracking.finish_spawn_attempt, spawned_process)
-                elif spawn_refusal is not None:
-                    if is_peer_startup(spawn_refusal):
-                        return wait_for_peer_daemon(
-                            host, port, explicit_url=explicit_url,
-                            timeout_sec=budget.remaining() if budget_sec is not None else None,
-                            install_transaction_id=install_transaction_id,
-                        )
-                    return False
-                else:
-                    # Acceptance without a monitor is uncertainty, not proof
-                    # that no child exists. Further intervals only wait.
-                    awaiting_peer = True
-            timeout = budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING))
-            if timeout <= 0:
-                stderr_note(budget_exceeded_message(host, port), bounded=True)
-                return False
-            wait_kwargs = {
-                'timeout_sec': timeout,
-                'explicit_url': explicit_url,
-            }
-            if spawned_process is not None:
-                wait_kwargs['spawned_process'] = spawned_process
-            if wait_for_daemon(host, port, **wait_kwargs):
-                # The bounded wait already checks ownership, runtime, health and
-                # startup publication. A second probe can transiently fail after
-                # that success, outside the wait's retry and deadline handling.
-                return True
-            if spawn_tracking.spawn_wait_disposition(spawned_process) != 'wait':
-                stderr_note(
-                    'daecore: Daecore refused or exited during startup; check '
-                    f'{startup_files.boot_log_path(home())} for the startup result.',
-                    bounded=True,
-                )
-                return False
-            stderr_note(
-                f"daecore:attempt {attempt} timed out after {timeout:.0f}s; "
-                f"{'retrying' if attempt < 3 else 'giving up'}.",
-                bounded=True,
-            )
-            if budget.exceeded:
-                stderr_note(budget_exceeded_message(host, port), bounded=True)
-                return False
-        return False
+        if recover_untrusted and not start.clear_stale_daemon():
+            return False
+        return start.run_attempts()
 
 
 __all__ = [

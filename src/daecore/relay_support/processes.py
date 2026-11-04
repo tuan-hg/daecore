@@ -187,19 +187,8 @@ def stop_process(pid: int, start: str, *, timeout: float) -> bool:
     kernel without pidfds) no signal is safe, so its exit is only awaited. An
     unobservable token signals nothing.
     """
-    import signal
-
     if os.name == 'nt':
-        try:
-            with pinned_windows_process(pid) as (kernel, handle, observed):
-                if observed != start or kernel.WaitForSingleObject(handle, 0) == 0:
-                    return True
-                kernel.TerminateProcess(handle, 1)
-                return kernel.WaitForSingleObject(handle, int(timeout * 1000)) == 0
-        except ProcessLookupError:
-            return True
-        except OSError:
-            return False
+        return _stop_windows_process(pid, start, timeout)
     pin = None
     try:
         if hasattr(os, 'pidfd_open'):
@@ -209,22 +198,7 @@ def stop_process(pid: int, start: str, *, timeout: float) -> bool:
                 return True
             except OSError:
                 pass
-        if pin is not None:
-            import select
-
-            observed = process_start_token(pid)
-            if observed is None:
-                return False
-            if observed != start:
-                return True
-            signal.pidfd_send_signal(pin, signal.SIGTERM)
-            return bool(select.select([pin], [], [], timeout)[0])
-        deadline = time.monotonic() + timeout
-        while process_start_token(pid) in (start, None):
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.1)
-        return True
+        return _await_exit(pid, start, timeout) if pin is None else _signal_pinned(pin, pid, start, timeout)
     except ProcessLookupError:
         return True
     except OSError:
@@ -232,3 +206,40 @@ def stop_process(pid: int, start: str, *, timeout: float) -> bool:
     finally:
         if pin is not None:
             os.close(pin)
+
+
+def _stop_windows_process(pid: int, start: str, timeout: float) -> bool:
+    try:
+        with pinned_windows_process(pid) as (kernel, handle, observed):
+            if observed != start or kernel.WaitForSingleObject(handle, 0) == 0:
+                return True
+            kernel.TerminateProcess(handle, 1)
+            return kernel.WaitForSingleObject(handle, int(timeout * 1000)) == 0
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+
+
+def _signal_pinned(pin: int, pid: int, start: str, timeout: float) -> bool:
+    """Signal the process a pidfd holds, once its start still matches."""
+    import select
+    import signal
+
+    observed = process_start_token(pid)
+    if observed is None:
+        return False
+    if observed != start:
+        return True
+    signal.pidfd_send_signal(pin, signal.SIGTERM)
+    return bool(select.select([pin], [], [], timeout)[0])
+
+
+def _await_exit(pid: int, start: str, timeout: float) -> bool:
+    """Without a pin no signal is safe, so an exit is only awaited."""
+    deadline = time.monotonic() + timeout
+    while process_start_token(pid) in (start, None):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True

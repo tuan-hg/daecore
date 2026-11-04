@@ -191,6 +191,38 @@ def _runtime_fingerprint_matches(value) -> bool:
     return isinstance(value, str) and value == expected
 
 
+def _pid_published_for(pidfile: dict, host: str, port: int) -> int | None:
+    """The pid a pidfile publishes for exactly ``host:port``, or None."""
+    try:
+        raw_pid = pidfile["pid"]
+        raw_port = pidfile["port"]
+        if isinstance(raw_pid, bool) or isinstance(raw_port, bool):
+            return None
+        pid = int(raw_pid)
+        claimed_port = int(raw_port)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (
+        pid <= 0
+        or not 1 <= claimed_port <= 65535
+        or str(pidfile.get("host")) != host
+        or claimed_port != port
+    ):
+        return None
+    return pid
+
+
+def _health_names_pid(health: dict | None, pid: int) -> bool:
+    """Whether a health document, when there is one, names this process."""
+    if health is None:
+        return True
+    try:
+        raw_pid = health["pid"]
+        return not isinstance(raw_pid, bool) and int(raw_pid) == pid
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def _pidfile_claims_daemon(
     host: str,
     port: int,
@@ -217,33 +249,11 @@ def _pidfile_claims_daemon(
     record = pidfile_record() if record is None else record
     if record is None or record.kind != 'current':
         return False
-    pidfile = record.fields
-    try:
-        raw_pid = pidfile["pid"]
-        raw_port = pidfile["port"]
-        if isinstance(raw_pid, bool) or isinstance(raw_port, bool):
-            return False
-        pid = int(raw_pid)
-        claimed_port = int(raw_port)
-    except (KeyError, TypeError, ValueError):
+    pid = _pid_published_for(record.fields, host, port)
+    if pid is None or not processes.pid_is_alive(pid) or not _health_names_pid(health, pid):
         return False
-    if (
-        pid <= 0
-        or not 1 <= claimed_port <= 65535
-        or str(pidfile.get("host")) != host
-        or claimed_port != port
-    ):
-        return False
-    if not processes.pid_is_alive(pid):
-        return False
-    if health is not None:
-        try:
-            health_pid = int(health["pid"])
-        except (KeyError, TypeError, ValueError):
-            return False
-        if health_pid != pid:
-            return False
 
+    pidfile = record.fields
     executable = pidfile.get("python_executable") or processes.process_executable(pid)
     if executable and not _same_python_environment(str(executable)):
         return False
@@ -345,34 +355,8 @@ def owned_daemon_pid(
     record = pidfile_record()
     if record is None or record.kind not in {'current', 'unsupported'}:
         return None
-    pidfile = record.fields
-    try:
-        raw_pid = pidfile["pid"]
-        raw_port = pidfile["port"]
-        if isinstance(raw_pid, bool) or isinstance(raw_port, bool):
-            return None
-        pid = int(raw_pid)
-        claimed_port = int(raw_port)
-    except (KeyError, TypeError, ValueError):
-        return None
-    if (
-        pid <= 0
-        or not 1 <= claimed_port <= 65535
-        or str(pidfile.get("host")) != host
-        or claimed_port != port
-    ):
-        return None
-    if health is not None:
-        try:
-            raw_health_pid = health['pid']
-            if isinstance(raw_health_pid, bool):
-                return None
-            health_pid = int(raw_health_pid)
-        except (KeyError, TypeError, ValueError):
-            return None
-        if health_pid != pid:
-            return None
-    if not processes.pid_is_alive(pid):
+    pid = _pid_published_for(record.fields, host, port)
+    if pid is None or not _health_names_pid(health, pid) or not processes.pid_is_alive(pid):
         return None
     return pid
 
