@@ -113,7 +113,7 @@ class UninstallReport:
     """Result of running an `UninstallItem`."""
 
     item: UninstallItem
-    status: str  # 'removed' | 'noop' | 'skip' | 'error'
+    status: str  # 'removed' | 'noop' | 'skip' | 'warn' | 'deferred' | 'error'
     detail: str = ''
 
 
@@ -1051,7 +1051,7 @@ def remove_bundle_custody(
 
 
 def remove_home_root(
-    daecore_home: Path | None = None, *, dry_run: bool = False,
+    daecore_home: Path | None = None, *, dry_run: bool = False, keep_runtime: bool = False,
 ) -> UninstallReport:
     """`--purge` final step: remove the (bundle-stripped) home directory itself
     so nothing of this home survives, including the now-empty ``projects/``
@@ -1061,6 +1061,9 @@ def remove_home_root(
     exact key deletion, and custody-directory removal have been proved, so a
     failure here is residual empty-home/runtime cleanup rather than stranded
     ciphertext.
+
+    ``keep_runtime`` leaves the runtime and so the home for the launcher,
+    which removes both once this process has exited.
     """
     target = daecore_home if daecore_home is not None else home()
     item = UninstallItem(
@@ -1079,6 +1082,14 @@ def remove_home_root(
         return UninstallReport(item=item, status='error', detail=danger)
     if dry_run:
         return UninstallReport(item=item, status='removed', detail=f'dry-run: would remove {target}')
+    if keep_runtime:
+        failed = [
+            report.detail for entry in target.iterdir() if entry.name.casefold() != _RUNTIME_DIRNAME
+            if (report := _remove_path(entry, dry_run=False)).status == 'error'
+        ]
+        if failed:
+            return UninstallReport(item=item, status='error', detail='; '.join(failed))
+        return UninstallReport(item=item, status='deferred', detail=f'{target} goes when this command exits')
     try:
         shutil.rmtree(physical_path(target))
     except OSError as exc:

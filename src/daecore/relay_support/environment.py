@@ -6,8 +6,13 @@ import os
 HANDOFF_ENV_VARS = frozenset({
     'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME',
     'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
-    'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND',
+    'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND', 'DAECORE_LAUNCHER_WAITING',
 })
+
+# A runtime's exit status asking the launcher waiting for it to remove the
+# runtime. The launcher deletes files on seeing it, so it must never be a value
+# a failing process could return by accident. It stops at the launcher.
+REMOVE_RUNTIME_EXIT = 0x44414543
 
 _CAPTURED_HANDOFFS = None
 

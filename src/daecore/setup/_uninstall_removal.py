@@ -9,9 +9,11 @@ from ._uninstall_runtime import remove_root, stop_daemon
 
 
 class RemovalExecution:
-    def __init__(self, plan: types.ApprovedUninstallPlan, checkpoint, completed_steps, on_notice):
+    def __init__(self, plan: types.ApprovedUninstallPlan, checkpoint, completed_steps, on_notice,
+                 leave_runtime: bool = False):
         self.checkpoint = checkpoint
         self.on_notice = on_notice
+        self.leave_runtime = leave_runtime
         self.items = plan.items
         self.dry_run = plan.dry_run
         self.purge = plan.purge
@@ -107,7 +109,7 @@ class RemovalExecution:
         else:
             self.system_reports = reduce_home_to_bundle(
                 self.system_home, dry_run=self.dry_run,
-                remove_runtime=lambda p: remove_root(p, dry_run=self.dry_run),
+                remove_runtime=lambda p: remove_root(p, dry_run=self.dry_run, leave_for_launcher=self.leave_runtime),
             )
             if not self.dry_run and not any(r.status == 'error' for r in self.system_reports):
                 self.complete_step('home-reduced')
@@ -242,10 +244,11 @@ class RemovalExecution:
             if not self.custody_failed:
                 self.complete_step('custody-removed')
         if not self.custody_failed and 'home-removed' not in self.completed:
-            home_report = remove_home_root(self.system_home, dry_run=False)
+            home_report = remove_home_root(self.system_home, dry_run=False, keep_runtime=self.leave_runtime)
             self.system_reports.append(home_report)
             self.custody_failed = home_report.status == 'error'
-            if not self.custody_failed:
+            # Left for the launcher, the home is not gone yet, so recovery must not count it as gone.
+            if not self.custody_failed and not self.leave_runtime:
                 self.complete_step('home-removed')
 
     def _retain_bundle(self):
@@ -444,4 +447,4 @@ class RemovalExecution:
                 persistent=True,
                 error_stream=False,
             )
-        return types.UninstallResult(ok, verdict)
+        return types.UninstallResult(ok, verdict, runtime_left=self.leave_runtime)

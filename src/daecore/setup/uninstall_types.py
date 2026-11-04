@@ -37,3 +37,5 @@ class UninstallResult:
     success: bool
     detail: str
     refusal: dict | None = None
+    # The runtime stayed for the waiting launcher, which removes it only after a success.
+    runtime_left: bool = False

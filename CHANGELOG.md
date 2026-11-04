@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: uninstall finishes in one run on Windows (2026-11-04).** The
+  managed runtime ran the uninstall and could not delete itself, so a purge
+  stopped with files left behind and asked for a second run. The runtime now
+  stays whole until the command ends, and the launcher, which runs from
+  outside it, removes it and, after a purge, the empty home. If a file stays
+  busy, the command names the folder that remains and what to do.
+
 - **Changed: a false integrity alarm no longer needs a restore
   (2026-11-03).** A page breach now needs SQLite's own read of a store to
   fail, because the raw page check also fails on healthy pages: one a

@@ -400,6 +400,11 @@ daecore`), which must remove both launchers and the tool environment. Finally,
 no file under the sandbox's host roots may still carry setup's ownership
 markers.
 
+What the purge proves depends on where it runs. `quick` skips the models step,
+so setup selects no managed runtime and the purge runs from the tool
+environment. `update` purges from inside a managed runtime, which is what proves
+that the launcher finishes the removal on Windows.
+
 The per-user control directory is not part of the home. The purge removes its
 lock files, apart from the model queue's two, which a process running a model
 keeps open, and keeps the purge record by design, so a stale launcher cannot

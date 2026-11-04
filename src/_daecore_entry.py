@@ -58,7 +58,7 @@ suppress_windows_error_dialogs()
 # is a stable handoff point, not a second Daecore runtime; this integer lets the
 # managed runtime verify that the handoff logic understands its current
 # protocol without importing the full package from the seed.
-LAUNCHER_PROTOCOL_VERSION = 7
+LAUNCHER_PROTOCOL_VERSION = 8
 
 # BEGIN GENERATED RUNTIME USE
 class _runtime_control_UnsafeControlPathError(RuntimeError):
@@ -586,8 +586,10 @@ file_probe = SimpleNamespace(
 HANDOFF_ENV_VARS = frozenset({
     'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME',
     'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
-    'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND',
+    'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND', 'DAECORE_LAUNCHER_WAITING',
 })
+
+REMOVE_RUNTIME_EXIT = 0x44414543
 
 _CAPTURED_HANDOFFS = None
 
@@ -631,6 +633,9 @@ def child_environment(environ=None, *, handoff=None) -> dict[str, str]:
 # ``daecore.daemon.runtime.detect_seed_drift``). Exporting one env var
 # leaves version comparison and reporting in the real CLI.
 _SEED_ENV_VAR = "DAECORE_SEED_VENV"
+
+# How long a finished uninstall waits for the files of the runtime it left.
+RUNTIME_REMOVAL_WAIT_SECONDS = 20.0
 
 
 
@@ -1122,6 +1127,56 @@ def _reexec_target(home: Path, *, selection: RuntimeSelection | None = None) -> 
     )
 
 
+def remove_uninstalled_runtime(home: Path) -> int:
+    """Finish an uninstall by removing the runtime it ran from.
+
+    Windows refuses to delete a program while it runs, so the uninstall leaves
+    ``runtime/`` to this launcher, which runs from outside it and outlives it.
+    Its files free up as the child goes, and a scanner can hold them longer.
+    The pointer goes first: if a file stays busy, the next command must not
+    hand off to a runtime that is half gone.
+    """
+    import shutil
+    import stat
+    import time
+
+    root = home / "runtime"
+    # Retired runtimes can exceed the ordinary Windows path limit.
+    extended = "\\\\?\\" + os.path.abspath(root)
+
+    def clear_read_only(function, path, exc):
+        if function not in (os.unlink, os.rmdir):
+            raise exc
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    deadline = time.monotonic() + RUNTIME_REMOVAL_WAIT_SECONDS
+    while True:
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(root / "current")
+            # A file going during the walk raises this too, so only the check below says it finished.
+            with contextlib.suppress(FileNotFoundError):
+                shutil.rmtree(extended, onexc=clear_read_only)
+            if not file_probe.path_exists(root, follow_symlinks=False):
+                break
+            problem = "its files kept changing"
+        except OSError as exc:
+            problem = exception_reason(exc)
+        if time.monotonic() >= deadline:
+            print(
+                f"daecore: uninstall finished, but files remain in {root}: {problem}. "
+                "Close any program using them and run `daecore uninstall` again.",
+                file=sys.stderr,
+            )
+            return 1
+        time.sleep(0.1)
+    # A purge left nothing else here. An uninstall keeps its memory bundle, so this refuses.
+    with contextlib.suppress(OSError):
+        os.rmdir(home)
+    return 0
+
+
 def _run_real_cli() -> int | None:
     """Fall through to the real CLI once redirection is no longer in play.
 
@@ -1180,11 +1235,17 @@ def main() -> None:
     # Redirect the same logical command. The selected package validates
     # attempts, install journals and update ownership before using them.
     forwarded = {}
+    waiting = False
     if command == 'daecore':
         forwarded = {name: value for name in (
             'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME', 'DAECORE_INSTALL_TRANSACTION_ID',
             'DAECORE_UPDATE_CONVERGENCE',
         ) if (value := os.environ.get(name)) is not None}
+        # Windows waits for the child below. Only a launcher outside the
+        # runtimes can remove one, so only that launcher offers to.
+        waiting = os.name == 'nt' and not own_venv.is_relative_to((home / 'runtime').resolve())
+        if waiting:
+            forwarded['DAECORE_LAUNCHER_WAITING'] = '1'
     env = child_environment(handoff=forwarded)
     if (seed := _managed_seed_venv(own_venv)) is not None:
         env[_SEED_ENV_VAR] = str(seed)
@@ -1216,6 +1277,8 @@ def main() -> None:
                 kwargs[name] = stream
         try:
             proc = runtime_run(argv, env=env, **kwargs)
+            if waiting and proc.returncode == REMOVE_RUNTIME_EXIT:
+                sys.exit(remove_uninstalled_runtime(home))
         except KeyboardInterrupt:
             sys.exit(130)
         sys.exit(proc.returncode)

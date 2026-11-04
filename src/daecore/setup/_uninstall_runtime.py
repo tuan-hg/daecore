@@ -1,23 +1,43 @@
 """Prove daemon shutdown and remove installed runtime files."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from daecore import file_probe
+from daecore.relay_support.environment import handoff_value
 from daecore.term import reason
 
 
-def remove_root(runtime_root: Path, *, dry_run: bool):
+def launcher_removes_runtime(runtime_root: Path) -> bool:
+    """Whether the runtime stays for the launcher waiting outside it.
+
+    Windows refuses to delete a program while it runs, and this process runs
+    from the runtime with its compiled modules loaded. Its launcher runs from
+    the tool environment and outlives it, so that removal is the launcher's.
+    The tool environment's own package cannot do this work: it can be older
+    than this runtime, and uninstall deletes whatever it does not recognize.
+    A linked root is only unlinked, which needs no help.
+    """
+    if handoff_value('DAECORE_LAUNCHER_WAITING') is None or file_probe.path_is_symlink(runtime_root) \
+            or file_probe.path_is_junction(runtime_root):
+        return False
+    try:
+        return Path(sys.prefix).resolve().is_relative_to(runtime_root.resolve())
+    except OSError:
+        return False
+
+
+def remove_root(runtime_root: Path, *, dry_run: bool, leave_for_launcher: bool = False):
     """Remove `~/.daecore/runtime/` -- every side-by-side venv plus the
     `current`/`current.rollback` pointers.
 
-    On Windows the CURRENTLY-RUNNING process may itself be executing out of
-    a runtime venv (`daecore uninstall` invoked via `runtime/current` rather
-    than the tool seed venv); the busy interpreter file cannot be unlinked
-    while this process holds it open. Removal is best-effort and never
-    raises for that case -- whatever survives is reported back as a `warn`
-    status with a hint to retry after the process exits, so the rest
-    of uninstall still completes instead of crashing.
+    With no launcher waiting, the CURRENTLY-RUNNING process may itself be
+    executing out of a runtime venv, and on Windows its busy files cannot be
+    unlinked. Removal is best-effort and never raises for that case --
+    whatever survives is reported back as a `warn` status with a hint to retry
+    after the process exits, so the rest of uninstall still completes instead
+    of crashing.
     """
     from daecore.setup.uninstall import UninstallItem, UninstallReport
 
@@ -32,6 +52,8 @@ def remove_root(runtime_root: Path, *, dry_run: bool):
         return UninstallReport(
             item=item, status='removed', detail=f'dry-run: would remove {runtime_root}',
         )
+    if leave_for_launcher:
+        return UninstallReport(item=item, status='deferred', detail=f'{runtime_root} goes when this command exits')
     import os
     import shutil
     import stat

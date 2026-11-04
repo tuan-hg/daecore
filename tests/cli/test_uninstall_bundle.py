@@ -1603,3 +1603,136 @@ def _prepare_bundle_adoption(system_home, monkeypatch):
             return plan.orphan_manifest
         finally:
             plan.close()
+
+
+def _run_from_runtime(monkeypatch, home: Path) -> Path:
+    """Enter as a managed runtime whose launcher is waiting outside it."""
+    from tests._helpers.handoffs import capture_handoffs
+
+    running = home / 'runtime' / 'daecore-1'
+    (running / 'Scripts').mkdir(parents=True)
+    (running / 'Scripts' / 'python.exe').write_text('running', encoding='utf-8')
+    monkeypatch.setattr(sys, 'prefix', str(running))
+    monkeypatch.setenv('DAECORE_LAUNCHER_WAITING', '1')
+    capture_handoffs(monkeypatch)
+    return running
+
+
+def _stub_stopped_daemon(monkeypatch, home: Path) -> None:
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
+    _stub_bundle_proof(monkeypatch)
+    monkeypatch.setattr(daecore, '__version__', '1.2.3')
+
+
+@pytest.mark.parametrize('purge', [False, True], ids=['uninstall', 'purge'])
+def test_cmd_uninstall_leaves_only_its_running_runtime_to_the_waiting_launcher(tmp_path, monkeypatch, purge):
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
+    from daecore.relay_support.environment import REMOVE_RUNTIME_EXIT
+
+    home = _make_home(tmp_path)
+    _stub_stopped_daemon(monkeypatch, home)
+    running = _run_from_runtime(monkeypatch, home)
+    if purge:
+        import daecore.security.key_material as _km
+        monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
+        _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'removed'})
+
+    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=purge, yes=True, tmp=tmp_path))
+
+    assert rc == REMOVE_RUNTIME_EXIT
+    # A process must not delete the code it may still import, so all of it stays.
+    assert (running / 'Scripts' / 'python.exe').read_text(encoding='utf-8') == 'running'
+    assert (home / 'runtime' / 'current').read_text(encoding='utf-8') == 'daecore-1'
+    assert not (home / 'index.db.gen-0001').exists()
+    transaction = read_uninstall_transaction()
+    assert transaction.phase == 'complete'
+    if purge:
+        assert transaction.disposition == 'purged'
+        assert [entry.name for entry in home.iterdir()] == ['runtime']
+        assert 'home-removed' not in transaction.completed_steps
+    else:
+        assert transaction.disposition == 'uninstalled'
+        assert (home / 'projects' / 'default' / 'store.enc').exists()
+        assert uninstall.read_orphaned_manifest(home) is not None
+
+
+def test_failed_purge_keeps_its_runtime_and_asks_the_launcher_for_nothing(tmp_path, monkeypatch):
+    from daecore.cli.commands import setup as setup_commands
+
+    home = _make_home(tmp_path)
+    _stub_stopped_daemon(monkeypatch, home)
+    running = _run_from_runtime(monkeypatch, home)
+    import daecore.security.key_material as _km
+    monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
+    _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'failed'})
+
+    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path))
+
+    assert rc == 1
+    assert (running / 'Scripts' / 'python.exe').exists()
+
+
+def test_a_postcondition_failing_after_removal_asks_the_launcher_for_nothing(tmp_path, monkeypatch):
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon import uninstall_transaction
+
+    home = _make_home(tmp_path)
+    _stub_stopped_daemon(monkeypatch, home)
+    running = _run_from_runtime(monkeypatch, home)
+    monkeypatch.setattr(uninstall_transaction, 'verify_host_postimages', lambda _intent: (False, 'a host file changed'))
+
+    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
+
+    assert rc == 1
+    assert (running / 'Scripts' / 'python.exe').exists()
+    assert uninstall_transaction.read_uninstall_transaction().phase == 'recovery_failed'
+
+
+@pytest.mark.parametrize('setting', ['no-launcher', 'runs-elsewhere'])
+def test_cmd_uninstall_removes_the_runtime_itself_unless_it_runs_from_it(tmp_path, monkeypatch, setting):
+    from daecore.cli.commands import setup as setup_commands
+    from tests._helpers.handoffs import capture_handoffs
+
+    home = _make_home(tmp_path)
+    _stub_stopped_daemon(monkeypatch, home)
+    _run_from_runtime(monkeypatch, home)
+    if setting == 'no-launcher':
+        monkeypatch.delenv('DAECORE_LAUNCHER_WAITING', raising=False)
+        capture_handoffs(monkeypatch)
+    else:
+        monkeypatch.setattr(sys, 'prefix', str(tmp_path / 'seed'))
+
+    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
+
+    assert rc == 0
+    assert not (home / 'runtime').exists()
+
+
+def test_recovery_inside_another_command_never_leaves_the_runtime(tmp_path, monkeypatch):
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon import uninstall_transaction
+    from daecore.setup import uninstall_execution
+
+    home = _make_home(tmp_path)
+    _stub_stopped_daemon(monkeypatch, home)
+    _run_from_runtime(monkeypatch, home)
+    original_apply = uninstall_execution.execute_uninstall
+    attempts = {'count': 0}
+
+    def crash_once(plan, **kwargs):
+        attempts['count'] += 1
+        if attempts['count'] == 1:
+            kwargs['checkpoint']('host-unwired')
+            raise RuntimeError('simulated process death after commit')
+        return original_apply(plan, **kwargs)
+
+    monkeypatch.setattr(uninstall_execution, 'execute_uninstall', crash_once)
+    assert setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 1
+
+    recovered = uninstall_transaction.recover_uninstall_transaction()
+
+    assert recovered.status is uninstall_transaction.RecoveryStatus.UNINSTALLED
+    assert not (home / 'runtime').exists()

@@ -10,7 +10,7 @@ from daecore.term import diagnostic_text, reason
 
 from . import uninstall_types as types
 from ._uninstall_removal import RemovalExecution
-from ._uninstall_runtime import remove_root
+from ._uninstall_runtime import launcher_removes_runtime, remove_root
 
 
 def execute_uninstall(
@@ -18,9 +18,14 @@ def execute_uninstall(
     checkpoint: Callable[[str], None] | None = None,
     completed_steps: tuple[str, ...] = (),
     on_notice: Callable[[types.UninstallNotice], None] | None = None,
+    leave_runtime: bool = False,
 ) -> types.UninstallResult:
-    """Apply frozen intent, with the same ordering during command and recovery."""
-    return RemovalExecution(plan, checkpoint, completed_steps, on_notice).run()
+    """Apply frozen intent, with the same ordering during command and recovery.
+
+    Only the command leaves the runtime: its launcher is told what to do by the
+    exit status, which a recovery run inside another command cannot send.
+    """
+    return RemovalExecution(plan, checkpoint, completed_steps, on_notice, leave_runtime).run()
 
 
 def recover_committed_uninstall(record, checkpoint):
@@ -307,6 +312,7 @@ def _run_under_exclusion(
 
             applied = execute_uninstall(
                 apply_plan, checkpoint=checkpoint, on_notice=on_notice,
+                leave_runtime=launcher_removes_runtime(apply_plan.system_home / 'runtime'),
             )
             apply_rc = exit_codes.OK if applied.success else exit_codes.FAILED
             if apply_rc == 0:
@@ -335,7 +341,10 @@ def _run_under_exclusion(
                 else 'installation removed; recoverable memory bundle retained'
                 if apply_rc == 0 else 'post-uninstall checks found remaining state'
             )
-            return types.UninstallResult(apply_rc == exit_codes.OK, result_detail)
+            return types.UninstallResult(
+                apply_rc == exit_codes.OK, result_detail,
+                runtime_left=apply_rc == exit_codes.OK and applied.runtime_left,
+            )
         except Exception as exc:  # noqa: BLE001 - journal keeps post-commit state recoverable
             _retain_failed_transaction(transaction, exc)
             if lock_fault(exc) is not None:

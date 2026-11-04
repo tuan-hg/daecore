@@ -4,13 +4,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from daecore.relay_support.environment import HANDOFF_ENV_VARS
+from daecore.relay_support.environment import HANDOFF_ENV_VARS, REMOVE_RUNTIME_EXIT
 from tests._helpers.runtime_targets import make_runtime_target
 
 SRC = Path(__file__).resolve().parents[2] / 'src'
@@ -206,3 +207,154 @@ def test_selected_prefix_cannot_import_a_foreign_package(tmp_path, spelling, for
     assert Path(observed['prefix']) == target
     assert observed['entry'] == ('daecore.cli' if spelling == 'daecore' else 'daecore.scripts.mcp_launcher')
     assert observed['argv'] == [spelling, 'status']
+
+
+def _uninstall_probe(target: Path, status: int) -> None:
+    """The selected runtime's CLI, running from its own interpreter until it exits."""
+    _installed_probe(target)
+    site = target / (
+        'Lib/site-packages' if os.name == 'nt'
+        else f'lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
+    )
+    (site / 'daecore/cli.py').write_text(
+        "import json, os, sys\n"
+        "def main():\n"
+        "    print(json.dumps({'prefix': sys.prefix, 'waiting': os.environ.get('DAECORE_LAUNCHER_WAITING')}))\n"
+        f"    sys.exit({status})\n",
+        encoding='utf-8',
+    )
+
+
+def _run_launcher(python: Path, home: Path, cwd: Path, *, source: Path | None = None) -> subprocess.CompletedProcess:
+    wrapper = "import sys, _daecore_entry; sys.argv[0] = 'daecore'; _daecore_entry.main()"
+    env = dict(os.environ, DAECORE_HOME=str(home), DAECORE_LAUNCHER_WAITING='ambient')
+    for name in ('PYTHONPATH', 'PYTHONHOME', 'DAECORE_SEED_VENV', '__PYVENV_LAUNCHER__'):
+        env.pop(name, None)
+    if source is not None:
+        env['PYTHONPATH'] = str(source)
+    return subprocess.run(
+        [str(python), '-c', wrapper, 'uninstall', '--yes'], env=env, cwd=cwd,
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='POSIX replaces the launcher, and can unlink running files')
+@pytest.mark.parametrize('bundle', [False, True], ids=['purged', 'bundle-retained'])
+def test_launcher_removes_the_runtime_a_finished_uninstall_ran_from(tmp_path, bundle):
+    seed_python = _poisoned_seed(tmp_path / 'seed')
+    home = tmp_path / 'home'
+    target = make_runtime_target(home, 'daecore-selected')
+    _uninstall_probe(target, REMOVE_RUNTIME_EXIT)
+    (home / 'runtime/current').write_text(str(target), encoding='utf-8')
+    # As the uninstall leaves the home: nothing but the runtime and any bundle.
+    (home / 'work/.publication.lock').unlink()
+    (home / 'work').rmdir()
+    if bundle:
+        (home / 'orphaned.json').write_text('{}', encoding='utf-8')
+
+    result = _run_launcher(seed_python, home, tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    observed = json.loads(result.stdout)
+    assert Path(observed['prefix']) == target and observed['waiting'] == '1'
+    assert not (home / 'runtime').exists()
+    assert home.exists() is bundle
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='only the Windows launcher waits for its child')
+@pytest.mark.parametrize('status', [0, 1, 7])
+def test_launcher_removes_nothing_on_any_other_exit(tmp_path, status):
+    seed_python = _poisoned_seed(tmp_path / 'seed')
+    home = tmp_path / 'home'
+    target = make_runtime_target(home, 'daecore-selected')
+    _uninstall_probe(target, status)
+    (home / 'runtime/current').write_text(str(target), encoding='utf-8')
+
+    result = _run_launcher(seed_python, home, tmp_path)
+
+    assert result.returncode == status, result.stdout + result.stderr
+    assert (target / 'pyvenv.cfg').is_file() and (home / 'runtime/current').is_file()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='only the Windows launcher waits for its child')
+def test_launcher_inside_the_runtime_cannot_offer_to_remove_it(tmp_path):
+    home = tmp_path / 'home'
+    target = make_runtime_target(home, 'daecore-selected')
+    _uninstall_probe(target, REMOVE_RUNTIME_EXIT)
+    (home / 'runtime/current').write_text(str(target), encoding='utf-8')
+    source = tmp_path / 'stub'
+    source.mkdir()
+    shutil.copy2(SRC / '_daecore_entry.py', source / '_daecore_entry.py')
+
+    result = _run_launcher(target / 'Scripts/python.exe', home, tmp_path, source=source)
+
+    assert result.returncode == REMOVE_RUNTIME_EXIT, result.stdout + result.stderr
+    assert json.loads(result.stdout)['waiting'] is None
+    assert (target / 'pyvenv.cfg').is_file()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='an open file blocks deletion only on Windows')
+def test_a_busy_runtime_file_is_reported_and_a_later_command_reaches_the_seed(tmp_path, monkeypatch, capsys):
+    import _daecore_entry as entry
+
+    home = tmp_path / 'home'
+    target = make_runtime_target(home, 'daecore-selected')
+    (home / 'runtime/current').write_text(str(target), encoding='utf-8')
+    monkeypatch.setattr(entry, 'RUNTIME_REMOVAL_WAIT_SECONDS', 0.2)
+
+    with open(target / 'pyvenv.cfg', 'rb'):
+        assert entry.remove_uninstalled_runtime(home) == 1
+
+    assert str(home / 'runtime') in capsys.readouterr().err
+    assert (target / 'pyvenv.cfg').exists()
+    assert entry.select_runtime(home).managed is False
+    assert entry.remove_uninstalled_runtime(home) == 0
+    assert not (home / 'runtime').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
+def test_a_file_going_during_the_walk_does_not_count_as_finished(tmp_path, monkeypatch):
+    import _daecore_entry as entry
+
+    home = tmp_path / 'home'
+    make_runtime_target(home, 'daecore-selected')
+    remove = shutil.rmtree
+    walks = []
+
+    def goes_once(path, **options):
+        walks.append(path)
+        if len(walks) == 1:
+            raise FileNotFoundError('a file went during the walk')
+        remove(path, **options)
+
+    monkeypatch.setattr(shutil, 'rmtree', goes_once)
+
+    assert entry.remove_uninstalled_runtime(home) == 0
+
+    assert len(walks) == 2
+    assert not (home / 'runtime').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
+def test_removal_reaches_read_only_files_beyond_the_path_limit(tmp_path, monkeypatch):
+    import _daecore_entry as entry
+    from daecore.filesystem_walk import physical_path
+
+    home = tmp_path / 'home'
+    prefix = home / 'runtime' / 'daecore-retired'
+    deep = prefix / ('y' * (257 - len(str(prefix)) - 1))
+    leaf = physical_path(deep / 'module.cpython-314.pyc')
+    leaf.parent.mkdir(parents=True)
+    leaf.write_bytes(b'cached bytecode')
+    os.chmod(leaf, stat.S_IREAD)
+    assert len(str(deep)) == 257
+    remove = shutil.rmtree
+    walked = []
+    monkeypatch.setattr(shutil, 'rmtree', lambda path, **options: (walked.append(path), remove(path, **options)))
+
+    assert entry.remove_uninstalled_runtime(home) == 0
+
+    assert not home.exists()
+    # A machine with long paths switched on removes this tree either way, so name the route that needs no switch.
+    assert walked[0].startswith(chr(92) * 2 + '?' + chr(92))

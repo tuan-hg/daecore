@@ -13,6 +13,7 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
+from daecore.relay_support.environment import REMOVE_RUNTIME_EXIT
 from daecore.setup import uninstall_execution, uninstall_types
 
 
@@ -544,7 +545,7 @@ def _cmd_uninstall(args, *, flow):
     if result.success:
         flow.stage('verify', 'Verifying destructive final state', detail=f'exit={apply_rc}')
     flow.finish('complete' if result.success else 'failed', detail=result.detail)
-    return apply_rc
+    return REMOVE_RUNTIME_EXIT if result.runtime_left else apply_rc
 
 
 def _render_uninstall_notice(notice: uninstall_types.UninstallNotice) -> None:

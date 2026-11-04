@@ -160,11 +160,14 @@ def test_seed_redirect_delivers_only_the_commands_handoffs(monkeypatch, entry_va
         'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME', 'DAECORE_INSTALL_TRANSACTION_ID',
         'DAECORE_UPDATE_CONVERGENCE',
     } if command == 'daecore' else set()
+    stated = {'DAECORE_LAUNCHER_WAITING'} if command == 'daecore' and platform == 'nt' else set()
 
     def launched(argv, *, env, **_kwargs):
         assert argv[-1] == 'original-argument'
-        assert environment.HANDOFF_ENV_VARS.intersection(env) == forwarded
+        assert environment.HANDOFF_ENV_VARS.intersection(env) == forwarded | stated
         assert all(env[name] == 'entry-' + name for name in forwarded)
+        # A deletion follows from this one, so only the launcher can state it: no inherited value passes.
+        assert all(env[name] == '1' for name in stated)
         assert env['DAECORE_CLI'] == 'host-command'
         assert env.get('DAECORE_TEST_LAUNCH') == os.environ.get('DAECORE_TEST_LAUNCH')
         assert {name: os.environ.get(name) for name in entry_values} == entry_values
