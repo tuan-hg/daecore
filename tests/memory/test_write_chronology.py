@@ -160,6 +160,7 @@ def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypa
     clock = [EARLY]
     monkeypatch.setattr('daecore.memory.writes.utc_now', lambda: clock[0])
     monkeypatch.setattr('daecore.memory.correction.utc_now', lambda: clock[0])
+    monkeypatch.setattr('daecore.memory.citation_updates.utc_now', lambda: clock[0])
     locked = store._locked
 
     @contextmanager

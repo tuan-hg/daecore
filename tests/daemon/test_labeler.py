@@ -9,6 +9,7 @@ import pytest
 from daecore.classifier_inputs import input_digest, memory_input
 from daecore.daemon.labeler import Labeler, LabelingDeferred, LabelingUnavailable, labeling_lease
 from daecore.inference.execution import AcceleratorError
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.store import MemoryStore
 from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
 from tests._helpers.memory_store import store_config
@@ -46,7 +47,7 @@ def test_owed_memories_are_labeled_once_and_a_label_is_never_replaced(store, mon
     assert {label.content_types for label in labels.values()} == {('decision',)}
 
     # The same text written again owes nothing: labels belong to text, not records.
-    store.remember('The pool holds ten workers.', producer_id='second-writer')
+    store.remember('The pool holds ten workers.', author=MemoryAuthor(producer_id='second-writer'))
     assert label_owed(store, classifier=first) == 0
     assert first.calls == [record.content for record in records]
 

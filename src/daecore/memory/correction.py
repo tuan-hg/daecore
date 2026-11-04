@@ -21,7 +21,7 @@ from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, mint
 from daecore.memory.citation_resolution import (
-    resolve_citation_entries,
+    cite_record,
     resolve_reason_citation_entries,
 )
 from daecore.memory.correction_dates import _first_recorded_dates, first_recorded_at
@@ -55,8 +55,9 @@ from daecore.memory.records.annotations import (
 )
 from daecore.memory.records.authorship import (
     AUTHORS_KEY,
+    UNATTRIBUTED,
+    MemoryAuthor,
     append_author,
-    assertion_provenance,
     author_chain,
     build_author_entry,
     reaffirm_provenance,
@@ -67,7 +68,6 @@ from daecore.memory.records.citations import (
     cites_document,
     rebind_citation_entry,
     refuse_held_retired_targets,
-    refuse_retired_targets,
 )
 from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
@@ -91,7 +91,7 @@ from daecore.memory.records.correction_occurrences import (
     winner_snapshot,
 )
 from daecore.memory.records.lifecycle import materialize_lifecycle
-from daecore.memory.records.origin_rights import authored_origin, correction_rights
+from daecore.memory.records.origin_rights import correction_rights
 from daecore.memory.records.remember import (
     ReadoptionIntent,
     RememberDisposition,
@@ -126,11 +126,9 @@ def _cite_winner(
     store: Any,
     corpus_resolver: Any | None,
     correction_id: str,
-    runtime: str | None,
-    session: str | None,
-    model: str | None,
+    author: MemoryAuthor,
     now: datetime,
-    retired: frozenset[str] = frozenset(),
+    retired: frozenset[str],
 ) -> list[MemoryEvent]:
     """Attach the body citations the caller names to its winner, in its commit.
 
@@ -141,18 +139,12 @@ def _cite_winner(
     still show them current, so they are refused here. A carrying correction
     inherits its targets' citations instead (:func:`_carry_to_winner`).
     """
-    if not citations:
-        return []
-    if winner is None:
+    if citations and winner is None:
         raise CorrectionError('the record to cite from is no longer in the store; refusing the correction')
-    entries = resolve_citation_entries(
-        citations, source_record=winner, store=store, corpus_resolver=corpus_resolver, now=now,
+    return cite_record(
+        winner, citations, operation='correction', author=author, store=store, corpus_resolver=corpus_resolver,
+        now=now, correction_id=correction_id, retired=retired,
     )
-    refuse_retired_targets(entries, retired)
-    return [apply_citation_delta(
-        winner, operation='correction', added=entries,
-        client=runtime, model=model, session=session, now=now, correction_id=correction_id,
-    )]
 
 
 def _memory_citation_status(entry: dict[str, Any], get_record: Callable[[str], Any]) -> str:
@@ -171,9 +163,7 @@ def _carry_to_winner(
     get_record: Callable[[str], Any],
     judge_documents: Callable[[list[dict[str, Any]]], list[str | None]],
     correction_id: str,
-    runtime: str | None,
-    session: str | None,
-    model: str | None,
+    author: MemoryAuthor,
     now: datetime,
     retired: frozenset[str],
 ) -> tuple[list[MemoryEvent], list[str], list[str]]:
@@ -235,8 +225,7 @@ def _carry_to_winner(
     if not entries:
         return [], [], dropped
     event = apply_citation_delta(
-        winner, operation='correction', added=entries,
-        client=runtime, model=model, session=session, now=now, correction_id=correction_id,
+        winner, operation='correction', added=entries, author=author, now=now, correction_id=correction_id,
     )
     return [event], list(dict.fromkeys(entry['target_id'] for entry in entries)), dropped
 
@@ -439,11 +428,7 @@ class _CorrectionWrite:
     winner_created: bool
     winner_id: str | None
     activate_winner: bool
-    runtime: str | None
-    session: str | None
-    model: str | None
-    producer_id: str
-    workspace_id: str | None
+    author: MemoryAuthor
     citations: tuple[Any, ...]
     reason_citations: tuple[Any, ...]
     corpus_resolver: Any | None
@@ -545,18 +530,12 @@ class _CorrectionWrite:
             change.winner.metadata = wmeta
 
             if change.disposition in {WinnerDisposition.REUSED_CURRENT, WinnerDisposition.REOPENED_RETIRED}:
-                origin, subtype = authored_origin(self.producer_id)
-                reaffirm_provenance(
-                    change.winner, evidence=None, origin=origin, origin_subtype=subtype,
-                    created_at=now, workspace_id=self.workspace_id,
-                )
+                provenance = self.author.assertion
+                reaffirm_provenance(change.winner, evidence=None, created_at=now, **provenance)
                 assertion = MemoryEvent(
                     record_id=change.winner.id, event_type=MemoryEventType.REAFFIRMED, created_at=now,
                     reason='correction deliberately adopted retained memory',
-                    metadata={
-                        'correction_id': self.correction_id, 'client': self.runtime, 'model': self.model, 'session': self.session,
-                        'assertion': assertion_provenance(origin=origin, origin_subtype=subtype, workspace_id=self.workspace_id),
-                    },
+                    metadata={'correction_id': self.correction_id, **self.author.attribution, 'assertion': provenance},
                 )
                 assertion_events.append(assertion)
                 materialize_lifecycle(change.winner, events=[*self.store.subject_events_for_record(change.winner.id), assertion],
@@ -583,8 +562,7 @@ class _CorrectionWrite:
         events: list[MemoryEvent] = []
         for target in change.targets:
             append_author(target, build_author_entry(
-                runtime=self.runtime, session=self.session, model=self.model, action='superseded',
-                now=now, correction_id=self.correction_id,
+                self.author, action='superseded', now=now, correction_id=self.correction_id,
             ))
             events.append(MemoryEvent(
                 event_id=target_event_ids[target.id],
@@ -604,9 +582,7 @@ class _CorrectionWrite:
                     **({'operation': operation} if target.id == self.targets[0] else {}),
                     'snapshot': change.snapshots[target.id],
                     'reason_citations': reason_entries,
-                    'client': self.runtime,
-                    'model': self.model,
-                    'session': self.session,
+                    **self.author.attribution,
                 },
             ))
         return [*events, *assertion_events, *citation_events]
@@ -624,13 +600,13 @@ class _CorrectionWrite:
         if self.carry_citations and change.winner is not None:
             citation_events, *carried = _carry_to_winner(
                 change.winner, change.targets, get_record=get_record, judge_documents=self.judge_documents,
-                correction_id=self.correction_id, runtime=self.runtime, session=self.session, model=self.model, now=now,
+                correction_id=self.correction_id, author=self.author, now=now,
                 retired=frozenset(self.targets),
             )
         else:
             citation_events = _cite_winner(
                 change.winner, self.citations, store=self.store, corpus_resolver=self.corpus_resolver,
-                correction_id=self.correction_id, runtime=self.runtime, session=self.session, model=self.model, now=now,
+                correction_id=self.correction_id, author=self.author, now=now,
                 retired=frozenset(self.targets),
             )
         events = self._events(change, assertion_events, citation_events, reason_entries, now)
@@ -658,11 +634,7 @@ def _apply_correction(
     winner_created: bool,
     activate_winner: bool,
     expected_revisions: dict[str, str],
-    runtime: str | None,
-    session: str | None,
-    model: str | None,
-    producer_id: str,
-    workspace_id: str | None,
+    author: MemoryAuthor,
     citations: tuple[Any, ...],
     reason_citations: tuple[Any, ...],
     corpus_resolver: Any | None,
@@ -693,11 +665,7 @@ def _apply_correction(
             winner_created=winner_created,
             winner_id=winner_id,
             activate_winner=activate_winner,
-            runtime=runtime,
-            session=session,
-            model=model,
-            producer_id=producer_id,
-            workspace_id=workspace_id,
+            author=author,
             citations=citations,
             reason_citations=reason_citations,
             corpus_resolver=corpus_resolver,
@@ -718,13 +686,9 @@ def readopt_record(
     content: str,
     intent: ReadoptionIntent,
     *,
-    producer_id: str = 'agent',
+    author: MemoryAuthor = UNATTRIBUTED,
     evidence: dict[str, Any] | None = None,
     content_byte_limit: int | None = None,
-    workspace_id: str | None = None,
-    client: str | None = None,
-    model: str | None = None,
-    session: str | None = None,
     citations: tuple[Any, ...] = (),
     corpus_resolver: Any | None = None,
     now: datetime | None = None,
@@ -740,7 +704,7 @@ def readopt_record(
     content = validate_memory_content(content, MAX_MEMORY_CONTENT_BYTES if content_byte_limit is None
                                       else min(MAX_MEMORY_CONTENT_BYTES, content_byte_limit))
     identity = memory_id(content)
-    origin, origin_subtype = authored_origin(producer_id)
+    provenance = author.assertion
     review = review_retirement(store.database, identity)
     if review.token is None:
         if review.resolution.state == 'current' and review.resolution.last_available.id != identity:
@@ -767,10 +731,8 @@ def readopt_record(
         event = MemoryEvent(
             record_id=identity, event_type=MemoryEventType.READOPTED, created_at=at,
             reason=intent.correction_reason,
-            metadata={'path': [snapshot(record) for record in participants],
-                      'client': client, 'model': model, 'session': session,
-                      'assertion': assertion_provenance(origin=origin, origin_subtype=origin_subtype,
-                                                       workspace_id=workspace_id)},
+            metadata={'path': [snapshot(record) for record in participants], **author.attribution,
+                      'assertion': provenance},
         )
         # The terminal never becomes current. Clear the adopted ancestor's old
         # edge first, then connect the still-retired terminal to that ancestor.
@@ -783,16 +745,11 @@ def readopt_record(
             terminal.succession = SuccessionEndpoint('successor', identity, target.incarnation_id)
             terminal.updated_at = at
             changed.append(terminal)
-        reaffirm_provenance(target, evidence=evidence, origin=origin, origin_subtype=origin_subtype,
-                           created_at=at, workspace_id=workspace_id)
-        author = build_author_entry(runtime=client, session=session, model=model, action='readopted', now=at)
-        append_author(target, {**author, 'adoption_event_id': event.event_id})
-        events = [event]
-        if citations:
-            entries = resolve_citation_entries(citations, source_record=target, store=store,
-                                               corpus_resolver=corpus_resolver, now=at)
-            events.append(apply_citation_delta(target, operation='readopt', added=entries,
-                                               client=client, model=model, session=session, now=at))
+        reaffirm_provenance(target, evidence=evidence, created_at=at, **provenance)
+        append_author(target, {**build_author_entry(author, action='readopted', now=at),
+                               'adoption_event_id': event.event_id})
+        events = [event, *cite_record(target, citations, operation='readopt', author=author, store=store,
+                                      corpus_resolver=corpus_resolver, now=at)]
         materialize_lifecycle(target, events=[*store.database.subject_events_for_record(identity), *events], now=at)
         return events, {'target_id': identity, 'record': target, 'adoption_event_id': event.event_id}, changed
 
@@ -813,11 +770,7 @@ def supersede_record(
     winner: MemoryRecord | None = None,
     winner_created: bool = False,
     activate_winner: bool = False,
-    runtime: str | None = None,
-    session: str | None = None,
-    model: str | None = None,
-    producer_id: str = 'agent',
-    workspace_id: str | None = None,
+    author: MemoryAuthor = UNATTRIBUTED,
     citations: tuple[Any, ...] = (),
     reason_citations: tuple[Any, ...] = (),
     corpus_resolver: Any | None = None,
@@ -866,9 +819,7 @@ def supersede_record(
     return _apply_correction(
         store, [target_id], merge=False, reason=reason, winner=winner,
         winner_created=winner_created, activate_winner=activate_winner, expected_revisions=expected_revisions,
-        runtime=runtime, session=session, model=model, citations=citations, reason_citations=reason_citations,
-        producer_id=producer_id, workspace_id=workspace_id,
-        corpus_resolver=corpus_resolver, carry_citations=carry_citations, judge_documents=judge_documents, now=now,
+        author=author, citations=citations, reason_citations=reason_citations, corpus_resolver=corpus_resolver, carry_citations=carry_citations, judge_documents=judge_documents, now=now,
     )
 
 
@@ -885,11 +836,7 @@ def merge_records(
     expected_revisions: dict[str, str],
     winner_created: bool = False,
     activate_winner: bool = False,
-    runtime: str | None = None,
-    session: str | None = None,
-    model: str | None = None,
-    producer_id: str = 'agent',
-    workspace_id: str | None = None,
+    author: MemoryAuthor = UNATTRIBUTED,
     citations: tuple[Any, ...] = (),
     reason_citations: tuple[Any, ...] = (),
     corpus_resolver: Any | None = None,
@@ -932,9 +879,7 @@ def merge_records(
     return _apply_correction(
         store, targets, merge=True, reason=reason, winner=winner,
         winner_created=winner_created, activate_winner=activate_winner, expected_revisions=expected_revisions,
-        runtime=runtime, session=session, model=model, citations=citations, reason_citations=reason_citations,
-        producer_id=producer_id, workspace_id=workspace_id,
-        corpus_resolver=corpus_resolver, carry_citations=carry_citations, judge_documents=judge_documents, now=now,
+        author=author, citations=citations, reason_citations=reason_citations, corpus_resolver=corpus_resolver, carry_citations=carry_citations, judge_documents=judge_documents, now=now,
     )
 
 
@@ -1058,8 +1003,7 @@ def annotate_record(
     *,
     content: str,
     expected_revisions: dict[str, str],
-    runtime: str | None = None,
-    model: str | None = None,
+    author: MemoryAuthor = UNATTRIBUTED,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Add one note to a coherent memory without rewriting its content.
@@ -1079,8 +1023,7 @@ def annotate_record(
             if entry['content'] == content:
                 return [], _note_result(target, 'unchanged', entry, len(active)), []
         _require_annotation_room(target, active)
-        entry = build_note_entry(note_id=new_note_id(), content=content, at=now,
-                                 client=(runtime or '').strip() or None, model=model)
+        entry = build_note_entry(note_id=new_note_id(), content=content, at=now, author=author)
         active.append(entry)
         _set_active_annotations(target, active)
         # A note keeps its own timestamp, so annotating leaves ``updated_at``
@@ -1105,8 +1048,7 @@ def edit_annotation(
     note_revision: str,
     content: str,
     expected_revisions: dict[str, str],
-    runtime: str | None = None,
-    model: str | None = None,
+    author: MemoryAuthor = UNATTRIBUTED,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Overwrite one note's text under its revision; the earlier text is gone.
@@ -1121,8 +1063,7 @@ def edit_annotation(
         active, index, current = _active_note(target, note_id, revision=note_revision)
         if current['content'] == content:
             return [], _note_result(target, 'unchanged', current, len(active)), []
-        entry = build_note_entry(note_id=current['note_id'], content=content, at=now,
-                                 client=(runtime or '').strip() or None, model=model)
+        entry = build_note_entry(note_id=current['note_id'], content=content, at=now, author=author)
         active[index] = entry
         _set_active_annotations(target, active)
         return [], _note_result(target, 'edited', entry, len(active)), [target]

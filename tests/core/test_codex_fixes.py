@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_store import store_config
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,7 +19,7 @@ class WorkspaceIdOnRowTests:
         from daecore.memory.store import MemoryStore
 
         record = MemoryStore(store_config(tmp_path)).remember(
-            'hello from a workspace', workspace_id='ws-repo-a',
+            'hello from a workspace', author=MemoryAuthor(workspace_id='ws-repo-a'),
         ).record
         row = record_to_chunk(record)
         assert row.get('workspace_id') == 'ws-repo-a'

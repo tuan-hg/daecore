@@ -25,7 +25,9 @@ from daecore.memory.canonical.location import (
     GLOBAL_MEMORY_STORE_ID,
     resolve_memory_store_location,
 )
+from daecore.memory.citation_updates import update_citations
 from daecore.memory.inventory import empty_counts as empty_inventory_counts
+from daecore.memory.records.authorship import UNATTRIBUTED, MemoryAuthor
 from daecore.memory.records.remember import ReadoptionIntent, RememberWriteResult
 from daecore.memory.records.revisions import ObservedMemory
 from daecore.memory.records.schema import (
@@ -463,7 +465,10 @@ class MemoryStore:
     # ------------------------------------------------------------------
 
     def get(self, record_id: str) -> MemoryRecord | None:
-        return self._writer.get(record_id)
+        # Indexed single-row read (O(1) on the production database), not a
+        # full-store scan — keeps get-by-id constant-time as lossless
+        # supersession tombstones accumulate. See database.get_record.
+        return self._database.get_record(record_id)
 
     def observe(self, record_id: str) -> ObservedMemory | None:
         """The committed record and the exact edit token read with that state."""
@@ -485,7 +490,16 @@ class MemoryStore:
         return self._database.predecessors_of(record_id)
 
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
-        return self._writer.list_records(include_inactive=include_inactive)
+        """Stored records; the default view is every CURRENT revision.
+
+        Reactive search is lossless across attention states, so dormancy does
+        not narrow the default read — only retired correction revisions do.
+        ``include_inactive=True`` adds those retired revisions.
+        """
+        records = list(self._database.read_records().values())
+        if include_inactive:
+            return records
+        return [record for record in records if record.is_current]
 
     def iter_record_batches(
         self,
@@ -494,26 +508,23 @@ class MemoryStore:
         batch_size: int = 256,
     ):
         """Yield stable, bounded record windows for bulk readers."""
-        yield from self._writer.iter_record_batches(
-            include_inactive=include_inactive,
-            batch_size=batch_size,
-        )
+        for batch in self._database.iter_record_batches(batch_size=batch_size):
+            if not include_inactive:
+                batch = [record for record in batch if record.is_current]
+            if batch:
+                yield batch
 
     @_canonical_store_mutation
     def remember(
         self,
         content: str,
         *,
-        producer_id: str = 'agent',
+        author: MemoryAuthor = UNATTRIBUTED,
         evidence: dict[str, Any] | None = None,
         now=None,
         linked_memory_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         content_byte_limit: int | None = None,
-        workspace_id: str | None = None,
-        client: str | None = None,
-        model: str | None = None,
-        session: str | None = None,
         citations: tuple[Any, ...] = (),
         corpus_resolver: Any | None = None,
         _pending_winner_for: str | None = None,
@@ -527,9 +538,8 @@ class MemoryStore:
             if _pending_winner_for is not None:
                 raise ValueError('readoption cannot stage a correction replacement')
             return readopt_record(
-                self, content, readopt, producer_id=producer_id, evidence=evidence, now=now,
-                content_byte_limit=content_byte_limit, workspace_id=workspace_id,
-                client=client, model=model, session=session, citations=citations, corpus_resolver=corpus_resolver,
+                self, content, readopt, author=author, evidence=evidence, now=now,
+                content_byte_limit=content_byte_limit, citations=citations, corpus_resolver=corpus_resolver,
             )
 
         # The scope catches a failed direct write. An MCP write joins its
@@ -541,15 +551,11 @@ class MemoryStore:
                 invocation.on_rollback(discard_hint)
             return self._writer.remember(
                 content,
-                producer_id=producer_id,
+                author=author,
                 evidence=evidence,
                 now=now,
                 linked_memory_ids=linked_memory_ids,
                 metadata=metadata, content_byte_limit=content_byte_limit,
-                workspace_id=workspace_id,
-                client=client,
-                model=model,
-                session=session,
                 citations=citations,
                 corpus_resolver=corpus_resolver,
                 _pending_winner_for=_pending_winner_for,
@@ -657,13 +663,11 @@ class MemoryStore:
         remove: tuple[str, ...] = (),
         edit: tuple[tuple[str, Any], ...] = (),
         corpus_resolver: Any | None = None,
-        client: str | None = None,
-        model: str | None = None,
-        session: str | None = None,
+        author: MemoryAuthor = UNATTRIBUTED,
         now=None,
     ) -> dict[str, Any]:
-        """Edit one current owned memory's citations; see the writer."""
-        return self._writer.update_citations(
-            record_id, citations_revision=citations_revision, memory_revision=memory_revision, add=add, remove=remove,
-            edit=edit, corpus_resolver=corpus_resolver, client=client, model=model, session=session, now=now,
+        """Edit one current owned memory's citations; see ``memory/citation_updates.py``."""
+        return update_citations(
+            self, record_id, citations_revision=citations_revision, memory_revision=memory_revision, add=add,
+            remove=remove, edit=edit, corpus_resolver=corpus_resolver, author=author, now=now,
         )

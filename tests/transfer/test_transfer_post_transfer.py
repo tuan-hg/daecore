@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import (
     DESTINATION_USER,
@@ -140,7 +141,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                 annotate_record(
                     store, first,
                     content='Confirmed again on the new device.',
-                    runtime='test-runtime',
+                    author=MemoryAuthor(client='test-runtime'),
                     expected_revisions=reviewed_revisions(store, first),
                 )
                 annotated = store.get(first)
@@ -150,7 +151,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
 
                 # 2. reaffirmation through the ordinary write path
                 writer = MemoryWriter(store)
-                reaffirmed = writer.remember(NATIVE_A, producer_id='agent').record
+                reaffirmed = writer.remember(NATIVE_A, author=MemoryAuthor(producer_id='agent')).record
                 assert reaffirmed.id == first
                 assert reaffirmed.attention_state() is Attention.ACTIVE
                 assert any(
@@ -178,7 +179,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                     winner=winner,
                     winner_created=True,
                     activate_winner=True,
-                    runtime='test-runtime',
+                    author=MemoryAuthor(client='test-runtime'),
                     expected_revisions=reviewed_revisions(store, second, winner=winner, winner_created=True),
                 )
                 assert store.get(second).superseded_by == winner.id
@@ -206,7 +207,7 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                     winner=merge_winner,
                     winner_created=True,
                     activate_winner=True,
-                    runtime='test-runtime',
+                    author=MemoryAuthor(client='test-runtime'),
                     expected_revisions=reviewed_revisions(store, [first, extra.id], winner=merge_winner, winner_created=True),
                 )
                 assert merged['winner_id'] == memory_id(winner_body)

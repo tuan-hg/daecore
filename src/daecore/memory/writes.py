@@ -14,13 +14,20 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text
+from daecore.evidence_identity import EvidenceKind, parse_canonical, require_canonical_kind
+from daecore.memory.citation_resolution import cite_record
+from daecore.memory.correction_errors import CorrectionTargetChangedError
 from daecore.memory.policy import may_earn_lifecycle_events
-from daecore.memory.records.authorship import assertion_provenance, reaffirm_provenance
+from daecore.memory.records.authorship import UNATTRIBUTED, MemoryAuthor, reaffirm_provenance
+from daecore.memory.records.citations import CitationError
 from daecore.memory.records.contracts import (
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEventType,
@@ -31,14 +38,16 @@ from daecore.memory.records.lifecycle import (
     OUTCOME_COMMITTED,
     RETURN_RANK_METADATA_KEY,
     TierMode,
+    derive_lifecycle,
     materialize_lifecycle,
+    return_credit_due,
 )
 from daecore.memory.records.origin_rights import authored_origin
 from daecore.memory.records.remember import (
     RememberDisposition,
     RememberWriteResult,
 )
-from daecore.memory.records.revisions import ObservedMemory, require_revision_token
+from daecore.memory.records.revisions import ObservedMemory
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
@@ -66,6 +75,56 @@ NEIGHBOR_MIN_COSINE = 0.40
 # are held, retired or forgotten, which the writer leaves out.
 NEIGHBOR_CANDIDATES = 8
 
+_Neighbors = tuple[tuple[str, float], ...]
+
+
+@dataclass(frozen=True)
+class _RememberRequest:
+    """One ``remember`` call, as each step of the write reads it."""
+
+    content: str
+    record_id: str
+    author: MemoryAuthor
+    origin: str
+    origin_subtype: str
+    evidence: dict[str, Any] | None
+    linked_memory_ids: list[str] | None
+    metadata: dict[str, Any]
+    citations: tuple[Any, ...]
+    corpus_resolver: Any | None
+    pending_winner_for: str | None
+
+
+def _retired_wording_error(database: Any, record_id: str) -> Exception:
+    """The refusal for exact wording that is retired, naming the caller's way forward."""
+    from daecore.memory.canonical.errors import MemoryRetiredError
+    from daecore.memory.correction_state import review_retirement
+
+    state = review_retirement(database, record_id).facts
+    detail = f'memory content matches inactive revision {record_id!r}, which is retired.'
+    if replacement := state.get('current_id'):
+        detail += f' Current replacement: {replacement}. Supersede or merge that replacement explicitly.'
+    if correction := state.get('correction_id'):
+        detail += f" Retirement {correction}: {state.get('reason') or 'No retained reason.'}"
+        detail += ' Revert that correction only if it was accidental.'
+    if state.get('retirement_revision') is not None:
+        detail += ' To deliberately adopt this wording again, review the retirement and supply readopt with its token and a new reason.'
+    elif replacement is None:
+        detail += ' The replacement path cannot establish safe readoption; inspect its history.'
+    return MemoryRetiredError(detail + ' Nothing was written.', retirement=state)
+
+
+def _require_delivered_rank(link: dict[str, Any], expected_rank: int) -> None:
+    """Accept only the issuer's numbering: contiguous, in delivered order.
+
+    Requiring that exact shape prevents ``True`` (an ``int`` subclass) or a
+    duplicated or out-of-order rank from making the response ledger claim
+    credit the lifecycle derivation correctly refuses.
+    """
+    raw_rank = link.get('final_rank')
+    if type(raw_rank) is not int or raw_rank != expected_rank:
+        raise ValueError('delivery links must carry contiguous positive integer ranks')
+
 
 class MemoryWriter:
     """Commits memory writes and their lifecycle events.
@@ -90,137 +149,34 @@ class MemoryWriter:
         return self._store._database
 
     # ------------------------------------------------------------------
-    # Read-only accessors
-    # ------------------------------------------------------------------
-
-    def get(self, record_id: str) -> MemoryRecord | None:
-        # Indexed single-row read (O(1) on the production database), not a
-        # full-store scan — keeps get-by-id constant-time as lossless
-        # supersession tombstones accumulate. See database.get_record.
-        return self._database.get_record(record_id)
-
-    def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
-        """Stored records; the default view is every CURRENT revision.
-
-        Reactive search is lossless across attention states, so dormancy does
-        not narrow the default read — only retired correction revisions do.
-        ``include_inactive=True`` adds those retired revisions.
-        """
-        records = list(self._database.read_records().values())
-        if include_inactive:
-            return records
-        return [record for record in records if record.is_current]
-
-    def iter_record_batches(
-        self,
-        *,
-        include_inactive: bool = False,
-        batch_size: int = 256,
-    ):
-        """Yield bounded record windows using the database's streaming reader."""
-        for batch in self._database.iter_record_batches(batch_size=batch_size):
-            if not include_inactive:
-                batch = [record for record in batch if record.is_current]
-            if batch:
-                yield batch
-
-    # ------------------------------------------------------------------
-    # Lifecycle derivation
-    # ------------------------------------------------------------------
-
-    def _own_events(
-        self,
-        record_id: str,
-        *,
-        extra: list[MemoryEvent] | None = None,
-    ) -> list[MemoryEvent]:
-        """This revision's own committed events plus any not-yet-committed ones."""
-        # Read this subject through its index before selecting the revision.
-        events = [
-            event
-            for event in self._database.subject_events_for_record(record_id)
-            if event.record_id == record_id
-        ]
-        if extra:
-            events.extend(extra)
-        return events
-
-    def _materialize_lifecycle(
-        self,
-        record: MemoryRecord,
-        *,
-        pending_events: list[MemoryEvent],
-        now: datetime,
-    ) -> MemoryRecord:
-        """Recompute and stamp the derived lifecycle state onto ``record``.
-
-        The single derivation path: every lifecycle writer funnels through
-        this before committing, so the materialized fields always equal the
-        event-derived state at write time.
-        """
-        materialize_lifecycle(
-            record,
-            events=self._own_events(record.id, extra=pending_events),
-            now=now,
-        )
-        return record
-
-    def _commit_lifecycle_event(
-        self,
-        record: MemoryRecord,
-        event: MemoryEvent,
-        *,
-        now: datetime,
-        extra_events: list[MemoryEvent] | None = None,
-    ) -> ObservedMemory:
-        """Materialize the derived state and commit record+event atomically."""
-        self._materialize_lifecycle(record, pending_events=[event], now=now)
-        record.updated_at = now
-        revisions = self._database.commit_record_events([record], [event, *(extra_events or [])], revision_ids=(record.id,))
-        return ObservedMemory(record, revisions[record.id])
-
-    # ------------------------------------------------------------------
-    # Writes
+    # Remember
     # ------------------------------------------------------------------
 
     def _reaffirm_existing_locked(
         self,
         target: MemoryRecord,
-        *,
-        evidence: dict[str, Any] | None,
-        origin: str,
-        origin_subtype: str | None,
-        created_at,
-        workspace_id: str | None = None,
-        client: str | None = None,
-        model: str | None = None,
-        session: str | None = None,
-        citations: tuple[Any, ...] = (),
-        corpus_resolver: Any | None = None,
+        request: _RememberRequest,
+        created_at: datetime,
     ) -> ObservedMemory:
         """Reaffirm an exact repeat without changing its body.
 
         A current record earns lifecycle credit. A retry of an uncommitted
         correction winner only records attribution; it cannot activate it.
         """
-        reaffirm_provenance(
-            target, evidence=evidence, origin=origin, origin_subtype=origin_subtype,
-            created_at=created_at, workspace_id=workspace_id,
-        )
-        attribution = {
-            'client': client, 'model': model, 'session': session,
-            'assertion': assertion_provenance(origin=origin, origin_subtype=origin_subtype, workspace_id=workspace_id),
-        }
-        if citations and not may_earn_lifecycle_events(target):
-            from daecore.memory.records.citations import CitationError
-
+        author = request.author
+        assertion = author.assertion
+        reaffirm_provenance(target, evidence=request.evidence, created_at=created_at, **assertion)
+        attribution = {**author.attribution, 'assertion': assertion}
+        earns_credit = may_earn_lifecycle_events(target)
+        if request.citations and not earns_credit:
             # Only a current owned revision asserts citations; a superseded
             # one keeps the set it retired with.
             raise CitationError(
                 'citation_source_retired',
                 f'{target.id} is not a current owned revision, so its citations cannot change',
             )
-        if may_earn_lifecycle_events(target):
+        citation_events: list[MemoryEvent] = []
+        if earns_credit:
             event = MemoryEvent(
                 record_id=target.id,
                 event_type=MemoryEventType.REAFFIRMED,
@@ -228,37 +184,32 @@ class MemoryWriter:
                 reason='duplicate remember reaffirmed existing memory',
                 metadata=attribution,
             )
-            extra: list[MemoryEvent] = []
-            if citations:
-                from daecore.memory.citation_resolution import resolve_citation_entries
-                from daecore.memory.records.citation_changes import apply_citation_delta
-
-                entries = resolve_citation_entries(
-                    citations, source_record=target, store=self._store,
-                    corpus_resolver=corpus_resolver, now=created_at,
-                )
-                extra.append(apply_citation_delta(
-                    target, operation='reaffirm', added=entries,
-                    client=client, model=model, session=session, now=created_at,
-                ))
-            return self._commit_lifecycle_event(
-                target, event, now=created_at, extra_events=extra,
+            citation_events = cite_record(
+                target, request.citations, operation='reaffirm', author=author, store=self._store,
+                corpus_resolver=request.corpus_resolver, now=created_at,
             )
-        event = MemoryEvent(
-            record_id=target.id,
-            event_type=MemoryEventType.REINFORCED,
-            created_at=created_at,
-            reason='pending correction creation retried',
-            metadata={'lifecycle_credit': False, **attribution},
-        )
+            # The stored state always equals what the events derive at write time.
+            materialize_lifecycle(
+                target, events=[*self._database.subject_events_for_record(target.id), event], now=created_at,
+            )
+        else:
+            event = MemoryEvent(
+                record_id=target.id,
+                event_type=MemoryEventType.REINFORCED,
+                created_at=created_at,
+                reason='pending correction creation retried',
+                metadata={'lifecycle_credit': False, **attribution},
+            )
         target.updated_at = created_at
-        revisions = self._database.commit_record_events([target], [event], revision_ids=(target.id,))
+        revisions = self._database.commit_record_events(
+            [target], [event, *citation_events], revision_ids=(target.id,),
+        )
         return ObservedMemory(target, revisions[target.id])
 
     def _similar_memory_probe_result(
         self,
         content: str,
-    ) -> tuple[tuple[tuple[str, float], ...], str | None]:
+    ) -> tuple[_Neighbors, str | None]:
         """Return projected neighbors and a fail-soft degradation code.
 
         Consults the injected probe, which embeds ``content`` and returns the
@@ -280,8 +231,6 @@ class MemoryWriter:
                 # unavailability.
                 if not matched_id:
                     continue
-                from daecore.evidence_identity import EvidenceKind, require_canonical_kind
-
                 matched_id = require_canonical_kind(
                     matched_id, EvidenceKind.MEMORY, operation='similar memory hint',
                 ).text
@@ -296,6 +245,25 @@ class MemoryWriter:
             return (), 'similar_memory_probe_unavailable'
         return tuple(neighbors), None
 
+    def _similar_memories(self, request: _RememberRequest) -> tuple[_Neighbors, list[str]]:
+        """Neighbors for a new memory, and any notice about finding them.
+
+        Inference stays outside the writer lock. An indexed exact-id read
+        avoids paying for it on a normal reaffirmation. Every decision is
+        revalidated after the lock is acquired, so a concurrent insert, forget,
+        or correction cannot make this optimistic preflight authoritative.
+        """
+        if (
+            request.pending_winner_for is not None
+            or not self._similar_memory_enabled
+            or self._database.get_record(request.record_id) is not None
+        ):
+            return (), []
+        if self._similar_memory_probe is None:
+            return (), ['similar_memory_probe_unavailable']
+        neighbors, degradation = self._similar_memory_probe_result(request.content)
+        return neighbors, [] if degradation is None else [degradation]
+
     @contextmanager
     def _remember_write_state(self, record_id: str, candidate_ids):
         """Hold the writer lock and read the exact record and suggested matches.
@@ -307,33 +275,130 @@ class MemoryWriter:
             existing = self._database.get_record(record_id)
             yield existing, {candidate: self._database.observe_record(candidate) for candidate in candidate_ids}
 
+    def _require_pending_target(self, target_id: str, created_at: datetime) -> None:
+        """Stage a correction's winner only while its target can still own it.
+
+        The target may change after tool preflight, so this reads it under the
+        same writer lock.
+        """
+        target = self._database.get_record(target_id)
+        if target is None or not target.is_current:
+            raise CorrectionTargetChangedError(
+                f'pending correction target {target_id!r} is no longer current; '
+                'read the target again before retrying'
+            )
+        self._database.require_write_time((target_id,), created_at)
+
+    def _refuse_inactive_match(self, existing: MemoryRecord, pending_winner_for: str | None) -> None:
+        """Refuse wording held by an inactive revision this write does not own."""
+        retry_owned = (
+            pending_winner_for is not None
+            and existing.pending_winner_for == pending_winner_for
+            and existing.invalid_at is None
+            and existing.superseded_by is None
+        )
+        if existing.is_current or retry_owned:
+            return
+        if existing.pending_winner_for is not None:
+            raise ValueError(
+                f'memory content matches inactive revision {existing.id!r} '
+                'pending for another correction; finish that correction or use different content'
+            )
+        raise _retired_wording_error(self._database, existing.id)
+
+    def _create_locked(
+        self,
+        request: _RememberRequest,
+        neighbors: _Neighbors,
+        matched: dict[str, ObservedMemory | None],
+        warnings: list[str],
+        created_at: datetime,
+    ) -> RememberWriteResult:
+        """Create the new record, listing the suggested matches the lock still confirms."""
+        # Re-fetched under the lock, so a retired, held or erased candidate
+        # never becomes a hint or a neighbor. Neither grants lifecycle credit.
+        eligible = [(matched[candidate], cosine) for candidate, cosine in neighbors
+                    if matched[candidate] is not None and may_earn_lifecycle_events(matched[candidate].record)]
+        similar_memory_id = (
+            eligible[0][0].record.id if eligible and eligible[0][1] >= float(self._similar_memory_threshold) else None
+        )
+        closest = tuple((record, cosine) for record, cosine in eligible
+                        if cosine >= NEIGHBOR_MIN_COSINE)[:NEIGHBORS_SHOWN]
+        author = request.author
+        created_event = MemoryEvent(
+            record_id=request.record_id,
+            event_type=MemoryEventType.CREATED,
+            created_at=created_at,
+            reason='memory created',
+            metadata={
+                'content_bytes': len(request.content.encode('utf-8')),
+                'tier_mode': TierMode.AUTO.value,
+                **author.attribution,
+                # This birth fact survives cancellation. The mutable owner
+                # belongs only on the record; creation did not publish it.
+                **({'created_pending_correction': True} if request.pending_winner_for is not None else {}),
+            },
+        )
+        record = MemoryRecord(
+            id=request.record_id,
+            content=request.content,
+            origin=request.origin,
+            origin_subtype=request.origin_subtype,
+            evidence=dict(request.evidence or {}),
+            created_at=created_at,
+            updated_at=created_at,
+            linked_memory_ids=list(request.linked_memory_ids or []),
+            metadata=request.metadata,
+            pending_winner_for=request.pending_winner_for,
+            # Stamp the origin workspace at creation from the writing
+            # request's own evidence. NULL when that request resolved to no
+            # workspace -- an unattributed memory is honest, an invented one is
+            # not. Memory stays all-visible across workspaces either way; this
+            # only tags the origin.
+            workspace_id=author.workspace_id,
+        )
+        # Creation is the first qualifying anchor: materialize through the
+        # shared helper so a new record's stored state is derived from its
+        # own creation event, exactly like every later lifecycle write.
+        materialize_lifecycle(record, events=[created_event], now=created_at)
+        citation_events = cite_record(
+            record, request.citations, operation='create', author=author, store=self._store,
+            corpus_resolver=request.corpus_resolver, now=created_at,
+        )
+        _validate_record(record)
+        revision = self._database.commit_remember(record, created_event, extra_events=citation_events)
+        return RememberWriteResult(
+            record=record,
+            disposition=RememberDisposition.CREATED,
+            memory_revision=revision,
+            warnings=tuple(warnings),
+            similar_memory_id=similar_memory_id,
+            neighbors=tuple(record for record, _cosine in closest),
+            neighbor_closeness=tuple(cosine for _record, cosine in closest),
+        )
+
     def remember(
         self,
         content: str,
         *,
-        producer_id: str = 'agent',
+        author: MemoryAuthor = UNATTRIBUTED,
         evidence: dict[str, Any] | None = None,
         now=None,
         linked_memory_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         content_byte_limit: int | None = None,
-        # Origin workspace, resolved at request-handling time from the working
-        # directory the request carried and threaded through the WAL (see the
-        # remember MCP tool and the CLI verb). None means the caller had no
-        # workspace evidence: the record is stored unattributed.
-        workspace_id: str | None = None,
-        # Write attribution: the MCP client the host declared, the authoring
-        # model the caller declared, and the connection episode. Absent
-        # evidence stays null; nothing here is inferred from the producer.
-        client: str | None = None,
-        model: str | None = None,
-        session: str | None = None,
-        # Citation requests for the authored body, resolved and minted under
-        # the writer lock against the record actually committed.
         citations: tuple[Any, ...] = (),
         corpus_resolver: Any | None = None,
         _pending_winner_for: str | None = None,
     ) -> RememberWriteResult:
+        """Create a memory, or reaffirm the one that already holds this exact text.
+
+        ``author`` is what the request carried, resolved when it was handled.
+        Absent evidence stays null: nothing is inferred from the producer, and
+        a request with no workspace evidence stores the memory unattributed.
+        ``citations`` are resolved and minted under the writer lock against the
+        record actually committed.
+        """
         # A caller-supplied limit may only NARROW the global ceiling: it is a
         # test seam, never a way to widen the safety bound.
         content = validate_memory_content(
@@ -344,35 +409,19 @@ class MemoryWriter:
                 else min(MAX_MEMORY_CONTENT_BYTES, content_byte_limit)
             ),
         )
-        origin, origin_subtype = authored_origin(producer_id)
-        metadata = dict(metadata or {})
+        origin, origin_subtype = authored_origin(author.producer_id)
         record_id = memory_id(content)
         if _pending_winner_for is not None:
-            from daecore.evidence_identity import EvidenceKind, require_canonical_kind
-
             require_canonical_kind(_pending_winner_for, EvidenceKind.MEMORY,
                                    operation='pending correction winner')
             if _pending_winner_for == record_id:
                 raise ValueError('a pending winner must name another memory')
-        neighbors: tuple[tuple[str, float], ...] = ()
-        warnings: list[str] = []
-
-        # Keep inference outside the writer lock.
-        # An indexed exact-id read avoids paying similarity inference for a
-        # normal reaffirmation. Every decision is revalidated after the lock is
-        # acquired, so a concurrent insert, forget, or correction cannot make
-        # this optimistic preflight authoritative.
-        if (
-            _pending_winner_for is None
-            and self._similar_memory_enabled
-            and self._database.get_record(record_id) is None
-        ):
-            if self._similar_memory_probe is None:
-                warnings.append('similar_memory_probe_unavailable')
-            else:
-                neighbors, degradation = self._similar_memory_probe_result(content)
-                if degradation is not None:
-                    warnings.append(degradation)
+        request = _RememberRequest(
+            content=content, record_id=record_id, author=author, origin=origin, origin_subtype=origin_subtype,
+            evidence=evidence, linked_memory_ids=linked_memory_ids, metadata=dict(metadata or {}),
+            citations=citations, corpus_resolver=corpus_resolver, pending_winner_for=_pending_winner_for,
+        )
+        neighbors, warnings = self._similar_memories(request)
 
         with self._remember_write_state(record_id, [candidate for candidate, _cosine in neighbors]) as (
             existing, matched,
@@ -384,138 +433,60 @@ class MemoryWriter:
             if existing is not None:
                 self._database.require_write_time((existing.id,), created_at)
             if _pending_winner_for is not None:
-                # The target may change after tool preflight. Stage only while
-                # it can still own this correction, under the same writer lock.
-                target = self._database.get_record(_pending_winner_for)
-                if target is None or not target.is_current:
-                    from daecore.memory.correction import CorrectionTargetChangedError
-
-                    raise CorrectionTargetChangedError(
-                        f'pending correction target {_pending_winner_for!r} is no longer current; '
-                        'read the target again before retrying'
-                    )
-                self._database.require_write_time((_pending_winner_for,), created_at)
-            if existing:
-                inactive_retry_owned = (
-                    _pending_winner_for is not None
-                    and existing.pending_winner_for == _pending_winner_for
-                    and existing.invalid_at is None
-                    and existing.superseded_by is None
-                )
-                if not existing.is_current and not inactive_retry_owned:
-                    if existing.pending_winner_for is not None:
-                        raise ValueError(
-                            f'memory content matches inactive revision {existing.id!r} '
-                            'pending for another correction; finish that correction or use different content'
-                        )
-                    from daecore.memory.canonical.errors import MemoryRetiredError
-                    from daecore.memory.correction_state import review_retirement
-
-                    state = review_retirement(self._database, existing.id).facts
-                    detail = f'memory content matches inactive revision {existing.id!r}, which is retired.'
-                    if replacement := state.get('current_id'):
-                        detail += f' Current replacement: {replacement}. Supersede or merge that replacement explicitly.'
-                    if correction := state.get('correction_id'):
-                        detail += f" Retirement {correction}: {state.get('reason') or 'No retained reason.'}"
-                        detail += ' Revert that correction only if it was accidental.'
-                    if state.get('retirement_revision') is not None:
-                        detail += ' To deliberately adopt this wording again, review the retirement and supply readopt with its token and a new reason.'
-                    elif replacement is None:
-                        detail += ' The replacement path cannot establish safe readoption; inspect its history.'
-                    raise MemoryRetiredError(detail + ' Nothing was written.', retirement=state)
-                reinforced = self._reaffirm_existing_locked(
-                    existing,
-                    evidence=evidence,
-                    origin=origin,
-                    origin_subtype=origin_subtype,
-                    created_at=created_at,
-                    workspace_id=workspace_id,
-                    client=client,
-                    model=model,
-                    session=session,
-                    citations=citations,
-                    corpus_resolver=corpus_resolver,
-                )
-                return RememberWriteResult(
-                    record=reinforced.record,
-                    disposition=RememberDisposition.REAFFIRMED,
-                    memory_revision=reinforced.memory_revision,
-                    warnings=tuple(warnings),
-                )
-            # Re-fetched under the lock, so a retired, held or erased candidate
-            # never becomes a hint or a neighbor. Neither grants lifecycle credit.
-            eligible = [(matched[candidate], cosine) for candidate, cosine in neighbors
-                        if matched[candidate] is not None and may_earn_lifecycle_events(matched[candidate].record)]
-            similar_memory_id = (
-                eligible[0][0].record.id if eligible and eligible[0][1] >= float(self._similar_memory_threshold) else None
-            )
-            closest = tuple((record, cosine) for record, cosine in eligible
-                            if cosine >= NEIGHBOR_MIN_COSINE)[:NEIGHBORS_SHOWN]
-            # Stamp the origin workspace at creation from the writing
-            # request's own evidence. NULL when that request resolved to no
-            # workspace -- an unattributed memory is honest, an invented one is
-            # not. Memory stays all-visible across workspaces either way; this
-            # only tags the origin.
-            origin_workspace_id = workspace_id
-            created_event = MemoryEvent(
-                record_id=record_id,
-                event_type=MemoryEventType.CREATED,
-                created_at=created_at,
-                reason='memory created',
-                metadata={
-                    'content_bytes': len(content.encode('utf-8')),
-                    'tier_mode': TierMode.AUTO.value,
-                    'client': client,
-                    'model': model,
-                    'session': session,
-                    # This birth fact survives cancellation. The mutable owner
-                    # belongs only on the record; creation did not publish it.
-                    **({'created_pending_correction': True} if _pending_winner_for is not None else {}),
-                },
-            )
-            record = MemoryRecord(
-                id=record_id,
-                content=content,
-                origin=origin,
-                origin_subtype=origin_subtype,
-                evidence=dict(evidence or {}),
-                created_at=created_at,
-                updated_at=created_at,
-                linked_memory_ids=list(linked_memory_ids or []),
-                metadata=metadata,
-                pending_winner_for=_pending_winner_for,
-                workspace_id=origin_workspace_id,
-            )
-            # Creation is the first qualifying anchor: materialize through the
-            # shared helper so a new record's stored state is derived from its
-            # own creation event, exactly like every later lifecycle write.
-            materialize_lifecycle(
-                record, events=[created_event], now=created_at,
-            )
-            citation_events: list[MemoryEvent] = []
-            if citations:
-                from daecore.memory.citation_resolution import resolve_citation_entries
-                from daecore.memory.records.citation_changes import apply_citation_delta
-
-                entries = resolve_citation_entries(
-                    citations, source_record=record, store=self._store,
-                    corpus_resolver=corpus_resolver, now=created_at,
-                )
-                citation_events.append(apply_citation_delta(
-                    record, operation='create', added=entries,
-                    client=client, model=model, session=session, now=created_at,
-                ))
-            _validate_record(record)
-            revision = self._database.commit_remember(record, created_event, extra_events=citation_events)
+                self._require_pending_target(_pending_winner_for, created_at)
+            if not existing:
+                return self._create_locked(request, neighbors, matched, warnings, created_at)
+            self._refuse_inactive_match(existing, _pending_winner_for)
+            reinforced = self._reaffirm_existing_locked(existing, request, created_at)
             return RememberWriteResult(
-                record=record,
-                disposition=RememberDisposition.CREATED,
-                memory_revision=revision,
+                record=reinforced.record,
+                disposition=RememberDisposition.REAFFIRMED,
+                memory_revision=reinforced.memory_revision,
                 warnings=tuple(warnings),
-                similar_memory_id=similar_memory_id,
-                neighbors=tuple(record for record, _cosine in closest),
-                neighbor_closeness=tuple(cosine for _record, cosine in closest),
             )
+
+    # ------------------------------------------------------------------
+    # Delivery returns
+    # ------------------------------------------------------------------
+
+    def _delivered_record(
+        self, link: dict[str, Any], link_id: str, kind: EvidenceKind, consent: Callable[[], Any],
+    ) -> MemoryRecord | None:
+        """The record a delivered link names, unless erasure or consent has since withdrawn it."""
+        from daecore.memory.consent import imported_record_is_eligible
+
+        record = self._database.get_record(link_id)
+        if record is None or record.incarnation_id != link.get('incarnation_id'):
+            return None
+        if kind is EvidenceKind.IMPORTED and not imported_record_is_eligible(record, consent()):
+            return None
+        return record
+
+    def _credit_history(
+        self, link: dict[str, Any], record: MemoryRecord | None, at: datetime,
+    ) -> list[MemoryEvent] | None:
+        """The record's events when this delivered link earns credit, otherwise None."""
+        revision_identity = str(link.get('revision_identity') or '').strip()
+        could_earn = (
+            link.get('lifecycle_credit') is True
+            and str(link.get('kind')) == 'owned_memory'
+            and link['final_rank'] <= LIFECYCLE_CREDIT_RANK_MAX
+            and bool(revision_identity)
+        )
+        # Only top-ten owned links need lifecycle event history.
+        if not (
+            could_earn
+            and record is not None
+            and may_earn_lifecycle_events(record)
+            # A revision identity captured at delivery must still be
+            # the identity in the store; otherwise the excerpt the
+            # caller saw is not the text this record now holds.
+            and revision_identity == record.correction_revision_identity
+        ):
+            return None
+        history = self._database.subject_events_for_record(record.id)
+        current = derive_lifecycle(created_at=record.created_at, events=history, now=at)
+        return history if return_credit_due(current.last_credited_at, at) else None
 
     def record_return(
         self,
@@ -546,15 +517,16 @@ class MemoryWriter:
         'links': [...]}``; ``duplicate`` means this response was already recorded
         and the earlier commit stands untouched.
         """
+        from daecore.memory.consent import consent_state
+
         at = now or utc_now()
         delivered_at = parse_time(occurrence['created_at'])
         withdrawn_ids = set(withdrawn_source_ids or ())
         seen_withdrawn_ids: set[str] = set()
-        from daecore.evidence_identity import EvidenceKind, parse_canonical
-        from daecore.memory.consent import imported_record_is_eligible
 
         with self._store._locked(timeout_seconds=0.25):
-            consent = None
+            # One ledger read at most, and only for an imported link.
+            consent = cache(consent_state)
             # Revalidate every selected memory incarnation with point reads.
             # Erasure or consent changes must not recreate withdrawn links.
             retained_links: list[dict[str, Any]] = []
@@ -562,69 +534,26 @@ class MemoryWriter:
             updated: list[MemoryRecord] = []
             credited_ids: list[str] = []
             for expected_rank, link in enumerate(links, start=1):
-                memory_id = str(link['memory_id'])
-                raw_rank = link.get('final_rank')
-                # The issuer numbers links contiguously in delivered order.
-                # Requiring that exact shape prevents ``True`` (an ``int``
-                # subclass) or a duplicated/out-of-order rank from making the
-                # response ledger claim credit the lifecycle derivation
-                # correctly refuses.
-                if type(raw_rank) is not int or raw_rank != expected_rank:
-                    raise ValueError(
-                        'delivery links must carry contiguous positive integer ranks'
-                    )
-                final_rank = raw_rank
-                if memory_id in withdrawn_ids:
+                link_id = str(link['memory_id'])
+                _require_delivered_rank(link, expected_rank)
+                if link_id in withdrawn_ids:
                     if str(link.get('kind')) != 'source_projection':
                         raise ValueError(
                             'only withdrawn source projections may be omitted '
                             'from response history'
                         )
-                    seen_withdrawn_ids.add(memory_id)
+                    seen_withdrawn_ids.add(link_id)
                     continue
-                revision_identity = str(
-                    link.get('revision_identity') or ''
-                ).strip()
-                evidence_kind = parse_canonical(memory_id).kind
+                kind = parse_canonical(link_id).kind
                 record = None
-                if evidence_kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
-                    record = self._database.get_record(memory_id)
-                    if record is None or record.incarnation_id != link.get('incarnation_id'):
+                if kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
+                    record = self._delivered_record(link, link_id, kind, consent)
+                    if record is None:
                         continue
-                    if evidence_kind is EvidenceKind.IMPORTED:
-                        if consent is None:
-                            from daecore.memory.consent import consent_state
-
-                            consent = consent_state()
-                        if not imported_record_is_eligible(record, consent):
-                            continue
-                could_earn = (
-                    link.get('lifecycle_credit') is True
-                    and str(link.get('kind')) == 'owned_memory'
-                    and final_rank <= LIFECYCLE_CREDIT_RANK_MAX
-                    and bool(revision_identity)
-                )
-                # Only top-ten owned links need lifecycle event history.
-                earns = (
-                    could_earn
-                    and record is not None
-                    and may_earn_lifecycle_events(record)
-                    # A revision identity captured at delivery must still be
-                    # the identity in the store; otherwise the excerpt the
-                    # caller saw is not the text this record now holds.
-                    and revision_identity == record.correction_revision_identity
-                )
-                history = None
-                if earns:
-                    from daecore.memory.records.lifecycle import derive_lifecycle, return_credit_due
-
-                    history = self._own_events(record.id)
-                    current = derive_lifecycle(created_at=record.created_at, events=history, now=at)
-                    earns = return_credit_due(current.last_credited_at, at)
-                retained_links.append({**link, 'lifecycle_credit': bool(earns)})
-                if not earns:
+                history = self._credit_history(link, record, at)
+                retained_links.append({**link, 'lifecycle_credit': history is not None})
+                if history is None:
                     continue
-                assert record is not None
                 event = MemoryEvent(
                     record_id=record.id,
                     event_type=MemoryEventType.RETURNED,
@@ -636,7 +565,7 @@ class MemoryWriter:
                         'occurrence_id': str(occurrence['occurrence_id']),
                         # `final_rank` is the link TABLE's column; the event
                         # metadata key the credit derivation reads is `rank`.
-                        RETURN_RANK_METADATA_KEY: final_rank,
+                        RETURN_RANK_METADATA_KEY: expected_rank,
                         'score_kind': link.get('score_kind'),
                     },
                 )
@@ -645,8 +574,7 @@ class MemoryWriter:
                 events.append(event)
                 updated.append(record)
                 credited_ids.append(record.id)
-            unknown_withdrawn_ids = withdrawn_ids - seen_withdrawn_ids
-            if unknown_withdrawn_ids:
+            if withdrawn_ids - seen_withdrawn_ids:
                 raise ValueError(
                     'withdrawn source identities must name links in this response'
                 )
@@ -663,136 +591,3 @@ class MemoryWriter:
             'credited': credited_ids if outcome == OUTCOME_COMMITTED else [],
             'links': retained_links,
         }
-
-    def update_citations(
-        self,
-        record_id: str,
-        *,
-        citations_revision: str,
-        memory_revision: str,
-        add: tuple[Any, ...],
-        remove: tuple[str, ...],
-        edit: tuple[tuple[str, Any], ...] = (),
-        corpus_resolver: Any | None,
-        client: str | None,
-        model: str | None,
-        session: str | None,
-        now=None,
-    ) -> dict[str, Any]:
-        """Change one current owned memory's citation set under its revision token.
-
-        Everything is validated under the writer lock against the fresh
-        record: ownership, currency, the token, every target and quote, and
-        the add/remove sets. An edit pairs one active citation's edge with its
-        new form: it removes the one and adds the other, which renews the
-        citation when nothing changed. A stale token conflicts unless the retained
-        events prove this exact delta already applied from that token and
-        nothing changed since, in which case the earlier result is returned
-        without a new event. The
-        body, creator, ``updated_at`` and lifecycle stay
-        untouched; only the citation set, its token and its event change.
-        """
-        from daecore.evidence_identity import (
-            EvidenceIdentityError,
-            EvidenceKind,
-            require_kind,
-            resolve,
-        )
-        from daecore.memory.citation_resolution import resolve_citation_entries
-        from daecore.memory.records.citation_changes import apply_citation_delta, without_renewed
-        from daecore.memory.records.citations import (
-            CitationError,
-            CitationRevisionConflict,
-            already_applied,
-            citation_deltas_from,
-            citations_revision_for,
-        )
-
-        require_revision_token(memory_revision)
-        with self._store._locked():
-            at = now or utc_now()
-            observation = self._database.observe_record(record_id)
-            record = observation.record if observation is not None else None
-            if record is None or not record.is_current or not record.is_owned:
-                raise CitationError(
-                    'citation_source_unavailable',
-                    f'{record_id} is not a current owned memory; only current owned bodies edit citations',
-                )
-            removed = list(dict.fromkeys(remove))
-            if not add and not removed and not edit:
-                raise CitationError('empty_request', 'update_citations needs at least one addition, removal or edit')
-            # Comparing the token is local, while resolving targets reads the
-            # corpus index under the writer lock. A token that advanced
-            # nothing can never prove a lost response applied, so it
-            # conflicts before any of that work happens.
-            current = citations_revision_for(record)
-            stale = citations_revision != current
-            stale_message = (f'another change came first: the current citations_revision of {record.id} is '
-                             f'{current}; inspect it to see what changed, then decide again')
-            deltas = (citation_deltas_from(self._own_events(record.id), previous_revision=citations_revision)
-                      if stale else [])
-            if stale and not deltas:
-                raise CitationRevisionConflict(stale_message)
-            # A fresh edit names active citations. A retry names the removals
-            # recorded for its old token, even though those edges are no longer
-            # active. The exact-delta proof below still requires the current
-            # head, so later edits cannot be overwritten or reported as applied.
-            candidates = ([edge for event in deltas for edge in (event.metadata or {}).get('removed', ())]
-                          if stale else [entry['edge_id'] for entry in record.citations])
-            def resolved_edge(edge: str) -> str:
-                try:
-                    parsed = require_kind(edge, EvidenceKind.EDGE, operation='update_citations')
-                    return parsed.text if parsed.is_canonical else resolve(
-                        parsed.text, candidates, operation='update_citations',
-                    )
-                except EvidenceIdentityError as exc:
-                    if stale:
-                        raise CitationRevisionConflict(stale_message) from exc
-                    raise CitationError('invalid_citation', str(exc)) from exc
-
-            def resolved_entries(inputs):
-                return resolve_citation_entries(
-                    inputs, source_record=record, store=self._store, corpus_resolver=corpus_resolver, now=at,
-                )
-
-            # Each edit resolves alone, so its new form stays paired with the
-            # citation it replaces even when two edits produce the same one.
-            edits = [(resolved_edge(edge), resolved_entries((change,))[0]) for edge, change in edit]
-            edited = [{'from': old, 'to': entry['edge_id']} for old, entry in edits]
-            removed = list(dict.fromkeys([*map(resolved_edge, removed), *(old for old, _ in edits)]))
-            entries = [*resolved_entries(add), *(entry for _, entry in edits)]
-            if stale:
-                proven = already_applied(
-                    deltas, added_entries=entries, current_entries=record.citations,
-                    removed=without_renewed(removed, entries),
-                )
-                # A lost response is proven applied only while the delta it
-                # produced is still the head of the chain. A proof naming a
-                # superseded token would report a change as in force after a
-                # later edit moved or reverted it, and hand back a token the
-                # next write refuses.
-                if proven is not None and proven == current:
-                    revisions = self._database.commit_correction(
-                        [], [], enqueue_projection=False,
-                        expected_revisions={record_id: memory_revision}, revision_ids=(record_id,),
-                    )
-                    return {'outcome': 'already_applied', 'revision': proven, 'added': [], 'removed': [], 'reasserted': [],
-                            'edited': [], 'memory_revision': revisions[record_id]}
-                raise CitationRevisionConflict(stale_message)
-            self._database.require_write_time([record.id], at)
-            event = apply_citation_delta(
-                record, operation='update', added=entries, removed=removed,
-                client=client, model=model, session=session, now=at,
-            )
-            _validate_record(record)
-            revisions = self._database.commit_correction([record], [event], enqueue_projection=False,
-                                                   expected_revisions={record_id: memory_revision}, revision_ids=(record_id,))
-            metadata = event.metadata
-            return {
-                'outcome': 'updated', 'revision': metadata['revision'],
-                'memory_revision': revisions[record_id],
-                'added': [entry['edge_id'] for entry in metadata['added']
-                          if entry['edge_id'] not in metadata['reasserted']],
-                'removed': list(metadata['removed']), 'reasserted': list(metadata['reasserted']),
-                'edited': edited,
-            }

@@ -18,6 +18,7 @@ from daecore.memory.forget import (
     schedule_forget,
     undo_forget,
 )
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.store import MemoryStore
 
 pytestmark = pytest.mark.usefixtures('frozen_forget_clock', 'forget_executor_authority')
@@ -219,7 +220,7 @@ def test_workspace_plan_includes_attributable_quarantined_records(
     record = _remember(
         store,
         'held but still attributable',
-        workspace_id='ws-alpha',
+        author=MemoryAuthor(workspace_id='ws-alpha'),
     )
     conn = store.database._connection()
     payload = json.loads(conn.execute(

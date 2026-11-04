@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.reads.exact import DEFAULT_PAGE_LIMITS
@@ -135,7 +136,7 @@ def test_items_name_their_workspace_publicly_and_a_removed_one_by_its_id(populat
     from tests._helpers.replies import rendered
 
     removed = mint_workspace_id(set())
-    kept = population.store.remember('kept after its workspace was removed', workspace_id=removed).record
+    kept = population.store.remember('kept after its workspace was removed', author=MemoryAuthor(workspace_id=removed)).record
     reply = rendered(population.tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all'))
     # Its id is the one name that still selects the memory, as origin_workspace.
     assert {item['id']: item.get('workspace') for item in reply['items']}[shown(kept.id)] == removed
@@ -149,8 +150,8 @@ def test_origin_filter_resolves_a_removed_id_from_retained_memory(population, na
 
     retired = mint_workspace_id(set())
     missing = mint_workspace_id({retired})
-    record = population.store.remember('retained from a removed workspace', workspace_id=None).record
-    population.store.remember(record.content, workspace_id=retired)
+    record = population.store.remember('retained from a removed workspace', author=MemoryAuthor(workspace_id=None)).record
+    population.store.remember(record.content, author=MemoryAuthor(workspace_id=retired))
     before = load_registry()
     assert before.get(retired) is None
     tool = population.tools[name]

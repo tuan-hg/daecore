@@ -12,6 +12,7 @@ from daecore.cli import machine
 from daecore.cli.commands.memory.common import complete_memory_write
 from daecore.cli.content_output import emit_content
 from daecore.memory.publication import preparation_scope
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
     RememberDisposition,
@@ -174,8 +175,7 @@ def cmd_remember(args) -> int:
             preparation.enter_context(preparation_scope(config, store))
             return store.remember(
                 content,
-                producer_id="cli",
-                workspace_id=scope.workspace_id if scope.resolved else None,
+                author=MemoryAuthor(producer_id="cli", workspace_id=scope.workspace_id if scope.resolved else None),
             )
         result, warning = complete_memory_write(store, action)
         return replace(result, warnings=(*result.warnings, warning)) if warning is not None else result

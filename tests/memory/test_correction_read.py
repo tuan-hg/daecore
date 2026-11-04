@@ -7,6 +7,7 @@ import pytest
 
 from daecore.memory.correction import merge_records, revert_correction, supersede_record
 from daecore.memory.read_facts import MemoryRead
+from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -126,7 +127,7 @@ def test_legacy_link_survives_without_an_invented_correction_reason(store):
 
 def test_one_known_corroborating_origin_survives_an_unknown_first_origin(store):
     first = store.remember('A statement later saved in a known workspace.').record
-    store.remember(first.content, workspace_id='ws-later')
+    store.remember(first.content, author=MemoryAuthor(workspace_id='ws-later'))
     with store.database.query_snapshot() as reader:
         facts = MemoryRead(reader).facts(reader.observe_record(first.id))
         assert facts['workspace_id'] is None

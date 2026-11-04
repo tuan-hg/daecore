@@ -8,6 +8,7 @@ import pytest
 from daecore.config import load_config
 from daecore.memory.canonical.erasure_ledger import ErasureAuthority
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
@@ -83,7 +84,7 @@ def test_agreeing_independent_undos_keep_both_audits_after_a_real_transfer(homes
         authority.import_exclusions(first)
     homes.source = old
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
-        revert_correction(store, next(iter(first.cancellations)), runtime='another-device', now=utc_now())
+        revert_correction(store, next(iter(first.cancellations)), author=MemoryAuthor(client='another-device'), now=utc_now())
     outcome, sent = homes.receive()
     assert outcome.ok and sent['ok'], (outcome.to_dict(), sent)
     with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(), read_only=True) as authority:

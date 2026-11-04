@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 
 from daecore.memory.correction import supersede_record
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.remember import RememberDisposition
 from daecore.memory.store import MemoryStore
@@ -24,12 +25,12 @@ def store(tmp_path):
 
 
 def test_a_hint_saves_distinct_text_without_changing_its_match(store):
-    first = store.remember('Retain requests for seven days.', workspace_id='ws-first').record
+    first = store.remember('Retain requests for seven days.', author=MemoryAuthor(workspace_id='ws-first')).record
     before = first.to_dict()
     events_before = [event for event in store.list_events() if event.record_id == first.id]
     store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: [(first.id, 0.99)])
 
-    result = store.remember('Retain requests for fourteen days.', workspace_id='ws-second')
+    result = store.remember('Retain requests for fourteen days.', author=MemoryAuthor(workspace_id='ws-second'))
 
     assert result.disposition is RememberDisposition.CREATED
     assert result.record.content == 'Retain requests for fourteen days.'
@@ -43,6 +44,16 @@ def test_a_hint_saves_distinct_text_without_changing_its_match(store):
     assert repeated.disposition is RememberDisposition.REAFFIRMED
     assert repeated.similar_memory_id is None
     assert len(store.list_records()) == 2
+
+
+def test_a_pending_winner_never_pays_for_a_similarity_probe(store):
+    target = store.remember('The wording a correction will replace.').record
+    asked = []
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: asked.append(text) or [])
+
+    store.remember('The replacement wording.', _pending_winner_for=target.id)
+
+    assert asked == []
 
 
 @pytest.mark.parametrize('score,expected', [(0.939, False), (0.94, True), (1.0, True)])
@@ -90,18 +101,18 @@ def test_unavailable_probe_discloses_missing_hint_after_saving(store, probe, cap
 
 
 def test_exact_repeat_skips_similarity_and_keeps_provenance(store):
-    first = store.remember('An exact repeat.', workspace_id='ws-first').record
+    first = store.remember('An exact repeat.', author=MemoryAuthor(workspace_id='ws-first')).record
 
     def probe(text):
         pytest.fail('an exact repeat ran similarity inference')
 
     store.configure_similar_memory_probe(threshold=0.94, probe=probe)
-    repeated = store.remember(first.content, workspace_id='ws-second')
+    repeated = store.remember(first.content, author=MemoryAuthor(workspace_id='ws-second'))
     assert repeated.disposition is RememberDisposition.REAFFIRMED
     assert repeated.record.id == first.id
     assert repeated.workspace_id == 'ws-first'
     assert repeated.record.metadata['corroboration_origins'] == ['ws-first', 'ws-second']
-    again = store.remember(first.content, workspace_id='ws-second').record
+    again = store.remember(first.content, author=MemoryAuthor(workspace_id='ws-second')).record
     assert again.metadata['corroboration_origins'] == ['ws-first', 'ws-second']
     assert repeated.similar_memory_id is None
 
@@ -216,7 +227,7 @@ def test_a_new_memory_lists_its_closest_current_neighbors_nearest_first(store):
 
 def test_unconfigured_store_saves_without_a_hint_or_warning(store):
     store.remember('Existing text.')
-    result = store.remember('Different text.', workspace_id=None)
+    result = store.remember('Different text.', author=MemoryAuthor(workspace_id=None))
     assert result.disposition is RememberDisposition.CREATED
     assert result.similar_memory_id is None and result.warnings == ()
     assert result.workspace_id is None

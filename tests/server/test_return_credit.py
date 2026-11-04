@@ -153,6 +153,27 @@ def test_only_exact_top_ten_revisions_earn_credit(store, rank, revision, expecte
     assert store.database.query_occurrence_count_for_record(record.id) == 1
 
 
+def test_the_writer_applies_the_rank_cut_even_to_a_link_marked_for_credit(store):
+    record = store.remember("the cut holds at the write", now=NOW - timedelta(days=1)).record
+    links = _links(record, 11)
+    links[-1]["lifecycle_credit"] = True
+    result = store.record_return(response_id="resp_far", occurrence=_occurrence(), links=links, now=NOW)
+    assert result["credited"] == []
+    assert result["links"][-1]["lifecycle_credit"] is False
+
+
+def test_only_a_delivered_source_projection_may_be_withdrawn(store):
+    record = store.remember("a delivered memory stays in history", now=NOW - timedelta(days=1)).record
+    before = store.database.read_identity_snapshot()
+    with pytest.raises(ValueError, match="only withdrawn source projections"):
+        store.record_return(response_id="resp_bad", occurrence=_occurrence(), links=_links(record),
+                            withdrawn_source_ids={record.id}, now=NOW)
+    with pytest.raises(ValueError, match="must name links in this response"):
+        store.record_return(response_id="resp_bad", occurrence=_occurrence(), links=_links(record),
+                            withdrawn_source_ids={corp_ref("never delivered")}, now=NOW)
+    assert store.database.read_identity_snapshot() == before
+
+
 def test_boolean_rank_refuses_before_any_canonical_write(store):
     record = store.remember("true is not rank one", now=NOW).record
     before = store.database.read_identity_snapshot()

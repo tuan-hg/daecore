@@ -1,6 +1,7 @@
 """Authorship and provenance carried by a memory's deliberate assertions."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +17,39 @@ AUTHORS_CAP = 32
 # distinct workspace origins. Neither supplies truth or ranking authority.
 _PRODUCER_HISTORY_CAP = 32
 _CORROBORATION_ORIGINS_CAP = 64
+
+
+@dataclass(frozen=True)
+class MemoryAuthor:
+    """Who makes a memory change, as its record and events store it.
+
+    ``client`` is what the host declared, ``model`` what the caller declared
+    and ``session`` the connection episode. ``producer_id`` picks the authored
+    origin, and ``workspace_id`` is the workspace the request resolved to.
+    Absent evidence stays null; nothing here is inferred from another field.
+    """
+
+    producer_id: str = 'agent'
+    client: str | None = None
+    model: str | None = None
+    session: str | None = None
+    workspace_id: str | None = None
+
+    @property
+    def attribution(self) -> dict[str, str | None]:
+        """What every event of this change records about its writer."""
+        return {'client': self.client, 'model': self.model, 'session': self.session}
+
+    @property
+    def assertion(self) -> dict[str, Any]:
+        """The provenance inputs of an assertion this author makes."""
+        from daecore.memory.records.origin_rights import authored_origin
+
+        origin, origin_subtype = authored_origin(self.producer_id)
+        return assertion_provenance(origin=origin, origin_subtype=origin_subtype, workspace_id=self.workspace_id)
+
+
+UNATTRIBUTED = MemoryAuthor()
 
 
 def assertion_provenance(*, origin: str, origin_subtype: str | None, workspace_id: str | None) -> dict[str, Any]:
@@ -78,36 +112,31 @@ def author_chain(record: MemoryRecord) -> list[dict[str, Any]]:
     return list((record.metadata or {}).get(AUTHORS_KEY) or [])
 
 
-__all__ = ['AUTHORS_CAP', 'AUTHORS_KEY', 'assertion_provenance', 'author_chain', 'reaffirm_provenance']
+__all__ = [
+    'AUTHORS_CAP',
+    'AUTHORS_KEY',
+    'UNATTRIBUTED',
+    'MemoryAuthor',
+    'assertion_provenance',
+    'author_chain',
+    'reaffirm_provenance',
+]
 
 
 def build_author_entry(
+    author: MemoryAuthor,
     *,
-    runtime: str | None,
-    session: str | None,
     action: str,
     now: datetime,
     correction_id: str | None = None,
-    model: str | None = None,
 ) -> dict[str, Any]:
-    """One authorship-chain entry. `action` is one of authored/superseded/reverted.
-
-    ``runtime`` is the client the host declared and ``model`` the authoring
-    model the caller declared; an unknown value is stored as null.
-    """
+    """One authorship-chain entry. `action` is one of authored/superseded/reverted."""
     from daecore.time_utils import format_time
 
-    entry: dict[str, Any] = {
-        'client': runtime or None,
-        'model': model,
-        'session': session,
-        'action': action,
-        'at': format_time(now),
-    }
+    entry: dict[str, Any] = {**author.attribution, 'action': action, 'at': format_time(now)}
     if correction_id:
         entry['correction_id'] = correction_id
     return entry
-
 
 
 def append_author(record: MemoryRecord, entry: dict[str, Any]) -> None:

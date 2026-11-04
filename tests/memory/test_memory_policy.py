@@ -5,6 +5,7 @@ import types
 
 import pytest
 
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.lifecycle import SHORT_DORMANCY, MemoryTier, TierMode
 from daecore.memory.search import search_memory
@@ -16,7 +17,7 @@ def test_remember_stamps_the_authored_producer(tmp_path) -> None:
     store = MemoryStore(store_config(tmp_path))
     record = store.remember(
         "origin policy for ordinary memory",
-        producer_id="Codex CLI",
+        author=MemoryAuthor(producer_id="Codex CLI"),
     ).record
     assert (record.origin, record.origin_subtype) == (Origin.AUTHORED, "codex-cli")
 
@@ -33,11 +34,11 @@ def test_exact_duplicate_preserves_first_origin_and_audits_later_producer(tmp_pa
     store = MemoryStore(store_config(tmp_path))
     first = store.remember(
         "One durable fact.",
-        producer_id="codex",
+        author=MemoryAuthor(producer_id="codex"),
     ).record
     duplicate = store.remember(
         "One durable fact.",
-        producer_id="claude",
+        author=MemoryAuthor(producer_id="claude"),
     ).record
     assert duplicate.id == first.id
     assert duplicate.origin is Origin.AUTHORED
@@ -75,7 +76,7 @@ def test_store_location_uses_one_installation_global_default(tmp_path) -> None:
 
 def test_memory_search_is_global_across_workspace_attribution(tmp_path) -> None:
     store = MemoryStore(store_config(tmp_path))
-    first = store.remember("shared ledger constraint alpha", workspace_id="ws-a").record
-    second = store.remember("shared ledger constraint beta", workspace_id="ws-b").record
+    first = store.remember("shared ledger constraint alpha", author=MemoryAuthor(workspace_id="ws-a")).record
+    second = store.remember("shared ledger constraint beta", author=MemoryAuthor(workspace_id="ws-b")).record
     hits = search_memory(store, "shared ledger constraint")
     assert {hit.record.id for hit in hits} == {first.id, second.id}

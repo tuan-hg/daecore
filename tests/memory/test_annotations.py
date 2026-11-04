@@ -16,6 +16,7 @@ from daecore.memory.records.annotations import (
     active_annotations,
     latest_change_order,
 )
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import ANNOTATIONS_CAP, is_note_id, note_revision
 from daecore.memory.records.validation import RecordValidationError, validate_record
 from tests._helpers.annotations import make_annotation
@@ -90,7 +91,7 @@ def test_a_note_is_current_state_named_by_its_own_id(store) -> None:
     events_before = _event_types(store, target.id)
 
     result = annotate_record(
-        store, target.id, content='Confirmed by the load measurement.', runtime='codex', model='claude-test',
+        store, target.id, content='Confirmed by the load measurement.', author=MemoryAuthor(client='codex', model='claude-test'),
         now=NOW + timedelta(seconds=1), expected_revisions={target.id: reviewed},
     )
 
@@ -184,7 +185,7 @@ def test_an_edit_overwrites_and_a_withdrawal_deletes_without_history(store) -> N
     target = store.remember('the pool size is ten', now=NOW).record
     events_before = _event_types(store, target.id)
     added = annotate_record(
-        store, target.id, content='Confirmed by the load measurement.', runtime='codex', model='claude-test',
+        store, target.id, content='Confirmed by the load measurement.', author=MemoryAuthor(client='codex', model='claude-test'),
         now=NOW + timedelta(seconds=1), expected_revisions=reviewed_revisions(store, target.id),
     )
     note_id, revision = added['note_id'], added['note_revision']
@@ -200,7 +201,7 @@ def test_an_edit_overwrites_and_a_withdrawal_deletes_without_history(store) -> N
 
     edited = edit_annotation(
         store, target.id, note_id=note_id, note_revision=revision, content='Confirmed twice by the load measurement.',
-        runtime='gpt', model='gpt-test', now=NOW + timedelta(seconds=3),
+        author=MemoryAuthor(client='gpt', model='gpt-test'), now=NOW + timedelta(seconds=3),
         expected_revisions=reviewed_revisions(store, target.id),
     )
     assert edited['outcome'] == 'edited' and edited['note_id'] == note_id and edited['note_revision'] != revision

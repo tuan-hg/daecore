@@ -13,6 +13,7 @@ from daecore.memory.evidence_inspection import (
     StaleEvidenceReference,
     inspect_evidence,
 )
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import corp_ref, doc_ref
@@ -213,7 +214,7 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
         original.id,
         reason='corrected by test',
         winner=winner,
-        runtime='operator',
+        author=MemoryAuthor(client='operator'),
         expected_revisions=reviewed_revisions(store, original.id, winner=winner),
     )
     assert result['mode'] == 'replace'
@@ -236,7 +237,7 @@ def test_inspection_is_read_only(tmp_path, canonical_store_authority):
 
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'read only proof', ['constraint'])
-    annotate_record(store, record.id, content='A separate note.', runtime='test',
+    annotate_record(store, record.id, content='A separate note.', author=MemoryAuthor(client='test'),
         expected_revisions=reviewed_revisions(store, record.id),
     )
     before = store.get(record.id).to_dict()

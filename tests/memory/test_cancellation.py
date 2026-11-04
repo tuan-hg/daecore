@@ -8,6 +8,7 @@ import pytest
 from daecore.memory.canonical.erasure_ledger import ErasureAuthority
 from daecore.memory.canonical.errors import CancellationRecoveryPending
 from daecore.memory.correction import CorrectionDependencyError, revert_correction, supersede_record
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
@@ -190,18 +191,18 @@ def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(store
     )
 
     a = store.remember('The first former policy.', now=_AT).record
-    b = store.remember('The independent policy.', workspace_id='ws-original', now=_AT).record
+    b = store.remember('The independent policy.', author=MemoryAuthor(workspace_id='ws-original'), now=_AT).record
     c = store.remember('The second former policy.', now=_AT).record
 
     def replace(target, workspace, at):
         return supersede_record(store, target.id, winner=store.get(b.id), reason='An accidental reuse.',
-                                workspace_id=workspace, now=at,
+                                author=MemoryAuthor(workspace_id=workspace), now=at,
                                 expected_revisions=reviewed_revisions(store, target.id, winner=store.get(b.id)))['correction_id']
 
     first = replace(a, 'ws-first-accident', _AT)
     revert_correction(store, first, now=_AT + timedelta(seconds=1))
     second = replace(c, 'ws-second-accident', _AT + timedelta(seconds=2))
-    store.remember(b.content, workspace_id='ws-independent', now=_AT + timedelta(seconds=3))
+    store.remember(b.content, author=MemoryAuthor(workspace_id='ws-independent'), now=_AT + timedelta(seconds=3))
     backup = store.backup_to(tmp_path / 'before-second-cancellation.enc') if restore else None
     if restore:
         revert_correction(store, second, now=_AT + timedelta(seconds=4))
@@ -228,6 +229,23 @@ def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(store
         winner = recovered.get(b.id)
         assert winner.is_current and winner.incarnation_id == b.incarnation_id
         assert winner.metadata['corroboration_origins'] == ['ws-original', 'ws-independent']
+
+
+def test_a_cancellation_recovered_from_a_backup_keeps_who_made_it(store, tmp_path):
+    a, _b, correction = _replace(store)
+    backup = store.backup_to(tmp_path / 'before-cancellation.enc')
+    config, location = store.authority_config, store.database.store_path
+    revert_correction(store, correction, now=_AT + timedelta(seconds=1),
+                      author=MemoryAuthor(client='the-client', model='the-model', session='the-session'))
+    store.close()
+    shutil.copy2(backup, location)
+
+    with closing(MemoryStore(config)) as recovered:
+        reverted = [event for event in recovered.subject_events_for_record(a.id)
+                    if event.event_type.value == 'correction_reverted']
+
+    assert [(event.metadata['client'], event.metadata['model'], event.metadata['session'])
+            for event in reverted] == [('the-client', 'the-model', 'the-session')]
 
 
 @pytest.mark.parametrize('forgotten_role', ['target', 'winner'])

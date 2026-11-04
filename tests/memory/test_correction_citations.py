@@ -12,6 +12,7 @@ from daecore.memory.correction import (
     revert_correction,
     supersede_record,
 )
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citations import (
     CITATIONS_PER_RECORD_MAX,
     CitationError,
@@ -110,7 +111,7 @@ def test_a_replacement_starts_with_exactly_its_supplied_citations(store) -> None
 
     result = supersede_record(
         store, target.id, reason='measured ten under load', winner=winner, winner_created=True,
-        activate_winner=True, runtime='codex', session='s1', model='claude-test',
+        activate_winner=True, author=MemoryAuthor(client='codex', model='claude-test', session='s1'),
         citations=(CitationInput(measured.id, target_quote='ten under load'),),
         reason_citations=(CitationInput(measured.id, source_quote='measured'),),
         now=NOW + timedelta(seconds=1),
@@ -421,7 +422,7 @@ def test_a_reused_winner_is_cited_only_inside_the_correction_and_revert_removes_
     )
     b_edge = next(e['edge_id'] for e in reused.citations if e['target_id'] == b.id)
 
-    reverted = revert_correction(store, correction['correction_id'], runtime='codex', model='claude-test', now=NOW + timedelta(seconds=3))
+    reverted = revert_correction(store, correction['correction_id'], author=MemoryAuthor(client='codex', model='claude-test'), now=NOW + timedelta(seconds=3))
 
     assert reverted['citations_removed'] == [b_edge] and reverted['replacement_retired'] is False
     survivor = store.get(existing.id)
@@ -555,7 +556,7 @@ def test_a_merge_cites_its_winner_and_its_reason_and_revert_spares_a_bystander(s
 
     merged = merge_records(
         store, [first.id, second.id], reason='fragments of one fact', winner=bystander,
-        winner_created=False, activate_winner=False, model='claude-test',
+        winner_created=False, activate_winner=False, author=MemoryAuthor(model='claude-test'),
         citations=(CitationInput(b.id),), reason_citations=(CitationInput(a.id, target_quote='evidence a'),),
         now=NOW + timedelta(seconds=1),
         expected_revisions=reviewed_revisions(store, [first.id, second.id], winner=bystander, winner_created=False),

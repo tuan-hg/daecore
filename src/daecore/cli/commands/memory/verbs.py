@@ -26,6 +26,7 @@ def cmd_correction_revert(args):
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.canonical.errors import CancellationRecoveryPending, MemoryRecoveryRequired
     from daecore.memory.correction import CorrectionError, revert_correction
+    from daecore.memory.records.authorship import MemoryAuthor
     from daecore.memory.store import MemoryStoreLockError, MemoryStoreLockTimeout
 
     json_mode = bool(getattr(args, 'json', False))
@@ -43,7 +44,7 @@ def cmd_correction_revert(args):
                                                      correction_id=args.correction_id)
                     if isinstance(prepared, MemoryActionRefusal):
                         raise CorrectionError(prepared.message)
-                    return revert_correction(store, prepared.correction_id, runtime='operator')
+                    return revert_correction(store, prepared.correction_id, author=MemoryAuthor(client='operator'))
 
                 result, warning = complete_memory_write(store, action)
         except KeyboardInterrupt:
@@ -193,12 +194,12 @@ def cmd_memory_correct(args):
     from daecore.memory.correction import CorrectionTargetChangedError
     from daecore.memory.correction_dependencies import CorrectionIsolationError
     from daecore.memory.correction_request import (
-        CorrectionAuthor,
         CorrectionRefused,
         apply_correction,
         check_correction,
         replacement_content,
     )
+    from daecore.memory.records.authorship import MemoryAuthor
     from daecore.memory.records.citations import CitationError
     from daecore.memory.records.contracts import memory_id
     from daecore.memory.records.revisions import MemoryRevisionError
@@ -330,8 +331,7 @@ def cmd_memory_correct(args):
                             store, operation, ids, revisions, new_content=text, reason=args.reason,
                             replacement_revision=reused.memory_revision if reused is not None else None,
                             citations=(), reason_citations=(), carry_citations=True,
-                            author=CorrectionAuthor(producer_id='cli', client='operator', session=None, model=None,
-                                                    workspace_id=workspace_id),
+                            author=MemoryAuthor(producer_id='cli', client='operator', workspace_id=workspace_id),
                             # Nothing new is cited, so no corpus target needs resolving.
                             corpus_resolver_for=lambda _inputs: (lambda _reference: None),
                             judge_documents=judge,

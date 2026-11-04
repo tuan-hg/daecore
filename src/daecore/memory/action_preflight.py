@@ -8,7 +8,7 @@ Operator maintenance commands do not use this adapter layer.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
 
@@ -19,6 +19,7 @@ from daecore.evidence_identity import (
     UnknownEvidenceReference,
     parse_lookup,
 )
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
     MemoryEventType,
@@ -58,8 +59,7 @@ class PreparedMemoryAction:
     target_memory_ids: tuple[str, ...] = ()
     correction_reason: str | None = None
     correction_id: str | None = None
-    producer_id: str | None = None
-    workspace_id: str | None = None
+    author: MemoryAuthor | None = None
 
 
 PreparedActionResult = PreparedMemoryAction | MemoryActionRefusal
@@ -207,8 +207,7 @@ def prepare_memory_action(
     target_memory_ids: list[str] | None = None,
     correction_reason: str | None = None,
     correction_id: str | None = None,
-    producer_id: str | None = None,
-    workspace_id: str | None = None,
+    author: MemoryAuthor | None = None,
 ) -> PreparedActionResult:
     """Normalize and cheaply validate one public agent-facing mutation."""
 
@@ -232,6 +231,8 @@ def prepare_memory_action(
                 "action_preflight.invalid_content",
                 str(exc),
             )
+        producer_id = author.producer_id if author is not None else None
+        workspace_id = author.workspace_id if author is not None else None
         if not isinstance(producer_id, str) or not producer_id.strip():
             return _refuse(
                 intent,
@@ -249,8 +250,8 @@ def prepare_memory_action(
         return PreparedMemoryAction(
             action=intent,
             content=normalized_content,
-            producer_id=producer_id.strip(),
-            workspace_id=workspace_id.strip() if workspace_id is not None else None,
+            author=replace(author, producer_id=producer_id.strip(),
+                           workspace_id=workspace_id.strip() if workspace_id is not None else None),
         )
 
     if intent is MemoryActionIntent.REVERT:

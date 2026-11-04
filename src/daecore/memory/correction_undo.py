@@ -16,6 +16,8 @@ from daecore.memory.correction_dependencies import (
 from daecore.memory.correction_errors import CorrectionDependencyError, CorrectionError
 from daecore.memory.records.authorship import (
     AUTHORS_KEY,
+    UNATTRIBUTED,
+    MemoryAuthor,
     append_author,
     assertion_provenance,
     build_author_entry,
@@ -52,9 +54,7 @@ def _uncite_winner(
     *,
     correction_id: str,
     effect_ids: frozenset[str],
-    runtime: str | None,
-    session: str | None,
-    model: str | None,
+    author: MemoryAuthor,
     now: datetime,
 ) -> tuple[list[MemoryEvent], list[str]]:
     """Remove from a surviving winner only the citations this correction alone introduced."""
@@ -64,7 +64,7 @@ def _uncite_winner(
         return [], []
     event = apply_citation_delta(
         winner, operation='revert', added=restored, removed=exclusive,
-        client=runtime, model=model, session=session, now=now, correction_id=correction_id,
+        author=author, now=now, correction_id=correction_id,
     )
     return [event], exclusive
 
@@ -238,17 +238,14 @@ class _InverseRestoration:
     decision: Any
     exclusions: Any
     now: datetime
-    runtime: str | None
-    session: str | None
-    model: str | None
+    author: MemoryAuthor
     refs: dict
 
     def event_base(self):
         head_target = self.refs[self.decision.targets[0].commitment].record_id
         base = {'correction_id': self.decision.correction_id, 'operation_head': self.decision.header_id,
                 'operation_head_target': head_target, 'mode': self.decision.mode,
-                'cancellation_commitment': self.decision.commitment,
-                'client': self.runtime, 'model': self.model, 'session': self.session}
+                'cancellation_commitment': self.decision.commitment, **self.author.attribution}
         if head_target is None:
             base['operation_head_erased'] = True
         return base
@@ -261,8 +258,8 @@ class _InverseRestoration:
             before = self.decision.snapshot(part, exclusions=self.exclusions)
             _restore_snapshot(target, before, now=self.now)
             target.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
-            append_author(target, build_author_entry(runtime=self.runtime, session=self.session, model=self.model,
-                                                    action='reverted', now=self.now, correction_id=self.decision.correction_id))
+            append_author(target, build_author_entry(self.author, action='reverted', now=self.now,
+                                                     correction_id=self.decision.correction_id))
             changed.append(target)
             events_out.append(MemoryEvent(
                 record_id=target.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=self.now,
@@ -279,8 +276,7 @@ class _InverseRestoration:
         assertions = [event for event in effects if event.event_type is MemoryEventType.REAFFIRMED]
         citation_events, citations_removed = _uncite_winner(
             self.store, winner, correction_id=self.decision.correction_id,
-            effect_ids=frozenset(event.event_id for event in citation_effects),
-            runtime=self.runtime, session=self.session, model=self.model, now=self.now,
+            effect_ids=frozenset(event.event_id for event in citation_effects), author=self.author, now=self.now,
         )
         for event in citation_events:
             event.event_id = self.decision.inverse_event_id(winner_part, effect='citations')
@@ -315,7 +311,7 @@ class _InverseRestoration:
 
 def prepare_cancellation_inverse(
     store, decision, participants, *, exclusions, source_references, proof_deadline,
-    runtime=None, session=None, model=None, recovery=False, applied_cancellations=(), removing_instances=frozenset(),
+    author=UNATTRIBUTED, recovery=False, applied_cancellations=(), removing_instances=frozenset(),
 ):
     """Prepare one sealed inverse in the caller's canonical writer snapshot.
 
@@ -327,7 +323,8 @@ def prepare_cancellation_inverse(
 
     now = parse_time(decision.canceled_at)
     if recovery:
-        runtime, model, session = decision.actor
+        client, model, session = decision.actor
+        author = MemoryAuthor(client=client, model=model, session=session)
     refs = decision.reference_map
     record_cache = {record.id: record for record in participants.values() if record is not None}
 
@@ -373,7 +370,7 @@ def prepare_cancellation_inverse(
             if exc.code == 'correction_isolation_unavailable':
                 raise
             raise CorrectionDependencyError(str(exc)) from exc
-    restoration = _InverseRestoration(store, decision, exclusions, now, runtime, session, model, refs)
+    restoration = _InverseRestoration(store, decision, exclusions, now, author, refs)
     base = restoration.event_base()
     changed, events_out = restoration.restore_targets(targets, winner_ref, removal, base)
     citations_removed = []
@@ -402,8 +399,7 @@ def prepare_cancellation_inverse(
 
 
 def revert_correction(
-    store: Any, correction_id: str, *, runtime: str | None = None,
-    session: str | None = None, model: str | None = None, now: datetime | None = None,
+    store: Any, correction_id: str, *, author: MemoryAuthor = UNATTRIBUTED, now: datetime | None = None,
 ) -> dict[str, Any]:
     """Cancel an isolated accidental correction; never author a later policy change.
 
@@ -462,15 +458,15 @@ def revert_correction(
                          if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED else ())
                 decision = Cancellation.capture(
                     occurrence, canceled_at=at, incoming_before=prior,
-                    retry_digest=invocation.request_digest if invocation else None, actor=(runtime, model, session),
+                    retry_digest=invocation.request_digest if invocation else None,
+                    actor=(author.client, author.model, author.session),
                 )
                 participants = {ref.commitment: store.database.get_record(ref.record_id) for ref in decision.references}
                 authority.require_available(ErasureTarget(ref.record_id, ref.incarnation_id)
                                             for ref in decision.references)
                 records, events, result, dependencies = prepare_cancellation_inverse(
                     store, decision, participants, exclusions=before,
-                    source_references=source_references, proof_deadline=deadline,
-                    runtime=runtime, session=session, model=model,
+                    source_references=source_references, proof_deadline=deadline, author=author,
                 )
                 sealed = decision.with_dependencies(dependencies & before.cancellations.keys())
                 for event in events:

@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -609,7 +610,7 @@ class TransferHomes:
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
-                    store.remember(store.get(record_id).content, client=client, model=model, session=session)
+                    store.remember(store.get(record_id).content, author=MemoryAuthor(client=client, model=model, session=session))
             finally:
                 store.close()
 
@@ -775,7 +776,7 @@ class TransferHomes:
             try:
                 with canonical_mutation():
                     return annotate_record(
-                        store, record_id, content=note, runtime='test-runtime',
+                        store, record_id, content=note, author=MemoryAuthor(client='test-runtime'),
                         expected_revisions=reviewed_revisions(store, record_id),
                     )
             finally:
@@ -805,7 +806,7 @@ class TransferHomes:
                         )
                     return edit_annotation(
                         store, record_id, note_id=note_id, note_revision=revision, content=content,
-                        runtime='test-runtime', expected_revisions=reviewed_revisions(store, record_id),
+                        author=MemoryAuthor(client='test-runtime'), expected_revisions=reviewed_revisions(store, record_id),
                     )
             finally:
                 store.close()
@@ -867,7 +868,7 @@ class TransferHomes:
                         winner=winner,
                         winner_created=True,
                         activate_winner=True,
-                        runtime='test-runtime',
+                        author=MemoryAuthor(client='test-runtime'),
                         reason_citations=reason_citations,
                         expected_revisions=reviewed_revisions(store, record_id, winner=winner, winner_created=True),
                     )

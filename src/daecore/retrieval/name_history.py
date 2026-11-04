@@ -13,6 +13,7 @@ from daecore.config import load_authority, resolve_workspace_policy
 from daecore.file_read import lexical_path
 from daecore.memory.name_state import NameObservation
 from daecore.memory.name_support import NamesHealth
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.name_presence import NameMatcher
 from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.name_moves import NameMoves
@@ -219,8 +220,7 @@ def change_name_reviews(
     names,
     reason: str | None,
     withdraw: bool,
-    client: str | None,
-    model: str | None,
+    author: MemoryAuthor,
     config,
     boot_id: str | None,
     now: datetime,
@@ -257,7 +257,7 @@ def change_name_reviews(
     else:
         reviewed_at = now.timestamp()
         entries = {keys[name]: NameReview(latest_sighting(flagged.get(name) or acknowledged[name]),
-                                          reason, reviewed_at, client, model)
+                                          reason, reviewed_at, author.client, author.model)
                    for name in requested}
         withdrawn = []
     store.database.change_name_reviews(record_id, memory_revision=memory_revision, assertion_id=basis.identity,

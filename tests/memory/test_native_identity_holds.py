@@ -25,6 +25,7 @@ from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
 )
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.native_import import _config, _grant_consent, _in_file_order, _wire_home
@@ -65,7 +66,7 @@ class _Mirror:
 
         store = MemoryStore(self.config)
         try:
-            annotate_record(store, record_id, content=note, model=None, **kwargs,
+            annotate_record(store, record_id, content=note, author=MemoryAuthor(model=None), **kwargs,
                 expected_revisions=reviewed_revisions(store, record_id),
             )
         finally:

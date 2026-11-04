@@ -12,6 +12,7 @@ from daecore.memory import evidence_inspection
 from daecore.memory.correction import SAC_FIRST_RECORDED_KEY
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.annotations import build_note_entry
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citations import CitationTarget, build_citation_entry
 from daecore.memory.records.contracts import ANNOTATIONS_KEY, MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
@@ -51,7 +52,7 @@ def memory_packet(first_recorded=None):
         }), source_quote=None, target_quote='support', now=_AT,
     )
     record.citations = [citation]
-    note = build_note_entry(note_id=NOTE_ID, content='Exact note.', at=_AT, client='Claude Code', model=None)
+    note = build_note_entry(note_id=NOTE_ID, content='Exact note.', at=_AT, author=MemoryAuthor(client='Claude Code', model=None))
     record.metadata[ANNOTATIONS_KEY] = [note]
     record.metadata['custom'] = {'null': None, 'empty': []}
     events = [MemoryEvent(record.id, MemoryEventType.CREATED, created_at=_AT,

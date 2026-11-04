@@ -10,7 +10,9 @@ from daecore.documents.locators import locate_citation, locator_from_binding
 from daecore.documents.outline import outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
 from daecore.memory.canonical.reference_cleanup import scrub_event_fields, scrub_record_fields
+from daecore.memory.correction import supersede_record
 from daecore.memory.records import citations
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_changes import apply_citation_delta
 from daecore.memory.records.citations import (
     CitationError,
@@ -29,6 +31,7 @@ from daecore.memory.records.validation import RecordValidationError, validate_re
 from daecore.memory.store import MemoryStore
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.records import make_record
 
 
@@ -109,7 +112,7 @@ def test_remember_with_citations_binds_targets_and_mints_one_replayable_event(tm
     result = store.remember(
         'deploys must rebuild the index first',
         citations=(CitationInput(evidence.id, target_quote='eight minutes'), CitationInput(PASSAGE)),
-        corpus_resolver=_corpus(CORPUS), client='codex', model='claude-test',
+        corpus_resolver=_corpus(CORPUS), author=MemoryAuthor(client='codex', model='claude-test'),
     )
     record = result.record
     assert len(record.citations) == 2 and record.citations_revision is not None
@@ -244,7 +247,7 @@ def test_update_citations_is_atomic_token_checked_and_replay_safe(tmp_path) -> N
         )
 
     result = store.update_citations(
-        record.id, citations_revision=token, add=(CitationInput(other.id),), remove=(edge,), model='claude-test',
+        record.id, citations_revision=token, add=(CitationInput(other.id),), remove=(edge,), author=MemoryAuthor(model='claude-test'),
         memory_revision=store.observe(record.id).memory_revision,
     )
     assert result['outcome'] == 'updated' and result['removed'] == [edge] and len(result['added']) == 1
@@ -346,6 +349,38 @@ def test_batch_citation_changes_keep_unmentioned_evidence_and_refuse_partial_upd
     )
     assert changed['removed'] == [removed]
     assert [entry['target_id'] for entry in store.get(record.id).citations] == [kept.id, replacement.id]
+
+
+def test_a_retired_memory_keeps_the_citations_it_retired_with(tmp_path, canonical_store_authority) -> None:
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('measured evidence').record
+    record = store.remember('a claim later retired', citations=(CitationInput(evidence.id),)).record
+    supersede_record(store, record.id, reason='It stopped being true.',
+                     expected_revisions=reviewed_revisions(store, record.id))
+    retired = store.get(record.id)
+
+    with pytest.raises(CitationError) as refused:
+        store.update_citations(record.id, citations_revision=citations_revision_for(retired),
+            remove=(retired.citations[0]['edge_id'],), memory_revision=store.observe(record.id).memory_revision,
+        )
+
+    assert refused.value.code == 'citation_source_unavailable'
+    assert store.get(record.id).citations == retired.citations
+
+
+def test_a_stale_token_naming_an_edge_it_never_removed_is_a_conflict(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('measured evidence').record
+    record = store.remember('a claim with evidence', citations=(CitationInput(evidence.id),)).record
+    token = citations_revision_for(record)
+    store.update_citations(record.id, citations_revision=token, remove=(record.citations[0]['edge_id'],),
+        memory_revision=store.observe(record.id).memory_revision,
+    )
+
+    with pytest.raises(CitationRevisionConflict):
+        store.update_citations(record.id, citations_revision=token, remove=('edge_' + 'f' * 16,),
+            memory_revision=store.observe(record.id).memory_revision,
+        )
 
 
 def test_colliding_short_citation_ids_refuse_without_removing_either(tmp_path, monkeypatch):
@@ -459,7 +494,7 @@ def test_erasure_drops_whole_citation_entries_but_never_rewrites_quotes() -> Non
     assert record.citations[0]['target_quote'] == f'quote naming {erased}', 'quotes are exact text'
     event = apply_citation_delta(
         make_record('another citing body'), operation='create', added=[entry(erased), entry(kept)],
-        client=None, model=None, session=None, now=record.created_at,
+        author=MemoryAuthor(client=None, model=None, session=None), now=record.created_at,
     )
     assert scrub_event_fields(event, {erased}) is True
     assert [c['target_id'] for c in event.metadata['added']] == [kept]

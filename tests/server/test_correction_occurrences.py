@@ -6,6 +6,7 @@ import pytest
 from daecore.memory.citation_upkeep import citation_state
 from daecore.memory.correction import annotate_record
 from daecore.memory.correction_state import resolve_successor
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import memory_id
 from tests._helpers.evidence_ids import shown, stored
@@ -133,8 +134,8 @@ def test_merging_into_retained_wording_restores_every_target_on_safe_undo(served
 
 def test_explicit_merge_can_cross_workspace_origins_without_rewriting_them(served):
     tools, _base, store = served
-    first = store.remember('Every retry uses the documented policy.', workspace_id='ws-first').record
-    second = store.remember('The documented policy governs retries.', workspace_id='ws-second').record
+    first = store.remember('Every retry uses the documented policy.', author=MemoryAuthor(workspace_id='ws-first')).record
+    second = store.remember('The documented policy governs retries.', author=MemoryAuthor(workspace_id='ws-second')).record
     result = shown_packet(tools['correct_memory'](
         operation='merge', targets=reviewed_targets(store, [first.id, second.id]),
         new_content='Use the documented retry policy.', correction_reason='The two memories state the same rule.',

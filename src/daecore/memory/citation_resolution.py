@@ -9,6 +9,8 @@ from __future__ import annotations
 from typing import Any
 
 from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind, parse_lookup
+from daecore.memory.records.authorship import MemoryAuthor
+from daecore.memory.records.citation_changes import apply_citation_delta
 from daecore.memory.records.citations import (
     CitationError,
     CitationInput,
@@ -17,6 +19,7 @@ from daecore.memory.records.citations import (
     build_citation_entry,
     build_reason_citation_entry,
     record_binding,
+    refuse_retired_targets,
 )
 
 
@@ -193,7 +196,38 @@ def resolve_reason_citation_entries(
     )
 
 
+def cite_record(
+    record: Any,
+    citations: tuple[CitationInput, ...],
+    *,
+    operation: str,
+    author: MemoryAuthor,
+    store: Any,
+    corpus_resolver: Any | None,
+    now: Any,
+    correction_id: str | None = None,
+    retired: frozenset[str] = frozenset(),
+) -> list[Any]:
+    """Give a record the citations a write names, in that write's commit.
+
+    The citation step of every write: ``record`` is the fresh copy read under
+    the writer lock, and the returned event commits with it, so a refused
+    citation leaves nothing behind. ``retired`` names the records this write
+    retires, which committed rows still show as current.
+    """
+    if not citations:
+        return []
+    entries = resolve_citation_entries(
+        citations, source_record=record, store=store, corpus_resolver=corpus_resolver, now=now,
+    )
+    refuse_retired_targets(entries, retired)
+    return [apply_citation_delta(
+        record, operation=operation, added=entries, author=author, now=now, correction_id=correction_id,
+    )]
+
+
 __all__ = [
+    'cite_record',
     'resolve_citation_entries',
     'resolve_citation_target',
     'resolve_reason_citation_entries',

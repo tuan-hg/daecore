@@ -16,6 +16,7 @@ from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
 from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
 from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.correction_dependencies import CorrectionIsolationError
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.revisions import MemoryRevisionError
 from daecore.time_utils import utc_now
 
@@ -28,17 +29,6 @@ class CorrectionRefused(Exception):
     def __init__(self, code: str, message: str, *, refused: bool = True):
         super().__init__(message)
         self.code, self.refused = code, refused
-
-
-@dataclass(frozen=True)
-class CorrectionAuthor:
-    """Who makes a correction, as its events and any replacement record them."""
-
-    producer_id: str
-    client: str | None
-    session: str | None
-    model: str | None
-    workspace_id: str | None
 
 
 @dataclass(frozen=True)
@@ -253,7 +243,7 @@ def check_replacement(store, *, citations, source, reason_citations, reason, cor
         )
 
 
-def prepare_replacement(store, content, prospective_winner, targets, *, author: CorrectionAuthor, now):
+def prepare_replacement(store, content, prospective_winner, targets, *, author: MemoryAuthor, now):
     """Retain an existing winner's preimage; stage only a genuinely new body.
 
     The correction writer owns every change to a retained winner. Calling ordinary
@@ -267,12 +257,11 @@ def prepare_replacement(store, content, prospective_winner, targets, *, author: 
     if prospective_winner is not None:
         return prospective_winner, False
     remembered = store.remember(
-        content, producer_id=author.producer_id, client=author.client, model=author.model, session=author.session,
-        linked_memory_ids=[target.id for target in targets],
+        content, author=author, linked_memory_ids=[target.id for target in targets],
         metadata={AUTHORS_KEY: [*author_chain(targets[0]), build_author_entry(
-            runtime=author.client, session=author.session, model=author.model, action='authored', now=now,
+            author, action='authored', now=now,
         )][-AUTHORS_CAP:]},
-        _pending_winner_for=targets[0].id, workspace_id=author.workspace_id,
+        _pending_winner_for=targets[0].id,
     )
     return remembered.record, remembered.disposition is RememberDisposition.CREATED
 
@@ -280,7 +269,7 @@ def prepare_replacement(store, content, prospective_winner, targets, *, author: 
 def apply_correction(
     store, operation: Operation, references: Sequence[str], revisions: Mapping[str, str], *,
     new_content: str | None, reason: str, replacement_revision: str | None,
-    citations: tuple, reason_citations: tuple, carry_citations: bool, author: CorrectionAuthor,
+    citations: tuple, reason_citations: tuple, carry_citations: bool, author: MemoryAuthor,
     corpus_resolver_for: Callable[[tuple], Any], judge_documents: Callable[[list[dict]], list[str | None]],
 ) -> AppliedCorrection:
     """Replace or retire one target, or merge two or more, under one correction.
@@ -331,9 +320,8 @@ def apply_correction(
         expected = reviewed_targets(store, target_ids, reviewed, replacement_revision=replacement_revision)
 
     shared = dict(
-        expected_revisions=expected, reason=reason, winner_created=winner_created, runtime=author.client,
-        session=author.session, model=author.model, producer_id=author.producer_id,
-        workspace_id=author.workspace_id, citations=citations, reason_citations=reason_citations,
+        expected_revisions=expected, reason=reason, winner_created=winner_created, author=author,
+        citations=citations, reason_citations=reason_citations,
         corpus_resolver=corpus_resolver_for((*citations, *reason_citations)), carry_citations=carry_citations,
         judge_documents=judge_documents,
     )
@@ -357,7 +345,7 @@ def apply_correction(
 
 
 __all__ = [
-    'AppliedCorrection', 'CheckedCorrection', 'CorrectionAuthor', 'CorrectionRefused', 'Operation',
+    'AppliedCorrection', 'CheckedCorrection', 'CorrectionRefused', 'Operation',
     'apply_correction', 'check_correction', 'check_replacement', 'prepare_replacement', 'replacement_content',
     'require_citable', 'require_reason', 'require_shape', 'reviewed_targets',
 ]

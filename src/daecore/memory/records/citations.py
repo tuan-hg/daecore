@@ -668,9 +668,7 @@ def _delta_payload(
     added: list[dict[str, Any]],
     removed: list[str],
     reasserted: list[str],
-    client: str | None,
-    model: str | None,
-    session: str | None,
+    attribution: dict[str, str | None],
     correction_id: str | None,
 ) -> dict[str, Any]:
     return {
@@ -678,9 +676,7 @@ def _delta_payload(
         'added': [dict(entry) for entry in added],
         'removed': list(removed),
         'reasserted': list(reasserted),
-        'client': client,
-        'model': model,
-        'session': session,
+        **attribution,
         'correction_id': correction_id,
     }
 

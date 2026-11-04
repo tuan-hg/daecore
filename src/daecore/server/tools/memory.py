@@ -15,13 +15,10 @@ from daecore.memory.records.revisions import MemoryRevisionError
 # mcp is bound before tools is imported
 from daecore.server.attribution import (
     InvalidModelDeclaration,
-    declared_client,
     declared_model,
-    extract_agent_attribution,
-    memory_producer_id,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.mutations import mutation_workspace
+from daecore.server.mutations import mutation_author
 from daecore.server.packets import (
     CitationsPacket,
     PendingToolResult,
@@ -143,7 +140,6 @@ def remember(
     from daecore.time_utils import calendar as process_calendar
 
     calendar = process_calendar()
-    agent_runtime, agent_session = extract_agent_attribution(ctx)
     try:
         declared = declared_model(model)
     except InvalidModelDeclaration as exc:
@@ -158,16 +154,10 @@ def remember(
     # -- at drain time, or from a shared pointer -- attributes the write to
     # whichever session happened to run last. A request whose directory names
     # no registered workspace stores the memory unattributed, visibly.
-    resolved_workspace_id = mutation_workspace(ctx)
+    author = mutation_author(ctx, declared)
 
     store = get_context().memory_store()
-    prepared = prepare_memory_action(
-        MemoryActionIntent.REMEMBER,
-        store=store,
-        content=content,
-        workspace_id=resolved_workspace_id,
-        producer_id=memory_producer_id(agent_runtime),
-    )
+    prepared = prepare_memory_action(MemoryActionIntent.REMEMBER, store=store, content=content, author=author)
     if isinstance(prepared, MemoryActionRefusal):
         return _remember_failed(prepared.code, prepared.as_text())
     assert prepared.content is not None
@@ -180,11 +170,7 @@ def remember(
             intent = ReadoptionIntent(**readopt)
         outcome = store.remember(
             prepared.content,
-            workspace_id=prepared.workspace_id,
-            producer_id=prepared.producer_id,
-            client=declared_client(agent_runtime),
-            model=declared,
-            session=agent_session,
+            author=prepared.author,
             citations=requested_citations,
             corpus_resolver=corpus_citation_resolver(requested_citations),
             readopt=intent,
@@ -397,14 +383,13 @@ def update_citations(
         return _citations_failed(
             'citation_limit', f'at most {CITATION_DELTA_MAX} additions, removals and edits per request.',
         )
-    agent_runtime, agent_session = extract_agent_attribution(ctx)
     store = get_context().memory_store()
     try:
         result = store.update_citations(
             memory_id, citations_revision=citations_revision.strip(), memory_revision=memory_revision,
             add=additions, remove=tuple(removals), edit=tuple(zip(replaced, changes, strict=True)),
             corpus_resolver=corpus_citation_resolver((*additions, *changes)),
-            client=declared_client(agent_runtime), model=declared, session=agent_session,
+            author=mutation_author(ctx, declared),
         )
     except (CitationError, MemoryWriteTimeError) as exc:
         return _citations_failed(exc.code, failure_text(exc, process_calendar()),

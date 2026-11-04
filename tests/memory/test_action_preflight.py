@@ -21,6 +21,7 @@ from daecore.memory.correction import (
     supersede_record,
 )
 from daecore.memory.records.annotations import active_annotations
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.coordinates import Attention
 from daecore.memory.records.remember import RememberDisposition, RememberWriteResult
 from daecore.memory.store import MemoryStore
@@ -45,8 +46,7 @@ def _execute_remember(store: MemoryStore, prepared: PreparedMemoryAction) -> Rem
     assert prepared.content is not None
     result = store.remember(
         prepared.content,
-        workspace_id=prepared.workspace_id,
-        producer_id=prepared.producer_id,
+        author=prepared.author,
     )
     assert isinstance(result, RememberWriteResult)
     return result
@@ -101,7 +101,7 @@ def test_remember_reports_creation_reaffirmation_and_optional_hint(tmp_path: Pat
             MemoryActionIntent.REMEMBER,
             store=store,
             content=first_text,
-            producer_id='host-agent',
+            author=MemoryAuthor(producer_id='host-agent'),
         )
     )
     created = _execute_remember(store, first)
@@ -112,7 +112,7 @@ def test_remember_reports_creation_reaffirmation_and_optional_hint(tmp_path: Pat
             MemoryActionIntent.REMEMBER,
             store=store,
             content=first_text,
-            producer_id='host-agent',
+            author=MemoryAuthor(producer_id='host-agent'),
         )
     )
     reinforced = _execute_remember(store, duplicate)
@@ -127,7 +127,7 @@ def test_remember_reports_creation_reaffirmation_and_optional_hint(tmp_path: Pat
             MemoryActionIntent.REMEMBER,
             store=store,
             content=near_text,
-            producer_id='host-agent',
+            author=MemoryAuthor(producer_id='host-agent'),
         )
     )
     near_result = _execute_remember(store, near)
@@ -147,7 +147,7 @@ def test_similarity_probe_failure_saves_with_a_warning(tmp_path: Path) -> None:
             MemoryActionIntent.REMEMBER,
             store=store,
             content="a genuinely new durable observation",
-            producer_id='host-agent',
+            author=MemoryAuthor(producer_id='host-agent'),
         )
     )
 
@@ -225,6 +225,19 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
     assert active_annotations(after)[0]["content"] == "historical correction verified"
 
 
+def test_remember_trims_the_identity_it_prepares(tmp_path: Path) -> None:
+    prepared = _prepared(
+        prepare_memory_action(
+            MemoryActionIntent.REMEMBER,
+            store=MemoryStore(store_config(tmp_path)),
+            content="a fact with a padded author",
+            author=MemoryAuthor(producer_id=" host-agent ", workspace_id=" ws-a "),
+        )
+    )
+
+    assert (prepared.author.producer_id, prepared.author.workspace_id) == ("host-agent", "ws-a")
+
+
 def test_prepared_values_are_normalized_immutable_and_commit_exactly(
     tmp_path: Path,
 ) -> None:
@@ -273,14 +286,12 @@ def test_remember_preparation_carries_resolved_workspace_and_origin(tmp_path: Pa
             MemoryActionIntent.REMEMBER,
             store=store,
             content=content,
-            workspace_id="ws-a",
-            producer_id="codex",
+            author=MemoryAuthor(producer_id="codex", workspace_id="ws-a"),
         )
     )
 
     assert prepared.content == content
-    assert prepared.workspace_id == "ws-a"
-    assert prepared.producer_id == "codex"
+    assert prepared.author == MemoryAuthor(producer_id="codex", workspace_id="ws-a")
 
 
 def test_remember_preparation_rejects_malformed_trusted_provenance(
@@ -293,7 +304,7 @@ def test_remember_preparation_rejects_malformed_trusted_provenance(
             MemoryActionIntent.REMEMBER,
             store=store,
             content="a durable observation",
-            producer_id=" ",
+            author=MemoryAuthor(producer_id=" "),
         )
     )
     malformed_workspace = _refusal(
@@ -301,8 +312,7 @@ def test_remember_preparation_rejects_malformed_trusted_provenance(
             MemoryActionIntent.REMEMBER,
             store=store,
             content="a durable observation",
-            producer_id='host-agent',
-            workspace_id=" ",
+            author=MemoryAuthor(producer_id='host-agent', workspace_id=" "),
         )
     )
 
@@ -321,8 +331,8 @@ def test_remember_preparation_rejects_malformed_trusted_provenance(
 
 def test_merge_preparation_allows_different_origins_without_changing_targets(tmp_path: Path) -> None:
     store = MemoryStore(store_config(tmp_path))
-    first = store.remember("fragment one", workspace_id="ws-aaaa").record
-    second = store.remember("fragment two", workspace_id="ws-bbbb").record
+    first = store.remember("fragment one", author=MemoryAuthor(workspace_id="ws-aaaa")).record
+    second = store.remember("fragment two", author=MemoryAuthor(workspace_id="ws-bbbb")).record
 
     result = _prepared(
         prepare_memory_action(
@@ -351,8 +361,8 @@ def test_merge_still_requires_review_of_changed_workspace_attribution(tmp_path: 
     from daecore.operations.runtime import domain_authority_scope
 
     store = MemoryStore(store_config(tmp_path))
-    first = store.remember("fragment one", workspace_id="ws-aaaa").record
-    second = store.remember("fragment two", workspace_id="ws-aaaa").record
+    first = store.remember("fragment one", author=MemoryAuthor(workspace_id="ws-aaaa")).record
+    second = store.remember("fragment two", author=MemoryAuthor(workspace_id="ws-aaaa")).record
     prepared = _prepared(
         prepare_memory_action(
             MemoryActionIntent.MERGE,
@@ -408,6 +418,7 @@ def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> Non
 ])
 def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatch, name, arguments) -> None:
     from daecore.memory import action_preflight
+    from daecore.server import mutations
     from daecore.server.tools import correction, memory
 
     class UnreadStore:
@@ -423,7 +434,7 @@ def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatc
 
     owner = memory if name == 'remember' else correction
     monkeypatch.setattr(owner, 'get_context', lambda: SimpleNamespace(memory_store=lambda: store))
-    monkeypatch.setattr(memory, 'mutation_workspace', lambda _ctx: None)
+    monkeypatch.setattr(mutations, 'mutation_workspace', lambda _ctx: None)
     monkeypatch.setattr(action_preflight, 'prepare_memory_action', refuse)
 
     if name == 'annotate_memory':

@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.correction import first_recorded_at, revert_correction, supersede_record
+from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -75,13 +76,13 @@ def test_canceled_reassertions_do_not_keep_another_corrections_citation(store, r
 @pytest.mark.parametrize('independent', [False, True])
 @pytest.mark.parametrize('reverse_order', [False, True])
 def test_reused_winner_keeps_only_independent_later_origin_assertions(store, independent, reverse_order):
-    winner = store.remember('The chosen policy.', workspace_id='ws-first', now=NOW).record
+    winner = store.remember('The chosen policy.', author=MemoryAuthor(workspace_id='ws-first'), now=NOW).record
     target = store.remember('The former policy.', now=NOW).record
-    correction = _replace(store, target, winner, workspace_id='ws-second')
+    correction = _replace(store, target, winner, author=MemoryAuthor(workspace_id='ws-second'))
     another = store.remember('Another former policy.', now=NOW).record
-    later = _replace(store, another, winner, workspace_id='ws-third')
+    later = _replace(store, another, winner, author=MemoryAuthor(workspace_id='ws-third'))
     if independent:
-        store.remember(winner.content, workspace_id='ws-second', now=NOW)
+        store.remember(winner.content, author=MemoryAuthor(workspace_id='ws-second'), now=NOW)
     assert 'ws-second' in store.get(winner.id).metadata['corroboration_origins']
 
     for selected in ((later, correction) if reverse_order else (correction, later)):
@@ -134,16 +135,16 @@ def test_undo_of_reuse_preserves_later_readoption_provenance_and_citations(store
     from daecore.memory.records.remember import ReadoptionIntent
 
     original = store.remember('An accidentally replaced rule.', now=NOW).record
-    winner = store.remember('An independently saved policy.', now=NOW, workspace_id='ws-original').record
+    winner = store.remember('An independently saved policy.', now=NOW, author=MemoryAuthor(workspace_id='ws-original')).record
     source, later_source = [store.remember(body, now=NOW).record for body in ('Earlier evidence.', 'Later evidence.')]
     first = supersede_record(store, original.id, winner=winner, reason='The accidental change.',
-                             now=NOW, workspace_id='ws-accident', citations=(CitationInput(source.id),),
+                             now=NOW, author=MemoryAuthor(workspace_id='ws-accident'), citations=(CitationInput(source.id),),
                              expected_revisions=reviewed_revisions(store, original.id, winner=winner))
     supersede_record(store, winner.id, reason='Temporarily inapplicable.', now=NOW,
                      expected_revisions=reviewed_revisions(store, winner.id))
     review = review_retirement(store.database, winner.id)
     store.remember(winner.content, readopt=ReadoptionIntent(review.token, 'The independent policy applies again.'),
-                   workspace_id='ws-readoption', now=NOW,
+                   author=MemoryAuthor(workspace_id='ws-readoption'), now=NOW,
                    citations=(CitationInput(source.id), CitationInput(later_source.id)))
     revert_correction(store, first['correction_id'], now=NOW)
     current = store.get(winner.id)
@@ -289,8 +290,8 @@ def test_assertion_origin_is_attribution_even_when_it_looks_like_an_erased_id(st
     unrelated = store.remember('An unrelated record later erased.', now=NOW).record
     target = store.remember('The old instruction.', now=NOW).record
     winner = store.remember('The retained instruction.', now=NOW).record
-    correction = _replace(store, target, winner, workspace_id=unrelated.id)
-    store.remember(winner.content, workspace_id=unrelated.id, now=NOW)
+    correction = _replace(store, target, winner, author=MemoryAuthor(workspace_id=unrelated.id))
+    store.remember(winner.content, author=MemoryAuthor(workspace_id=unrelated.id), now=NOW)
 
     with store._locked():
         store.database.commit_erasure({unrelated.id: unrelated.incarnation_id})

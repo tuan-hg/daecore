@@ -7,6 +7,7 @@ from unittest import mock
 
 import pytest
 
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.records.lifecycle import SHORT_DORMANCY, Attention, TierMode
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
@@ -29,7 +30,7 @@ def test_remember_persists_generated_memory_record(tmp_path) -> None:
     with _store(tmp_path) as store:
         record = store.remember(
             "Mirror Daecore changes to the sibling OSS repo.",
-            producer_id="agent",
+            author=MemoryAuthor(producer_id="agent"),
         ).record
     with _store(tmp_path) as reopened:
         loaded = reopened.get(record.id)
@@ -130,7 +131,7 @@ def test_duplicate_reinforcement_is_atomic(tmp_path) -> None:
         ), pytest.raises(RuntimeError, match="injected event"):
             store.remember(
                 "Atomic duplicate reinforcement contract.",
-                producer_id="second-producer",
+                author=MemoryAuthor(producer_id="second-producer"),
             )
         assert store.get(first.id).to_dict() == before
         assert [event.to_dict() for event in store.list_events()] == events_before

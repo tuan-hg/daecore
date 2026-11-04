@@ -15,7 +15,7 @@ from daecore.memory.correction import (
     supersede_record,
 )
 from daecore.memory.records.annotations import active_annotations
-from daecore.memory.records.authorship import author_chain
+from daecore.memory.records.authorship import MemoryAuthor, author_chain
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.search import score_memory
@@ -67,6 +67,32 @@ def test_pending_winner_is_fenced_without_metadata_and_only_its_target_can_retry
     assert store.get(pending.id).to_dict() == before
 
 
+def test_a_pending_winner_is_marked_at_birth_and_its_retry_earns_no_credit(store) -> None:
+    target = _remember(store, 'Target.')
+    pending = _remember(store, 'Replacement.', _pending_winner_for=target.id)
+
+    _remember(store, 'Replacement.', _pending_winner_for=target.id, now=NOW + timedelta(seconds=1))
+
+    created, retried = store.subject_events_for_record(pending.id)
+    assert created.metadata['created_pending_correction'] is True
+    assert retried.event_type is MemoryEventType.REINFORCED
+    assert retried.metadata['lifecycle_credit'] is False
+    assert not store.get(pending.id).is_current
+
+
+def test_store_reads_show_a_retired_revision_only_when_asked(store) -> None:
+    kept = _remember(store, 'Still true.')
+    retired = _remember(store, 'No longer true.')
+    supersede_record(store, retired.id, reason='Corrected.', now=NOW,
+                     expected_revisions=reviewed_revisions(store, retired.id))
+
+    assert [record.id for record in store.list_records()] == [kept.id]
+    assert {record.id for record in store.list_records(include_inactive=True)} == {kept.id, retired.id}
+    windows = [[record.id for record in window] for window in store.iter_record_batches(batch_size=1)]
+    assert windows == [[kept.id]], 'a window of only retired revisions is skipped, not yielded empty'
+    assert len(list(store.iter_record_batches(include_inactive=True, batch_size=1))) == 2
+
+
 def test_pure_retire_closes_validity_and_preserves_the_record(store) -> None:
     target = _remember(store, "The service uses port 3001.")
 
@@ -74,8 +100,7 @@ def test_pure_retire_closes_validity_and_preserves_the_record(store) -> None:
         store,
         target.id,
         reason="The old port is no longer valid.",
-        runtime="codex",
-        session="session-1",
+        author=MemoryAuthor(client="codex", session="session-1"),
         now=NOW,
         expected_revisions=reviewed_revisions(store, target.id),
     )
@@ -661,7 +686,7 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
         store,
         target.id,
         content="Checked against the implementation.",
-        runtime="codex",
+        author=MemoryAuthor(client="codex"),
         now=NOW + timedelta(seconds=1),
         expected_revisions=reviewed_revisions(store, target.id),
     )
@@ -818,7 +843,6 @@ def test_correction_refuses_an_unusable_replacement_without_retiring_targets(sto
 def test_the_shared_correction_refuses_what_its_operation_does_not_allow(store, operation, count, new_content):
     """Every caller gets each operation's rules, not only the callers that check them first."""
     from daecore.memory.correction_request import (
-        CorrectionAuthor,
         CorrectionRefused,
         apply_correction,
     )
@@ -832,7 +856,7 @@ def test_the_shared_correction_refuses_what_its_operation_does_not_allow(store, 
                                            for reference in references},
             new_content=new_content, reason='the cache size changed', replacement_revision=None,
             citations=(), reason_citations=(), carry_citations=True,
-            author=CorrectionAuthor(producer_id='test', client=None, session=None, model=None, workspace_id=None),
+            author=MemoryAuthor(producer_id='test'),
             corpus_resolver_for=lambda _inputs: (lambda _reference: None),
             judge_documents=lambda documents: [None] * len(documents),
         )

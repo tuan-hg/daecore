@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import memory_id
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -472,7 +473,7 @@ def test_memory_lifecycle_validator_faults_citation_history_drift(drift) -> None
         source_quote=None, target_quote=None, now=now,
     )
     changed = apply_citation_delta(
-        record, operation='create', added=[entry], client=None, model=None, session=None, now=now,
+        record, operation='create', added=[entry], author=MemoryAuthor(client=None, model=None, session=None), now=now,
     )
     if drift == 'missing_token':
         record.citations_revision = None

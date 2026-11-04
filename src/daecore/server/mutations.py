@@ -17,6 +17,7 @@ from daecore.memory.canonical.retry_outcomes import (
     MutationRetryError,
     current_invocation,
 )
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.revisions import (
     MemoryRevisionError,
 )
@@ -54,6 +55,15 @@ def mutation_workspace(ctx) -> str | None:
     if invocation is not None:
         return invocation.workspace_id
     return _resolve_workspace(ctx)
+
+
+def mutation_author(ctx, model: str | None) -> MemoryAuthor:
+    """Who this tool call writes as: what the host carried and the model the caller declared."""
+    agent_runtime, agent_session = extract_agent_attribution(ctx)
+    return MemoryAuthor(
+        producer_id=memory_producer_id(agent_runtime), client=declared_client(agent_runtime), model=model,
+        session=agent_session, workspace_id=mutation_workspace(ctx),
+    )
 
 
 def _resolve_workspace(ctx) -> str | None:

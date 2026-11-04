@@ -9,6 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, NotRequired, TypedDict
 
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import ANNOTATIONS_KEY, note_revision
 from daecore.memory.records.schema import format_time
 from daecore.time_utils import parse_time
@@ -74,15 +75,16 @@ def annotation_previews(record: Any) -> list[dict[str, Any]]:
             for note in (record.metadata or {}).get(ANNOTATIONS_KEY) or []]
 
 
-def build_note_entry(*, note_id: str, content: str, at: Any, client: str | None, model: str | None) -> dict[str, Any]:
+def build_note_entry(*, note_id: str, content: str, at: Any, author: MemoryAuthor) -> dict[str, Any]:
     """One note as stored, with the revision its state derives."""
     written = format_time(at)
     return {
         'note_id': note_id,
-        'revision': note_revision(note_id=note_id, content=content, client=client, model=model, at=written),
+        'revision': note_revision(note_id=note_id, content=content, client=author.client, model=author.model,
+                                  at=written),
         'content': content,
-        'client': client,
-        'model': model,
+        'client': author.client,
+        'model': author.model,
         'at': written,
     }
 

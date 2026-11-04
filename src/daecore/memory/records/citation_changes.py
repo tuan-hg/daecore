@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citations import (
     CITATIONS_PER_RECORD_MAX,
     CitationError,
@@ -29,9 +30,7 @@ def apply_citation_delta(
     added: list[dict[str, Any]],
     removed: Sequence[str] = (),
     reasserted: Sequence[str] = (),
-    client: str | None,
-    model: str | None,
-    session: str | None,
+    author: MemoryAuthor,
     now: Any,
     correction_id: str | None = None,
 ) -> Any:
@@ -74,7 +73,7 @@ def apply_citation_delta(
     previous = citations_revision_for(record)
     delta = _delta_payload(
         operation=operation, added=changed_entries, removed=removed, reasserted=reasserted,
-        client=client, model=model, session=session, correction_id=correction_id,
+        attribution=author.attribution, correction_id=correction_id,
     )
     revision = next_citations_revision(previous, delta)
     record.citations = list(remaining.values())

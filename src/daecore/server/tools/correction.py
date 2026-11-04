@@ -21,13 +21,10 @@ from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 # mcp is bound before tools is imported
 from daecore.server.attribution import (
     InvalidModelDeclaration,
-    declared_client,
     declared_model,
-    extract_agent_attribution,
-    memory_producer_id,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.mutations import mutation_workspace
+from daecore.server.mutations import mutation_author
 from daecore.server.packets import (
     AnnotationPacket,
     CorrectionPacket,
@@ -246,7 +243,6 @@ def _apply(packet, operation, targets, *, new_content, correction_reason, model,
            citations, reason_citations, ctx) -> PendingToolResult:
     """Apply one correction through the memory layer and describe it in the tool's reply."""
     from daecore.memory.correction_request import (
-        CorrectionAuthor,
         CorrectionRefused,
         apply_correction,
         require_citable,
@@ -274,9 +270,7 @@ def _apply(packet, operation, targets, *, new_content, correction_reason, model,
     except CorrectionRefused as refusal:
         return _failed(packet, refusal.code, str(refusal), refused=refusal.refused)
 
-    agent_runtime, agent_session = extract_agent_attribution(ctx)
-    author = CorrectionAuthor(producer_id=memory_producer_id(agent_runtime), client=declared_client(agent_runtime),
-                              session=agent_session, model=model, workspace_id=mutation_workspace(ctx))
+    author = mutation_author(ctx, model)
     store = get_context().memory_store()
     try:
         applied = apply_correction(
@@ -382,17 +376,9 @@ def revert_correction(
     assert prepared.correction_id is not None
     correction_id = prepared.correction_id
     packet = functools.partial(packet, correction_id=correction_id)
-    agent_runtime, agent_session = extract_agent_attribution(ctx)
-    client = declared_client(agent_runtime)
 
     try:
-        result = _revert_correction(
-            store,
-            correction_id,
-            runtime=client,
-            session=agent_session,
-            model=model,
-        )
+        result = _revert_correction(store, correction_id, author=mutation_author(ctx, model))
     except CancellationRecoveryPending:
         raise
     except CorrectionDependencyError as exc:
@@ -412,7 +398,7 @@ def revert_correction(
                    citations_removed=list(result.get('citations_removed') or []))
 
 
-def _change_name_reviews(packet, store, memory_id, *, memory_revision, names, reason, withdraw, client, model):
+def _change_name_reviews(packet, store, memory_id, *, memory_revision, names, reason, withdraw, author):
     """Acknowledge flagged names, or withdraw acknowledgments, against the scans health reads."""
     from daecore.memory.records.schema import utc_now
     from daecore.retrieval.name_history import (
@@ -428,12 +414,48 @@ def _change_name_reviews(packet, store, memory_id, *, memory_revision, names, re
         result = change_name_reviews(
             store, profile.resolved_index_path if profile.exists else None, memory_id,
             memory_revision=memory_revision, names=names, reason=reason, withdraw=withdraw,
-            client=client, model=model, config=config, boot_id=current_observation_epoch(), now=utc_now(),
+            author=author, config=config, boot_id=current_observation_epoch(), now=utc_now(),
         )
     except NameReviewError as exc:
         return _failed(packet, exc.code, str(exc), names=exc.names)
     return _finish(packet, outcome='withdrawn' if withdraw else 'acknowledged', memory_revision=memory_revision,
                    still_flagged=len(result['still_flagged']))
+
+
+def _content_problem(operation, content) -> str | None:
+    if operation == 'withdraw':
+        return None if content is None else "withdraw takes no content."
+    return None if content and isinstance(content, str) else "content must be a non-empty annotation."
+
+
+def _names_problem(operation, names) -> str | None:
+    if names is None:
+        return "acknowledge needs the flagged names it covers." if operation == 'acknowledge' else None
+    if not (isinstance(names, list) and names and all(isinstance(name, str) and name for name in names)):
+        return "names must list flagged names as health or inspect shows them."
+    return "names applies only to acknowledge and withdraw." if operation in {'add', 'edit'} else None
+
+
+def _note_handle_problem(operation, note_id, note_revision, *, reviewing) -> str | None:
+    named = note_id is not None or note_revision is not None
+    if reviewing and named:
+        return "an acknowledgment takes names, not a note_id or note_revision."
+    if operation == 'add':
+        return "add takes no note_id or note_revision; use edit or withdraw." if named else None
+    complete = isinstance(note_id, str) and note_id.strip() and isinstance(note_revision, str) and note_revision.strip()
+    if reviewing or complete:
+        return None
+    return f"{operation} needs the note's note_id and current note_revision."
+
+
+def _annotation_request_problem(id, operation, content, names, note_id, note_revision, *, reviewing) -> str | None:
+    """What this request's shape gets wrong, before anything is read."""
+    if not id or not isinstance(id, str):
+        return "id must be a non-empty string."
+    if operation not in get_args(AnnotationOperation):
+        return "operation must be 'add', 'edit', 'withdraw', or 'acknowledge'."
+    return (_content_problem(operation, content) or _names_problem(operation, names)
+            or _note_handle_problem(operation, note_id, note_revision, reviewing=reviewing))
 
 
 @mcp_tool_guard('annotate_memory')
@@ -544,30 +566,10 @@ def annotate_memory(
     from daecore.memory.records.annotations import AnnotationError
 
     packet = annotation_packet
-    if not id or not isinstance(id, str):
-        return _failed(packet, 'invalid_request', "id must be a non-empty string.")
-    if operation not in get_args(AnnotationOperation):
-        return _failed(packet, 'invalid_request', "operation must be 'add', 'edit', 'withdraw', or 'acknowledge'.")
-    if operation != 'withdraw' and (not content or not isinstance(content, str)):
-        return _failed(packet, 'invalid_request', "content must be a non-empty annotation.")
-    if operation == 'withdraw' and content is not None:
-        return _failed(packet, 'invalid_request', "withdraw takes no content.")
     reviewing = operation == 'acknowledge' or (operation == 'withdraw' and names is not None)
-    if names is not None and not (isinstance(names, list) and names
-                                  and all(isinstance(name, str) and name for name in names)):
-        return _failed(packet, 'invalid_request', "names must list flagged names as health or inspect shows them.")
-    if operation == 'acknowledge' and names is None:
-        return _failed(packet, 'invalid_request', "acknowledge needs the flagged names it covers.")
-    if names is not None and operation in {'add', 'edit'}:
-        return _failed(packet, 'invalid_request', "names applies only to acknowledge and withdraw.")
-    if reviewing and (note_id is not None or note_revision is not None):
-        return _failed(packet, 'invalid_request', "an acknowledgment takes names, not a note_id or note_revision.")
-    if operation == 'add' and (note_id is not None or note_revision is not None):
-        return _failed(packet, 'invalid_request', "add takes no note_id or note_revision; use edit or withdraw.")
-    if operation != 'add' and not reviewing and not (
-        isinstance(note_id, str) and note_id.strip() and isinstance(note_revision, str) and note_revision.strip()
-    ):
-        return _failed(packet, 'invalid_request', f"{operation} needs the note's note_id and current note_revision.")
+    problem = _annotation_request_problem(id, operation, content, names, note_id, note_revision, reviewing=reviewing)
+    if problem is not None:
+        return _failed(packet, 'invalid_request', problem)
 
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
@@ -596,21 +598,20 @@ def annotate_memory(
             "source from a note on owned memory instead."
         ), refused=True)
 
-    agent_runtime, _agent_session = extract_agent_attribution(ctx)
-    client = declared_client(agent_runtime)
+    author = mutation_author(ctx, model)
     expected = {target_memory_id: memory_revision}
 
     if reviewing:
         return _change_name_reviews(packet, store, target_memory_id, memory_revision=memory_revision, names=names,
-                                    reason=note_content, withdraw=operation == 'withdraw', client=client, model=model)
+                                    reason=note_content, withdraw=operation == 'withdraw', author=author)
     try:
         if operation == 'add':
-            result = annotate_record(store, target_memory_id, content=note_content, runtime=client, model=model,
+            result = annotate_record(store, target_memory_id, content=note_content, author=author,
                                      expected_revisions=expected)
         elif operation == 'edit':
             result = edit_annotation(
                 store, target_memory_id, note_id=note_id.strip(), note_revision=note_revision.strip(),
-                content=note_content, runtime=client, model=model, expected_revisions=expected,
+                content=note_content, author=author, expected_revisions=expected,
             )
         else:
             result = withdraw_annotation(store, target_memory_id, note_id=note_id.strip(),

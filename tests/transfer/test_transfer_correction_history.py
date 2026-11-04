@@ -9,6 +9,7 @@ import pytest
 from daecore.config import load_config
 from daecore.memory.correction import CorrectionDependencyError, revert_correction, supersede_record
 from daecore.memory.correction_state import correction_state_conflicts
+from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.lifecycle import derive_lifecycle, is_qualifying_event
 from daecore.memory.store import MemoryStore
@@ -71,11 +72,11 @@ def test_undo_preserves_an_independent_copy_absorbed_during_transfer(homes, crea
     seeded = homes.seed_source(imported=True, owned=0)
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         original = store.remember('The original local procedure.').record
-        replacement = store.remember('The independently supported procedure.', workspace_id='ws-original',
+        replacement = store.remember('The independently supported procedure.', author=MemoryAuthor(workspace_id='ws-original'),
                                      _pending_winner_for=original.id if created else None).record
         correction = supersede_record(
             store, original.id, winner=replacement, winner_created=created, activate_winner=created,
-            reason='The original correction.', workspace_id='ws-correction',
+            reason='The original correction.', author=MemoryAuthor(workspace_id='ws-correction'),
             expected_revisions=reviewed_revisions(store, original.id, winner=replacement, winner_created=created),
         )
     homes.add_native_records([replacement.content], seeded=seeded)
@@ -107,8 +108,7 @@ def test_assertions_keep_their_authorship_across_moves_without_crediting_local_u
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         at = utc_now() + timedelta(hours=2)
         record = store.remember('The operating procedure.', now=at).record
-        store.remember(record.content, now=at, client='codex-cli', model='test-model',
-                       session='source-conversation', workspace_id='source-workspace')
+        store.remember(record.content, now=at, author=MemoryAuthor(client='codex-cli', model='test-model', session='source-conversation', workspace_id='source-workspace'))
         source_event = store.subject_events_for_record(record.id)[-1]
         assert is_qualifying_event(source_event)
     homes.prepare_destination()
