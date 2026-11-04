@@ -8,12 +8,22 @@ from pathlib import Path
 
 import pytest
 
+from daecore.daemon import switching
 from daecore.daemon.runtime import restore_current_target
 from daecore.daemon.switching import collect_runtime_artifacts, gc_runtimes
 from daecore.operation_files import WorkArea
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
 
 pytestmark = pytest.mark.usefixtures('artifact_prune_authority')
+
+#: Long enough that a paused worker never ends a pass early.
+PASS_BUDGET_SECONDS = 60.0
+
+
+@pytest.fixture(autouse=True)
+def _one_pass_stays_one_pass(monkeypatch):
+    """Tests here assert what one whole pass does, and a stall past the real budget would cut that pass short."""
+    monkeypatch.setattr(switching, '_RUNTIME_RETIREMENT_BUDGET_SEC', PASS_BUDGET_SECONDS)
 
 
 def select_current(target):
@@ -296,7 +306,7 @@ def test_failed_rename_has_a_durable_identity_and_rechecks_later_ownership(tmp_p
         nonlocal elapsed
         result = rename(path, target)
         if path == current:
-            elapsed = 3.0
+            elapsed = PASS_BUDGET_SECONDS + 1
         return result
 
     if after_failure == 'new-selection-delayed':
@@ -304,7 +314,7 @@ def test_failed_rename_has_a_durable_identity_and_rechecks_later_ownership(tmp_p
         monkeypatch.setattr(time, 'monotonic', lambda: clock() + elapsed)
     outcomes = collect_runtime_artifacts(tmp_path)
     if after_failure == 'new-selection-delayed':
-        assert elapsed == 3.0
+        assert elapsed > PASS_BUDGET_SECONDS
         assert any(outcome.status == 'deferred' for outcome in outcomes)
         assert list((tmp_path / 'work').glob('runtime-prune-*'))
     # Retirement has a bounded pass. A detached payload remains collectible

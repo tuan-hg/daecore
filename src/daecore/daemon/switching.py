@@ -120,6 +120,10 @@ _RUNTIME_GROUP_SIZE = 16
 _RUNTIME_WAIT_REASON_CHARS = 1024
 
 
+# How long one retirement pass may run. What it leaves waits for the next scheduled pass.
+_RUNTIME_RETIREMENT_BUDGET_SEC = 2.0
+
+
 def gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
     """Retire unselected ``runtime/daecore-*`` dirs right after an update commits.
 
@@ -166,7 +170,7 @@ def _retire_unselected_runtimes(home: Path, root_info: os.stat_result, *, keep=(
     # selected runtime must never leave it unprotected.
     protected = {logical_path(path.resolve()) for path in (*keep, selected, durable_pending_target(home))
                  if path is not None}
-    deadline = time.monotonic() + 2.0
+    deadline = time.monotonic() + _RUNTIME_RETIREMENT_BUDGET_SEC
     results, pending_names, complete = _retry_runtime_retirements(home, deadline)
     if not complete:
         return results
@@ -460,7 +464,7 @@ def collect_runtime_artifacts(home: Path):
         try:
             if root_info is None:
                 # Detached installations can outlive their source directory.
-                return tuple(_retry_runtime_retirements(home, time.monotonic() + 2.0)[0])
+                return tuple(_retry_runtime_retirements(home, time.monotonic() + _RUNTIME_RETIREMENT_BUDGET_SEC)[0])
             return tuple(_retire_unselected_runtimes(home, root_info))
         except (OSError, RuntimeError) as exc:
             return (WorkResult(root, 'failed', str(exc)),)
@@ -474,7 +478,8 @@ def retire_candidate_runtime(path: Path) -> bool:
         root = Path(path).absolute().parent
         identity = runtime_use.runtime_directory_identity(root)
         results = _release_runtime_trees(root.parent, (Path(path).absolute(),),
-                                         root_identity=identity, deadline=time.monotonic() + 2.0)
+                                         root_identity=identity,
+                                         deadline=time.monotonic() + _RUNTIME_RETIREMENT_BUDGET_SEC)
         return not file_probe.path_exists(path, follow_symlinks=False) and all(
             result.status in {'removed', 'absent'} for result in results)
     except (OSError, RuntimeError):
