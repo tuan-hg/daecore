@@ -12,14 +12,6 @@ file's passages.
 
 The root outline entry shares the file's ``doc_`` id, so every walk handle a
 document offers -- the file and each heading -- lives in the one outline table.
-``IndexLinkView`` shows one reader the documents it may see, for resolving
-links when they are read.
-
-An owned memory's body and each of its notes have their written links too,
-recorded with the revision they were found in, in the transaction that
-projects the memory. The status of every document citation a projected memory
-makes is cached beside them and judged again by each change to a document it
-can depend on, in the same transaction (see ``storage.index.citation_reading``).
 """
 
 from __future__ import annotations
@@ -362,8 +354,7 @@ def document_links_of(conn, doc_ids: Sequence[str]) -> Iterator[tuple[str, Writt
 
 
 __all__ = [
-    'read_document_links',
-    'read_document_text',
+    'LINK_COLUMNS',
     'DocumentOrigin',
     'StoredDocument',
     'StoredFormat',
@@ -371,6 +362,11 @@ __all__ = [
     'document_links_of',
     'document_membership',
     'document_payload_membership',
+    'entry_from_row',
+    'link_from_row',
     'read_document',
     'read_document_by_id',
+    'read_document_links',
+    'read_document_text',
+    'retained_document_texts',
 ]

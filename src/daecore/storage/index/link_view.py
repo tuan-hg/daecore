@@ -29,7 +29,7 @@ from daecore.evidence_identity import (
     parse_lookup,
     resolve,
 )
-from daecore.storage.index.document_state import LINK_COLUMNS, entry_from_row, link_from_row
+from daecore.storage.index.document_reads import LINK_COLUMNS, entry_from_row, link_from_row
 from daecore.storage.index.document_visibility import DocumentVisibility
 
 # Roots compare the way the platform's default filesystem does: Windows and

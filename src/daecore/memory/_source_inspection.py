@@ -261,7 +261,7 @@ def inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
 
 def _indexed_document(conn, reference: str):
     """The stored document ``reference`` names, and the entry it points at."""
-    from daecore.storage.index.document_state import read_document_by_id
+    from daecore.storage.index.document_reads import read_document_by_id
 
     placed = conn.execute('SELECT document_id FROM document_outline WHERE id = ?', (reference,)).fetchone()
     file_id = str(placed[0]) if placed is not None else reference

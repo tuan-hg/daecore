@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from daecore.documents.links import PROSE_PATHS_QUALIFIED, WrittenLink
 from daecore.documents.resolution import LinkSource, link_keys
 from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH
-from daecore.storage.index.document_state import link_from_row
+from daecore.storage.index.document_reads import link_from_row
 from daecore.storage.index.link_revisions import links_changed, links_key
 
 

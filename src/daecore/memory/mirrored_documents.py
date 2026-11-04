@@ -31,7 +31,7 @@ from daecore.memory.records.origin_rights import (
     SOURCE_PATH_KEY,
     mirrored_file,
 )
-from daecore.storage.index.document_state import document_input_digest
+from daecore.storage.index.document_reads import document_input_digest
 from daecore.storage.index.document_writers import (
     IndexedDocument,
     clear_document_members,

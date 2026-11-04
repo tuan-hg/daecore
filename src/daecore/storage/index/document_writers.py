@@ -15,7 +15,7 @@ from daecore.documents.outline import DocumentOutline
 from daecore.documents.record_units import encode_record_units
 from daecore.documents.resolution import LinkSource, fold_path, link_keys
 from daecore.evidence_dates import FIRST_INDEXED, TIME_BASES, source_time
-from daecore.storage.index.document_state import DocumentOrigin, StoredFormat
+from daecore.storage.index.document_reads import DocumentOrigin, StoredFormat
 from daecore.storage.index.link_revisions import document_links_key, links_changed
 
 

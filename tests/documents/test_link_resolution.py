@@ -13,7 +13,7 @@ from daecore.documents.links import written_links
 from daecore.documents.outline import outline_document
 from daecore.documents.resolution import LinkSource, resolve_link
 from daecore.storage.index import chunk_projection, connections, document_writers, link_view
-from daecore.storage.index import document_state as documents
+from daecore.storage.index import document_reads as documents
 
 ROOTS = {
     'ws-a': 'C:/work/a',

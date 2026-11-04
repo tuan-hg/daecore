@@ -175,7 +175,7 @@ def _pinned_sources(store):
     A broken published pointer or unreadable retained document refuses the proof.
     """
     from daecore.storage.index.connections import open_db_readonly
-    from daecore.storage.index.document_state import retained_document_texts
+    from daecore.storage.index.document_reads import retained_document_texts
     from daecore.storage.index.generations import (
         GenerationLeaseHeldError,
         generation_lease,

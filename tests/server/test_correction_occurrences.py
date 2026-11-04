@@ -300,7 +300,7 @@ def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_pat
     from daecore.retrieval.build.global_build import build_global_index
     from daecore.server.lifecycle import get_context
     from daecore.storage.index import connections
-    from daecore.storage.index.document_state import retained_document_texts
+    from daecore.storage.index.document_reads import retained_document_texts
     from daecore.workspace.registry import Registry, WorkspaceEntry
     from tests._helpers.chunk_geometry import character_geometry
     from tests._helpers.model_stubs import model_free_release_stack

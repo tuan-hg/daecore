@@ -47,7 +47,7 @@ from daecore.server.reads.link_walks import (
     WalkRootError,
 )
 from daecore.storage.index.citation_reading import CitationReading, IndexCitationView
-from daecore.storage.index.document_state import (
+from daecore.storage.index.document_reads import (
     StoredDocument,
     read_document_by_id,
     read_document_links,

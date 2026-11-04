@@ -141,7 +141,7 @@ def test_normal_export_completes_a_pending_local_cancellation(homes, monkeypatch
                                      'transfer-published-pre-index'])
 def test_accepted_cancellation_resumes_with_the_checked_source_bytes(homes, tmp_path, crash_at):
     from daecore.storage.index.connections import open_db_readonly
-    from daecore.storage.index.document_state import retained_document_texts
+    from daecore.storage.index.document_reads import retained_document_texts
     from daecore.testing.crashpoints import CRASH_EXIT_CODE
 
     a, removed, _old, _exclusions = _canceled_source(homes, tmp_path)

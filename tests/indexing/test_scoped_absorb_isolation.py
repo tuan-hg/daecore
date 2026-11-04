@@ -9,7 +9,7 @@ import pytest
 from daecore.documents.identity import document_id
 from daecore.retrieval.build.workspace_build import build_workspace_index
 from daecore.storage.index import connections, ingestion_reports
-from daecore.storage.index.document_state import read_document_by_id
+from daecore.storage.index.document_reads import read_document_by_id
 from daecore.workspace.registry import Registry
 from tests._helpers.chunk_geometry import character_geometry
 from tests.indexing.test_scoped_absorb import (

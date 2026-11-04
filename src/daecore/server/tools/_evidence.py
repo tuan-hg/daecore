@@ -148,7 +148,7 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
 
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.server.scoping import resolve_workspace_selection
-    from daecore.storage.index.document_state import read_document_by_id
+    from daecore.storage.index.document_reads import read_document_by_id
 
     for _attempt in range(2):
         try:

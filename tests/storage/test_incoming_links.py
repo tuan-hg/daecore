@@ -20,7 +20,7 @@ from daecore.storage.index import (
     link_view,
     model_policy,
 )
-from daecore.storage.index import document_state as documents
+from daecore.storage.index import document_reads as documents
 from tests._helpers.annotations import make_annotation
 from tests._helpers.memory_links import current_memory_links
 from tests._helpers.records import make_record

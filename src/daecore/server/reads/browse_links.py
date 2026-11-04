@@ -251,7 +251,7 @@ def written_link_counts(
     from daecore.documents.identity import document_id
     from daecore.documents.resolution import LinkSource, resolve_link
     from daecore.memory.policy import indexed_memory_selection
-    from daecore.storage.index.document_state import document_links_of
+    from daecore.storage.index.document_reads import document_links_of
     from daecore.storage.index.link_view import IndexLinkView
 
     view = IndexLinkView(index_conn, selected, roots=roots, imports=imports,
@@ -261,7 +261,7 @@ def written_link_counts(
 
     def written():
         for chunk in _chunks(list(memory_ids)):
-            from daecore.storage.index.document_state import link_from_row
+            from daecore.storage.index.document_reads import link_from_row
 
             with closing(index_conn.execute(
                 'SELECT l.ordinal, 0, l.start_byte, l.end_byte, l.form, l.kind, l.written, '

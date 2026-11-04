@@ -36,7 +36,7 @@ def recent(native_text_searcher, tmp_path, monkeypatch):
 
 def _source(searcher, path, text, at, *, workspace='a'):
     from daecore.storage.index import chunk_projection
-    from daecore.storage.index.document_state import read_document
+    from daecore.storage.index.document_reads import read_document
     from tests._helpers.chunks import write_source_document
 
     if read_document(searcher.conn, workspace, path) is None:

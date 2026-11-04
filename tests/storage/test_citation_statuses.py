@@ -27,8 +27,8 @@ from daecore.memory.records.coordinates import Origin
 from daecore.retrieval.build.memory import clear_projected_memory_rows, project_memory_records
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.citation_reading import NOT_AVAILABLE, IndexCitationView
+from daecore.storage.index.document_reads import document_input_digest
 from daecore.storage.index.document_schema import document_integrity_faults
-from daecore.storage.index.document_state import document_input_digest
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation

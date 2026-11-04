@@ -22,7 +22,7 @@ from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import global_build, workspace_build
 from daecore.retrieval.build import source as build_source
 from daecore.storage.index import connections, document_writers, errors, metadata, model_policy
-from daecore.storage.index import document_state as documents
+from daecore.storage.index import document_reads as documents
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'model_free_release')

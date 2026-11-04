@@ -11,7 +11,7 @@ from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.store import MemoryStore
 from daecore.security.key_material import bootstrap_master
 from daecore.storage.index.connections import open_db_readonly
-from daecore.storage.index.document_state import retained_document_texts
+from daecore.storage.index.document_reads import retained_document_texts
 from daecore.time_utils import utc_now
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry

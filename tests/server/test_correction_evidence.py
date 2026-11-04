@@ -205,7 +205,7 @@ def test_a_citation_batch_loads_one_document_for_all_its_heading_targets(correct
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from daecore.server.tools._evidence import corpus_citation_resolver
-    from daecore.storage.index import document_state as documents
+    from daecore.storage.index import document_reads as documents
 
     serving, _store, _target = correction_store
     path = gens.begin_generation(serving.config().index_path)

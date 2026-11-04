@@ -23,7 +23,7 @@ from daecore.memory.records.citations import CitationTarget, DocumentTarget, bui
 from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.store import MemoryStore
 from daecore.storage.index import connections, document_schema, model_policy
-from daecore.storage.index import document_state as documents
+from daecore.storage.index import document_reads as documents
 from daecore.time_utils import utc_now
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
 from tests._helpers.records import make_record

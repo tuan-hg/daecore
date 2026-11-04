@@ -11,7 +11,7 @@ from daecore.retrieval.build.source_selection import capture_sources, load_captu
 from daecore.retrieval.build.state import read_publication_state
 from daecore.retrieval.rebuild import rebuild_index
 from daecore.storage.index import connections, model_policy
-from daecore.storage.index.document_state import retained_document_texts
+from daecore.storage.index.document_reads import retained_document_texts
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests._helpers.evidence_ids import mem_ref
 
