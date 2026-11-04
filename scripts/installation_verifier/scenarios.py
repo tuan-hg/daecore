@@ -432,6 +432,28 @@ def _supported_update_attention(rows: object) -> bool:
     )
 
 
+#: A scheduled task retries 300 seconds after a failure, and the daemon then has to reach it.
+PLANNED_RETRY_SECONDS = 360.0
+
+
+def _await_planned_retries(drive: runner.Runner, *, seconds: float = PLANNED_RETRY_SECONDS) -> None:
+    """Let a failed background task's planned retry run before Doctor judges it.
+
+    A failure stays on record until its retry, which can fall just after a fast
+    update. A task that fails again is still reported, so no verdict changes.
+    """
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        outcome = drive.run("status", "--json", timeout=60, accept=(0, 1, 4))
+        try:
+            failed = json.loads(outcome.stdout)["background_tasks"]["failed_tasks"]
+        except (TypeError, ValueError, KeyError):
+            return
+        if not failed:
+            return
+        time.sleep(2)
+
+
 def _doctor_campaign_readback(
     drive: runner.Runner,
     *,
@@ -2660,6 +2682,7 @@ def _exercise_forward_update(
         duration_ms=memory_evidence["waited_ms"],
     )
 
+    _await_planned_retries(drive)
     doctor, doctor_completed, doctor_evidence = _doctor_campaign_readback(
         drive, require_no_failures=True,
     )

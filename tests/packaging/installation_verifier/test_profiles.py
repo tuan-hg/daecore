@@ -228,6 +228,39 @@ def test_update_doctor_campaign_rejects_a_complete_but_failed_campaign() -> None
     assert evidence["verdict"] == "failed"
 
 
+def _status(failed: dict) -> runner.Outcome:
+    return runner.Outcome(
+        command=("daecore", "status", "--json"),
+        returncode=0,
+        stdout=json.dumps({"background_tasks": {"failed_tasks": failed}}),
+        stderr="",
+        duration_ms=1.0,
+    )
+
+
+def test_doctor_waits_for_a_planned_retry_to_run(monkeypatch) -> None:
+    replies = [_status({"name_observation": {}}), _status({})]
+
+    class Drive:
+        def run(self, *_args, **_kwargs):
+            return replies.pop(0)
+
+    monkeypatch.setattr(scenarios.time, "sleep", lambda _seconds: None)
+
+    scenarios._await_planned_retries(Drive())
+
+    assert replies == []
+
+
+def test_doctor_stops_waiting_for_a_task_that_keeps_failing() -> None:
+    """The wait is bounded and changes no verdict: Doctor then reports the failure itself."""
+    class Drive:
+        def run(self, *_args, **_kwargs):
+            return _status({"name_observation": {}})
+
+    scenarios._await_planned_retries(Drive(), seconds=0)
+
+
 def test_update_doctor_campaign_rejects_an_empty_complete_campaign() -> None:
     payload = _doctor_campaign_payload()
     payload["scan"]["providers"] = []
@@ -1683,7 +1716,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         index for index, call in enumerate(calls) if call and call[0] == "update"
     )
     search_index = calls.index(("search", "promotaris", "--type", "memory", "--json"))
-    assert len(status_indexes) == 2
+    assert len(status_indexes) == 3
     assert (
         first_update_index
         < status_indexes[0]
@@ -1691,6 +1724,8 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         < status_indexes[1]
         < repeated_index
         < search_index
+        < status_indexes[2]
+        < calls.index(("doctor", "--json"))
     )
     assert any(name == "candidate_daemon_continuity" for name, _fields in rows)
     continuity = next(
