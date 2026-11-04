@@ -103,6 +103,29 @@ def test_cold_key_witness_and_page_reads_respect_the_observation_budget(tmp_path
     assert recovered['state'] == 'available' and recovered['items'][0]['database']['usage'] is not None
 
 
+def test_a_read_that_runs_out_of_its_own_time_asks_for_the_census_again(tmp_path, monkeypatch):
+    """Its limit is shorter than the census's, so the census alone cannot see it expire."""
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    master = bytes(resolve_master(home=home).key)
+    seed_governed_state(home, master_key=master)
+    config = SimpleNamespace(index_path=home / 'index.db')
+
+    def expired(_connection):
+        raise TimeoutError('encrypted database deadline expired')
+
+    late = ObservationBudget(seconds=5)
+    with monkeypatch.context() as slow:
+        slow.setattr('daecore.daemon.database_observation.observe_pages', expired)
+        assert observe_databases(config, home, _empty_observation(), budget=late)['state'] == 'partial'
+    assert late.read_ran_late is True
+    assert late.timed_out is False, 'one slow read must not stop the rest of the census'
+
+    healthy = ObservationBudget(seconds=5)
+    assert observe_databases(config, home, _empty_observation(), budget=healthy)['state'] == 'available'
+    assert healthy.read_ran_late is False
+
+
 @pytest.mark.parametrize('damage', ['free_pages', 'mode', 'allocation', 'old_record'])
 def test_saved_database_evidence_is_strict_and_never_repaired_on_read(tmp_path, damage):
     from daecore.artifact_observation import ArtifactSize, DatabaseObservation

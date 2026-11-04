@@ -86,7 +86,7 @@ def refresh_resources(config, *, checkpoint_observer) -> bool:
         raise OSError('resource observation could not be published')
     # A partial walk that used its whole time was cut by time, not by its entry cap.
     walk_cut_short = disk['state'] == 'partial' and disk['duration_ms'] >= DISK_CENSUS_SECONDS * 1000
-    return artifact_budget.timed_out or databases_budget.timed_out or walk_cut_short
+    return artifact_budget.timed_out or databases_budget.timed_out or databases_budget.read_ran_late or walk_cut_short
 
 
 def _other_recovery(home: Path, budget: ObservationBudget):

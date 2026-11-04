@@ -44,6 +44,15 @@ def _publish(config, monkeypatch):
         return refresh_resources(config, checkpoint_observer=observe_managed)
 
 
+def test_a_database_read_that_ran_late_asks_for_a_quick_retry(tmp_path, monkeypatch):
+    _home, config = _environment(tmp_path, monkeypatch)
+    late = ObservationBudget()
+    late.read_ran_late = True
+    monkeypatch.setattr('daecore.daemon.database_observation.database_budget', lambda: late)
+
+    assert _publish(config, monkeypatch) is True
+
+
 @pytest.mark.parametrize(('budget', 'cut_short'), [
     ({}, False),
     ({'seconds': 0}, True),

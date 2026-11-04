@@ -215,6 +215,9 @@ class ObservationBudget:
         # Whether the time limit, not the entry limit, ended the observation:
         # only that cut is worth retrying soon.
         self.timed_out = False
+        # Whether one read ran out of its own shorter time. The census carries on
+        # without that read, and a retry soon may finish it.
+        self.read_ran_late = False
 
     def check(self) -> None:
         if time.monotonic() >= self.deadline:

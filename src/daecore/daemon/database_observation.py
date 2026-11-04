@@ -50,6 +50,7 @@ def _page_evidence(item, key, *, budget):
             'Free pages remain reusable; this owner does not automatically rewrite or compact this database.',
         )
     except Exception as exc:  # noqa: BLE001 - optional evidence stays explicitly unknown without dropping other owners
+        budget.read_ran_late = budget.read_ran_late or isinstance(exc, TimeoutError)
         budget.note(f'{path}: database page observation unavailable ({exc})')
         return DatabaseObservation(None, 'unknown', f'Read-only page accounting unavailable: {exc}'[:4096])
 
