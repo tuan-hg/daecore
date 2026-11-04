@@ -324,7 +324,7 @@ class McpStdioSmokeTests:
                 PYTHON, "-c",
                 (
                     "import daecore.scripts.mcp_launcher; "
-                    "import daecore.daemon.process_control; "
+                    "import daecore.daemon.spawning; "
                     "print('OK')"
                 ),
             ],

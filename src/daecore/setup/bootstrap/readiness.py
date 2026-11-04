@@ -85,17 +85,17 @@ def _ensure_install_daemon(
             'readiness needs it; unset it or choose auto/force, then re-run install',
         )
     try:
-        from daecore.daemon import process_control as control
+        from daecore.daemon import spawning, trust
 
-        url, host, port, explicit_url = control.resolve_endpoint()
-        if control.daemon_trusted(
+        url, host, port, explicit_url = trust.resolve_endpoint()
+        if trust.daemon_trusted(
             host,
             port,
             explicit_url=explicit_url,
         ):
             return url, None
         spawn_ready = (
-            control.spawn_and_wait(
+            spawning.spawn_and_wait(
                 host,
                 port,
                 explicit_url,
@@ -103,7 +103,7 @@ def _ensure_install_daemon(
                 recover_untrusted=True,
             )
             if install_transaction_id is not None
-            else control.spawn_and_wait(host, port, explicit_url, recover_untrusted=True)
+            else spawning.spawn_and_wait(host, port, explicit_url, recover_untrusted=True)
         )
         if spawn_ready:
             return url, None

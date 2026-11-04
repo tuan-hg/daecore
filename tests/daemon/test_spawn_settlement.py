@@ -11,8 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon import process_control as control
-from daecore.daemon import spawn_guard
+from daecore.daemon import replacement, spawn_guard, spawning, trust
 from daecore.relay_support import identity, processes, protocol, runtime_selection, startup
 from tests._helpers.processes import require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
@@ -54,7 +53,7 @@ def test_managed_start_cannot_import_the_callers_package(isolated_home, tmp_path
     attempts = []
     try:
         if caller == 'control':
-            attempts.append(control.spawn_detached('127.0.0.1', 12345))
+            attempts.append(spawning.spawn_detached('127.0.0.1', 12345))
             attempts[-1].process.wait(timeout=10)
         else:
             def wait(process, *_args):
@@ -80,7 +79,7 @@ def test_managed_start_cannot_import_the_callers_package(isolated_home, tmp_path
 @pytest.mark.parametrize('expires_during', ['election', 'probe'])
 def test_expired_caller_budget_cannot_begin_recovery(monkeypatch, expires_during):
     clock = [0.0]
-    monkeypatch.setattr(control.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(spawning.time, 'monotonic', lambda: clock[0])
 
     @contextlib.contextmanager
     def election(**_kwargs):
@@ -92,22 +91,22 @@ def test_expired_caller_budget_cannot_begin_recovery(monkeypatch, expires_during
         clock[0] = 1.1
         return False
 
-    monkeypatch.setattr(control, 'spawn_lock', election)
+    monkeypatch.setattr(spawning, 'spawn_lock', election)
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a: True)
-    monkeypatch.setattr(control, 'daemon_trusted', trusted)
+    monkeypatch.setattr(trust, 'daemon_trusted', trusted)
     recovered = []
-    monkeypatch.setattr(control, 'recover_untrusted_daemon', lambda *_a: recovered.append(True) or True)
-    assert not control.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=1, recover_untrusted=True)
+    monkeypatch.setattr(replacement, 'recover_untrusted_daemon', lambda *_a: recovered.append(True) or True)
+    assert not spawning.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=1, recover_untrusted=True)
     assert recovered == [], 'an expired caller began destructive recovery'
 
 
 def test_expired_budget_after_last_probe_never_dispatches(monkeypatch):
     clock = [0.0]
-    monkeypatch.setattr(control.time, 'monotonic', lambda: clock[0])
-    monkeypatch.setattr(control, 'spawn_lock', lambda **_k: contextlib.nullcontext(True))
+    monkeypatch.setattr(spawning.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(spawning, 'spawn_lock', lambda **_k: contextlib.nullcontext(True))
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
-    monkeypatch.setattr(control, 'daemon_trusted', lambda *_a, **_k: False)
+    monkeypatch.setattr(trust, 'daemon_trusted', lambda *_a, **_k: False)
 
     def slow_probe(*_args, **_kwargs):
         clock[0] = 2.0
@@ -115,9 +114,9 @@ def test_expired_budget_after_last_probe_never_dispatches(monkeypatch):
 
     starts = []
     monkeypatch.setattr(identity, 'tcp_alive', slow_probe)
-    monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: starts.append(True))
-    monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: False)
-    assert not control.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=1, recover_untrusted=False)
+    monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: starts.append(True))
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: False)
+    assert not spawning.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=1, recover_untrusted=False)
     assert not starts
 
 
@@ -135,11 +134,11 @@ def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeyp
         return attempt
 
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a: False)
-    monkeypatch.setattr(control, 'spawn_detached', spawn)
-    monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: False)
+    monkeypatch.setattr(spawning, 'spawn_detached', spawn)
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: False)
     try:
         for _ in range(2):
-            assert not control.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=1)
+            assert not spawning.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=1)
         assert all(child.poll() is not None for child in children)
     finally:
         for child in children:
@@ -211,7 +210,7 @@ def test_retrying_ready_cleanup_preserves_the_adopted_daemon(isolated_home, monk
         assert not attempt.finish()
         assert attempt.process.poll() is None
         monkeypatch.setattr(Path, 'unlink', unlink)
-        with control.spawn_lock(.2) as elected:
+        with spawning.spawn_lock(.2) as elected:
             assert elected
         assert attempt.process.poll() is None
         assert not attempt.pending_path.exists()
@@ -226,7 +225,7 @@ def test_missing_child_identity_record_blocks_while_owner_is_live(isolated_home)
     state = attempt.state_path.read_bytes()
     try:
         attempt.state_path.unlink()
-        with control.spawn_lock(.2) as elected:
+        with spawning.spawn_lock(.2) as elected:
             assert not elected
         assert attempt.process.poll() is None
         assert attempt.pending_path.exists()

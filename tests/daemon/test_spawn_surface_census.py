@@ -115,7 +115,7 @@ def test_process_spawn_site_census_is_exact() -> None:
 
 def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None:
     _assert_guard_precedes_action(
-        'src/daecore/daemon/process_control.py',
+        'src/daecore/daemon/spawning.py',
         'spawn_detached',
         'daemon_spawn_refusal(',
         'spawn_daemon_process(',
@@ -136,7 +136,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     # callers may reach it; the WMI broker only transfers their sealed argv
     # and the spawned `serve` process repeats the full startup gate below.
     assert _qualified_named_call_sites('spawn_daemon_process') == {
-        'src/daecore/daemon/process_control.py::spawn_detached',
+        'src/daecore/daemon/spawning.py::spawn_detached',
         f'{RELAY_STARTUP}::_spawn_elected_daemon',
     }
     assert _qualified_named_call_sites('tracked_daemon_popen') == {
@@ -183,7 +183,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'src/daecore/cli/commands/restart.py',
         '_cmd_restart',
         'daemon_spawn_refusal()',
-        'control.spawn_and_wait(',
+        'spawning.spawn_and_wait(',
     )
 
     # Normal update's candidate releases its complete offline fence before

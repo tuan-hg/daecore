@@ -66,7 +66,7 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
 @pytest.fixture
 def wire_response(monkeypatch, tmp_path):
     """Read a scratch identity, then decode HTTP bytes and settle its lease."""
-    from daecore.daemon import pidfile, process_control
+    from daecore.daemon import pidfile, trust
     from daecore.relay_support import identity
 
     endpoint = ('https://127.0.0.1:12346/mcp', '127.0.0.1', 12346, False)
@@ -76,8 +76,8 @@ def wire_response(monkeypatch, tmp_path):
         version='0.2.0', runtime_fingerprint='test-runtime', started_at=1.0,
         attach_token='test-token', tls_certificate='fixture-certificate',
     ))
-    monkeypatch.setattr(process_control, 'pidfile_path', lambda: path)
-    monkeypatch.setattr(process_control, 'daemon_health', lambda *a, **kw: {
+    monkeypatch.setattr(trust, 'pidfile_path', lambda: path)
+    monkeypatch.setattr(trust, 'daemon_health', lambda *a, **kw: {
         'pid': 123, 'version': '0.2.0', 'drain': {},
     })
     monkeypatch.setattr(retrieval_client, 'ensure_daemon_for_demand', lambda **kw: endpoint)
@@ -266,7 +266,7 @@ def clock_wire(monkeypatch):
     """Advance a fake clock at the actual health, challenge and HTTP boundaries."""
     from types import SimpleNamespace
 
-    from daecore.daemon import pidfile, process_control
+    from daecore.daemon import pidfile, trust
     from daecore.relay_support import protocol
 
     clock = [0.0]
@@ -284,7 +284,7 @@ def clock_wire(monkeypatch):
         clock[0] += 1
         return {'pid': 123, 'version': '0.2.0', 'drain': {}}
 
-    monkeypatch.setattr(process_control, 'daemon_health', health)
+    monkeypatch.setattr(trust, 'daemon_health', health)
 
     def supply(request, *, preparation=8, outcome='success', cleanup_failure=None):
         routes = iter(('/attach', '/retrieval', '/attach/release'))
@@ -390,15 +390,15 @@ def test_search_keeps_its_outcome_and_always_gets_fresh_cleanup(clock_wire, outc
 def test_completed_recovery_cannot_restart_an_expired_preparation_budget(monkeypatch, trusted_after_recovery):
     from types import SimpleNamespace
 
-    from daecore.daemon import automatic_recovery, pidfile, process_control
+    from daecore.daemon import automatic_recovery, pidfile, spawning, trust
 
     clock = [0.0]
     recovered = []
     monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '30')
     monkeypatch.setattr(retrieval_client, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(process_control, 'resolve_endpoint',
+    monkeypatch.setattr(trust, 'resolve_endpoint',
                         lambda: ('https://127.0.0.1:12346/mcp', '127.0.0.1', 12346, False))
-    monkeypatch.setattr(process_control, 'daemon_trusted',
+    monkeypatch.setattr(trust, 'daemon_trusted',
                         lambda *a, **kw: bool(recovered) and trusted_after_recovery)
 
     def recover():
@@ -407,7 +407,7 @@ def test_completed_recovery_cannot_restart_an_expired_preparation_budget(monkeyp
 
     monkeypatch.setattr(automatic_recovery, 'attempt_automatic_maintenance_recovery', recover)
     monkeypatch.setattr(pidfile, 'read_pidfile', lambda *_: pytest.fail('preparation already expired'))
-    monkeypatch.setattr(process_control, 'spawn_and_wait', lambda *a, **kw: pytest.fail('no new spawn'))
+    monkeypatch.setattr(spawning, 'spawn_and_wait', lambda *a, **kw: pytest.fail('no new spawn'))
     with pytest.raises(retrieval_client.DaemonRetrievalError, match='preparation timed out') as raised:
         retrieval_client.execute_daemon_retrieval(RetrievalRequest.search('query'))
     assert raised.value.code == 'deadline_exceeded'

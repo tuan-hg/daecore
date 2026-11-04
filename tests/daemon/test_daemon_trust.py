@@ -1,10 +1,10 @@
-"""Daemon identity: which listener the process-control owner trusts.
+"""Daemon identity: which listener this installation trusts.
 
-Every test crosses the owner's interface (``daecore.daemon.process_control``)
-with a real pidfile on disk under an isolated home. The transport is the
-native-free relay's public helpers, stubbed on the relay module; the runtime
-identity is the identity module's public functions; process liveness is the
-owner's own public predicate.
+Every test crosses the owner's interface (``daecore.daemon.trust``) with a real
+pidfile on disk under an isolated home. The transport is the native-free relay's
+public helpers, stubbed on the relay module; the runtime identity is the
+identity module's public functions; process liveness is the relay's own public
+predicate.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from daecore.daemon import process_control as control
+from daecore.daemon import trust
 from daecore.daemon.pidfile import running_record, write_pidfile
 from daecore.relay_support import identity, processes, protocol
 from tests._helpers.daemon_tls import fixture_certificate
@@ -89,7 +89,7 @@ def home(monkeypatch, tmp_path) -> Path:
 
 def _trusted(monkeypatch, health, **kwargs) -> bool:
     monkeypatch.setattr(identity, "read_daemon_health", lambda *_args, **_kwargs: health)
-    return control.daemon_trusted(HOST, PORT, explicit_url=False, **kwargs)
+    return trust.daemon_trusted(HOST, PORT, explicit_url=False, **kwargs)
 
 
 class OwnershipTests:
@@ -142,7 +142,7 @@ class OwnershipTests:
             lambda *_a, **_k: pytest.fail("an explicit endpoint needs no health proof"),
         )
 
-        assert control.daemon_trusted("remote.example", 443, explicit_url=True)
+        assert trust.daemon_trusted("remote.example", 443, explicit_url=True)
 
     def test_a_closed_port_is_never_trusted(self, home, monkeypatch):
         _publish_pidfile(home)
@@ -224,22 +224,22 @@ class OwnedProcessTests:
     def test_owned_pid_binds_the_pidfile_to_the_health_observation(self, home, monkeypatch):
         _publish_pidfile(home)
 
-        assert control.owned_daemon_pid(HOST, PORT, health=_health()) == 123
-        assert control.owned_daemon_pid(HOST, PORT, health=_health(pid=456)) is None
-        assert control.owned_daemon_pid(HOST, PORT, health={}) is None
-        assert control.owned_daemon_pid(HOST, 9999) is None
+        assert trust.owned_daemon_pid(HOST, PORT, health=_health()) == 123
+        assert trust.owned_daemon_pid(HOST, PORT, health=_health(pid=456)) is None
+        assert trust.owned_daemon_pid(HOST, PORT, health={}) is None
+        assert trust.owned_daemon_pid(HOST, 9999) is None
 
     def test_owned_pid_requires_a_live_process(self, home, monkeypatch):
         _publish_pidfile(home)
         monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: False)
 
-        assert control.owned_daemon_pid(HOST, PORT) is None
+        assert trust.owned_daemon_pid(HOST, PORT) is None
 
     def test_pidfile_record_tolerates_a_missing_or_corrupt_file(self, home):
-        assert control.pidfile_record() is None
+        assert trust.pidfile_record() is None
         home.mkdir(parents=True)
         (home / "daemon.pid").write_text("{not-json", encoding="utf-8")
-        assert control.pidfile_record() is None
+        assert trust.pidfile_record() is None
 
 
 class EndpointTests:
@@ -302,13 +302,13 @@ class EndpointTests:
         home.mkdir(parents=True)
         write_authority(home, top_level="[setup.daemon]\nport = 7431")
 
-        assert control.resolve_endpoint()[2] == 7431
+        assert trust.resolve_endpoint()[2] == 7431
         # The relay keeps its own ladder: hosts carry the port in their environment.
         assert identity.resolve_daemon_url(home)[2] == protocol.DEFAULT_DAEMON_PORT
         monkeypatch.setenv("DAECORE_DAEMON_PORT", "7432")
-        assert control.resolve_endpoint()[2] == 7432
+        assert trust.resolve_endpoint()[2] == 7432
         _publish_pidfile(home)
-        assert control.resolve_endpoint()[2] == PORT
+        assert trust.resolve_endpoint()[2] == PORT
 
     @pytest.mark.parametrize("unreadable", ["missing", "not_a_file"])
     def test_unresolvable_settings_leave_probes_on_the_default_port(self, home, monkeypatch, unreadable):
@@ -320,9 +320,9 @@ class EndpointTests:
         if unreadable == "not_a_file":
             (home / "daecore.toml").mkdir()
 
-        assert control.resolve_endpoint()[2] == protocol.DEFAULT_DAEMON_PORT
+        assert trust.resolve_endpoint()[2] == protocol.DEFAULT_DAEMON_PORT
         _publish_pidfile(home)
-        assert control.resolve_endpoint()[2] == PORT
+        assert trust.resolve_endpoint()[2] == PORT
 
     def test_serve_without_a_port_binds_the_configured_one(self, home, monkeypatch, listener):
         from daecore.cli.commands.serve import cmd_serve
@@ -336,7 +336,7 @@ class EndpointTests:
 
         serve(None)
         monkeypatch.setattr(
-            control, "settings_daemon_port",
+            trust, "settings_daemon_port",
             lambda: pytest.fail("an explicit port must not look up the settings port"),
         )
         serve(7433)
@@ -356,7 +356,7 @@ class EndpointTests:
         monkeypatch.delenv("DAECORE_DAEMON_PORT", raising=False)
         (home / "memory").mkdir(parents=True)
         with pytest.raises(AuthorityMissingError):
-            control.settings_daemon_port()
+            trust.settings_daemon_port()
         events = []
 
         def recover(name):
@@ -371,7 +371,7 @@ class EndpointTests:
             "daecore.workspace.config_transaction.recover_config_transaction", recover("configuration"),
         )
         monkeypatch.setattr("daecore.workspace.reattach.recover_reattach", recover("reattachment"))
-        settings_port = control.settings_daemon_port
+        settings_port = trust.settings_daemon_port
 
         def resolved_port():
             assert events == ["configuration", "reattachment"]
@@ -383,7 +383,7 @@ class EndpointTests:
             assert events == ["configuration", "reattachment", "port"]
             return None
 
-        monkeypatch.setattr(control, "settings_daemon_port", resolved_port)
+        monkeypatch.setattr(trust, "settings_daemon_port", resolved_port)
         monkeypatch.setattr("daecore.daemon.pidfile.read_pidfile", singleton_record)
 
         assert cmd_serve(SimpleNamespace()) is None
@@ -471,19 +471,19 @@ class ProofHealthTests:
             budgets.append(timeout)
             return next(answers)
 
-        monkeypatch.setattr(control, "daemon_health", busy_health)
+        monkeypatch.setattr(trust, "daemon_health", busy_health)
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
 
-        assert control.proof_health(HOST, PORT) == {"service": "daecore", "pid": 4321}
+        assert trust.proof_health(HOST, PORT) == {"service": "daecore", "pid": 4321}
         assert len(budgets) == 3
-        assert budgets[0] == pytest.approx(control.IDENTITY_PROOF_TIMEOUT_SEC, abs=0.5)
+        assert budgets[0] == pytest.approx(trust.IDENTITY_PROOF_TIMEOUT_SEC, abs=0.5)
 
     def test_a_closed_port_ends_the_wait_at_once(self, monkeypatch):
         reads = []
-        monkeypatch.setattr(control, "daemon_health", lambda *_a, **_k: reads.append(1))
+        monkeypatch.setattr(trust, "daemon_health", lambda *_a, **_k: reads.append(1))
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
 
-        assert control.proof_health(HOST, PORT) is None
+        assert trust.proof_health(HOST, PORT) is None
         assert reads == [1]
 
     def test_a_slow_liveness_probe_stays_within_the_proof_budget(self, monkeypatch):
@@ -502,9 +502,9 @@ class ProofHealthTests:
             return timeout >= 2.0
 
         monkeypatch.setattr(identity, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=spend))
-        monkeypatch.setattr(control, "daemon_health", refused_health)
+        monkeypatch.setattr(trust, "daemon_health", refused_health)
         monkeypatch.setattr(identity, "tcp_alive", slow_accept)
 
-        assert control.proof_health(HOST, PORT) is None
+        assert trust.proof_health(HOST, PORT) is None
         # A last read may still use its 0.1-second minimum.
-        assert now[0] <= control.IDENTITY_PROOF_TIMEOUT_SEC + 0.1
+        assert now[0] <= trust.IDENTITY_PROOF_TIMEOUT_SEC + 0.1

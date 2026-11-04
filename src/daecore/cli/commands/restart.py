@@ -50,7 +50,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     """Drain and terminate the running daemon, spawn a fresh one, and verify
     the new runtime fingerprint answers on /health. A daemon that is not
     running is simply started — restart is idempotent toward 'running'."""
-    from daecore.daemon import process_control as control
+    from daecore.daemon import replacement, spawning, trust
     from daecore.daemon.spawn_guard import (
         daemon_spawn_refusal,
         is_peer_startup,
@@ -58,7 +58,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     )
     from daecore.relay_support import identity, spawn_tracking
 
-    url, host, port, explicit_url = control.resolve_endpoint()
+    url, host, port, explicit_url = trust.resolve_endpoint()
     refusal = daemon_spawn_refusal()
     peer_starting = is_peer_startup(refusal)
     if refusal is not None and not peer_starting:
@@ -69,7 +69,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         )
         render_daemon_spawn_refusal(refusal)
         return exit_codes.FAILED
-    old_health = None if peer_starting else control.proof_health(host, port)
+    old_health = None if peer_starting else trust.proof_health(host, port)
     flow.stage(
         'resolved',
         'Resolved the Daecore endpoint',
@@ -89,7 +89,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         decision = daemon_spawn_refusal()
         if decision is not None:
             return is_peer_startup(decision)
-        return control.daemon_trusted(host, port, explicit_url=explicit_url)
+        return trust.daemon_trusted(host, port, explicit_url=explicit_url)
 
     if peer_starting:
         term.step('info', 'Another Daecore start is in progress', stream=sys.stdout)
@@ -101,7 +101,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         # then authenticate that same PID before it can be signalled.
         claims_daecore = identity.health_identifies_daecore(old_health)
         pid = (
-            control.owned_daemon_pid(host, port, health=old_health)
+            trust.owned_daemon_pid(host, port, health=old_health)
             if claims_daecore
             else None
         )
@@ -118,11 +118,11 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 stream=sys.stderr,
             )
             return exit_codes.FAILED
-        start = control.published_start_token(pid)
+        start = trust.published_start_token(pid)
         flow.stage('apply', 'Draining and stopping Daecore', detail=f'{host}:{port}')
         with term.task('Draining and stopping Daecore', stream=sys.stdout) as step:
             stop_detail = None
-            candidate_version = control.serving_version()
+            candidate_version = trust.serving_version()
             if candidate_version is None:
                 step.stop('fail', detail='runtime version unavailable')
                 term.step(
@@ -132,7 +132,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                     stream=sys.stderr,
                 )
                 return exit_codes.FAILED
-            drain = control.request_replacement(
+            drain = replacement.request_replacement(
                 host, port, expected_pid=pid, target_version=candidate_version,
             )
             if drain == 'unproven':
@@ -163,7 +163,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             # and a loaded host can release the listener well before the
             # process finishes tearing down. Ask the port with a wider budget
             # and let it settle the verdict.
-            terminated = control.stop_drained_daemon(host, port, pid, start)
+            terminated = replacement.stop_drained_daemon(host, port, pid, start)
             old_exit_confirmed = terminated
             if not terminated:
                 lingering_pid = pid
@@ -172,9 +172,9 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                     'out; the exit was confirmed before restart completed'
                 )
             port_down = (
-                control.wait_for_endpoint_down(host, port)
+                replacement.wait_for_endpoint_down(host, port)
                 if terminated
-                else control.wait_for_endpoint_down(host, port, _DEGRADED_TCP_DOWN_TIMEOUT_SEC)
+                else replacement.wait_for_endpoint_down(host, port, _DEGRADED_TCP_DOWN_TIMEOUT_SEC)
             )
             if not port_down:
                 if not old_exit_confirmed:
@@ -214,7 +214,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             try:
                 from daecore.daemon.pidfile import remove_pidfile
 
-                if not remove_pidfile(control.pidfile_path(), expected_pid=pid):
+                if not remove_pidfile(trust.pidfile_path(), expected_pid=pid):
                     if peer_replaced_daemon():
                         peer_starting = True
                     else:
@@ -241,8 +241,8 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     flow.stage('apply', start_label, detail=f'{host}:{port}')
     with term.task(start_label, stream=sys.stdout) as step:
         ready = (
-            control.wait_for_peer_daemon(host, port, explicit_url=explicit_url)
-            if peer_starting else control.spawn_and_wait(host, port, explicit_url)
+            spawning.wait_for_peer_daemon(host, port, explicit_url=explicit_url)
+            if peer_starting else spawning.spawn_and_wait(host, port, explicit_url)
         )
         if not ready:
             from daecore.paths import home

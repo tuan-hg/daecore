@@ -198,7 +198,7 @@ def test_handoff_chooses_a_concrete_port_before_the_startup_lease(
         # An explicit port crosses the handoff even with unresolved settings.
         (tmp_path / 'memory').mkdir()
         monkeypatch.setattr(
-            'daecore.daemon.process_control.settings_daemon_port',
+            'daecore.daemon.trust.settings_daemon_port',
             lambda: pytest.fail('explicit handoff must not look up the settings port'),
         )
         monkeypatch.setenv('DAECORE_DAEMON_PORT', 'invalid' if source == 'argument' else '7431')

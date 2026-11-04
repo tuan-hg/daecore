@@ -18,7 +18,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 
 from daecore.config import load_daemon_config
-from daecore.daemon import fence, process_control
+from daecore.daemon import fence, replacement, spawning, trust
 from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.operations.contract import Initiator
@@ -98,7 +98,7 @@ try:
                 assert owner._read_window is None and owner._retained_daemon is None
                 owner.defer_to_recovery()
             process.wait(timeout=10)
-            assert not process_control.daemon_trusted('127.0.0.1', port, explicit_url=False)
+            assert not trust.daemon_trusted('127.0.0.1', port, explicit_url=False)
             assert read_maintenance_status().active
             print('RESULT ' + json.dumps({'retained_pid': retained_pid, 'stopped': True,
                                           'recovery_barrier': True, 'scenario': scenario}))
@@ -109,9 +109,9 @@ finally:
     if process.poll() is None:
         # The Windows venv launcher may own a native child. Stop the exact
         # daemon published in this isolated home before its launcher.
-        pid = process_control.owned_daemon_pid('127.0.0.1', port)
+        pid = trust.owned_daemon_pid('127.0.0.1', port)
         if pid is not None:
-            process_control.terminate(pid, process_control.published_start_token(pid))
+            replacement.terminate(pid, trust.published_start_token(pid))
         process.terminate()
     process.wait(timeout=15)
     log.close()

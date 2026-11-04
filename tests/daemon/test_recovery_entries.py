@@ -11,8 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.daemon import fence as fence_module
-from daecore.daemon import process_control, spawn_guard
 from daecore.daemon import recovery as recovery_module
+from daecore.daemon import spawn_guard, trust
 from daecore.daemon.fence import DaemonStopResult, MaintenanceFenceError
 from daecore.daemon.maintenance.decisions import (
     MaintenanceRecoveryAdjudicationError,
@@ -414,8 +414,8 @@ def test_adoption_stops_the_daemon_before_admission_on_one_budget(
 def drained_daemon(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A trusted daemon at the public HTTP boundary, noting whether the records still exist when it is asked."""
     observed = SimpleNamespace(reopened=True, records_present=[])
-    monkeypatch.setattr(process_control, 'resolve_endpoint', lambda: ('https://127.0.0.1:12348', '127.0.0.1', 12348, False))
-    monkeypatch.setattr(process_control, 'daemon_trusted', lambda *_a, **_k: True)
+    monkeypatch.setattr(trust, 'resolve_endpoint', lambda: ('https://127.0.0.1:12348', '127.0.0.1', 12348, False))
+    monkeypatch.setattr(trust, 'daemon_trusted', lambda *_a, **_k: True)
     monkeypatch.setattr(relay_identity, 'daemon_secret_for', lambda *_a: 'fixture-secret')
     monkeypatch.setattr(relay_identity, 'credential_header', lambda *_a, **_k: {'Authorization': 'Ticket fixture'})
 

@@ -240,7 +240,7 @@ def test_uppercase_interpreter_path_still_acquires_its_startup_pin(managed_runti
 @pytest.mark.skipif(os.name != 'nt', reason='Native Windows pre-bootstrap handoff')
 @pytest.mark.parametrize('caller', ['direct', 'daemon', 'probe'])
 def test_runtime_is_pinned_before_base_or_venv_python_bootstraps(managed_runtime, monkeypatch, caller):
-    from daecore.daemon import process_control
+    from daecore.daemon import spawning
     from daecore.inference import probe
     from daecore.relay_support import spawn_tracking
 
@@ -262,7 +262,7 @@ def test_runtime_is_pinned_before_base_or_venv_python_bootstraps(managed_runtime
         prove(runtime_use.runtime_popen([executable, '-I', '-c', 'pass'], creationflags=suspended))
     elif caller == 'daemon':
         monkeypatch.setattr(runtime_selection, 'select_runtime', lambda _home: runtime_selection.RuntimeSelection(root, True))
-        selected = process_control.daemon_interpreter()
+        selected = spawning.daemon_interpreter()
         assert selected.pyvenv_launcher == executable
         assert Path(selected.python).parent != root / 'Scripts'
         env = {**os.environ, '__PYVENV_LAUNCHER__': selected.pyvenv_launcher}

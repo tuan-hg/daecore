@@ -82,10 +82,10 @@ def _daemon_lock_context():
 
 def _daemon_service_was_running() -> bool:
     """Observe service posture after intent publication blocks new spawns."""
-    from daecore.daemon import process_control as control
+    from daecore.daemon import trust
     from daecore.relay_support import identity
 
-    _url, host, port, _explicit_url = control.resolve_endpoint()
+    _url, host, port, _explicit_url = trust.resolve_endpoint()
     return bool(identity.tcp_alive(host, port))
 
 
@@ -247,18 +247,18 @@ def _quiesce_daemon(
     *,
     timeout_sec: float,
 ) -> _QuiescedDaemon | None:
-    from daecore.daemon import process_control as control
+    from daecore.daemon import trust
     from daecore.relay_support import identity
 
-    _url, host, port, _explicit_url = control.resolve_endpoint()
+    _url, host, port, _explicit_url = trust.resolve_endpoint()
     if not identity.tcp_alive(host, port):
         return None
-    health = control.daemon_health(host, port)
+    health = trust.daemon_health(host, port)
     if not identity.health_identifies_daecore(health):
         raise _SafeMaintenanceEntryError(
             f"{host}:{port} answers, but not as a proven Daecore"
         )
-    pid = control.owned_daemon_pid(host, port, health=health)
+    pid = trust.owned_daemon_pid(host, port, health=health)
     if pid is None:
         raise _SafeMaintenanceEntryError(
             "Daecore answered, but its process could not be identified"
@@ -279,15 +279,15 @@ def _quiesce_daemon(
 
 
 def _verify_quiesced_daemon(daemon, intent):
-    from daecore.daemon import process_control as control
+    from daecore.daemon import trust
     from daecore.lifecycle_gate import process_start_identity
 
     host, port, pid = daemon.host, daemon.port, daemon.pid
     if (
-        control.owned_daemon_pid(
+        trust.owned_daemon_pid(
             host,
             port,
-            health=control.daemon_health(host, port),
+            health=trust.daemon_health(host, port),
         ) != pid
     ):
         _raise_quiescence_abort(
@@ -312,18 +312,18 @@ def _verify_quiesced_daemon(daemon, intent):
 
 
 def _stop_quiesced_daemon(daemon, intent):
-    from daecore.daemon import process_control as control
+    from daecore.daemon import replacement, trust
 
     _verify_quiesced_daemon(daemon, intent)
     host, port, pid = daemon.host, daemon.port, daemon.pid
-    if not control.stop_drained_daemon(host, port, pid, control.published_start_token(pid)):
+    if not replacement.stop_drained_daemon(host, port, pid, trust.published_start_token(pid)):
         _raise_quiescence_abort(
             f"Daecore pid {pid} did not exit",
             host=host,
             port=port,
             intent=intent,
         )
-    if not control.wait_for_endpoint_down(host, port):
+    if not replacement.wait_for_endpoint_down(host, port):
         _raise_quiescence_abort(
             f"{host}:{port} still answered after Daecore stopped",
             host=host,
@@ -334,7 +334,7 @@ def _stop_quiesced_daemon(daemon, intent):
         from daecore.daemon.pidfile import remove_pidfile
 
         if not remove_pidfile(
-            control.pidfile_path(), expected_pid=pid,
+            trust.pidfile_path(), expected_pid=pid,
         ):
             _raise_quiescence_abort(
                 'the Daecore pidfile changed ownership during shutdown cleanup',
@@ -360,17 +360,17 @@ def quiesce_and_stop_daemon(intent: MaintenanceIntent, *, timeout_sec: float) ->
 
 
 def restart_daemon() -> bool:
-    from daecore.daemon import process_control as control
+    from daecore.daemon import spawning, trust
     from daecore.daemon.spawn_guard import daemon_spawn_refusal, is_peer_startup
     from daecore.relay_support import identity
 
     refusal = daemon_spawn_refusal()
     if refusal is not None and not is_peer_startup(refusal):
         return False
-    _url, host, port, explicit_url = control.resolve_endpoint()
+    _url, host, port, explicit_url = trust.resolve_endpoint()
     if is_peer_startup(refusal):
-        return control.wait_for_peer_daemon(host, port, explicit_url=explicit_url)
-    if control.daemon_trusted(
+        return spawning.wait_for_peer_daemon(host, port, explicit_url=explicit_url)
+    if trust.daemon_trusted(
         host,
         port,
         explicit_url=explicit_url,
@@ -379,7 +379,7 @@ def restart_daemon() -> bool:
     if identity.tcp_alive(host, port):
         return False
     return bool(
-        control.spawn_and_wait(host, port, explicit_url)
+        spawning.spawn_and_wait(host, port, explicit_url)
     )
 
 

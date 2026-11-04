@@ -225,11 +225,11 @@ def test_sdk_launcher_refuses_spawn_with_structured_maintenance(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from daecore.daemon import process_control as control
+    from daecore.daemon import spawning
 
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
-    decision = control.spawn_detached('127.0.0.1', 7424)
+    decision = spawning.spawn_detached('127.0.0.1', 7424)
 
     assert decision is not None
     assert decision.active is True
@@ -243,7 +243,7 @@ def test_sdk_launcher_does_not_recreate_home_after_completed_purge(
     capsys: pytest.CaptureFixture[str],
     daemon_mode: str,
 ) -> None:
-    from daecore.daemon import process_control as control
+    from daecore.daemon import spawning, trust
     from daecore.relay_support import identity
     from daecore.scripts import mcp_launcher
 
@@ -259,13 +259,13 @@ def test_sdk_launcher_does_not_recreate_home_after_completed_purge(
     monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '1')
     _write_completed_purge_journal()
     monkeypatch.setattr(
-        control,
+        trust,
         'resolve_endpoint',
         lambda: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     )
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
-        control,
+        spawning,
         'spawn_lock',
         lambda **_kwargs: pytest.fail(
             'external uninstall refusal must precede the spawn lock',
@@ -295,7 +295,7 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from daecore.daemon import process_control as control
+    from daecore.daemon import spawning
     from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
     from daecore.relay_support import spawn_tracking
 
@@ -311,7 +311,7 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'xdg-state'))
     _write_completed_purge_journal()
     monkeypatch.setattr(
-        control, 'daemon_interpreter', lambda: control.DaemonInterpreter(sys.executable),
+        spawning, 'daemon_interpreter', lambda: spawning.DaemonInterpreter(sys.executable),
     )
     monkeypatch.setattr(
         'daecore.relay_support.startup._windows_process_in_job', lambda: False,
@@ -324,7 +324,7 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         lambda _cmd, **kwargs: spawned.append(kwargs) or child,
     )
 
-    decision = control.spawn_detached(
+    decision = spawning.spawn_detached(
         '127.0.0.1',
         7424,
         install_transaction_id='completed-purge',
@@ -639,22 +639,22 @@ def test_restart_refuses_maintenance_before_stop_or_spawn(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from daecore.cli.commands.restart import cmd_restart
-    from daecore.daemon import process_control as control
+    from daecore.daemon import spawning, trust
     from daecore.relay_support import identity
 
     monkeypatch.setattr(
-        control,
+        trust,
         'resolve_endpoint',
         lambda: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     )
-    monkeypatch.setattr(control, 'daemon_health', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(trust, 'daemon_health', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         identity,
         'tcp_alive',
         lambda *_args, **_kwargs: pytest.fail('maintenance must precede daemon stop'),
     )
     monkeypatch.setattr(
-        control,
+        spawning,
         'spawn_and_wait',
         lambda *_args: pytest.fail('maintenance must precede daemon spawn'),
     )
@@ -704,8 +704,8 @@ def test_real_client_relay_and_launcher_spawns_defer_during_destructive_window(
     try:
         client_script = (
             'import json\n'
-            'from daecore.daemon import process_control\n'
-            'decision = process_control.spawn_detached("127.0.0.1", 7424)\n'
+            'from daecore.daemon import spawning\n'
+            'decision = spawning.spawn_detached("127.0.0.1", 7424)\n'
             'print(json.dumps(decision.as_dict()))\n'
         )
         client = subprocess.run(

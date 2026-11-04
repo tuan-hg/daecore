@@ -292,9 +292,9 @@ def test_unfinished_acceleration_keeps_cpu_and_still_runs_independent_doctor(
     monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
                         lambda *_a, **_kw: 0 if mode == 'unrecorded-success' else 1)
     if mode == 'dead-daemon':
-        monkeypatch.setattr('daecore.daemon.process_control.daemon_trusted', lambda *_a, **_kw: False)
+        monkeypatch.setattr('daecore.daemon.trust.daemon_trusted', lambda *_a, **_kw: False)
         monkeypatch.setattr('daecore.relay_support.identity.tcp_alive', lambda *_a: False)
-        monkeypatch.setattr('daecore.daemon.process_control.spawn_and_wait', lambda *_a, **_kw: False)
+        monkeypatch.setattr('daecore.daemon.spawning.spawn_and_wait', lambda *_a, **_kw: False)
     plan, result = apply_install_plan()
     assert [call[0] for call in install_commands['calls']].count('models') == 1
     active = profile.active_profile()

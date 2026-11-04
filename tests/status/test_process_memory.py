@@ -11,7 +11,7 @@ import psutil
 import pytest
 
 from daecore import lifecycle_gate
-from daecore.daemon import process_control
+from daecore.daemon import trust
 from daecore.lifecycle_gate import lifecycle_control_dir
 from daecore.paths import relay_script_path
 from daecore.relay_support import processes
@@ -109,7 +109,7 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     monkeypatch.setattr(psutil, 'process_iter', lambda attrs=None: [relay, elsewhere, Fake(6, 'chrome.exe')])
     monkeypatch.setattr(budget, 'private_resident_bytes', lambda pid: pid << 20)
     monkeypatch.setattr(lifecycle_gate, 'process_start_mark', lambda process: process.create_time())
-    monkeypatch.setattr(process_control, 'published_start_token', lambda pid: 'a start')
+    monkeypatch.setattr(trust, 'published_start_token', lambda pid: 'a start')
     monkeypatch.setattr(processes, 'process_start_token', lambda pid: 'a start')
     recorded = budget.recorded_gpu_use
     asked = []
@@ -130,6 +130,6 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     assert memory['gpu'] == {'used_bytes': None, 'total_bytes': None}
     assert memory['service']['processes'] == 1
     # A service that published no start proves nothing, even where no start can be read.
-    monkeypatch.setattr(process_control, 'published_start_token', lambda pid: None)
+    monkeypatch.setattr(trust, 'published_start_token', lambda pid: None)
     monkeypatch.setattr(processes, 'process_start_token', lambda pid: None)
     assert measure_process_memory(1, tmp_path)['service']['processes'] == 0

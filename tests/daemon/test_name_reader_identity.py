@@ -6,7 +6,7 @@ import pytest
 
 from daecore.config import authority_config_path
 from daecore.daemon.pidfile import running_record, write_pidfile
-from daecore.daemon.process_control import owned_daemon_start
+from daecore.daemon.trust import owned_daemon_start
 from daecore.paths import home
 from daecore.relay_support.processes import process_start_token
 from tests._helpers.daemon_tls import fixture_certificate

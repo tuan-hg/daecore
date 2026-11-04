@@ -45,14 +45,14 @@ def test_stale_listener_is_replaced_before_spawn_and_failure_blocks_doctor(
     recover,
     spawn,
 ):
-    from daecore.daemon import process_control as control
+    from daecore.daemon import spawning
 
     calls = []
-    monkeypatch.setattr("daecore.daemon.process_control.daemon_trusted", lambda *_a, **_kw: False)
+    monkeypatch.setattr("daecore.daemon.trust.daemon_trusted", lambda *_a, **_kw: False)
     listening = [True]
     monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a, **_kw: listening[0])
     monkeypatch.setattr(
-        "daecore.daemon.process_control.resolve_endpoint",
+        "daecore.daemon.trust.resolve_endpoint",
         lambda: ("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
 
@@ -65,9 +65,9 @@ def test_stale_listener_is_replaced_before_spawn_and_failure_blocks_doctor(
         calls.append(("spawn", host, port, False))
         return None
 
-    monkeypatch.setattr("daecore.daemon.process_control.recover_untrusted_daemon", replace_listener)
-    monkeypatch.setattr(control, "spawn_detached", start)
-    monkeypatch.setattr(control, "wait_for_daemon", lambda *_a, **_kw: spawn)
+    monkeypatch.setattr("daecore.daemon.replacement.recover_untrusted_daemon", replace_listener)
+    monkeypatch.setattr(spawning, "spawn_detached", start)
+    monkeypatch.setattr(spawning, "wait_for_daemon", lambda *_a, **_kw: spawn)
     _, result = apply_install_plan()
     assert calls == [("replace", "127.0.0.1", 7424)] + (
         [("spawn", "127.0.0.1", 7424, False)] if recover else []
@@ -103,7 +103,7 @@ def test_reinstall_passes_only_the_completed_transaction_to_spawn_and_clears_it_
     commit_uninstall_transaction(record)
     complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
     calls = []
-    monkeypatch.setattr("daecore.daemon.process_control.daemon_trusted", lambda *_a, **_kw: False)
+    monkeypatch.setattr("daecore.daemon.trust.daemon_trusted", lambda *_a, **_kw: False)
     monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
 
     def spawn(*_args, install_transaction_id, recover_untrusted):
@@ -112,7 +112,7 @@ def test_reinstall_passes_only_the_completed_transaction_to_spawn_and_clears_it_
         assert read_uninstall_transaction().transaction_id == record.transaction_id
         return True
 
-    monkeypatch.setattr("daecore.daemon.process_control.spawn_and_wait", spawn)
+    monkeypatch.setattr("daecore.daemon.spawning.spawn_and_wait", spawn)
     if not verified:
         install_commands["health"] = OSError("health did not finish")
     _, result = apply_install_plan()

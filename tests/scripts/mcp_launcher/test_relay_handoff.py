@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from daecore.daemon import process_control as control
+from daecore.daemon import spawning, trust
 from daecore.relay_support import identity, transport
 from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 from tests._helpers.broken_stream import BrokenStream, full_stderr_pipe
@@ -82,9 +82,9 @@ def _trusted_route(monkeypatch, *, explicit: bool = False) -> None:
     """A resolved endpoint whose daemon the owner already trusts."""
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
     monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
-    monkeypatch.setattr(control, "resolve_endpoint", lambda: (URL, HOST, PORT, explicit))
+    monkeypatch.setattr(trust, "resolve_endpoint", lambda: (URL, HOST, PORT, explicit))
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
+    monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: True)
 
 
 def test_proxy_hard_passes_the_operator_explicit_decision_to_the_relay(monkeypatch, tmp_path):
@@ -248,7 +248,7 @@ def test_console_launcher_uses_the_same_update_relay_except_for_explicit_in_proc
     def forbidden(*args, **kwargs):
         pytest.fail('update attempted to spawn or start an in-process server')
 
-    monkeypatch.setattr(control, 'spawn_and_wait', forbidden)
+    monkeypatch.setattr(spawning, 'spawn_and_wait', forbidden)
     monkeypatch.setattr(startup, 'maybe_spawn_daemon', forbidden)
     monkeypatch.setattr(launcher, '_run_in_process_stdio', forbidden)
     if mode == 'off':

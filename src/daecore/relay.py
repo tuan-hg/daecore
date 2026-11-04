@@ -5475,7 +5475,7 @@ def spawn_in_flight() -> bool:
 def take_spawn_lock(fd: int) -> bool:
     """Take the user-wide spawn lock on an open descriptor without waiting: whether it was won.
 
-    Both spawners elect through this, the relay and ``process_control.spawn_lock``.
+    Both spawners elect through this, the relay and ``spawning.spawn_lock``.
     On Windows it locks the past-EOF byte ``_exclusive_lock`` uses; elsewhere the
     whole file. Only contention reads as a loss; any other fault is raised.
     Closing the descriptor, including on process death, releases ownership. A

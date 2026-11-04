@@ -13,8 +13,7 @@ import pytest
 
 from daecore.cli.commands.lifecycle import cmd_enable
 from daecore.cli.commands.restart import cmd_restart
-from daecore.daemon import fence, retrieval_client, spawn_guard
-from daecore.daemon import process_control as control
+from daecore.daemon import fence, replacement, retrieval_client, spawn_guard, spawning, trust
 from daecore.lifecycle_gate import LifecycleMode
 from daecore.relay_support import identity, processes, startup
 from daecore.scripts import mcp_launcher
@@ -115,14 +114,14 @@ def _peer(tmp_path, monkeypatch, ownership):
 def _observe_wait(monkeypatch, process, peer, action='ready'):
     host, port = '127.0.0.1', peer['port']
     endpoint = (f'http://{host}:{port}/mcp', host, port, False)
-    monkeypatch.setattr(control, 'resolve_endpoint', lambda: endpoint)
-    monkeypatch.setattr(control, 'peer_spawn_wait_timeout', lambda: PEER_READY_SECONDS if action == 'ready' else .3)
-    lock = control.spawn_lock
-    monkeypatch.setattr(control, 'spawn_lock', lambda timeout_sec: lock(min(timeout_sec, .05)))
-    monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: pytest.fail('loser created a child'))
-    monkeypatch.setattr(control, 'terminate', lambda *_a, **_k: pytest.fail('peer was terminated'))
-    monkeypatch.setattr(control, 'request_replacement', lambda *_a, **_k: pytest.fail('peer was drained'))
-    wait = control.wait_for_daemon
+    monkeypatch.setattr(trust, 'resolve_endpoint', lambda: endpoint)
+    monkeypatch.setattr(spawning, 'peer_spawn_wait_timeout', lambda: PEER_READY_SECONDS if action == 'ready' else .3)
+    lock = spawning.spawn_lock
+    monkeypatch.setattr(spawning, 'spawn_lock', lambda timeout_sec: lock(min(timeout_sec, .05)))
+    monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: pytest.fail('loser created a child'))
+    monkeypatch.setattr(replacement, 'terminate', lambda *_a, **_k: pytest.fail('peer was terminated'))
+    monkeypatch.setattr(replacement, 'request_replacement', lambda *_a, **_k: pytest.fail('peer was drained'))
+    wait = spawning.wait_for_daemon
     waits = []
 
     def release_and_wait(*args, **kwargs):
@@ -132,7 +131,7 @@ def _observe_wait(monkeypatch, process, peer, action='ready'):
         process.stdin.flush()
         return wait(*args, **kwargs)
 
-    monkeypatch.setattr(control, 'wait_for_daemon', release_and_wait)
+    monkeypatch.setattr(spawning, 'wait_for_daemon', release_and_wait)
     return endpoint, waits
 
 
@@ -141,7 +140,7 @@ def test_election_loser_adopts_a_real_peer_without_starting_a_child(tmp_path, mo
     with _peer(tmp_path, monkeypatch, 'election') as (process, peer):
         endpoint, waits = _observe_wait(monkeypatch, process, peer)
         if caller == 'spawn':
-            assert control.spawn_and_wait(*endpoint[1:])
+            assert spawning.spawn_and_wait(*endpoint[1:])
         elif caller == 'restart':
             assert cmd_restart(Namespace()) == 0
         elif caller == 'demand':
@@ -155,7 +154,7 @@ def test_election_loser_adopts_a_real_peer_without_starting_a_child(tmp_path, mo
             mcp_launcher.main()
             assert attached == [True]
         assert len(waits) == 1 and 0 < waits[0] <= PEER_READY_SECONDS
-        assert control.daemon_trusted(*endpoint[1:3], explicit_url=False)
+        assert trust.daemon_trusted(*endpoint[1:3], explicit_url=False)
 
 
 @pytest.mark.parametrize('caller', ['restart', 'enable', 'maintenance'])
@@ -186,9 +185,9 @@ def test_restart_adopts_verified_startup_or_reports_peer_failure(
 def test_unverified_startup_owner_refuses_without_waiting(tmp_path, monkeypatch):
     with _peer(tmp_path, monkeypatch, 'startup'):
         monkeypatch.setattr('daecore.lifecycle_gate.process_start_identity', lambda _pid: None)
-        monkeypatch.setattr(control, 'resolve_endpoint', lambda: ('http://127.0.0.1:12345/mcp', '127.0.0.1', 12345, False))
-        monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('unverified owner was adopted'))
-        monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: pytest.fail('unverified owner spawned'))
+        monkeypatch.setattr(trust, 'resolve_endpoint', lambda: ('http://127.0.0.1:12345/mcp', '127.0.0.1', 12345, False))
+        monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('unverified owner was adopted'))
+        monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: pytest.fail('unverified owner spawned'))
         assert cmd_restart(Namespace()) == 1
 
 
@@ -197,30 +196,30 @@ def test_unverified_startup_owner_refuses_without_waiting(tmp_path, monkeypatch)
 def test_restart_adopts_a_peer_published_during_old_daemon_cleanup(tmp_path, monkeypatch, capsys, port_went_down, terminated):
     with _peer(tmp_path, monkeypatch, 'election') as (process, peer):
         host, port = '127.0.0.1', peer['port']
-        monkeypatch.setattr(control, 'resolve_endpoint', lambda: (f'http://{host}:{port}/mcp', host, port, False))
+        monkeypatch.setattr(trust, 'resolve_endpoint', lambda: (f'http://{host}:{port}/mcp', host, port, False))
         old_health = {'pid': 999999, 'version': 'test', 'drain': {}}
-        health = control.daemon_health
-        monkeypatch.setattr(control, 'daemon_health', lambda *_a, **_k: old_health)
+        health = trust.daemon_health
+        monkeypatch.setattr(trust, 'daemon_health', lambda *_a, **_k: old_health)
         alive = identity.tcp_alive
         monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: True)
-        monkeypatch.setattr(control, 'owned_daemon_pid', lambda *_a, **_k: old_health['pid'])
-        monkeypatch.setattr(control, 'serving_version', lambda: '1.0.0')
-        monkeypatch.setattr(control, 'request_replacement', lambda *_a, **_k: 'accepted')
-        monkeypatch.setattr(control, 'terminate', lambda pid, _start: terminated and pid == old_health['pid'])
+        monkeypatch.setattr(trust, 'owned_daemon_pid', lambda *_a, **_k: old_health['pid'])
+        monkeypatch.setattr(trust, 'serving_version', lambda: '1.0.0')
+        monkeypatch.setattr(replacement, 'request_replacement', lambda *_a, **_k: 'accepted')
+        monkeypatch.setattr(replacement, 'terminate', lambda pid, _start: terminated and pid == old_health['pid'])
         monkeypatch.setattr(processes, 'wait_for_process_exit', lambda pid, _timeout: pid == old_health['pid'])
-        monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: pytest.fail('cleanup raced another child'))
+        monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: pytest.fail('cleanup raced another child'))
 
         def publish_after_stop(*_a, **_k):
             monkeypatch.setattr(identity, 'tcp_alive', alive)
-            monkeypatch.setattr(control, 'daemon_health', health)
+            monkeypatch.setattr(trust, 'daemon_health', health)
             process.stdin.write('ready\n')
             process.stdin.flush()
-            assert control.wait_for_daemon(host, port, timeout_sec=PEER_READY_SECONDS)
+            assert spawning.wait_for_daemon(host, port, timeout_sec=PEER_READY_SECONDS)
             return port_went_down
 
-        monkeypatch.setattr(control, 'wait_for_endpoint_down', publish_after_stop)
+        monkeypatch.setattr(replacement, 'wait_for_endpoint_down', publish_after_stop)
         assert cmd_restart(Namespace()) == 0
-        assert control.pidfile_record().pid == peer['pid']
+        assert trust.pidfile_record().pid == peer['pid']
         if not terminated:
             output = capsys.readouterr().out
             assert 'before restart completed' in output
@@ -238,9 +237,9 @@ def test_winner_holds_the_election_through_creation_and_readiness(tmp_path, monk
             assert not elected
         observed.append(phase)
 
-    monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: check_held('created'))
-    monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: check_held('ready') or True)
-    assert control.spawn_and_wait('127.0.0.1', 12345, False)
+    monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: check_held('created'))
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: check_held('ready') or True)
+    assert spawning.spawn_and_wait('127.0.0.1', 12345, False)
     assert observed == ['created', 'ready']
     with startup.daemon_spawn_election(identity.daecore_home()) as elected:
         assert elected
@@ -259,9 +258,9 @@ def test_only_verified_retryable_startup_allows_restart_to_wait(monkeypatch, dec
         owner_start_identity=None if decision == 'unverified' else 'verified-start',
     )
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: refusal)
-    monkeypatch.setattr(control, 'resolve_endpoint', lambda: ('http://127.0.0.1:12345/mcp', '127.0.0.1', 12345, False))
-    monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('terminal refusal waited'))
-    monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: pytest.fail('terminal refusal spawned'))
+    monkeypatch.setattr(trust, 'resolve_endpoint', lambda: ('http://127.0.0.1:12345/mcp', '127.0.0.1', 12345, False))
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('terminal refusal waited'))
+    monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: pytest.fail('terminal refusal spawned'))
     assert cmd_restart(Namespace()) == 1
 
 
@@ -274,18 +273,18 @@ def test_peer_adoption_rechecks_terminal_barriers_after_readiness(monkeypatch, m
         MaintenanceDecision(active=True, mode=mode, operation='disable', reason='new barrier'),
     ])
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: next(decisions))
-    monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: True)
-    assert control.wait_for_peer_daemon('127.0.0.1', 12345) is False
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
+    assert spawning.wait_for_peer_daemon('127.0.0.1', 12345) is False
 
 
 def test_election_loser_keeps_the_default_peer_wait_allowance(monkeypatch):
     monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '30')
-    monkeypatch.setattr(control, 'peer_spawn_wait_timeout', lambda: 60.0)
-    monkeypatch.setattr(control, 'spawn_lock', lambda **_k: contextlib.nullcontext(False))
+    monkeypatch.setattr(spawning, 'peer_spawn_wait_timeout', lambda: 60.0)
+    monkeypatch.setattr(spawning, 'spawn_lock', lambda **_k: contextlib.nullcontext(False))
     waits = []
-    monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **kw: waits.append(kw['timeout_sec']) or True)
-    monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: pytest.fail('loser spawned'))
-    assert control.spawn_and_wait('127.0.0.1', 12345, False)
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **kw: waits.append(kw['timeout_sec']) or True)
+    monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: pytest.fail('loser spawned'))
+    assert spawning.spawn_and_wait('127.0.0.1', 12345, False)
     assert waits == [pytest.approx(60.0)]
 
 
@@ -299,6 +298,6 @@ def test_peer_adoption_waits_again_if_startup_changes_during_verification(monkey
     decisions = iter([starting, starting, None])
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: next(decisions))
     waits = []
-    monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **kw: waits.append(kw['timeout_sec']) or True)
-    assert control.wait_for_peer_daemon('127.0.0.1', 12345, timeout_sec=PEER_READY_SECONDS)
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **kw: waits.append(kw['timeout_sec']) or True)
+    assert spawning.wait_for_peer_daemon('127.0.0.1', 12345, timeout_sec=PEER_READY_SECONDS)
     assert len(waits) == 2 and 0 < waits[1] < waits[0] <= PEER_READY_SECONDS

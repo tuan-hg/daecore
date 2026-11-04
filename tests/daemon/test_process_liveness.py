@@ -1,10 +1,10 @@
-"""Process liveness and termination through the process-control owner.
+"""Process liveness and termination through their public owners.
 
 Real child processes prove the cross-platform contract; the Windows
 process-object semantics are proved against real handles. The one Windows
 fallback no real process can reproduce in a test, an undecidable process
 wait, is injected through Win32 calls and exercised through the public
-process-control API. A platform that cannot pin a process, such as macOS,
+API. A platform that cannot pin a process, such as macOS,
 is simulated.
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from daecore.daemon import process_control as control
+from daecore.daemon import replacement, trust
 from daecore.relay_support import processes
 
 
@@ -67,7 +67,7 @@ def test_nonpositive_pids_are_never_alive():
 def test_terminate_stops_a_proven_child_and_reports_its_exit():
     child = _sleeping_child()
     try:
-        assert control.terminate(child.pid, processes.process_start_token(child.pid)) is True
+        assert replacement.terminate(child.pid, processes.process_start_token(child.pid)) is True
         assert processes.pid_is_alive(child.pid) is False
     finally:
         child.kill()
@@ -78,7 +78,7 @@ def test_terminate_never_signals_a_process_that_now_holds_the_pid():
     """Another start token on the PID means the proven daemon already exited."""
     child = _sleeping_child()
     try:
-        assert control.terminate(child.pid, processes.process_start_token(os.getpid())) is True
+        assert replacement.terminate(child.pid, processes.process_start_token(os.getpid())) is True
         assert processes.pid_is_alive(child.pid) is True
     finally:
         child.kill()
@@ -90,7 +90,7 @@ def test_terminate_without_a_published_token_only_waits(monkeypatch, start):
     child = _sleeping_child()
     try:
         monkeypatch.setattr(processes, "wait_for_process_exit", lambda pid: not processes.pid_is_alive(pid))
-        assert control.terminate(child.pid, start) is False
+        assert replacement.terminate(child.pid, start) is False
         assert processes.pid_is_alive(child.pid) is True
     finally:
         child.kill()
@@ -102,7 +102,7 @@ def test_terminate_reports_a_reaped_daemon_as_stopped():
     start = processes.process_start_token(child.pid)
     child.kill()
     child.wait(timeout=60)
-    assert control.terminate(child.pid, start) is True
+    assert replacement.terminate(child.pid, start) is True
 
 
 @pytest.mark.parametrize("exits", [True, False])
@@ -147,7 +147,7 @@ class WindowsProcessObjectTests:
 
 @pytest.fixture
 def windows_kernel(monkeypatch):
-    """Fault the Win32 calls, while process-control's handle policy still runs."""
+    """Fault the Win32 calls, while the handle policy still runs."""
     import ctypes
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -173,13 +173,13 @@ class WindowsApiFailureTests:
         windows_kernel.OpenProcess.return_value = 0
         payload = dict(pid=123, host="127.0.0.1", port=12345,
                        config=str(authority_config_path()))
-        monkeypatch.setattr(control, "pidfile_record", lambda: SimpleNamespace(kind="current", fields=payload))
+        monkeypatch.setattr(trust, "pidfile_record", lambda: SimpleNamespace(kind="current", fields=payload))
         monkeypatch.setattr(processes, "pid_is_alive", lambda pid: True)
         monkeypatch.setattr(identity, "tcp_alive", lambda *a: True)
-        monkeypatch.setattr(control, "daemon_health", lambda *a: dict(
+        monkeypatch.setattr(trust, "daemon_health", lambda *a: dict(
             pid=123, version="test", drain={}, protocol_version=protocol.RELAY_PROTOCOL_VERSION,
         ))
-        assert control.daemon_trusted("127.0.0.1", 12345, explicit_url=False, adopt_compatible=True)
+        assert trust.daemon_trusted("127.0.0.1", 12345, explicit_url=False, adopt_compatible=True)
         windows_kernel.OpenProcess.assert_called_once_with(0x1000, False, 123)
 
     @pytest.mark.parametrize(("error", "alive"), [(87, False), (5, True), (8, True)],

@@ -14,7 +14,14 @@ import daecore
 import daecore.cli.commands.serve as serve_command
 import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes
-from daecore.daemon import identity, process_control, spawn_guard, uninstall_transaction
+from daecore.daemon import (
+    identity,
+    replacement,
+    spawn_guard,
+    spawning,
+    trust,
+    uninstall_transaction,
+)
 from daecore.relay_support import identity as relay_identity
 from daecore.relay_support import processes, runtime_selection, spawn_tracking, startup
 from tests._helpers.daemon_tls import fixture_certificate
@@ -79,10 +86,10 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
         assert accepted and started == [selected]
     finally:
         attempt.close()
-    interpreter = process_control.daemon_interpreter()
+    interpreter = spawning.daemon_interpreter()
     assert Path(interpreter.pyvenv_launcher or interpreter.python).parent.parent == selected
-    assert process_control.daemon_interpreter().managed
-    assert process_control.serving_version() == '1.0.0'
+    assert spawning.daemon_interpreter().managed
+    assert trust.serving_version() == '1.0.0'
 
     # A foreign process fingerprints the selected fallback, never raw current.
     monkeypatch.setattr(identity, 'runtime_fingerprint', lambda: 'older-install')
@@ -101,11 +108,11 @@ def test_refused_selection_cannot_enter_serve(admitted_home, monkeypatch, capsys
     monkeypatch.setattr(daemon_serve, '_serve_with_lifecycle_lease', lambda *_a, **_kw: pytest.fail('refused runtime started'))
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: pytest.fail('refused runtime spawned'))
     with pytest.raises(runtime_selection.DaemonRuntimeError, match='No intact managed runtime'):
-        process_control.daemon_interpreter()
+        spawning.daemon_interpreter()
     assert capture_spawn_commands() == []
     assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert 'reinstall' in capsys.readouterr().err
-    assert process_control.serving_version() is None
+    assert trust.serving_version() is None
 
 
 @pytest.mark.parametrize('refused_at', ['before', 'fingerprint'])
@@ -127,10 +134,10 @@ def test_daemon_identity_never_treats_refused_selection_as_unknown(admitted_home
     ))
     monkeypatch.setattr(relay_identity, 'tcp_alive', lambda *_a: True)
     monkeypatch.setattr(processes, 'pid_is_alive', lambda _pid: True)
-    monkeypatch.setattr(process_control, 'daemon_health', lambda *_a, **_k: {
+    monkeypatch.setattr(trust, 'daemon_health', lambda *_a, **_k: {
         'pid': 4321, 'version': '1.0.0', 'drain': {}, 'runtime_fingerprint': fingerprint,
     })
-    assert process_control.daemon_trusted('127.0.0.1', 12345, explicit_url=False)
+    assert trust.daemon_trusted('127.0.0.1', 12345, explicit_url=False)
     if refused_at == 'before':
         wrapper.unlink()
     else:
@@ -141,11 +148,11 @@ def test_daemon_identity_never_treats_refused_selection_as_unknown(admitted_home
             return config
 
         monkeypatch.setattr('daecore.config.authority_config_path', config_after_damage)
-    assert not process_control.daemon_trusted('127.0.0.1', 12345, explicit_url=False)
-    assert process_control.serving_version() is None
-    monkeypatch.setattr(process_control, 'request_replacement', lambda *_a, **_kw: pytest.fail('unproven candidate drained'))
-    monkeypatch.setattr(process_control, 'terminate', lambda *_a: pytest.fail('unproven candidate signalled'))
-    assert not process_control.recover_untrusted_daemon('127.0.0.1', 12345)
+    assert not trust.daemon_trusted('127.0.0.1', 12345, explicit_url=False)
+    assert trust.serving_version() is None
+    monkeypatch.setattr(replacement, 'request_replacement', lambda *_a, **_kw: pytest.fail('unproven candidate drained'))
+    monkeypatch.setattr(replacement, 'terminate', lambda *_a: pytest.fail('unproven candidate signalled'))
+    assert not replacement.recover_untrusted_daemon('127.0.0.1', 12345)
 
 
 def test_serving_version_keeps_the_venv_when_python_is_a_symlink(admitted_home):
@@ -157,4 +164,4 @@ def test_serving_version_keeps_the_venv_when_python_is_a_symlink(admitted_home):
         python.symlink_to(sys.executable)
     except OSError:
         pytest.skip('symlink creation is unavailable')
-    assert process_control.serving_version() == '1.0.0'
+    assert trust.serving_version() == '1.0.0'

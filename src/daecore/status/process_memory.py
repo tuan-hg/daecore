@@ -16,7 +16,7 @@ def measure_process_memory(pid: int | None, home: Path) -> dict:
     """
     import psutil
 
-    from daecore.daemon.process_control import published_start_token
+    from daecore.daemon.trust import published_start_token
     from daecore.relay_support.processes import process_start_token
 
     service = None

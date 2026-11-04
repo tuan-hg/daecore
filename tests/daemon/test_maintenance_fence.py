@@ -13,7 +13,7 @@ import pytest
 
 from daecore import daemon_lock as daemon_locks
 from daecore.daemon import fence as fence_module
-from daecore.daemon import process_control
+from daecore.daemon import replacement, trust
 from daecore.daemon.fence import (
     DaemonStopResult,
     MaintenanceFenceError,
@@ -82,13 +82,13 @@ def serving_daemon(tmp_path, monkeypatch):
 
     observed = SimpleNamespace(requests=[], stopped=[])
     host, port = "127.0.0.1", 12348
-    monkeypatch.setattr(process_control, "resolve_endpoint", lambda: (f"https://{host}:{port}", host, port, False))
-    monkeypatch.setattr(process_control, "pidfile_path", lambda: tmp_path / "daemon.pid")
-    monkeypatch.setattr(process_control, "daemon_health", lambda *_a, **_k: {"version": "test", "pid": 101, "drain": {}})
-    monkeypatch.setattr(process_control, "owned_daemon_pid", lambda *_a, **_k: 101)
-    monkeypatch.setattr(process_control, "stop_drained_daemon",
+    monkeypatch.setattr(trust, "resolve_endpoint", lambda: (f"https://{host}:{port}", host, port, False))
+    monkeypatch.setattr(trust, "pidfile_path", lambda: tmp_path / "daemon.pid")
+    monkeypatch.setattr(trust, "daemon_health", lambda *_a, **_k: {"version": "test", "pid": 101, "drain": {}})
+    monkeypatch.setattr(trust, "owned_daemon_pid", lambda *_a, **_k: 101)
+    monkeypatch.setattr(replacement, "stop_drained_daemon",
                         lambda _host, _port, pid, _start: observed.stopped.append(pid) or True)
-    monkeypatch.setattr(process_control, "wait_for_endpoint_down", lambda *_a, **_k: True)
+    monkeypatch.setattr(replacement, "wait_for_endpoint_down", lambda *_a, **_k: True)
     monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(relay_identity, "daemon_secret_for", lambda *_a: "fixture-secret")
     monkeypatch.setattr(relay_identity, "credential_header", lambda *_a, **_k: {"Authorization": "Ticket fixture"})
@@ -480,7 +480,7 @@ def test_entry_refuses_while_other_operations_keep_admission(isolated_control, t
 def test_safe_entry_failure_removes_provisional_barriers(
     isolated_control, tmp_path, monkeypatch, serving_daemon,
 ) -> None:
-    monkeypatch.setattr(process_control, "daemon_health", lambda *_a, **_k: {})
+    monkeypatch.setattr(trust, "daemon_health", lambda *_a, **_k: {})
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         with pytest.raises(MaintenanceFenceError, match="not as a proven Daecore"):
             enter_offline_maintenance(
@@ -741,7 +741,7 @@ def test_daemon_identity_change_during_quiescence_refuses_termination(
 ) -> None:
     pid_reads = iter((101, 202))
     intent = SimpleNamespace(intent_hash="a" * 64, correlation_id="b" * 32)
-    monkeypatch.setattr(process_control, "owned_daemon_pid", lambda *_a, **_k: next(pid_reads))
+    monkeypatch.setattr(trust, "owned_daemon_pid", lambda *_a, **_k: next(pid_reads))
     with pytest.raises(MaintenanceFenceError, match="changed while pausing"):
         fence_module.quiesce_and_stop_daemon(intent, timeout_sec=3.0)
     assert serving_daemon.stopped == []

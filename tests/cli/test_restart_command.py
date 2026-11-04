@@ -15,7 +15,6 @@ from daecore.cli.commands import restart as rc
 # Glyph assertions ride the shared status-token canon instead of raw styling bytes.
 from tests.term.shape import closing_verdicts, shape
 
-_CONTROL = 'daecore.daemon.process_control'
 _IDENTITY = 'daecore.relay_support.identity'
 _STARTUP = 'daecore.relay_support.startup'
 _START = 'start-token-read-with-the-proof'
@@ -51,45 +50,45 @@ class RestartFlowTests:
         health_sequence = iter([old_payload if alive else None, _health(new_fp)])
         return {
             '_resolve_daemon_url': mock.patch(
-                f'{_CONTROL}.resolve_endpoint',
+                'daecore.daemon.trust.resolve_endpoint',
                 return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
             ),
             '_read_daemon_health': mock.patch(
-                f'{_CONTROL}.daemon_health',
+                'daecore.daemon.trust.daemon_health',
                 side_effect=lambda *a, **k: next(health_sequence, _health(new_fp)),
             ),
             '_tcp_alive': mock.patch(f'{_IDENTITY}.tcp_alive', return_value=alive),
             '_request_daemon_replace': mock.patch(
-                f'{_CONTROL}.request_replacement', return_value=drain,
+                'daecore.daemon.replacement.request_replacement', return_value=drain,
             ),
             # The dev environment has no installed distribution, so the real
             # probe would send None; pin it so the version claim is asserted
             # against a value the runtime actually produces.
             '_launcher_package_version': mock.patch(
-                f'{_CONTROL}.serving_version', return_value=candidate_version,
+                'daecore.daemon.trust.serving_version', return_value=candidate_version,
             ),
             '_pidfile_daemon_pid': mock.patch(
-                f'{_CONTROL}.owned_daemon_pid', return_value=pid,
+                'daecore.daemon.trust.owned_daemon_pid', return_value=pid,
             ),
             '_published_start_token': mock.patch(
-                f'{_CONTROL}.published_start_token', return_value=_START,
+                'daecore.daemon.trust.published_start_token', return_value=_START,
             ),
             '_terminate_pid': mock.patch(
-                f'{_CONTROL}.terminate', return_value=terminate_ok,
+                'daecore.daemon.replacement.terminate', return_value=terminate_ok,
             ),
             '_wait_for_tcp_down': mock.patch(
-                f'{_CONTROL}.wait_for_endpoint_down', return_value=tcp_down_ok,
+                'daecore.daemon.replacement.wait_for_endpoint_down', return_value=tcp_down_ok,
             ),
             '_wait_for_process_down': mock.patch(
                 'daecore.relay_support.processes.wait_for_process_exit',
                 return_value=process_exit_ok,
             ),
             '_pidfile_path': mock.patch(
-                f'{_CONTROL}.pidfile_path',
+                'daecore.daemon.trust.pidfile_path',
                 return_value=Path(tmp) / 'daemon.pid',
             ),
             '_spawn_and_wait_with_backoff': mock.patch(
-                f'{_CONTROL}.spawn_and_wait', return_value=spawn_ok,
+                'daecore.daemon.spawning.spawn_and_wait', return_value=spawn_ok,
             ),
         }
 
@@ -258,7 +257,7 @@ class RestartFlowTests:
         refusal = object()
         output = io.StringIO()
         with mock.patch(
-            f'{_CONTROL}.resolve_endpoint',
+            'daecore.daemon.trust.resolve_endpoint',
             return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
         ), mock.patch(
             'daecore.daemon.spawn_guard.daemon_spawn_refusal',

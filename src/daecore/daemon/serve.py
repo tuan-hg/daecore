@@ -46,7 +46,7 @@ def _invalid_boolean_environment() -> str | None:
 
 def _settings_port_or_refuse() -> int | None:
     """The settings file's daemon port, or None once the refusal is reported."""
-    from daecore.daemon.process_control import settings_daemon_port
+    from daecore.daemon.trust import settings_daemon_port
 
     try:
         return settings_daemon_port()
@@ -918,7 +918,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
       2 — pidfile claims a different interpreter or config; manual intervention needed.
       None — no valid daemon found; proceed with clean start.
     """
-    from daecore.daemon import process_control as _control
+    from daecore.daemon import trust
     from daecore.daemon.pidfile import read_pidfile as _read_record
     from daecore.paths import paths_equal
     from daecore.relay_support import identity, processes
@@ -950,7 +950,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
     if claimed_python:
         from functools import partial
 
-        same_env = _control.python_environment_matches(
+        same_env = trust.python_environment_matches(
             Path(claimed_python).expanduser(), Path(sys.executable).expanduser(),
             paths_match=partial(paths_equal, strict=True),
         )
@@ -980,7 +980,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
         # A live PID plus a bound port is not one identity: either can be
         # reused independently after a crash. Bind the pidfile to the daemon's
         # own health PID before treating the singleton as already running.
-        health = _control.daemon_health(claimed_host, claimed_port)
+        health = trust.daemon_health(claimed_host, claimed_port)
         try:
             health_pid = int(health['pid']) if isinstance(health, dict) else None
         except (KeyError, TypeError, ValueError):

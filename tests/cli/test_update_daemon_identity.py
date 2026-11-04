@@ -34,7 +34,7 @@ def _stop_with_pidfile(tmp_path, monkeypatch, content, *, health_owned=True,
     with mock.patch(
              'daecore.relay_support.identity.tcp_alive', return_value=True,
          ), mock.patch(
-             'daecore.daemon.process_control.daemon_health',
+             'daecore.daemon.trust.daemon_health',
              return_value={
                  'pid': 4242 if health_pid is None else health_pid,
                  'version': '0.1.0',
@@ -45,12 +45,12 @@ def _stop_with_pidfile(tmp_path, monkeypatch, content, *, health_owned=True,
              'daecore.relay_support.identity.health_identifies_daecore',
              return_value=health_owned,
          ) as health_claims, mock.patch(
-             'daecore.daemon.process_control.request_replacement',
+             'daecore.daemon.replacement.request_replacement',
              return_value=drain,
          ) as replace, mock.patch(
-             'daecore.daemon.process_control.terminate', return_value=True,
+             'daecore.daemon.replacement.terminate', return_value=True,
          ) as terminate, mock.patch(
-             'daecore.daemon.process_control.wait_for_endpoint_down', return_value=True,
+             'daecore.daemon.replacement.wait_for_endpoint_down', return_value=True,
          ):
         try:
             result = activation.request_daemon_stop()
@@ -125,7 +125,7 @@ def test_unparseable_pidfile_returns_false(tmp_path, monkeypatch):
 def test_absent_listener_with_no_pidfile_is_a_clean_noop(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     with mock.patch(
-        'daecore.daemon.process_control.resolve_endpoint',
+        'daecore.daemon.trust.resolve_endpoint',
         return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
     ), mock.patch(
         'daecore.relay_support.identity.tcp_alive', return_value=False,

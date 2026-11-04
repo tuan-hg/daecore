@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import process_control as control
+from daecore.daemon import spawning
 from tests._helpers.processes import require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._settlement_trace import traced_settlement
@@ -218,11 +218,11 @@ def test_unsettled_child_blocks_both_elections_until_identity_is_settled(isolate
         for child in unobservable['children']:
             child['start'] = None
         attempt.state_path.write_text(json.dumps(unobservable))
-        with control.spawn_lock(.2) as elected:
+        with spawning.spawn_lock(.2) as elected:
             assert not elected
         attempt.state_path.write_text(json.dumps(state))
         monkeypatch.setattr(relay, '_stop_spawn_process', stop)
-        with control.spawn_lock(.2) as elected:
+        with spawning.spawn_lock(.2) as elected:
             assert elected
             assert attempt.process.poll() is not None
         assert not attempt.pending_path.exists()
@@ -383,7 +383,7 @@ def test_broker_paused_in_dispatch_keeps_election_blocked(isolated_home, monkeyp
         resume.set()
         broker.join(5)
         assert not broker.is_alive() and results == [0]
-        with control.spawn_lock(.2) as elected:
+        with spawning.spawn_lock(.2) as elected:
             assert elected
             assert children[0].poll() is not None
     finally:

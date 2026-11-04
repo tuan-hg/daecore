@@ -29,7 +29,7 @@ from mcp.client.streamable_http import streamable_http_client
 from daecore.health_readiness import (
     HEALTH_READINESS_META_KEY, parse_health_readiness,
 )
-from daecore.daemon import process_control
+from daecore.daemon import replacement, spawning, trust
 
 home = Path({str(home)!r})
 pidfile = home / 'daemon.pid'
@@ -44,8 +44,8 @@ os.environ.pop('DAECORE_DAEMON_URL', None)
 
 async def main():
     from daecore.daemon.ticket_auth import daemon_http_client
-    url, host, port, explicit = process_control.resolve_endpoint()
-    assert process_control.spawn_and_wait(host, port, explicit), 'daemon did not become ready'
+    url, host, port, explicit = trust.resolve_endpoint()
+    assert spawning.spawn_and_wait(host, port, explicit), 'daemon did not become ready'
     async with (
         daemon_http_client(url, pidfile=pidfile) as http_client,
         streamable_http_client(url, http_client=http_client) as (read, write),

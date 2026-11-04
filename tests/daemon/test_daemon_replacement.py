@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
-from daecore.daemon import process_control as control
+from daecore.daemon import replacement, trust
 from daecore.relay_support import identity, processes
 from tests._helpers.daemon_tls import fixture_certificate
 
@@ -52,37 +52,37 @@ def _recoverable_daemon(home: Path, monkeypatch, *, start: str | None = None) ->
 class RecoverUntrustedDaemonTests:
     def test_public_health_cannot_authorize_a_signal_without_the_secret_proof(self, home, monkeypatch):
         pidfile = _recoverable_daemon(home, monkeypatch)
-        monkeypatch.setattr(control, "serving_version", lambda: "0.2.0")
+        monkeypatch.setattr(trust, "serving_version", lambda: "0.2.0")
         monkeypatch.setattr(identity, "credential_header", lambda *_a, **_k: None)
         signalled = []
-        monkeypatch.setattr(control, "terminate", lambda pid, _start: signalled.append(pid) or False)
+        monkeypatch.setattr(replacement, "terminate", lambda pid, _start: signalled.append(pid) or False)
 
-        assert control.recover_untrusted_daemon(HOST, PORT) is False
+        assert replacement.recover_untrusted_daemon(HOST, PORT) is False
         assert signalled == []
         assert pidfile.is_file()
 
     def test_requires_daecore_health(self, home, monkeypatch):
         monkeypatch.setattr(identity, "read_daemon_health", lambda *_a, **_k: {"ok": True})
         monkeypatch.setattr(
-            control, "terminate",
+            replacement, "terminate",
             lambda pid, _start: pytest.fail("non-Daecore listener must not be terminated"),
         )
 
-        assert control.recover_untrusted_daemon(HOST, PORT) is False
+        assert replacement.recover_untrusted_daemon(HOST, PORT) is False
 
     def test_never_signals_from_a_pidfile_alone(self, home, monkeypatch):
         monkeypatch.setattr(identity, "read_daemon_health", lambda *_a, **_k: None)
         monkeypatch.setattr(
-            control, "owned_daemon_pid",
+            trust, "owned_daemon_pid",
             lambda *_a, **_k: pytest.fail(
                 "pidfile identity must not be consulted without live Daecore health"
             ),
         )
         monkeypatch.setattr(
-            control, "terminate", lambda pid, _start: pytest.fail("an unobserved process was signalled"),
+            replacement, "terminate", lambda pid, _start: pytest.fail("an unobserved process was signalled"),
         )
 
-        assert control.recover_untrusted_daemon(HOST, PORT) is False
+        assert replacement.recover_untrusted_daemon(HOST, PORT) is False
 
     def test_never_signals_a_pid_health_does_not_own(self, home, monkeypatch):
         pidfile = _publish_recovery_pidfile(home)
@@ -92,29 +92,29 @@ class RecoverUntrustedDaemonTests:
         )
         monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: True)
         monkeypatch.setattr(
-            control, "terminate", lambda _pid, _start: pytest.fail("stale pidfile process was signalled"),
+            replacement, "terminate", lambda _pid, _start: pytest.fail("stale pidfile process was signalled"),
         )
 
-        assert control.recover_untrusted_daemon(HOST, PORT) is False
+        assert replacement.recover_untrusted_daemon(HOST, PORT) is False
         assert pidfile.exists()
 
     def test_terminates_the_proven_daemon_and_clears_its_pidfile(self, home, monkeypatch):
         pidfile = _recoverable_daemon(home, monkeypatch)
         calls = []
-        monkeypatch.setattr(control, "serving_version", lambda: "0.2.0")
+        monkeypatch.setattr(trust, "serving_version", lambda: "0.2.0")
         monkeypatch.setattr(
-            control, "request_replacement",
+            replacement, "request_replacement",
             lambda host, port, **_kwargs: calls.append(("replace", host, port)) or "unavailable",
         )
-        monkeypatch.setattr(control, "terminate", lambda pid, _start: calls.append(("terminate", pid)) or True)
+        monkeypatch.setattr(replacement, "terminate", lambda pid, _start: calls.append(("terminate", pid)) or True)
         monkeypatch.setattr(
-            control, "wait_for_endpoint_down",
+            replacement, "wait_for_endpoint_down",
             lambda host, port: calls.append(("down", host, port)) or True,
         )
 
         # After authentication, an unanswered drain still permits termination
         # of the proven PID. A failed identity proof never reaches this path.
-        assert control.recover_untrusted_daemon(HOST, PORT) is True
+        assert replacement.recover_untrusted_daemon(HOST, PORT) is True
         assert calls == [("replace", HOST, PORT), ("terminate", 4321), ("down", HOST, PORT)]
         assert not pidfile.exists()
 
@@ -123,12 +123,12 @@ class RecoverUntrustedDaemonTests:
         start = processes.process_start_token(os.getpid())
         pidfile = _recoverable_daemon(home, monkeypatch, start=start)
         stopped = []
-        monkeypatch.setattr(control, "serving_version", lambda: "0.2.0")
-        monkeypatch.setattr(control, "request_replacement", lambda *_a, **_k: pidfile.unlink() or "accepted")
-        monkeypatch.setattr(control, "terminate", lambda pid, start: stopped.append((pid, start)) or True)
-        monkeypatch.setattr(control, "wait_for_endpoint_down", lambda host, port: True)
+        monkeypatch.setattr(trust, "serving_version", lambda: "0.2.0")
+        monkeypatch.setattr(replacement, "request_replacement", lambda *_a, **_k: pidfile.unlink() or "accepted")
+        monkeypatch.setattr(replacement, "terminate", lambda pid, start: stopped.append((pid, start)) or True)
+        monkeypatch.setattr(replacement, "wait_for_endpoint_down", lambda host, port: True)
 
-        assert control.recover_untrusted_daemon(HOST, PORT) is True
+        assert replacement.recover_untrusted_daemon(HOST, PORT) is True
         assert stopped == [(4321, start)]
 
     def test_claims_the_version_the_next_spawn_serves(self, home, monkeypatch):
@@ -136,29 +136,29 @@ class RecoverUntrustedDaemonTests:
         including one that installs an older runtime."""
         _recoverable_daemon(home, monkeypatch)
         captured: dict = {}
-        monkeypatch.setattr(control, "serving_version", lambda: "9.9.9")
+        monkeypatch.setattr(trust, "serving_version", lambda: "9.9.9")
         monkeypatch.setattr(
-            control, "request_replacement",
+            replacement, "request_replacement",
             lambda host, port, **kwargs: captured.update(kwargs) or "accepted",
         )
-        monkeypatch.setattr(control, "terminate", lambda pid, _start: True)
-        monkeypatch.setattr(control, "wait_for_endpoint_down", lambda host, port: True)
+        monkeypatch.setattr(replacement, "terminate", lambda pid, _start: True)
+        monkeypatch.setattr(replacement, "wait_for_endpoint_down", lambda host, port: True)
 
-        assert control.recover_untrusted_daemon(HOST, PORT) is True
+        assert replacement.recover_untrusted_daemon(HOST, PORT) is True
         assert captured == {"expected_pid": 4321, "target_version": "9.9.9"}
 
     def test_leaves_a_refusing_daemon_untouched(self, home, monkeypatch, capsys):
         """A refusal proves the running daemon is newer than the runtime the
         next spawn serves. Replacing it would downgrade the service."""
         pidfile = _recoverable_daemon(home, monkeypatch)
-        monkeypatch.setattr(control, "serving_version", lambda: "0.1.0")
-        monkeypatch.setattr(control, "request_replacement", lambda *_a, **_k: "refused")
+        monkeypatch.setattr(trust, "serving_version", lambda: "0.1.0")
+        monkeypatch.setattr(replacement, "request_replacement", lambda *_a, **_k: "refused")
         monkeypatch.setattr(
-            control, "terminate",
+            replacement, "terminate",
             lambda pid, _start: pytest.fail("a refused replacement must not signal the daemon"),
         )
 
-        assert control.recover_untrusted_daemon(HOST, PORT) is False
+        assert replacement.recover_untrusted_daemon(HOST, PORT) is False
         assert pidfile.exists()
         err = capsys.readouterr().err
         assert "newer than the active runtime" in err
@@ -166,17 +166,17 @@ class RecoverUntrustedDaemonTests:
 
     def test_requires_a_candidate_version(self, home, monkeypatch, capsys):
         _recoverable_daemon(home, monkeypatch)
-        monkeypatch.setattr(control, "serving_version", lambda: None)
+        monkeypatch.setattr(trust, "serving_version", lambda: None)
         monkeypatch.setattr(
-            control, "request_replacement",
+            replacement, "request_replacement",
             lambda *a, **k: pytest.fail("an unversioned candidate reached drain"),
         )
         monkeypatch.setattr(
-            control, "terminate",
+            replacement, "terminate",
             lambda pid, _start: pytest.fail("an unversioned candidate was allowed to replace"),
         )
 
-        assert control.recover_untrusted_daemon(HOST, PORT) is False
+        assert replacement.recover_untrusted_daemon(HOST, PORT) is False
         assert "version could not be verified" in capsys.readouterr().err
 
 
@@ -195,7 +195,7 @@ class ServingVersionTests:
             lambda root: "2.0.0" if root == target.resolve() else None,
         )
 
-        assert control.serving_version() == "2.0.0"
+        assert trust.serving_version() == "2.0.0"
 
     def test_uses_the_exact_active_receipt_when_metadata_is_unreadable(self, home, monkeypatch):
         from daecore.daemon import update_state
@@ -212,7 +212,7 @@ class ServingVersionTests:
             ),
         )
 
-        assert control.serving_version() == "2.0.0"
+        assert trust.serving_version() == "2.0.0"
 
     def test_a_receipt_for_another_target_proves_nothing(self, home, monkeypatch):
         from daecore.daemon import update_state
@@ -229,7 +229,7 @@ class ServingVersionTests:
             ),
         )
 
-        assert control.serving_version() is None
+        assert trust.serving_version() is None
 
 
 class _FakeResponse:
@@ -276,7 +276,7 @@ class ReplacementRequestTests:
     def test_accepts_a_success_status(self, monkeypatch):
         _pin_replace_transport(monkeypatch, 200)
 
-        assert control.request_replacement(HOST, PORT, expected_pid=4321) == "accepted"
+        assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "accepted"
 
     def test_reads_409_as_a_downgrade_refusal(self, monkeypatch):
         """409 is the daemon's own verdict on the candidate, not a delivery
@@ -286,7 +286,7 @@ class ReplacementRequestTests:
             HTTPError("http://127.0.0.1:7424/admin/replace", 409, "conflict", None, None),
         )
 
-        assert control.request_replacement(
+        assert replacement.request_replacement(
             HOST, PORT, expected_pid=4321, target_version="0.0.1",
         ) == "refused"
 
@@ -296,12 +296,12 @@ class ReplacementRequestTests:
             HTTPError("http://127.0.0.1:7424/admin/replace", 500, "boom", None, None),
         )
 
-        assert control.request_replacement(HOST, PORT, expected_pid=4321) == "unavailable"
+        assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "unavailable"
 
     def test_carries_the_minted_ticket(self, monkeypatch):
         sent = _pin_replace_transport(monkeypatch, 200)
 
-        control.request_replacement(HOST, PORT, expected_pid=4321)
+        replacement.request_replacement(HOST, PORT, expected_pid=4321)
 
         assert [request.get_header("Authorization") for request in sent] == ["Bearer v1.ticket"]
 
@@ -314,15 +314,15 @@ class ReplacementRequestTests:
             lambda _host, _port, **kwargs: proofs.append(kwargs) or "secret",
         )
 
-        assert control.request_replacement(HOST, PORT, expected_pid=4321) == "accepted"
-        assert proofs == [{"expected_pid": 4321, "timeout": control.IDENTITY_PROOF_TIMEOUT_SEC}]
+        assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "accepted"
+        assert proofs == [{"expected_pid": 4321, "timeout": trust.IDENTITY_PROOF_TIMEOUT_SEC}]
 
     def test_is_unproven_without_a_secret(self, monkeypatch):
         """No proved secret, no request: a squatter must never be asked to drain."""
         sent = _pin_replace_transport(monkeypatch, 200)
         monkeypatch.setattr(identity, "daemon_secret_for", lambda _host, _port, **_kwargs: None)
 
-        assert control.request_replacement(HOST, PORT, expected_pid=4321) == "unproven"
+        assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "unproven"
         assert sent == []
 
     def test_is_unproven_when_the_challenge_fails(self, monkeypatch):
@@ -332,7 +332,7 @@ class ReplacementRequestTests:
             lambda _host, _port, _secret, *, timeout: (None, "unproven"),
         )
 
-        assert control.request_replacement(HOST, PORT, expected_pid=4321) == "unproven"
+        assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "unproven"
         assert sent == []
 
     def test_a_successor_cannot_prove_the_captured_pid(self, home, monkeypatch):
@@ -344,19 +344,19 @@ class ReplacementRequestTests:
 
         # The caller captured another PID before this daemon published its
         # pidfile. Even valid new credentials cannot authorize the old PID.
-        assert control.request_replacement(HOST, PORT, expected_pid=9876) == "unproven"
+        assert replacement.request_replacement(HOST, PORT, expected_pid=9876) == "unproven"
 
     def test_reads_a_transport_failure_as_unavailable(self, monkeypatch):
         _pin_replace_transport(monkeypatch, URLError("connection refused"))
 
-        assert control.request_replacement(HOST, PORT, expected_pid=4321) == "unavailable"
+        assert replacement.request_replacement(HOST, PORT, expected_pid=4321) == "unavailable"
 
     def test_without_a_candidate_sends_a_plain_drain(self, monkeypatch):
         """Shutdowns and restorations replace the daemon with nothing, so they
         must not advertise a version the daemon would then compare against."""
         sent = _pin_replace_transport(monkeypatch, 200)
 
-        control.request_replacement(HOST, PORT, expected_pid=4321)
+        replacement.request_replacement(HOST, PORT, expected_pid=4321)
 
         request = sent[0]
         assert request.full_url == "https://127.0.0.1:7424/admin/replace"
@@ -366,7 +366,7 @@ class ReplacementRequestTests:
     def test_carries_the_supplied_candidate_version(self, monkeypatch):
         sent = _pin_replace_transport(monkeypatch, 200)
 
-        control.request_replacement(HOST, PORT, expected_pid=4321, target_version="1.2.3")
+        replacement.request_replacement(HOST, PORT, expected_pid=4321, target_version="1.2.3")
 
         assert json.loads(sent[0].data.decode("utf-8")) == {"schema": 1, "target_version": "1.2.3"}
 
@@ -375,7 +375,7 @@ class ReplacementRequestTests:
         it would be a claim the daemon cannot verify."""
         sent = _pin_replace_transport(monkeypatch, 200)
 
-        control.request_replacement(HOST, PORT, expected_pid=4321, target_version="")
+        replacement.request_replacement(HOST, PORT, expected_pid=4321, target_version="")
 
         assert json.loads(sent[0].data.decode("utf-8")) == {"schema": 1}
 
@@ -386,25 +386,25 @@ class StopDrainedDaemonTests:
     def test_an_exit_request_without_a_reply_reads_as_unanswered(self, monkeypatch, outcome, answer):
         _pin_replace_transport(monkeypatch, outcome)
 
-        assert control.request_exit(HOST, PORT, expected_pid=4321) == answer
+        assert replacement.request_exit(HOST, PORT, expected_pid=4321) == answer
 
     # No reply may still mean the daemon received the request, so it gets the same grace.
     @pytest.mark.parametrize("answer", ["accepted", "unanswered"])
     def test_a_daemon_that_exits_on_request_is_never_signalled(self, monkeypatch, answer):
-        monkeypatch.setattr(control, "request_exit", lambda host, port, **_kwargs: answer)
+        monkeypatch.setattr(replacement, "request_exit", lambda host, port, **_kwargs: answer)
         monkeypatch.setattr(processes, "wait_for_process_exit", lambda pid, timeout_sec: True)
-        monkeypatch.setattr(control, "terminate", lambda *_a: pytest.fail("a self-exiting daemon was signalled"))
+        monkeypatch.setattr(replacement, "terminate", lambda *_a: pytest.fail("a self-exiting daemon was signalled"))
 
-        assert control.stop_drained_daemon(HOST, PORT, 4321, "start") is True
+        assert replacement.stop_drained_daemon(HOST, PORT, 4321, "start") is True
 
     @pytest.mark.parametrize("answer, lingers", [
         ("unavailable", False), ("unproven", False), ("accepted", True), ("unanswered", True),
     ])
     def test_a_daemon_that_did_not_exit_on_request_is_signalled(self, monkeypatch, answer, lingers):
         signalled = []
-        monkeypatch.setattr(control, "request_exit", lambda host, port, **_kwargs: answer)
+        monkeypatch.setattr(replacement, "request_exit", lambda host, port, **_kwargs: answer)
         monkeypatch.setattr(processes, "wait_for_process_exit", lambda pid, timeout_sec: not lingers)
-        monkeypatch.setattr(control, "terminate", lambda pid, start: signalled.append((pid, start)) or True)
+        monkeypatch.setattr(replacement, "terminate", lambda pid, start: signalled.append((pid, start)) or True)
 
-        assert control.stop_drained_daemon(HOST, PORT, 4321, "start") is True
+        assert replacement.stop_drained_daemon(HOST, PORT, 4321, "start") is True
         assert signalled == [(4321, "start")]

@@ -1027,16 +1027,16 @@ def test_relocate_backup_with_corrupted_marker_refused_for_active_use(tmp_path):
 
 @pytest.mark.parametrize('ready', [False, True])
 def test_relocation_restart_uses_shared_spawn_and_readiness(monkeypatch, tmp_path, ready):
-    from daecore.daemon import process_control, relocation
+    from daecore.daemon import relocation, spawning, trust
     from daecore.relay_support import identity
 
     target = tmp_path / 'home'
     monkeypatch.setenv('DAECORE_HOME', str(target))
     monkeypatch.setattr("daecore.daemon.spawn_guard.daemon_spawn_refusal", lambda: None)
-    monkeypatch.setattr(process_control, 'daemon_trusted', lambda *_a, **_kw: False)
+    monkeypatch.setattr(trust, 'daemon_trusted', lambda *_a, **_kw: False)
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a: False)
     launched = []
-    monkeypatch.setattr(process_control, 'spawn_and_wait', lambda *args: launched.append(args) or ready)
+    monkeypatch.setattr(spawning, 'spawn_and_wait', lambda *args: launched.append(args) or ready)
     assert relocation.restart_daemon(target) is ready
     assert len(launched) == 1
     assert relocation.restart_daemon(tmp_path / 'another-home') is False

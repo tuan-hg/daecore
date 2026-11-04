@@ -244,10 +244,10 @@ def _reopen_provisionally_drained_daemon(*, intent, manifest) -> None:
         or not manifest.daemon_was_running
     ):
         return
-    from daecore.daemon import process_control as control
+    from daecore.daemon import trust
 
-    _url, host, port, explicit_url = control.resolve_endpoint()
-    if not control.daemon_trusted(
+    _url, host, port, explicit_url = trust.resolve_endpoint()
+    if not trust.daemon_trusted(
         host,
         port,
         explicit_url=explicit_url,

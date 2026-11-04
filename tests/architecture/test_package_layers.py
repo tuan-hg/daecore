@@ -67,7 +67,12 @@ LAYERS = {
             'daecore.daemon.switching',
             'daecore.daemon.update',
         ),
-        'process_control': ('daecore.daemon.process_control', 'daecore.daemon.disable'),
+        'daemon_control': (
+            'daecore.daemon.disable',
+            'daecore.daemon.replacement',
+            'daecore.daemon.spawning',
+            'daecore.daemon.trust',
+        ),
         'maintenance': (
             'daecore.daemon.fence',
             'daecore.daemon.quiescence',
@@ -195,7 +200,7 @@ def test_imports_point_down_the_layers(package):
     ('source', 'target', 'kind'),
     [
         ('daecore.daemon.identity', 'daecore.daemon.update', 'deferred'),
-        ('daecore.daemon.process_control', 'daecore.daemon.automatic_recovery', 'deferred'),
+        ('daecore.daemon.spawning', 'daecore.daemon.automatic_recovery', 'deferred'),
         ('daecore.daemon.update_transaction', 'daecore.daemon.activation', 'deferred'),
         ('daecore.inference.hardware', 'daecore.inference.accelerator', 'module'),
         ('daecore.inference.profile.state', 'daecore.inference.model.registry', 'deferred'),

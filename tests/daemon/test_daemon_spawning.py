@@ -13,8 +13,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.daemon import process_control as control
-from daecore.daemon import retrieval_client
+from daecore.daemon import replacement, retrieval_client, spawning, trust
 from daecore.paths import home as daecore_home
 from daecore.relay_support import identity, runtime_selection, startup, startup_files
 
@@ -67,10 +66,10 @@ class DaemonInterpreterTests:
         _point_at(home, target)
 
         expected = Path(sys._base_executable).resolve() if os.name == 'nt' else interp
-        assert Path(control.daemon_interpreter().python) == expected
+        assert Path(spawning.daemon_interpreter().python) == expected
 
     def test_falls_back_to_this_interpreter_without_a_pointer(self, home):
-        assert Path(control.daemon_interpreter().python).is_file()
+        assert Path(spawning.daemon_interpreter().python).is_file()
 
     @pytest.mark.skipif(os.name != 'nt', reason='Windows GUI redirector failures')
     def test_unavailable_venv_base_uses_only_the_console_redirector(self, home, tmp_path, monkeypatch):
@@ -79,7 +78,7 @@ class DaemonInterpreterTests:
         (scripts / 'python.exe').touch()
         (scripts / 'pythonw.exe').touch()
         monkeypatch.setattr(sys, 'executable', str(scripts / 'pythonw.exe'))
-        assert control.daemon_interpreter().python == str(scripts / 'python.exe')
+        assert spawning.daemon_interpreter().python == str(scripts / 'python.exe')
 
     @pytest.mark.parametrize("fault", ["missing", "partial", "no-package"])
     def test_refuses_when_no_managed_target_is_intact(self, home, fault):
@@ -92,17 +91,17 @@ class DaemonInterpreterTests:
             target, _ = _managed_target(home, with_daecore=False)
         _point_at(home, target)
         with pytest.raises(runtime_selection.DaemonRuntimeError, match="No intact managed runtime"):
-            control.daemon_interpreter()
+            spawning.daemon_interpreter()
 
     def test_current_target_spawn_env_removes_the_importing_checkout(self, home, monkeypatch):
         """A managed daemon must not inherit the spawner's source package path."""
         target, interp = _managed_target(home)
         _point_at(home, target)
-        import_root = Path(control.__file__).resolve().parents[2]
+        import_root = Path(trust.__file__).resolve().parents[2]
         unrelated = home / "unrelated-pythonpath"
         monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(import_root), str(unrelated))))
 
-        spawn_env = control.daemon_spawn_env(control.daemon_interpreter())
+        spawn_env = spawning.daemon_spawn_env(spawning.daemon_interpreter())
 
         assert spawn_env.get("PYTHONPATH") == str(unrelated)
 
@@ -128,7 +127,7 @@ class SpawnDetachedTests:
 
         monkeypatch.setattr(subprocess, "Popen", fake_popen)
 
-        attempt = control.spawn_detached(HOST, PORT)
+        attempt = spawning.spawn_detached(HOST, PORT)
         assert attempt.process is captured
         attempt.close()
 
@@ -152,7 +151,7 @@ class SpawnDetachedTests:
 
         monkeypatch.setattr(startup, "spawn_daemon_process", broker)
 
-        assert control.spawn_detached(HOST, PORT) is None
+        assert spawning.spawn_detached(HOST, PORT) is None
         assert captured["cmd"][-5:] == ["serve", "--host", HOST, "--port", "7424"]
         assert captured["boot_log"].closed
 
@@ -171,10 +170,10 @@ class SpawnDetachedTests:
         elif source == "scan":
             os.utime(successor, (10, 10))
         monkeypatch.delenv('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', raising=False)
-        checkout = Path(control.__file__).resolve().parents[2]
+        checkout = Path(trust.__file__).resolve().parents[2]
         unrelated = home / "unrelated-pythonpath"
         monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(checkout), str(unrelated))))
-        choose = control.daemon_interpreter
+        choose = spawning.daemon_interpreter
 
         def choose_then_flip():
             selected = choose()
@@ -183,13 +182,13 @@ class SpawnDetachedTests:
             return selected
 
         captured = {}
-        monkeypatch.setattr(control, "daemon_interpreter", choose_then_flip)
+        monkeypatch.setattr(spawning, "daemon_interpreter", choose_then_flip)
         monkeypatch.setattr(
             subprocess, "Popen",
             lambda cmd, **kwargs: captured.update(cmd=cmd, **kwargs) or captured,
         )
 
-        attempt = control.spawn_detached(HOST, PORT)
+        attempt = spawning.spawn_detached(HOST, PORT)
         attempt.close()
 
         assert Path(captured["cmd"][0]) == python
@@ -199,7 +198,7 @@ class SpawnDetachedTests:
     def test_spawn_does_not_inherit_an_unselected_venv_launcher(self, home, monkeypatch):
         monkeypatch.setenv("__PYVENV_LAUNCHER__", str(home / "unrelated" / "python.exe"))
         monkeypatch.setattr(
-            control, "daemon_interpreter", lambda: control.DaemonInterpreter(sys.executable),
+            spawning, "daemon_interpreter", lambda: spawning.DaemonInterpreter(sys.executable),
         )
         captured = {}
         monkeypatch.setattr(
@@ -207,7 +206,7 @@ class SpawnDetachedTests:
             lambda cmd, **kwargs: captured.update(cmd=cmd, **kwargs) or captured,
         )
 
-        control.spawn_detached(HOST, PORT)
+        spawning.spawn_detached(HOST, PORT)
 
         assert captured["env"].get("__PYVENV_LAUNCHER__") is None
 
@@ -216,12 +215,12 @@ class SpawnLockTests:
     def test_a_slow_live_owner_keeps_the_spawn_lock(self, home):
         from daecore.lifecycle_gate import spawn_lock_path
 
-        with control.spawn_lock(timeout_sec=0.1) as held:
+        with spawning.spawn_lock(timeout_sec=0.1) as held:
             assert held
             lockfile = spawn_lock_path()
             old = time.time() - 120
             os.utime(lockfile, (old, old))
-            with control.spawn_lock(timeout_sec=0.1) as second:
+            with spawning.spawn_lock(timeout_sec=0.1) as second:
                 assert not second, "elapsed startup time cannot revoke a live owner's lock"
 
     def test_a_crashed_owner_leaves_no_lock_to_wait_out(self, home):
@@ -231,7 +230,7 @@ class SpawnLockTests:
         lockfile.parent.mkdir(parents=True, exist_ok=True)
         lockfile.write_text("abandoned diagnostic record\n", encoding="utf-8")
 
-        with control.spawn_lock(timeout_sec=0.1) as held:
+        with spawning.spawn_lock(timeout_sec=0.1) as held:
             assert held
 
     def test_lock_retries_a_transient_permission_error(self, home, monkeypatch, no_sleep, tmp_path):
@@ -251,29 +250,29 @@ class SpawnLockTests:
 
         monkeypatch.setattr(builtins, "open", fake_open)
 
-        with control.spawn_lock(timeout_sec=1.0) as held:
+        with spawning.spawn_lock(timeout_sec=1.0) as held:
             assert held is True
 
     def test_lock_lives_in_one_user_wide_control_namespace(self, home, monkeypatch, tmp_path):
         from daecore.lifecycle_gate import spawn_lock_path
 
-        with control.spawn_lock(timeout_sec=0.1) as held:
+        with spawning.spawn_lock(timeout_sec=0.1) as held:
             assert held is True
             lockfile = spawn_lock_path()
             assert lockfile.exists()
             assert home not in lockfile.parents
             # The same user-wide lock is contended from any other home.
             monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "other-home"))
-            with control.spawn_lock(timeout_sec=0.1) as held_again:
+            with spawning.spawn_lock(timeout_sec=0.1) as held_again:
                 assert held_again is False
         assert lockfile.is_file(), "keep one inode for concurrent lock users"
-        with control.spawn_lock(timeout_sec=0.1) as released:
+        with spawning.spawn_lock(timeout_sec=0.1) as released:
             assert released
 
     def test_lock_acquisition_does_not_recreate_a_removed_home(self, home):
         assert not home.exists()
 
-        with control.spawn_lock(timeout_sec=0.1) as held:
+        with spawning.spawn_lock(timeout_sec=0.1) as held:
             assert held is True
 
         assert not home.exists()
@@ -289,22 +288,22 @@ class WaitForDaemonTests:
         process.poll.return_value = 0
         process.outcome = lambda: "peer-startup"
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
+        monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setattr(
             lifecycle_gate, "read_lifecycle_decision",
             lambda: lifecycle_gate.MaintenanceDecision(active=True, mode=lifecycle_gate.LifecycleMode.STARTUP),
         )
 
-        assert not control.wait_for_daemon(
+        assert not spawning.wait_for_daemon(
             HOST, PORT, timeout_sec=0.05, spawned_process=process,
         )
 
     def test_waits_for_a_trusted_and_healthy_daemon(self, home, monkeypatch, no_sleep):
         attempts = iter([False, False, True])
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: next(attempts))
+        monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: next(attempts))
 
-        assert control.wait_for_daemon(HOST, PORT, timeout_sec=1.0)
+        assert spawning.wait_for_daemon(HOST, PORT, timeout_sec=1.0)
 
     def test_waits_for_the_startup_lease_release(self, home, monkeypatch, no_sleep):
         from daecore import lifecycle_gate
@@ -314,10 +313,10 @@ class WaitForDaemonTests:
             lifecycle_gate.MaintenanceDecision(active=False, mode=None),
         ])
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
+        monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setattr(lifecycle_gate, "read_lifecycle_decision", lambda: next(decisions))
 
-        assert control.wait_for_daemon(HOST, PORT, timeout_sec=1.0)
+        assert spawning.wait_for_daemon(HOST, PORT, timeout_sec=1.0)
 
     @pytest.mark.parametrize("mode, ready", [
         ("STARTUP", False), ("MAINTENANCE", True), ("HOST_CONFIG", True), (None, False),
@@ -327,22 +326,22 @@ class WaitForDaemonTests:
 
         lifecycle_mode = getattr(lifecycle_gate.LifecycleMode, mode) if mode else None
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
+        monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setattr(
             lifecycle_gate, "read_lifecycle_decision",
             lambda: lifecycle_gate.MaintenanceDecision(active=True, mode=lifecycle_mode),
         )
 
-        assert control.wait_for_daemon(HOST, PORT, timeout_sec=0.05) is ready
+        assert spawning.wait_for_daemon(HOST, PORT, timeout_sec=0.05) is ready
 
     def test_readiness_fails_closed_when_the_lifecycle_module_is_unavailable(
         self, home, monkeypatch, no_sleep,
     ):
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
+        monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setitem(sys.modules, "daecore.lifecycle_gate", None)
 
-        assert control.wait_for_daemon(HOST, PORT, timeout_sec=0.05) is False
+        assert spawning.wait_for_daemon(HOST, PORT, timeout_sec=0.05) is False
 
     def test_trusts_an_explicit_url_after_tcp_bind(self, home, monkeypatch, no_sleep):
         from daecore import lifecycle_gate
@@ -357,7 +356,7 @@ class WaitForDaemonTests:
             lambda: pytest.fail("an explicit URL has no local startup lease"),
         )
 
-        assert control.wait_for_daemon(HOST, PORT, timeout_sec=1.0, explicit_url=True)
+        assert spawning.wait_for_daemon(HOST, PORT, timeout_sec=1.0, explicit_url=True)
 
     def test_a_child_with_peer_outcome_waits_for_the_peer_daemon(
         self, home, monkeypatch, no_sleep,
@@ -369,13 +368,13 @@ class WaitForDaemonTests:
         process.outcome = lambda: 'peer-startup'
         bound = iter([False, False, False])
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: next(bound, True))
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: True)
+        monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: True)
         monkeypatch.setattr(
             lifecycle_gate, "read_lifecycle_decision",
             lambda: lifecycle_gate.MaintenanceDecision(active=False, mode=None),
         )
 
-        assert control.wait_for_daemon(
+        assert spawning.wait_for_daemon(
             HOST, PORT, timeout_sec=10.0, spawned_process=process,
         ) is True
 
@@ -387,7 +386,7 @@ class WaitForDaemonTests:
         sleep = mock.Mock()
         monkeypatch.setattr(time, "sleep", sleep)
 
-        assert control.wait_for_daemon(HOST, PORT, timeout_sec=10.0, spawned_process=process) is False
+        assert spawning.wait_for_daemon(HOST, PORT, timeout_sec=10.0, spawned_process=process) is False
         sleep.assert_not_called()
 
     @pytest.mark.parametrize('outcome', ['failed', 'maintenance', 'disabled', 'uninstalled'])
@@ -398,7 +397,7 @@ class WaitForDaemonTests:
         monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
         monkeypatch.setattr(time, 'sleep', lambda _s: pytest.fail('terminal outcome waited'))
 
-        assert not control.wait_for_daemon(HOST, PORT, timeout_sec=10, spawned_process=process)
+        assert not spawning.wait_for_daemon(HOST, PORT, timeout_sec=10, spawned_process=process)
 
 
 class SpawnAndWaitBackoffTests:
@@ -414,9 +413,9 @@ class SpawnAndWaitBackoffTests:
         waits = iter(list(wait_results))
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", base_timeout)
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: next(tcp))
-        monkeypatch.setattr(control, "spawn_detached", lambda h, p, **_k: spawn_calls.append((h, p)))
-        monkeypatch.setattr(control, "wait_for_daemon", lambda *_a, **_k: next(waits))
-        return control.spawn_and_wait(HOST, PORT, False), spawn_calls
+        monkeypatch.setattr(spawning, "spawn_detached", lambda h, p, **_k: spawn_calls.append((h, p)))
+        monkeypatch.setattr(spawning, "wait_for_daemon", lambda *_a, **_k: next(waits))
+        return spawning.spawn_and_wait(HOST, PORT, False), spawn_calls
 
     def test_first_attempt_succeeds_without_retry(self, monkeypatch):
         result, spawn_calls = self._run(monkeypatch, tcp_alive_values=[False], wait_results=[True])
@@ -431,20 +430,20 @@ class SpawnAndWaitBackoffTests:
         listening = [True]
         monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
         monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: listening[0])
-        monkeypatch.setattr(control, 'daemon_trusted', lambda *_a, **_k: False)
+        monkeypatch.setattr(trust, 'daemon_trusted', lambda *_a, **_k: False)
 
         def recover(*_a):
             clock[0] += 35.0
             listening[0] = False
             return True
 
-        monkeypatch.setattr(control, 'recover_untrusted_daemon', recover)
+        monkeypatch.setattr(replacement, 'recover_untrusted_daemon', recover)
         spawn = mock.Mock(return_value=None)
         wait = mock.Mock(return_value=True)
-        monkeypatch.setattr(control, 'spawn_detached', spawn)
-        monkeypatch.setattr(control, 'wait_for_daemon', wait)
+        monkeypatch.setattr(spawning, 'spawn_detached', spawn)
+        monkeypatch.setattr(spawning, 'wait_for_daemon', wait)
 
-        assert control.spawn_and_wait(
+        assert spawning.spawn_and_wait(
             HOST, PORT, False, recover_untrusted=True,
             budget_sec=10 if caller_deadline else None,
         ) is (not caller_deadline)
@@ -460,11 +459,11 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
         monkeypatch.setattr('daecore.daemon.spawn_guard.daemon_spawn_refusal', lambda **_k: None)
         monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: pytest.fail('refused runtime spawned'))
-        monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('refusal waited'))
+        monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('refusal waited'))
         select = mock.Mock(wraps=runtime_selection.select_runtime)
         monkeypatch.setattr(runtime_selection, 'select_runtime', select)
 
-        assert control.spawn_and_wait(
+        assert spawning.spawn_and_wait(
             HOST, PORT, False, install_transaction_id=install_transaction_id,
         ) is False
 
@@ -484,10 +483,10 @@ class SpawnAndWaitBackoffTests:
         spawn = mock.Mock(return_value=None)
         listening = iter([already_listening])
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: next(listening, True))
-        monkeypatch.setattr(control, "spawn_detached", spawn)
-        monkeypatch.setattr(control, "daemon_trusted", probes)
+        monkeypatch.setattr(spawning, "spawn_detached", spawn)
+        monkeypatch.setattr(trust, "daemon_trusted", probes)
 
-        assert control.spawn_and_wait(HOST, PORT, False)
+        assert spawning.spawn_and_wait(HOST, PORT, False)
         assert probes.call_count == 2
         assert spawn.call_count == (0 if already_listening else 1)
 
@@ -496,13 +495,13 @@ class SpawnAndWaitBackoffTests:
         recorded, spawn_calls = [], []
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "2")
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-        monkeypatch.setattr(control, "spawn_detached", lambda h, p, **_k: spawn_calls.append((h, p)))
+        monkeypatch.setattr(spawning, "spawn_detached", lambda h, p, **_k: spawn_calls.append((h, p)))
         monkeypatch.setattr(
-            control, "wait_for_daemon",
+            spawning, "wait_for_daemon",
             lambda host, port, timeout_sec, **_k: recorded.append(timeout_sec) or False,
         )
 
-        assert control.spawn_and_wait(HOST, PORT, False) is False
+        assert spawning.spawn_and_wait(HOST, PORT, False) is False
         assert recorded == pytest.approx([2.0, 4.0, 8.0])
         assert len(spawn_calls) == 1
 
@@ -512,15 +511,15 @@ class SpawnAndWaitBackoffTests:
         recorded = []
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", raw)
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-        monkeypatch.setattr(control, "spawn_detached", lambda *_a, **_k: None)
+        monkeypatch.setattr(spawning, "spawn_detached", lambda *_a, **_k: None)
         monkeypatch.setattr(
-            control, "wait_for_daemon",
+            spawning, "wait_for_daemon",
             lambda host, port, timeout_sec, **_k: recorded.append(timeout_sec) or True,
         )
 
-        assert control.spawn_and_wait(HOST, PORT, False) is True
+        assert spawning.spawn_and_wait(HOST, PORT, False) is True
         assert recorded == pytest.approx([seconds])
-        assert control.peer_spawn_wait_timeout() == pytest.approx(seconds)
+        assert spawning.peer_spawn_wait_timeout() == pytest.approx(seconds)
 
     def test_an_exited_spawn_is_not_retried_as_a_slow_start(self, monkeypatch):
         process = mock.Mock(spec=subprocess.Popen)
@@ -529,10 +528,10 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         spawn = mock.Mock(return_value=process)
         wait = mock.Mock(return_value=False)
-        monkeypatch.setattr(control, "spawn_detached", spawn)
-        monkeypatch.setattr(control, "wait_for_daemon", wait)
+        monkeypatch.setattr(spawning, "spawn_detached", spawn)
+        monkeypatch.setattr(spawning, "wait_for_daemon", wait)
 
-        assert control.spawn_and_wait(HOST, PORT, False) is False
+        assert spawning.spawn_and_wait(HOST, PORT, False) is False
         spawn.assert_called_once_with(HOST, PORT)
         wait.assert_called_once()
 
@@ -545,10 +544,10 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: next(bound))
         spawn = mock.Mock(return_value=process)
         wait = mock.Mock(side_effect=[False, True])
-        monkeypatch.setattr(control, "spawn_detached", spawn)
-        monkeypatch.setattr(control, "wait_for_daemon", wait)
+        monkeypatch.setattr(spawning, "spawn_detached", spawn)
+        monkeypatch.setattr(spawning, "wait_for_daemon", wait)
 
-        assert control.spawn_and_wait(HOST, PORT, False) is True
+        assert spawning.spawn_and_wait(HOST, PORT, False) is True
         spawn.assert_called_once_with(HOST, PORT)
         assert "exited during startup" not in capsys.readouterr().err
 
@@ -563,11 +562,11 @@ class SpawnAndWaitBackoffTests:
         process = PidMonitor()
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "10")
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-        monkeypatch.setattr(control, "spawn_detached", lambda *_a, **_k: process)
+        monkeypatch.setattr(spawning, "spawn_detached", lambda *_a, **_k: process)
         wait = mock.Mock(return_value=True)
-        monkeypatch.setattr(control, "wait_for_daemon", wait)
+        monkeypatch.setattr(spawning, "wait_for_daemon", wait)
 
-        assert control.spawn_and_wait(HOST, PORT, False) is True
+        assert spawning.spawn_and_wait(HOST, PORT, False) is True
         assert wait.call_args.kwargs["spawned_process"] is process
 
     def test_an_existing_daemon_skips_the_spawn(self, monkeypatch):
@@ -580,13 +579,13 @@ class SpawnAndWaitBackoffTests:
         recorded = []
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "200")
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-        monkeypatch.setattr(control, "spawn_detached", lambda h, p, **_k: None)
+        monkeypatch.setattr(spawning, "spawn_detached", lambda h, p, **_k: None)
         monkeypatch.setattr(
-            control, "wait_for_daemon",
+            spawning, "wait_for_daemon",
             lambda host, port, timeout_sec, **_k: recorded.append(timeout_sec) or False,
         )
 
-        control.spawn_and_wait(HOST, PORT, False)
+        spawning.spawn_and_wait(HOST, PORT, False)
 
         assert recorded == pytest.approx([200.0, 300.0, 300.0])
 
@@ -603,13 +602,13 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "10")
         monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "3")
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-        monkeypatch.setattr(control, "spawn_detached", lambda *_a, **_k: None)
+        monkeypatch.setattr(spawning, "spawn_detached", lambda *_a, **_k: None)
         monkeypatch.setattr(
-            control, "wait_for_daemon",
+            spawning, "wait_for_daemon",
             lambda _host, _port, timeout_sec, **_k: wait_timeouts.append(timeout_sec) or False,
         )
 
-        assert control.spawn_and_wait(HOST, PORT, False) is False
+        assert spawning.spawn_and_wait(HOST, PORT, False) is False
         assert wait_timeouts
         assert all(timeout <= 3.0 for timeout in wait_timeouts)
 
@@ -629,13 +628,13 @@ class SpawnAndWaitBackoffTests:
         wait_results = iter([True])
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         monkeypatch.setattr(
-            control, "spawn_detached", lambda *_a, **_k: calls.append("spawn") or next(spawn_results),
+            spawning, "spawn_detached", lambda *_a, **_k: calls.append("spawn") or next(spawn_results),
         )
         monkeypatch.setattr(
-            control, "wait_for_daemon", lambda *_a, **_k: calls.append("wait") or next(wait_results),
+            spawning, "wait_for_daemon", lambda *_a, **_k: calls.append("wait") or next(wait_results),
         )
 
-        assert control.spawn_and_wait(HOST, PORT, False)
+        assert spawning.spawn_and_wait(HOST, PORT, False)
         assert calls == ["spawn", "wait"]
 
 
@@ -647,13 +646,13 @@ def _fake_lock(held: bool):
 class DemandStartTests:
     @pytest.fixture(autouse=True)
     def _endpoint(self, home, monkeypatch):
-        monkeypatch.setattr(control, "resolve_endpoint", lambda: ENDPOINT)
+        monkeypatch.setattr(trust, "resolve_endpoint", lambda: ENDPOINT)
 
     def test_delegates_election_and_recovery_with_the_remaining_budget(self, monkeypatch):
         trusted = iter((False, False))
         spawned: list[float] = []
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: next(trusted))
-        monkeypatch.setattr(control, "spawn_lock", lambda **_k: pytest.fail('caller took the coordinator lock'))
+        monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: next(trusted))
+        monkeypatch.setattr(spawning, "spawn_lock", lambda **_k: pytest.fail('caller took the coordinator lock'))
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
         def coordinator(*_a, **kwargs):
             assert kwargs['recover_untrusted'] is True
@@ -661,7 +660,7 @@ class DemandStartTests:
             return True
 
         monkeypatch.setattr(
-            control, "spawn_and_wait", coordinator,
+            spawning, "spawn_and_wait", coordinator,
         )
 
         endpoint = retrieval_client.ensure_daemon_for_demand(budget_sec=10)
@@ -670,21 +669,21 @@ class DemandStartTests:
         assert len(spawned) == 1 and 0 < spawned[0] <= 10
 
     def test_waits_for_the_peer_when_the_spawn_lock_is_owned(self, monkeypatch):
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: False)
-        monkeypatch.setattr(control, "spawn_lock", lambda timeout_sec: _fake_lock(False))
-        monkeypatch.setattr(control, "peer_spawn_wait_timeout", lambda: 30.0)
-        monkeypatch.setattr(control, "wait_for_daemon", lambda *_a, **_k: True)
-        monkeypatch.setattr(control, "spawn_detached", lambda *_a, **_k: pytest.fail('the peer owns spawning'))
+        monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: False)
+        monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _fake_lock(False))
+        monkeypatch.setattr(spawning, "peer_spawn_wait_timeout", lambda: 30.0)
+        monkeypatch.setattr(spawning, "wait_for_daemon", lambda *_a, **_k: True)
+        monkeypatch.setattr(spawning, "spawn_detached", lambda *_a, **_k: pytest.fail('the peer owns spawning'))
 
         assert retrieval_client.ensure_daemon_for_demand(budget_sec=10)[-1] is False
 
     def test_never_spawns_for_an_explicit_remote_endpoint(self, monkeypatch):
         monkeypatch.setattr(
-            control, "resolve_endpoint", lambda: ("https://example.test/mcp", "example.test", 443, True),
+            trust, "resolve_endpoint", lambda: ("https://example.test/mcp", "example.test", 443, True),
         )
-        monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: False)
+        monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: False)
         monkeypatch.setattr(
-            control, "spawn_lock",
+            spawning, "spawn_lock",
             lambda **_k: (_ for _ in ()).throw(
                 AssertionError("an explicit endpoint cannot authorize local spawn"),
             ),

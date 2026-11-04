@@ -17,7 +17,7 @@ import pytest
 from mcp.shared.exceptions import MCPError
 from starlette.applications import Starlette
 
-from daecore.daemon import drain, fence, process_control, quiescence
+from daecore.daemon import drain, fence, quiescence, replacement, trust
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.daemon.maintenance import identity as maintenance_identity
 from daecore.daemon.maintenance.records import MaintenancePhase
@@ -66,7 +66,7 @@ def window(canonical_store_authority, request, monkeypatch):
             generations.commit_generation(world.serving.config().index_path, target)
     monkeypatch.setattr(update_window, 'utc_now', lambda: world.clock[0])
     monkeypatch.setattr(maintenance_identity, 'utc_now', lambda: world.clock[0])
-    monkeypatch.setattr(process_control, 'resolve_endpoint', lambda: ('https://127.0.0.1:12348',
+    monkeypatch.setattr(trust, 'resolve_endpoint', lambda: ('https://127.0.0.1:12348',
                                                                      '127.0.0.1', 12348, False))
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_args: False)
     registry = install_registry(AttachmentRegistry())
@@ -80,8 +80,8 @@ def window(canonical_store_authority, request, monkeypatch):
         from daecore import lifecycle_gate
 
         monkeypatch.setattr(identity, 'tcp_alive', lambda *_args: not stopped)
-        monkeypatch.setattr(process_control, 'daemon_health', lambda *_a, **_k: {'version': 'test', 'pid': 101, 'drain': {}})
-        monkeypatch.setattr(process_control, 'owned_daemon_pid', lambda *_a, **_k: 101)
+        monkeypatch.setattr(trust, 'daemon_health', lambda *_a, **_k: {'version': 'test', 'pid': 101, 'drain': {}})
+        monkeypatch.setattr(trust, 'owned_daemon_pid', lambda *_a, **_k: 101)
         original_identity = lifecycle_gate.process_start_identity
         monkeypatch.setattr(lifecycle_gate, 'process_start_identity',
                             lambda pid: 'retained-fixture' if pid == 101 else original_identity(pid))
@@ -91,8 +91,8 @@ def window(canonical_store_authority, request, monkeypatch):
             stopped.append(pid)
             return True
 
-        monkeypatch.setattr(process_control, 'stop_drained_daemon', stop)
-        monkeypatch.setattr(process_control, 'wait_for_endpoint_down', lambda *_a, **_k: True)
+        monkeypatch.setattr(replacement, 'stop_drained_daemon', stop)
+        monkeypatch.setattr(replacement, 'wait_for_endpoint_down', lambda *_a, **_k: True)
 
     async def post(payload, headers=None, route=protocol.UPDATE_WINDOW_ROUTE):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:

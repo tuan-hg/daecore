@@ -105,7 +105,7 @@ def _empty_backlog() -> dict:
 
 
 def _names(store, config) -> dict:
-    from daecore.daemon.process_control import owned_daemon_start
+    from daecore.daemon.trust import owned_daemon_start
     from daecore.retrieval.name_history import observation_epoch, read_names_upkeep
     from daecore.storage.index import profiles
 

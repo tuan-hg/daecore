@@ -132,11 +132,11 @@ def _credentials(
     *,
     timeout: float,
 ) -> tuple[str, int, str]:
-    from daecore.daemon import process_control as control
+    from daecore.daemon import trust
     from daecore.daemon.pidfile import STATE_RUNNING, read_pidfile
 
     deadline = _Deadline(timeout, message=_PREPARATION_DEADLINE_MESSAGE)
-    record = read_pidfile(control.pidfile_path())
+    record = read_pidfile(trust.pidfile_path())
     if (
         record is None
         or record.kind != 'current'
@@ -155,7 +155,7 @@ def _credentials(
         or not token
     ):
         raise DaemonRetrievalError('the Daecore identity record names another endpoint')
-    health = control.daemon_health(
+    health = trust.daemon_health(
         host,
         port,
         timeout=min(2.0, deadline.require()),
@@ -180,7 +180,7 @@ def ensure_daemon_for_demand(
     belongs to its operator: an unreachable remote URL never becomes authority
     to start a local process.
     """
-    from daecore.daemon import process_control as control
+    from daecore.daemon import spawning, trust
 
     total_budget = (
         float(envconf.get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
@@ -192,8 +192,8 @@ def ensure_daemon_for_demand(
     def remaining() -> float:
         return max(0.0, deadline - time.monotonic())
 
-    url, host, port, explicit_url = control.resolve_endpoint()
-    if control.daemon_trusted(host, port, explicit_url=explicit_url):
+    url, host, port, explicit_url = trust.resolve_endpoint()
+    if trust.daemon_trusted(host, port, explicit_url=explicit_url):
         return url, host, port, explicit_url
     if explicit_url:
         raise RuntimeError(
@@ -208,13 +208,13 @@ def ensure_daemon_for_demand(
     if remaining() <= 0:
         # Recovery runs to completion; an expired budget then ends preparation either way.
         raise DaemonRetrievalError(_PREPARATION_DEADLINE_MESSAGE, code='deadline_exceeded')
-    if control.daemon_trusted(host, port, explicit_url=False):
+    if trust.daemon_trusted(host, port, explicit_url=False):
         return url, host, port, explicit_url
 
     spawn_budget = remaining()
     if spawn_budget <= 0:
         raise RuntimeError('the Daecore start deadline expired before launch')
-    if not control.spawn_and_wait(
+    if not spawning.spawn_and_wait(
         host, port, False, budget_sec=spawn_budget, recover_untrusted=True,
     ):
         raise RuntimeError(f'Daecore did not become ready at {host}:{port}')

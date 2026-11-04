@@ -155,7 +155,7 @@ def install_commands(monkeypatch):
         lambda *_a: ("cpu", "test-runtime"),
     )
     monkeypatch.setattr("daecore.reconcile.plan_current", lambda *_a: state["reconciliations"])
-    monkeypatch.setattr("daecore.daemon.process_control.daemon_trusted", lambda *_a, **_kw: True)
+    monkeypatch.setattr("daecore.daemon.trust.daemon_trusted", lambda *_a, **_kw: True)
     from tests._helpers.daemon_tls import fixture_certificate
 
     # The simulated daemon has no socket; construct the real pinned SDK client

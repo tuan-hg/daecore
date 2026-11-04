@@ -17,8 +17,9 @@ independently from `<home>/daecore.toml`.
 
 The launcher is an adapter: it keeps the entry point, the lifecycle and
 update refusals, routing, the in-process debug mode, the relay hand-off, and
-continuity telemetry. Daemon liveness, identity, replacement, and spawn are
-owned by ``daecore.daemon.process_control`` and called through its interface.
+continuity telemetry. Daemon identity, replacement, and spawn are owned by
+``daecore.daemon.trust``, ``daecore.daemon.replacement`` and
+``daecore.daemon.spawning``, and called through their interfaces.
 
 Daemon-or-stdio routing
 -----------------------
@@ -236,17 +237,17 @@ def _route_and_run() -> None:
         _run_in_process_stdio()
         return
 
-    from daecore.daemon import process_control as control
+    from daecore.daemon import spawning, trust
     from daecore.relay_support import identity
 
     try:
-        url, host, port, explicit_url = control.resolve_endpoint()
+        url, host, port, explicit_url = trust.resolve_endpoint()
     except (TypeError, ValueError) as exc:
         stderr_note(f'daecore launcher: the Daecore address setting is invalid ({exc}).', bounded=True)
         sys.exit(2)
 
     if identity.tcp_alive(host, port):
-        if control.daemon_trusted(host, port, explicit_url=explicit_url):
+        if trust.daemon_trusted(host, port, explicit_url=explicit_url):
             _run_proxy_hard(url, host, port, explicit_url=explicit_url)
             return
         if mode == "force":
@@ -275,7 +276,7 @@ def _route_and_run() -> None:
         )
         sys.exit(2)
 
-    if not control.spawn_and_wait(host, port, explicit_url, recover_untrusted=True):
+    if not spawning.spawn_and_wait(host, port, explicit_url, recover_untrusted=True):
         _print_launcher_failure(
             f"daecore launcher: Daecore did not become ready at {host}:{port}.",
             host,
@@ -426,11 +427,11 @@ def _run_proxy_hard(
     in-process daecore instances cannot accumulate.
     """
     from daecore import exception_text
-    from daecore.daemon import process_control as control
+    from daecore.daemon import spawning
     from daecore.relay_support import transport
     from daecore.relay_support.diagnostics import stderr_note
 
-    spawn_timeout = control.peer_spawn_wait_timeout()
+    spawn_timeout = spawning.peer_spawn_wait_timeout()
     telemetry = _RelayTelemetry(url)
 
     try:

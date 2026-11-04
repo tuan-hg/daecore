@@ -1,8 +1,9 @@
 """Launcher entry, source-checkout bootstrap, and the lifecycle gate.
 
-Daemon liveness, identity, and spawn belong to the process-control owner and
-are proved in ``tests/daemon/test_process_control_*``; the launcher tests
-here drive the public entry points and observe the transport seams.
+Daemon identity and spawn have their own owners and are proved in
+``tests/daemon/test_daemon_trust.py`` and ``test_daemon_spawning.py``; the
+launcher tests here drive the public entry points and observe the transport
+seams.
 """
 from __future__ import annotations
 

@@ -484,11 +484,11 @@ def test_close_catches_a_lease_published_at_the_join_boundary(monkeypatch):
 
 
 def _endpoint_resolver(kind):
-    """The endpoint ladder as the process-control owner and the relay expose it."""
+    """The endpoint ladder as the package and the relay expose it."""
     if kind == "control":
-        from daecore.daemon import process_control
+        from daecore.daemon import trust
 
-        return process_control.resolve_endpoint
+        return trust.resolve_endpoint
     return _load_relay()._resolve_daemon_url
 
 

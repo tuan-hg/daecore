@@ -902,7 +902,7 @@ def test_returned_failure_survives_http_status_and_cli_client_decoding(
     from types import SimpleNamespace
     from urllib.error import HTTPError
 
-    from daecore.daemon import pidfile, process_control, retrieval_client
+    from daecore.daemon import pidfile, retrieval_client, trust
     from daecore.server.reads import execution as read_execution
 
     request = RetrievalRequest.search('query')
@@ -915,7 +915,7 @@ def test_returned_failure_survives_http_status_and_cli_client_decoding(
         kind='current', state='running', complete_current_identity=True, pid=123,
         fields={'host': '127.0.0.1', 'port': 7424, 'attach_token': _TOKEN},
     ))
-    monkeypatch.setattr(process_control, 'daemon_health',
+    monkeypatch.setattr(trust, 'daemon_health',
                         lambda *a, **kw: {'pid': 123, 'version': '0.2.0', 'drain': {}})
     monkeypatch.setattr(retrieval_client, 'credential_header', lambda *a, **kw: {})
     app = _build_app(monkeypatch)

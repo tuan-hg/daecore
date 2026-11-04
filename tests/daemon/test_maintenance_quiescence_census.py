@@ -113,4 +113,5 @@ def test_maintenance_fence_uses_only_public_launcher_control_surface():
     )
 
     assert "mcp_launcher" not in source
-    assert "process_control._" not in source
+    for owner in ("trust", "replacement", "spawning"):
+        assert f"{owner}._" not in source

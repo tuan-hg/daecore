@@ -1,6 +1,6 @@
-"""Launcher routing: the auto-mode decision shape over the process-control owner.
+"""Launcher routing: the auto-mode decision shape over the daemon control owners.
 
-Every test drives ``main()`` and stubs the owner's public interface and the
+Every test drives ``main()`` and stubs the owners' public interfaces and the
 relay's public transport helpers; the proxy hand-off is observed on the relay
 module the launcher imports at call time.
 """
@@ -11,7 +11,7 @@ import runpy
 
 import pytest
 
-from daecore.daemon import process_control as control
+from daecore.daemon import replacement, spawning, trust
 from daecore.relay_support import identity, transport
 from tests.scripts.mcp_launcher._support import ROOT, assert_action_hint, load_launcher
 
@@ -59,7 +59,7 @@ def _lock(calls: list, held: bool = True):
 def _auto_mode(monkeypatch, *, explicit: bool = False) -> None:
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
     monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
-    monkeypatch.setattr(control, "resolve_endpoint", lambda: (URL, HOST, PORT, explicit))
+    monkeypatch.setattr(trust, "resolve_endpoint", lambda: (URL, HOST, PORT, explicit))
 
 
 def test_auto_mode_exits_when_untrusted_tcp_listener_cannot_be_replaced(
@@ -68,8 +68,8 @@ def test_auto_mode_exits_when_untrusted_tcp_listener_cannot_be_replaced(
     launcher = load_launcher(monkeypatch, tmp_path)
     _auto_mode(monkeypatch)
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
-    monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: False)
-    monkeypatch.setattr(control, "recover_untrusted_daemon", lambda host, port: False)
+    monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: False)
+    monkeypatch.setattr(replacement, "recover_untrusted_daemon", lambda host, port: False)
     _refuse_proxy(monkeypatch, "untrusted daemon should not be proxied")
 
     with pytest.raises(SystemExit) as exc:
@@ -87,17 +87,17 @@ def test_route_replaces_a_daecore_daemon_it_cannot_trust_then_spawns(
     tcp_results = iter([True, True, False])
     _auto_mode(monkeypatch)
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: next(tcp_results))
-    monkeypatch.setattr(control, "daemon_trusted", lambda *_a, **_k: False)
+    monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: False)
     monkeypatch.setattr(
-        control, "recover_untrusted_daemon",
+        replacement, "recover_untrusted_daemon",
         lambda host, port: calls.append(("recover", host, port)) or True,
     )
-    monkeypatch.setattr(control, "spawn_lock", lambda timeout_sec: _lock(calls))
+    monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _lock(calls))
     monkeypatch.setattr(
-        control, "spawn_detached",
+        spawning, "spawn_detached",
         lambda host, port: calls.append(("spawn", host, port, False)),
     )
-    monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: True)
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
     _observe_proxy(monkeypatch, calls)
 
     launcher.main()
@@ -131,16 +131,16 @@ def test_route_never_spawns_for_an_unavailable_explicit_endpoint(monkeypatch, tm
     launcher = load_launcher(monkeypatch, tmp_path)
     monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
     monkeypatch.setattr(
-        control, "resolve_endpoint",
+        trust, "resolve_endpoint",
         lambda: ("http://remote.example:7424/mcp", "remote.example", 7424, True),
     )
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
-        control, "spawn_lock",
+        spawning, "spawn_lock",
         lambda **_kwargs: pytest.fail("explicit endpoint must not enter local spawn"),
     )
     monkeypatch.setattr(
-        control, "spawn_and_wait", lambda *_args: pytest.fail("explicit endpoint must not spawn locally"),
+        spawning, "spawn_and_wait", lambda *_args: pytest.fail("explicit endpoint must not spawn locally"),
     )
 
     with pytest.raises(SystemExit) as exc:
@@ -155,15 +155,15 @@ def test_auto_mode_waits_for_peer_spawn_when_spawn_lock_unavailable(monkeypatch,
     calls = []
     _auto_mode(monkeypatch)
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(control, "spawn_lock", lambda timeout_sec: _lock(calls, held=False))
+    monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _lock(calls, held=False))
     monkeypatch.setattr(
-        control, "wait_for_daemon",
+        spawning, "wait_for_daemon",
         lambda host, port, timeout_sec, explicit_url: calls.append(
             ("wait", host, port, timeout_sec, explicit_url)
         ) or True,
     )
     monkeypatch.setattr(
-        control, "spawn_detached", lambda *_a, **_k: pytest.fail("spawn should not run without a lock"),
+        spawning, "spawn_detached", lambda *_a, **_k: pytest.fail("spawn should not run without a lock"),
     )
     _observe_proxy(monkeypatch, calls)
 
@@ -184,15 +184,15 @@ def test_auto_mode_exits_when_spawn_lock_unavailable_and_peer_never_binds(
     calls = []
     _auto_mode(monkeypatch)
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(control, "spawn_lock", lambda timeout_sec: _lock(calls, held=False))
+    monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _lock(calls, held=False))
     monkeypatch.setattr(
-        control, "wait_for_daemon",
+        spawning, "wait_for_daemon",
         lambda host, port, timeout_sec, explicit_url: calls.append(
             ("wait", host, port, timeout_sec, explicit_url)
         ) and False,
     )
     monkeypatch.setattr(
-        control, "spawn_detached", lambda *_a, **_k: pytest.fail("spawn should not run without a lock"),
+        spawning, "spawn_detached", lambda *_a, **_k: pytest.fail("spawn should not run without a lock"),
     )
     _refuse_proxy(monkeypatch, "no daemon became ready; nothing to proxy")
 
@@ -209,8 +209,8 @@ def test_auto_mode_exits_with_action_hint_when_spawn_retries_fail(monkeypatch, t
     calls = []
     _auto_mode(monkeypatch)
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(control, "spawn_lock", lambda timeout_sec: _lock(calls))
-    monkeypatch.setattr(control, "spawn_and_wait", lambda host, port, explicit_url, **_k: False)
+    monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _lock(calls))
+    monkeypatch.setattr(spawning, "spawn_and_wait", lambda host, port, explicit_url, **_k: False)
     _refuse_proxy(monkeypatch, "a failed spawn must not be proxied")
 
     with pytest.raises(SystemExit) as exc:

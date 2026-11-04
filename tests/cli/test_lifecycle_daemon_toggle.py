@@ -336,7 +336,7 @@ def test_enable_preserves_a_concurrent_disable_before_restart(
     tmp_path, monkeypatch, capsys, control_plane_authority,
 ):
     from daecore import enablement as lifecycle
-    from daecore.daemon import process_control
+    from daecore.daemon import trust
 
     lifecycle.disable(scope="user")
 
@@ -347,8 +347,8 @@ def test_enable_preserves_a_concurrent_disable_before_restart(
         lifecycle.disable(scope="user")
         return "http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False
 
-    monkeypatch.setattr(process_control, "resolve_endpoint", endpoint)
-    monkeypatch.setattr(process_control, "daemon_health", lambda *_a, **_k: pytest.fail(
+    monkeypatch.setattr(trust, "resolve_endpoint", endpoint)
+    monkeypatch.setattr(trust, "daemon_health", lambda *_a, **_k: pytest.fail(
         "restart contacted a daemon after a concurrent disable",
     ))
 
@@ -417,7 +417,7 @@ def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
     tmp_path, monkeypatch,
 ):
     from daecore import lifecycle_gate
-    from daecore.daemon import process_control as control
+    from daecore.daemon import replacement, trust
     from daecore.relay_support import identity
 
     released = []
@@ -428,24 +428,24 @@ def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
         lambda *_args, **_kwargs: SimpleNamespace(lease=lease, decision=None),
     )
     monkeypatch.setattr(
-        control,
+        trust,
         "resolve_endpoint",
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
     monkeypatch.setattr(identity, "tcp_alive", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
-        control, "daemon_health", lambda *_args, **_kwargs: {"service": "daecore"}
+        trust, "daemon_health", lambda *_args, **_kwargs: {"service": "daecore"}
     )
     monkeypatch.setattr(identity, "health_identifies_daecore", lambda _health: True)
     monkeypatch.setattr(
-        control, "request_replacement", lambda *_args, **_kwargs: "accepted",
+        replacement, "request_replacement", lambda *_args, **_kwargs: "accepted",
     )
     monkeypatch.setattr(
-        control, "owned_daemon_pid", lambda *_args, **_kwargs: 4242,
+        trust, "owned_daemon_pid", lambda *_args, **_kwargs: 4242,
     )
-    monkeypatch.setattr(control, "terminate", lambda pid, _start: pid == 4242)
-    monkeypatch.setattr(control, "wait_for_endpoint_down", lambda *_args: True)
-    monkeypatch.setattr(control, "pidfile_path", lambda: tmp_path / "daemon.pid")
+    monkeypatch.setattr(replacement, "terminate", lambda pid, _start: pid == 4242)
+    monkeypatch.setattr(replacement, "wait_for_endpoint_down", lambda *_args: True)
+    monkeypatch.setattr(trust, "pidfile_path", lambda: tmp_path / "daemon.pid")
 
     result = daemon_control.stop_disabled_daemon()
 
@@ -467,7 +467,7 @@ def _stop_helper_seams(
 ):
     """Wire `_stop_daemon_for_lifecycle`'s launcher seams; return the call log."""
     from daecore import lifecycle_gate
-    from daecore.daemon import process_control as control
+    from daecore.daemon import replacement, trust
     from daecore.relay_support import identity
 
     calls: dict = {'tcp_down': []}
@@ -478,7 +478,7 @@ def _stop_helper_seams(
         lambda *_args, **_kwargs: SimpleNamespace(lease=lease, decision=None),
     )
     monkeypatch.setattr(
-        control,
+        trust,
         "resolve_endpoint",
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
     )
@@ -486,26 +486,26 @@ def _stop_helper_seams(
         identity, "tcp_alive", lambda *_args, **_kwargs: tcp_alive
     )
     monkeypatch.setattr(
-        control, "daemon_health", lambda *_args, **_kwargs: {"service": "daecore"}
+        trust, "daemon_health", lambda *_args, **_kwargs: {"service": "daecore"}
     )
     monkeypatch.setattr(
         identity, "health_identifies_daecore", lambda _health: health_owned,
     )
     monkeypatch.setattr(
-        control,
+        replacement,
         "request_replacement",
         lambda *_args, **_kwargs: (calls.setdefault("drained", True), drain)[1],
     )
     monkeypatch.setattr(
-        control, "owned_daemon_pid", lambda *_args, **_kwargs: pid,
+        trust, "owned_daemon_pid", lambda *_args, **_kwargs: pid,
     )
     def terminate(pid, _start):
         calls.setdefault('terminated', []).append(pid)
         return terminate_ok
 
-    monkeypatch.setattr(control, "terminate", terminate)
+    monkeypatch.setattr(replacement, "terminate", terminate)
     monkeypatch.setattr(
-        control,
+        replacement,
         "wait_for_endpoint_down",
         lambda *args: (calls['tcp_down'].append(args), tcp_down_ok)[1],
     )
@@ -513,7 +513,7 @@ def _stop_helper_seams(
         lambda *args: (calls.setdefault('process_down', []).append(args),
                        process_exit_ok)[1],
     )
-    monkeypatch.setattr(control, "pidfile_path", lambda: tmp_path / "daemon.pid")
+    monkeypatch.setattr(trust, "pidfile_path", lambda: tmp_path / "daemon.pid")
     return calls
 
 
@@ -675,7 +675,7 @@ def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
     now-missing pidfile as proof of shutdown is the production race that left a
     headless watcher process alive after ``daecore disable``.
     """
-    from daecore.daemon import process_control as control
+    from daecore.daemon import replacement, trust
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
@@ -700,8 +700,8 @@ def test_stop_helper_captures_pid_before_drain_can_remove_pidfile(
         pidfile.unlink()
         return "accepted"
 
-    monkeypatch.setattr(control, "owned_daemon_pid", _pid_before_drain)
-    monkeypatch.setattr(control, "request_replacement", _drain)
+    monkeypatch.setattr(trust, "owned_daemon_pid", _pid_before_drain)
+    monkeypatch.setattr(replacement, "request_replacement", _drain)
 
     result = daemon_control.stop_disabled_daemon()
 

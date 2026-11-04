@@ -4,7 +4,7 @@ from contextlib import nullcontext
 
 import pytest
 
-from daecore.daemon import process_control, spawn_guard
+from daecore.daemon import spawn_guard, spawning, trust
 from daecore.relay_support import spawn_tracking, startup_files
 from daecore.relay_support.runtime_selection import DaemonRuntimeError
 from tests._helpers.broken_stream import BrokenStream
@@ -14,16 +14,16 @@ from tests._helpers.broken_stream import BrokenStream
 @pytest.mark.parametrize('outcome', ['peer', 'runtime'])
 def test_start_failure_note_keeps_its_result(tmp_path, monkeypatch, capsys, stream, outcome):
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **kwargs: None)
-    monkeypatch.setattr(process_control, 'wait_for_daemon', lambda *args, **kwargs: False)
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *args, **kwargs: False)
     monkeypatch.setattr(spawn_tracking, 'pending_spawn_message', lambda *_: None)
-    monkeypatch.setattr(process_control, 'home', lambda: tmp_path)
-    monkeypatch.setattr(process_control, 'spawn_lock', lambda **kwargs: nullcontext(outcome == 'runtime'))
-    monkeypatch.setattr(process_control.identity, 'tcp_alive', lambda *_: False)
+    monkeypatch.setattr(spawning, 'home', lambda: tmp_path)
+    monkeypatch.setattr(spawning, 'spawn_lock', lambda **kwargs: nullcontext(outcome == 'runtime'))
+    monkeypatch.setattr(trust.identity, 'tcp_alive', lambda *_: False)
 
     def refuse_runtime(*args, **kwargs):
         raise DaemonRuntimeError('runtime selection unavailable')
 
-    monkeypatch.setattr(process_control, 'spawn_detached', refuse_runtime)
+    monkeypatch.setattr(spawning, 'spawn_detached', refuse_runtime)
     with monkeypatch.context() as streams:
         if stream != 'normal':
             streams.setattr(sys, 'stderr', {
@@ -31,7 +31,7 @@ def test_start_failure_note_keeps_its_result(tmp_path, monkeypatch, capsys, stre
                 'broken-pipe': BrokenStream(BrokenPipeError('broken stderr')),
                 'missing': None,
             }[stream])
-        assert process_control.spawn_and_wait('127.0.0.1', 49371, False, budget_sec=5) is False
+        assert spawning.spawn_and_wait('127.0.0.1', 49371, False, budget_sec=5) is False
     output = capsys.readouterr()
     assert output.out == ''
     if stream == 'normal':

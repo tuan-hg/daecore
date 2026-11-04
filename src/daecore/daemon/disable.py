@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from daecore import envconf
+from daecore.daemon import replacement, trust
 from daecore.relay_support import processes
 
 
@@ -32,7 +33,7 @@ _IDENTITY_SETTLE_TIMEOUT_SEC = 1.0
 _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC = 10.0
 
 
-def _drop_stale_pidfile(control) -> None:
+def _drop_stale_pidfile() -> None:
     """Remove a pidfile whose recorded process is provably gone.
 
     A pidfile outliving its daemon is not inert: pids are reused, so a later
@@ -41,7 +42,7 @@ def _drop_stale_pidfile(control) -> None:
     anything unreadable or still running is left exactly as found.
     """
     try:
-        pidfile = control.pidfile_record()
+        pidfile = trust.pidfile_record()
         if pidfile is None:
             return
         pid = pidfile.pid
@@ -54,12 +55,12 @@ def _drop_stale_pidfile(control) -> None:
     try:
         from daecore.daemon.pidfile import remove_pidfile
 
-        remove_pidfile(control.pidfile_path(), expected_pid=pid)
+        remove_pidfile(trust.pidfile_path(), expected_pid=pid)
     except OSError:
         pass
 
 
-def _preserve_shutdown_identity(control, *, pid: int, host: str, port: int) -> None:
+def _preserve_shutdown_identity(*, pid: int, host: str, port: int) -> None:
     """Retain a durable handle when an owned daemon released its listener but lived.
 
     The serving process removes the ordinary pidfile when its HTTP main thread
@@ -75,7 +76,7 @@ def _preserve_shutdown_identity(control, *, pid: int, host: str, port: int) -> N
         write_pidfile,
     )
 
-    path = control.pidfile_path()
+    path = trust.pidfile_path()
     payload = {
         'schema': PIDFILE_SCHEMA,
         'state': STATE_SHUTDOWN_INCOMPLETE,
@@ -93,7 +94,6 @@ def _preserve_shutdown_identity(control, *, pid: int, host: str, port: int) -> N
 
 def stop_disabled_daemon() -> DaemonControlResult:
     """Stop the owned singleton and hold off racing daemon startups."""
-    from daecore.daemon import process_control as control
     from daecore.lifecycle_gate import (
         LifecycleGateError,
         LifecycleMode,
@@ -119,23 +119,23 @@ def stop_disabled_daemon() -> DaemonControlResult:
 
     lease = attempt.lease
     try:
-        _url, host, port, _explicit_url = control.resolve_endpoint()
+        _url, host, port, _explicit_url = trust.resolve_endpoint()
         if not identity.tcp_alive(host, port):
-            _drop_stale_pidfile(control)
+            _drop_stale_pidfile()
             return DaemonControlResult('absent', f'{host}:{port} was not running')
 
-        health = control.proof_health(host, port)
+        health = trust.proof_health(host, port)
         health_owned = identity.health_identifies_daecore(health)
         pid = (
-            control.owned_daemon_pid(host, port, health=health)
+            trust.owned_daemon_pid(host, port, health=health)
             if health_owned
             else None
         )
         if pid is None:
-            if control.wait_for_endpoint_down(
+            if replacement.wait_for_endpoint_down(
                 host, port, _IDENTITY_SETTLE_TIMEOUT_SEC,
             ):
-                _drop_stale_pidfile(control)
+                _drop_stale_pidfile()
                 return DaemonControlResult(
                     'absent',
                     f'{host}:{port} went away before ownership could be verified',
@@ -154,13 +154,13 @@ def stop_disabled_daemon() -> DaemonControlResult:
         # pidfile after drain turns that dangerous half-shutdown into
         # ``pid is None``, which no longer proves anything about the process
         # and therefore cannot close out a shutdown.
-        start = control.published_start_token(pid)
-        drain = control.request_replacement(host, port, expected_pid=pid)
+        start = trust.published_start_token(pid)
+        drain = replacement.request_replacement(host, port, expected_pid=pid)
         if drain == 'unproven':
             # The disable fence can make the captured daemon exit between
             # discovery and authentication. Observe absence without gaining
             # permission to signal a process or rewrite its identity record.
-            if (control.wait_for_endpoint_down(host, port, _IDENTITY_SETTLE_TIMEOUT_SEC)
+            if (replacement.wait_for_endpoint_down(host, port, _IDENTITY_SETTLE_TIMEOUT_SEC)
                     and processes.wait_for_process_exit(pid, _IDENTITY_SETTLE_TIMEOUT_SEC)):
                 return DaemonControlResult(
                     'absent',
@@ -181,11 +181,11 @@ def stop_disabled_daemon() -> DaemonControlResult:
         # down than to release its listener, so the port is asked -- with a
         # wider budget -- before the process is re-polled below. The port going
         # down is a precondition for a clean stop, never the proof of one.
-        terminated = control.stop_drained_daemon(host, port, pid, start)
+        terminated = replacement.stop_drained_daemon(host, port, pid, start)
         port_down = (
-            control.wait_for_endpoint_down(host, port)
+            replacement.wait_for_endpoint_down(host, port)
             if terminated
-            else control.wait_for_endpoint_down(
+            else replacement.wait_for_endpoint_down(
                 host, port, _DEGRADED_TCP_DOWN_TIMEOUT_SEC
             )
         )
@@ -208,9 +208,7 @@ def stop_disabled_daemon() -> DaemonControlResult:
             # would discard the only remaining handle on it — the exact state
             # `_drop_stale_pidfile` promises never to create. The pidfile
             # stays and the operator gets the pid.
-            _preserve_shutdown_identity(
-                control, pid=pid, host=host, port=port,
-            )
+            _preserve_shutdown_identity(pid=pid, host=host, port=port)
             return DaemonControlResult(
                 'error',
                 f'Daecore pid {pid} released {host}:{port} but did not exit; '
@@ -220,7 +218,7 @@ def stop_disabled_daemon() -> DaemonControlResult:
         try:
             from daecore.daemon.pidfile import remove_pidfile
 
-            if not remove_pidfile(control.pidfile_path(), expected_pid=pid):
+            if not remove_pidfile(trust.pidfile_path(), expected_pid=pid):
                 return DaemonControlResult(
                     'error',
                     'Daecore stopped, but its pidfile changed ownership before '

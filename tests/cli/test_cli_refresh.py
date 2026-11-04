@@ -1247,17 +1247,17 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
     )
     monkeypatch.setattr("daecore.daemon.spawn_guard.daemon_spawn_refusal", lambda: None)
     monkeypatch.setattr(
-        "daecore.daemon.process_control.resolve_endpoint",
+        "daecore.daemon.trust.resolve_endpoint",
         lambda: ("http://127.0.0.1:7424", "127.0.0.1", 7424, False),
     )
     health = iter((None, {"runtime_fingerprint": "new-runtime", "version": "1.2.3"}))
     monkeypatch.setattr(
-        "daecore.daemon.process_control.daemon_health",
+        "daecore.daemon.trust.daemon_health",
         lambda *_args, **_kwargs: next(health),
     )
     monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
-        "daecore.daemon.process_control.spawn_and_wait",
+        "daecore.daemon.spawning.spawn_and_wait",
         lambda *_a: True,
     )
 

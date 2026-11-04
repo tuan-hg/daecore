@@ -14,17 +14,17 @@ def test_install_readiness_uses_a_real_http_mcp_session(
     import mcp
     from mcp.client import streamable_http
 
-    from daecore.daemon import process_control
+    from daecore.daemon import replacement, trust
     from daecore.relay_support import identity
 
     session = mcp.ClientSession
     transport = streamable_http.streamable_http_client
-    trusted = process_control.daemon_trusted
+    trusted = trust.daemon_trusted
     endpoint = identity.endpoint_identity
     commands = request.getfixturevalue('install_commands')
     monkeypatch.setattr(mcp, 'ClientSession', session)
     monkeypatch.setattr(streamable_http, 'streamable_http_client', transport)
-    monkeypatch.setattr(process_control, 'daemon_trusted', trusted)
+    monkeypatch.setattr(trust, 'daemon_trusted', trusted)
     monkeypatch.setattr(identity, 'endpoint_identity', endpoint)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(('127.0.0.1', 0))
@@ -39,16 +39,16 @@ def test_install_readiness_uses_a_real_http_mcp_session(
         assert result.exit_code == 0, result
         assert result.readiness.verified, result.readiness
         assert result.readiness.status == 'memory-ready', result.readiness
-        assert process_control.daemon_trusted('127.0.0.1', port, explicit_url=False)
+        assert trust.daemon_trusted('127.0.0.1', port, explicit_url=False)
         # No controlled SDK response supplied this evidence.
         assert not {'connect', 'initialize', 'tools', 'health'}.intersection(
             call[0] for call in commands['calls']
         )
     finally:
-        pid = process_control.owned_daemon_pid('127.0.0.1', port)
+        pid = trust.owned_daemon_pid('127.0.0.1', port)
         if pid is not None:
             # Stop it as `daecore disable` does: an authenticated drain, then a
             # request to exit, which also works on macOS where no signal is sent.
-            start = process_control.published_start_token(pid)
-            assert process_control.request_replacement('127.0.0.1', port, expected_pid=pid) == 'accepted'
-            assert process_control.stop_drained_daemon('127.0.0.1', port, pid, start)
+            start = trust.published_start_token(pid)
+            assert replacement.request_replacement('127.0.0.1', port, expected_pid=pid) == 'accepted'
+            assert replacement.stop_drained_daemon('127.0.0.1', port, pid, start)

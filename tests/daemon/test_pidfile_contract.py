@@ -289,18 +289,18 @@ class CrossReaderTrustTests:
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.delenv('DAECORE_DAEMON_URL', raising=False)
-        from daecore.daemon import process_control as control
+        from daecore.daemon import trust
 
         write_pidfile(tmp_path / 'daemon.pid', _record())
-        assert control.pidfile_record().kind == 'current'
-        url, host, port, explicit = control.resolve_endpoint()
+        assert trust.pidfile_record().kind == 'current'
+        url, host, port, explicit = trust.resolve_endpoint()
         assert (host, port, explicit) == ('127.0.0.1', 7424, False)
 
     def test_launcher_reads_a_pre_schema_document_as_no_record(
         self, tmp_path, monkeypatch,
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore.daemon import process_control as control
+        from daecore.daemon import trust
         from daecore.relay_support import identity
 
         (tmp_path / 'daemon.pid').write_text(
@@ -317,9 +317,9 @@ class CrossReaderTrustTests:
             lambda *_a, **_k: {'pid': 4321, 'version': 'test', 'drain': {}},
         )
 
-        assert control.pidfile_record() is None
-        assert not control.daemon_trusted('127.0.0.1', 7424, explicit_url=False)
-        assert control.owned_daemon_pid(
+        assert trust.pidfile_record() is None
+        assert not trust.daemon_trusted('127.0.0.1', 7424, explicit_url=False)
+        assert trust.owned_daemon_pid(
             '127.0.0.1', 7424, health={'pid': 4321},
         ) is None
 
@@ -330,7 +330,7 @@ class CrossReaderTrustTests:
         self, tmp_path, monkeypatch, document,
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore.daemon import process_control as control
+        from daecore.daemon import trust
         from daecore.relay_support import identity
 
         (tmp_path / 'daemon.pid').write_text(
@@ -343,7 +343,7 @@ class CrossReaderTrustTests:
             lambda *_a, **_k: {'pid': 4321, 'version': 'test', 'drain': {}},
         )
 
-        assert not control.daemon_trusted('127.0.0.1', 7424, explicit_url=False)
-        assert control.owned_daemon_pid(
+        assert not trust.daemon_trusted('127.0.0.1', 7424, explicit_url=False)
+        assert trust.owned_daemon_pid(
             '127.0.0.1', 7424, health={'pid': 4321},
         ) == 4321

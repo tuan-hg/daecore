@@ -64,7 +64,7 @@ def test_spawn_refusal_without_stderr_never_writes_to_stdout(monkeypatch, capsys
 @pytest.mark.parametrize('entry', ['render', 'launcher-uninstall', 'launcher-maintenance',
                                   'launcher-peer-timeout', 'launcher-spawn-refusal', 'stdio'])
 def test_lifecycle_refusal_finishes_with_a_full_stderr_pipe(tmp_path, monkeypatch, entry):
-    from daecore.daemon import automatic_recovery, process_control, spawn_guard
+    from daecore.daemon import automatic_recovery, spawn_guard, spawning, trust
     from daecore.relay_support import identity, spawn_tracking, startup
     from daecore.server import transport
     from tests.scripts.mcp_launcher._support import load_launcher
@@ -81,19 +81,19 @@ def test_lifecycle_refusal_finishes_with_a_full_stderr_pipe(tmp_path, monkeypatc
         if entry in ('launcher-peer-timeout', 'launcher-spawn-refusal'):
             monkeypatch.delenv('DAECORE_DAEMON_URL', raising=False)
             monkeypatch.setenv('DAECORE_DAEMON_MODE', 'auto')
-            monkeypatch.setattr(process_control, 'resolve_endpoint',
+            monkeypatch.setattr(trust, 'resolve_endpoint',
                                 lambda: ('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False))
             monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_kw: False)
             monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_kw: None)
-            monkeypatch.setattr(process_control, 'spawn_lock',
+            monkeypatch.setattr(spawning, 'spawn_lock',
                                 lambda **_kw: nullcontext(entry == 'launcher-spawn-refusal'))
-            monkeypatch.setattr(process_control, 'peer_spawn_wait_timeout', lambda: 0)
+            monkeypatch.setattr(spawning, 'peer_spawn_wait_timeout', lambda: 0)
             monkeypatch.setattr(spawn_tracking, 'pending_spawn_message', lambda *_a: None)
 
             def cannot_spawn(*_args, **_kwargs):
                 raise runtime_selection.DaemonRuntimeError('runtime is not available')
 
-            monkeypatch.setattr(process_control, 'spawn_detached', cannot_spawn)
+            monkeypatch.setattr(spawning, 'spawn_detached', cannot_spawn)
 
         def refuse():
             with pytest.raises(SystemExit) as caught:

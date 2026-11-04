@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from daecore.daemon import process_control
+from daecore.daemon import spawning
 from daecore.relay_support import spawn_tracking, startup
 from tests._helpers.processes import kill_process_tree
 from tests.relay._support import RELAY_FILE, load_relay
@@ -261,15 +261,15 @@ def test_elected_relay_death_after_launch_leaves_one_serving_daemon(tmp_path):
         assert len(list(tmp_path.glob('serving-*'))) == 1
 
 
-def test_relay_and_process_control_share_the_same_lock_in_both_directions():
+def test_relay_and_package_share_the_same_lock_in_both_directions():
     relay = load_relay()
-    with process_control.spawn_lock(timeout_sec=.1) as held:
+    with spawning.spawn_lock(timeout_sec=.1) as held:
         assert held
         with relay.daemon_spawn_election(relay.daecore_home()) as elected:
             assert not elected
     with relay.daemon_spawn_election(relay.daecore_home()) as elected:
         assert elected
-        with process_control.spawn_lock(timeout_sec=.01) as held:
+        with spawning.spawn_lock(timeout_sec=.01) as held:
             assert not held
 
 
@@ -281,7 +281,7 @@ def test_each_spawner_leaves_the_bytes_it_always_wrote():
     with relay.daemon_spawn_election(home) as elected:
         assert elected
     assert path.read_bytes() == b''
-    with process_control.spawn_lock(timeout_sec=.1) as held:
+    with spawning.spawn_lock(timeout_sec=.1) as held:
         assert held
     assert path.stat().st_size < 64, 'the record is written at the start of the file'
     record = path.read_bytes()
@@ -304,7 +304,7 @@ def test_a_refused_settlement_is_never_retried_as_contention(monkeypatch):
         return False
 
     monkeypatch.setattr(spawn_tracking, 'settle_pending_spawn', refuse)
-    with process_control.spawn_lock(timeout_sec=1.0) as held:
+    with spawning.spawn_lock(timeout_sec=1.0) as held:
         assert held is False
     assert attempts == [False]
 
@@ -350,7 +350,7 @@ def test_a_record_fault_or_failed_settlement_releases_the_lock(monkeypatch, caps
     # The lock is already held when its record cannot be written.
     with monkeypatch.context() as patched:
         patched.setattr(os, 'fdopen', keep)
-        with process_control.spawn_lock(timeout_sec=1.0) as held:
+        with spawning.spawn_lock(timeout_sec=1.0) as held:
             assert held is False
     assert 'cannot acquire spawn lock' in capsys.readouterr().err
     assert opened and all(handle.closed for handle in opened)
@@ -362,7 +362,7 @@ def test_a_record_fault_or_failed_settlement_releases_the_lock(monkeypatch, caps
 
     with monkeypatch.context() as patched:
         patched.setattr(spawn_tracking, 'settle_pending_spawn', broken)
-        with pytest.raises(RuntimeError, match='settlement failed'), process_control.spawn_lock(timeout_sec=1.0):
+        with pytest.raises(RuntimeError, match='settlement failed'), spawning.spawn_lock(timeout_sec=1.0):
             pass
     with relay.daemon_spawn_election(relay.daecore_home()) as elected:
         assert elected
@@ -393,7 +393,7 @@ def test_a_failing_close_never_replaces_the_election_outcome(monkeypatch):
         return CloseFails(handle) if mode == 'r+' else handle
 
     monkeypatch.setattr(os, 'fdopen', spawn_lock_open)
-    with process_control.spawn_lock(timeout_sec=1.0) as held:
+    with spawning.spawn_lock(timeout_sec=1.0) as held:
         assert held is True
 
 
@@ -402,7 +402,7 @@ def test_losing_relay_never_probes_the_lifecycle_lock(monkeypatch):
     monkeypatch.setattr(relay, '_local_daemon_identity', lambda *_a: False)
     monkeypatch.setattr(relay, '_native_lifecycle_spawn_refusal', lambda: pytest.fail('observer took lifecycle lock'))
     monkeypatch.setattr(relay, 'spawn_daemon_process', lambda *_a, **_k: pytest.fail('loser spawned'))
-    with process_control.spawn_lock(timeout_sec=.1) as held:
+    with spawning.spawn_lock(timeout_sec=.1) as held:
         assert held
         assert not relay.maybe_spawn_daemon('127.0.0.1', 1234, .03)
 

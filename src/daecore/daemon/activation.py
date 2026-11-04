@@ -59,7 +59,7 @@ def request_daemon_stop() -> bool:
     promotion-handoff pidfile shapes therefore have to agree with a live
     Daecore health response, including the PID, before a signal is sent.
     """
-    from daecore.daemon import process_control as control
+    from daecore.daemon import replacement, trust
     from daecore.daemon.pidfile import read_pidfile, remove_pidfile
     from daecore.relay_support import identity
 
@@ -76,7 +76,7 @@ def request_daemon_stop() -> bool:
         # the stop; status intentionally hides untrusted listeners, so the
         # caller's later `alive` check cannot make this distinction here.
         try:
-            _url, host, port, explicit = control.resolve_endpoint()
+            _url, host, port, explicit = trust.resolve_endpoint()
         except (TypeError, ValueError, OSError):
             return False
         if not explicit and identity.tcp_alive(host, port):
@@ -116,7 +116,7 @@ def request_daemon_stop() -> bool:
                 "run `daecore restart` and try again"
             )
         return False
-    health = control.proof_health(host, port)
+    health = trust.proof_health(host, port)
     if not identity.health_identifies_daecore(health):
         raise RuntimeError(
             f"{host}:{port} is live but does not prove Daecore identity; no "
@@ -131,8 +131,8 @@ def request_daemon_stop() -> bool:
             "Daecore health and its pidfile identify different processes; no "
             "process was stopped"
         ) from exc
-    start = control.published_start_token(record.pid)
-    drain = control.request_replacement(host, port, expected_pid=record.pid)
+    start = trust.published_start_token(record.pid)
+    drain = replacement.request_replacement(host, port, expected_pid=record.pid)
     if drain == "unproven":
         raise RuntimeError(
             "Daecore identity could not be authenticated; no process was "
@@ -142,9 +142,9 @@ def request_daemon_stop() -> bool:
         raise RuntimeError(
             "the running Daecore refused replacement; no process was stopped"
         )
-    if not control.stop_drained_daemon(host, port, record.pid, start):
+    if not replacement.stop_drained_daemon(host, port, record.pid, start):
         raise RuntimeError(f"Daecore pid {record.pid} did not exit")
-    if not control.wait_for_endpoint_down(host, port):
+    if not replacement.wait_for_endpoint_down(host, port):
         raise RuntimeError(f"{host}:{port} remained live after Daecore shut down")
     # A forced process exit cannot run the daemon's own finally block. Remove
     # only the record still owned by that stopped PID; a concurrent successor
