@@ -43,9 +43,6 @@ from daecore.memory.correction_state import (
     review_retirement,
 )
 from daecore.memory.correction_undo import (
-    prepare_cancellation_inverse as prepare_cancellation_inverse,
-)
-from daecore.memory.correction_undo import (
     revert_correction as revert_correction,
 )
 from daecore.memory.records.annotations import active_annotations

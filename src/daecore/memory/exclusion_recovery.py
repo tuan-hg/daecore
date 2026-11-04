@@ -1,7 +1,7 @@
 """Compose cancellation inverses and erasure in one unpublished canonical writer."""
 from __future__ import annotations
 
-from daecore.memory.correction import prepare_cancellation_inverse
+from daecore.memory.correction_undo import InverseEvidence, prepare_cancellation_inverse
 from daecore.memory.records.exclusion_identity import instance_commitment
 from daecore.memory.records.validation import validate_record
 
@@ -23,8 +23,9 @@ def converge_exclusions(store, exclusions, *, source_references, deadline, admit
         participants = {key: store.database.get_record(instances[key]) if key in instances else None
                         for key in decision.reference_map}
         changed, events, _result, _dependencies = prepare_cancellation_inverse(
-            store, decision, participants, exclusions=state, source_references=source_references,
-            proof_deadline=deadline, recovery=True, applied_cancellations=applied, removing_instances=removing,
+            store, decision, participants,
+            InverseEvidence(state, source_references, deadline, applied_cancellations=applied, removing_instances=removing),
+            recovery=True,
         )
         for record in changed:
             validate_record(record)
