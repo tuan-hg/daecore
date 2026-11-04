@@ -8,7 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import update
+from daecore.daemon import (
+    candidate_checks,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK = ['-I', '-B', '-X', 'utf8', '-m', 'daecore.server.candidate_check']
@@ -26,7 +28,7 @@ def test_probe_checks_the_candidate_before_dependencies(tmp_path, monkeypatch) -
 
     monkeypatch.setattr('subprocess.run', fake_run)
     monkeypatch.setattr(package_install, 'uv_executable', lambda _: '/tools/uv')
-    update.validate_runtime_candidate(tmp_path / 'candidate')
+    candidate_checks.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 2
     assert calls[0][0][1:] == CHECK
@@ -56,7 +58,7 @@ def test_probe_uses_live_home_without_source_import_overrides(
         return SimpleNamespace(returncode=0, stdout=ANSWER_OK, stderr='')
 
     monkeypatch.setattr('subprocess.run', fake_run)
-    update.validate_runtime_candidate(tmp_path / 'candidate')
+    candidate_checks.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert [Path(env['DAECORE_HOME']) for env in environments] == [live_home, live_home]
     assert all('PYTHONPATH' not in env for env in environments)
@@ -110,7 +112,7 @@ def test_dependency_check_reads_installed_metadata_despite_uv_configuration(
     monkeypatch.setattr(subprocess, 'run', run_only_the_dependency_check)
 
     with pytest.raises(RuntimeError, match='daecore-absent-requirement'):
-        update.validate_runtime_candidate(candidate)
+        candidate_checks.validate_runtime_candidate(candidate)
 
 
 def test_a_missing_uv_is_reported_by_the_dependency_check_after_the_other_probes(
@@ -126,7 +128,7 @@ def test_a_missing_uv_is_reported_by_the_dependency_check_after_the_other_probes
     monkeypatch.setattr(package_install, 'uv_executable', lambda _: None)
 
     with pytest.raises(RuntimeError, match='dependency check could not run: the uv installer'):
-        update.validate_runtime_candidate(tmp_path / 'candidate')
+        candidate_checks.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 1, 'the candidate check ran first'
 
@@ -143,7 +145,7 @@ def test_probe_reports_dependency_failure(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr('subprocess.run', lambda *_args, **_kwargs: next(results))
 
     with pytest.raises(RuntimeError, match='broken-package requires'):
-        update.validate_runtime_candidate(tmp_path / 'candidate')
+        candidate_checks.validate_runtime_candidate(tmp_path / 'candidate')
 
 
 def test_probe_reports_live_state_incompatibility_before_dependency_check(
@@ -165,7 +167,7 @@ def test_probe_reports_live_state_incompatibility_before_dependency_check(
     monkeypatch.setattr('subprocess.run', fake_run)
 
     with pytest.raises(RuntimeError, match='stored-state compatibility failed: .*schema version 2'):
-        update.validate_runtime_candidate(tmp_path / 'candidate')
+        candidate_checks.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 1
     assert calls[0][1:] == CHECK
@@ -187,7 +189,7 @@ def test_a_candidate_answer_outside_the_protocol_fails_closed(stdout, returncode
     monkeypatch.setattr('subprocess.run', fake_run)
 
     with pytest.raises(RuntimeError, match='candidate check failed: '):
-        update.validate_runtime_candidate(tmp_path / 'candidate')
+        candidate_checks.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 1, 'nothing runs after a broken answer'
 
@@ -226,7 +228,7 @@ def test_state_compatibility_skips_key_resolution_when_state_is_absent(
         lambda **_kwargs: pytest.fail('an empty home must not resolve a key'),
     )
 
-    assert update.validate_runtime_state_compatibility(config) is None
+    assert candidate_checks.validate_runtime_state_compatibility(config) is None
 
 
 def _registry():
@@ -301,7 +303,7 @@ def test_state_compatibility_names_a_saved_file_from_another_version(label, tmp_
     config = SimpleNamespace(memory_root=home / 'memory')
     with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
         path, key = PLAIN_STATE[label]()
-    update.validate_runtime_state_compatibility(config)
+    candidate_checks.validate_runtime_state_compatibility(config)
 
     text = path.read_text(encoding='utf-8')
     if path.suffix == '.toml':
@@ -314,7 +316,7 @@ def test_state_compatibility_names_a_saved_file_from_another_version(label, tmp_
     path.write_text(older, encoding='utf-8')
 
     with pytest.raises(RuntimeError, match=re.escape(f'this runtime cannot read the {label} at {path}: ')):
-        update.validate_runtime_state_compatibility(config)
+        candidate_checks.validate_runtime_state_compatibility(config)
 
 
 def test_state_compatibility_opens_the_memory_store_at_its_exact_schema(
@@ -333,12 +335,12 @@ def test_state_compatibility_opens_the_memory_store_at_its_exact_schema(
     config = load_config()
     with closing(MemoryStore(config)):
         pass
-    update.validate_runtime_state_compatibility(config)
+    candidate_checks.validate_runtime_state_compatibility(config)
 
     # A runtime one store schema ahead meets the store this one wrote.
     monkeypatch.setattr(store_schema, 'ENCRYPTED_SCHEMA_VERSION', store_schema.ENCRYPTED_SCHEMA_VERSION + 1)
     with pytest.raises(RuntimeError, match='cannot read the memory store at .*schema version mismatch'):
-        update.validate_runtime_state_compatibility(config)
+        candidate_checks.validate_runtime_state_compatibility(config)
 
 
 @pytest.mark.parametrize(
@@ -412,6 +414,6 @@ def test_candidate_interpreter_executes_the_state_compatibility_probe(
     candidate_root = Path(sys.executable).resolve().parents[1]
 
     with pytest.raises(RuntimeError, match=expected):
-        update.validate_runtime_candidate(candidate_root)
+        candidate_checks.validate_runtime_candidate(candidate_root)
 
     assert len(calls) == 1

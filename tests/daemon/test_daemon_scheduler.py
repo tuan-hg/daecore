@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.config import UpdatesConfig
+from daecore.daemon import release_notices
 from daecore.daemon.scheduler import (
     DEFERRED,
     SCHEDULER_STATE_VERSION,
@@ -394,7 +395,7 @@ def test_the_scheduler_loop_wakes_for_a_census_follow_up(monkeypatch, tmp_path):
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
-    monkeypatch.setattr('daecore.daemon.update.start_release_notice_refresh', lambda: None)
+    monkeypatch.setattr('daecore.daemon.release_notices.start_release_notice_refresh', lambda: None)
     monkeypatch.setattr(daemon_services, '_SHORTEST_WAKE_SEC', 0.05)
     monkeypatch.setattr(resource_observation, 'CUT_SHORT_RETRY_SEC', 0.1)
     censuses = []
@@ -443,7 +444,7 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
         import daecore.daemon.services as daemon_services
 
-        monkeypatch.setattr('daecore.daemon.update.start_release_notice_refresh',
+        monkeypatch.setattr('daecore.daemon.release_notices.start_release_notice_refresh',
                             lambda: pytest.fail('disabled checks must not start a probe'))
 
         cfg = SimpleNamespace(updates=UpdatesConfig(check=False))
@@ -480,8 +481,8 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
+
         import daecore.daemon.services as daemon_services
-        import daecore.daemon.update as update
 
         cfg = SimpleNamespace(updates=UpdatesConfig(check=True))
         calls = []
@@ -496,7 +497,7 @@ class DaemonCommandSchedulerWiringTests:
             calls.append(current.descriptor.operation_type if current else None)
 
         monkeypatch.setattr(
-            update,
+            release_notices,
             'start_release_notice_refresh',
             record_release_refresh,
         )
@@ -515,15 +516,15 @@ class DaemonCommandSchedulerWiringTests:
     def test_artifact_prune_runs_under_its_registered_operation(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
+
         import daecore.daemon.services as daemon_services
-        import daecore.daemon.update as update
         import daecore.storage.janitor as janitor
         from daecore.operations.context import current_operation_context
         from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
         observed = []
         stop = threading.Event()
-        monkeypatch.setattr(update, 'start_release_notice_refresh', lambda: None)
+        monkeypatch.setattr(release_notices, 'start_release_notice_refresh', lambda: None)
 
         def collect_disposable(_home, **_kwargs):
             current = current_operation_context()
@@ -547,7 +548,7 @@ def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
-    monkeypatch.setattr('daecore.daemon.update.start_release_notice_refresh', lambda: None)
+    monkeypatch.setattr('daecore.daemon.release_notices.start_release_notice_refresh', lambda: None)
     monkeypatch.setattr('daecore.daemon.resource_observation.refresh_resources', lambda _, **_kwargs: None)
     create_thread = threading.Thread
     threads = []

@@ -42,7 +42,7 @@ corpus pause and setup records. A file it cannot read stops the update with that
 file's path, and nothing changes. The index is rebuilt and restore checks each
 checkpoint, so the update leaves both out. A new exact-version file joins
 `validate_runtime_state_compatibility` in
-[daemon/update.py](../../src/daecore/daemon/update.py).
+[daemon/candidate_checks.py](../../src/daecore/daemon/candidate_checks.py).
 
 The supported format of a file is not evidence of the format already installed.
 A source test cannot establish which bytes an installation holds. Do not relabel

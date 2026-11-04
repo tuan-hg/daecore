@@ -287,7 +287,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         test_owner='tests/daemon/test_runtime_candidate_validation.py', rows={
             'src/daecore/server/candidate_check.py:CANDIDATE_CHECK_SCHEMA':
                 'update.candidate-check',
-            'src/daecore/daemon/update.py:_CANDIDATE_CHECK_SCHEMA':
+            'src/daecore/daemon/candidate_checks.py:_CANDIDATE_CHECK_SCHEMA':
                 'update.candidate-check',
         },
     ),

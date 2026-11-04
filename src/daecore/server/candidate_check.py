@@ -23,7 +23,7 @@ CANDIDATE_CHECK_SCHEMA = 1
 
 def _stored_state() -> None:
     from daecore.config import load_daemon_config
-    from daecore.daemon.update import validate_runtime_state_compatibility
+    from daecore.daemon.candidate_checks import validate_runtime_state_compatibility
 
     validate_runtime_state_compatibility(load_daemon_config())
 

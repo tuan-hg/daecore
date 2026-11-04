@@ -4,7 +4,9 @@ from __future__ import annotations
 import os
 
 from daecore import held_lock
-from daecore.daemon import update
+from daecore.daemon import (
+    update_ownership,
+)
 from daecore.relay_support import identity
 
 
@@ -30,6 +32,6 @@ def test_context_manager_releases(tmp_path):
 
 
 def test_update_lock_reuses_the_shared_held_handle_primitive(tmp_path):
-    lock = update.acquire_update_lock(tmp_path / 'update.lock')
+    lock = update_ownership.acquire_update_lock(tmp_path / 'update.lock')
     assert isinstance(lock, held_lock.HeldFileLock)
     lock.release()

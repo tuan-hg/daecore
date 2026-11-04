@@ -61,12 +61,16 @@ LAYERS = {
             'daecore.daemon.uninstall_transaction',
         ),
         'switching': (
+            'daecore.daemon.candidate_checks',
+            'daecore.daemon.embedding_transition',
+            'daecore.daemon.release_notices',
             'daecore.daemon.runtime_change',
+            'daecore.daemon.runtime_install',
             'daecore.daemon.runtime_retirement',
             'daecore.daemon.runtime_switch',
             'daecore.daemon.spawn_guard',
             'daecore.daemon.status',
-            'daecore.daemon.update',
+            'daecore.daemon.update_ownership',
         ),
         'daemon_control': (
             'daecore.daemon.disable',
@@ -200,7 +204,7 @@ def test_imports_point_down_the_layers(package):
 @pytest.mark.parametrize(
     ('source', 'target', 'kind'),
     [
-        ('daecore.daemon.identity', 'daecore.daemon.update', 'deferred'),
+        ('daecore.daemon.identity', 'daecore.daemon.update_ownership', 'deferred'),
         ('daecore.daemon.spawning', 'daecore.daemon.automatic_recovery', 'deferred'),
         ('daecore.daemon.update_transaction', 'daecore.daemon.activation', 'deferred'),
         ('daecore.inference.hardware', 'daecore.inference.accelerator', 'module'),

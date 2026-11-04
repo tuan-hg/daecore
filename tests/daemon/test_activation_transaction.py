@@ -8,9 +8,14 @@ from pathlib import Path
 import pytest
 
 from daecore import paths
-from daecore.daemon import activation, runtime, runtime_switch, update_state
-from daecore.daemon import update as daemon_update
-from daecore.daemon.update import InstallOutcome
+from daecore.daemon import (
+    activation,
+    runtime,
+    runtime_switch,
+    update_ownership,
+    update_state,
+)
+from daecore.daemon.runtime_install import InstallOutcome
 from daecore.inference import profile as execution_profile
 
 pytestmark = pytest.mark.usefixtures("_activation_home", "runtime_replacement_authority")
@@ -189,7 +194,7 @@ class TestCandidateStaging:
         assert not update_transaction.active_path().exists()
 
     def test_real_update_lock_refuses_competing_owner(self):
-        held = daemon_update.acquire_update_lock(runtime_switch.update_lock_path())
+        held = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
         assert held is not None
         try:
             assert _run(_request(), _Seams()).status == 'refused-busy'

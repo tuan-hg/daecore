@@ -599,7 +599,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 home_activation.bind_process_home(result.plan.activation)
             fence.daemon_was_running = False
             fence.config = _relocation_identity_config(target)
-            from daecore.daemon.update import validate_runtime_candidate
+            from daecore.daemon.candidate_checks import validate_runtime_candidate
             from daecore.relay_support.runtime_selection import select_runtime
 
             selected = select_runtime(target)

@@ -14,11 +14,14 @@ import pytest
 def test_a_page_breach_closes_only_once_no_update_can_roll_back(
     tmp_path, monkeypatch, updating, intact, expected, checked,
 ) -> None:
-    from daecore.daemon import services, update
+    from daecore.daemon import (
+        services,
+        update_ownership,
+    )
     from daecore.storage import integrity
 
     calls = []
-    monkeypatch.setattr(update, 'update_in_progress', lambda: updating)
+    monkeypatch.setattr(update_ownership, 'update_in_progress', lambda: updating)
     monkeypatch.setattr(integrity, 'pages_proven_intact', lambda home: calls.append(home) or intact)
 
     assert services.page_breach_disproved(tmp_path) is expected

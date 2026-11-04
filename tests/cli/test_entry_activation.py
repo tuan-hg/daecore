@@ -95,7 +95,7 @@ def test_interactive_command_renders_only_a_precomputed_release_notice(monkeypat
     args = argparse.Namespace(cmd="status", json=False, format=None)
 
     with mock.patch(
-        "daecore.daemon.update.claim_human_release_notice",
+        "daecore.daemon.release_notices.claim_human_release_notice",
         return_value="Daecore 1.2.0 is available.",
     ) as claim, mock.patch("daecore.term.state_notice") as notice:
         _dispatch._maybe_release_notice(args)
@@ -124,7 +124,7 @@ def test_release_notice_never_touches_update_machine_output_or_pipes(
 ):
     monkeypatch.setattr(_dispatch.sys, "stdout", _TTY(interactive=interactive))
     with mock.patch(
-        "daecore.daemon.update.claim_human_release_notice",
+        "daecore.daemon.release_notices.claim_human_release_notice",
     ) as claim:
         _dispatch._maybe_release_notice(args)
     claim.assert_not_called()

@@ -238,7 +238,7 @@ def prepare_request(request, candidate: Path, *, explicit_accelerator: bool = Fa
 
 
 def _child_environment() -> dict[str, str]:
-    from daecore.daemon.update import update_convergence_environment
+    from daecore.daemon.update_ownership import update_convergence_environment
 
     env = child_environment(handoff=update_convergence_environment())
     for name in ("PYTHONPATH", "PYTHONHOME"):
@@ -344,7 +344,8 @@ def _refuse_unstarted(journal: _Journal, summary: str, exc: BaseException, *,
 def dispatch(*, update_lock, journal_id: str | None = None, restart_service: bool = True):
     """Run the selected candidate once; custody and execution use real locks."""
     from daecore import term
-    from daecore.daemon.runtime_switch import ActivationOutcome, candidate_exe, update_lock_path
+    from daecore.daemon.runtime_switch import ActivationOutcome, candidate_exe
+    from daecore.daemon.update_ownership import update_lock_path
     from daecore.lifecycle_gate import process_start_identity
     from daecore.operations.runtime import yield_operation_admission
     from daecore.subprocesses import console_handoff_kwargs
@@ -407,7 +408,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
 
 def recover_pending(*, update_lock=None, restart_service: bool = True):
     """Route abandoned maintenance to its pinned package before fence adoption."""
-    from daecore.daemon.runtime_switch import update_lock_path
+    from daecore.daemon.update_ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
 
     if not file_probe.path_exists(active_path()):
@@ -1310,7 +1311,7 @@ def _execute(request, directory, *, restart_service: bool = True):
 def main(argv=None) -> int:
     capture_handoffs()
     from daecore import term
-    from daecore.daemon.update import update_owner_is_live
+    from daecore.daemon.update_ownership import update_owner_is_live
     from daecore.held_lock import acquire_held_lock
 
     args = list(sys.argv[1:] if argv is None else argv)

@@ -19,13 +19,14 @@ from daecore import package_build
 from daecore.cli.commands import update as up
 from daecore.daemon import (
     activation,
+    embedding_transition,
+    release_notices,
     runtime,
     runtime_change,
     runtime_switch,
-    update,
+    update_ownership,
     update_state,
 )
-from daecore.daemon import update as daemon_update
 from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
@@ -103,10 +104,10 @@ class CmdUpdateFlowTests:
                 'daecore.inference.accelerator.verify_runtime_provider',
                 return_value=(True, ''),
             ),
-            mock.patch('daecore.daemon.update.validate_runtime_candidate'),
+            mock.patch('daecore.daemon.candidate_checks.validate_runtime_candidate'),
             mock.patch(
-                'daecore.daemon.update.poll_pypi_latest',
-                return_value=update.VersionPollResult(latest_version='1.0.0'),
+                'daecore.daemon.release_notices.poll_pypi_latest',
+                return_value=release_notices.VersionPollResult(latest_version='1.0.0'),
             ),
             mock.patch.object(up, '_published_code_current', return_value=True),
             mock.patch(
@@ -115,7 +116,7 @@ class CmdUpdateFlowTests:
             ),
             # A published-runtime flow is reachable only when an index resolved
             # this runtime; the test interpreter has no daecore distribution.
-            mock.patch.object(update, 'direct_artifact_origin', return_value=None),
+            mock.patch.object(release_notices, 'direct_artifact_origin', return_value=None),
         )
         with contextlib.ExitStack() as stack:
             for patcher in patchers:
@@ -232,7 +233,7 @@ class CmdUpdateFlowTests:
                     up, '_published_code_current', return_value=False,
                 ))
                 patches.enter_context(mock.patch(
-                    'daecore.daemon.update.default_runtime_root',
+                    'daecore.daemon.runtime_install.default_runtime_root',
                     return_value=runtime_root,
                 ))
                 patches.enter_context(mock.patch.object(
@@ -246,8 +247,8 @@ class CmdUpdateFlowTests:
                     up.update_build, 'source_wheels', return_value=contextlib.nullcontext(None),
                 ))
                 patches.enter_context(mock.patch(
-                    'daecore.daemon.update.poll_pypi_latest',
-                    return_value=update.VersionPollResult(latest_version=latest_version),
+                    'daecore.daemon.release_notices.poll_pypi_latest',
+                    return_value=release_notices.VersionPollResult(latest_version=latest_version),
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.inference.hardware.inspect_runtime_identity',
@@ -255,7 +256,7 @@ class CmdUpdateFlowTests:
                     side_effect=runtime_mode_error,
                 ))
                 patches.enter_context(mock.patch(
-                    'daecore.daemon.update.validate_runtime_candidate',
+                    'daecore.daemon.candidate_checks.validate_runtime_candidate',
                 ))
                 patches.enter_context(mock.patch.object(
                     up,
@@ -289,16 +290,16 @@ class CmdUpdateFlowTests:
                     side_effect=_transition,
                 ))
                 if served_compat_contract != '__active__':
-                    if served_compat_contract is daemon_update._UNREADABLE_EMBEDDING_IDENTITY:
-                        served = daemon_update._UNREADABLE_EMBEDDING_IDENTITY
+                    if served_compat_contract is embedding_transition._UNREADABLE_EMBEDDING_IDENTITY:
+                        served = embedding_transition._UNREADABLE_EMBEDDING_IDENTITY
                     else:
-                        served = None if served_compat_contract is None else daemon_update.ServedEmbeddingIdentity(
+                        served = None if served_compat_contract is None else embedding_transition.ServedEmbeddingIdentity(
                             str(served_compat_contract), 'CPUExecutionProvider', 'int8-cpu', 'int8-cpu', 7,
                         )
                     effect = {'side_effect': served_compat_contract} if isinstance(
                         served_compat_contract, BaseException,
                     ) else {'return_value': served}
-                    patches.enter_context(mock.patch.object(daemon_update, 'index_embedding_identity', **effect))
+                    patches.enter_context(mock.patch.object(embedding_transition, 'index_embedding_identity', **effect))
                 rc = up.cmd_update(self._args(
                     no_restart=no_restart,
                     skip_models=skip_models,
@@ -333,16 +334,16 @@ class CmdUpdateFlowTests:
 
         def _poll():
             order.append('currency')
-            return update.VersionPollResult(latest_version='1.0.0')
+            return release_notices.VersionPollResult(latest_version='1.0.0')
 
         stderr, stdout = io.StringIO(), io.StringIO()
         with mock.patch.object(
                  up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
              mock.patch(
-                 'daecore.daemon.update.acquire_update_lock', side_effect=_acquire,
+                 'daecore.daemon.update_ownership.acquire_update_lock', side_effect=_acquire,
              ) as acquire, \
              mock.patch(
-                 'daecore.daemon.update.poll_pypi_latest', side_effect=_poll,
+                 'daecore.daemon.release_notices.poll_pypi_latest', side_effect=_poll,
              ), \
              mock.patch.object(up, '_templates_current', return_value=True), \
              mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
@@ -598,8 +599,8 @@ class CmdUpdateFlowTests:
                      'daecore.daemon.activation.run_update_transition',
                      side_effect=_committed_transition(requests, promoted),
                  ), \
-                 mock.patch('daecore.daemon.update.poll_pypi_latest',
-                            return_value=update.VersionPollResult(latest_version='9.9.9')), \
+                 mock.patch('daecore.daemon.release_notices.poll_pypi_latest',
+                            return_value=release_notices.VersionPollResult(latest_version='9.9.9')), \
                  mock.patch.object(up, '_published_code_current', return_value=False), \
                  mock.patch('daecore.__version__', '9.9.8'), \
                  mock.patch(
@@ -838,7 +839,7 @@ class CmdUpdateFlowTests:
             current_runtime_name='daecore-9.9.8+vulkan',
             provider_results=((True, 'provider execution probe'),),
             profile_record=False,
-            served_compat_contract=daemon_update._UNREADABLE_EMBEDDING_IDENTITY,
+            served_compat_contract=embedding_transition._UNREADABLE_EMBEDDING_IDENTITY,
         )
         assert rc == 0
         assert self._transition_calls == 1
@@ -854,7 +855,7 @@ class CmdUpdateFlowTests:
         assert result.rc == 0
         assert result.order[:2] == ['lock', 'currency']
         assert result.order[-1] == 'release'
-        result.acquire.assert_called_once_with(runtime_switch.update_lock_path())
+        result.acquire.assert_called_once_with(update_ownership.update_lock_path())
         result.transition.assert_not_called()
 
     def test_command_lock_spans_post_commit_convergence(self):
@@ -868,7 +869,7 @@ class CmdUpdateFlowTests:
         def run(_cmd):
             assert not released
 
-        with mock.patch.object(update, 'acquire_update_lock', return_value=lock):
+        with mock.patch.object(update_ownership, 'acquire_update_lock', return_value=lock):
             rc, _calls = self._run_full(run_override=run)
         assert rc == 0
         assert released
@@ -918,7 +919,11 @@ class CmdUpdateFlowTests:
         assert 'Checking the installed version' not in '\n'.join(visible)
 
     def _assert_bare_published_same_version(self, out):
-        from daecore.daemon import update as au
+        from daecore.daemon import (
+            candidate_checks,
+            release_notices,
+            update_ownership,
+        )
 
         plan = up.UpdatePlan(
             venv_root=Path('C:/u/pipx/venvs/daecore'),
@@ -943,9 +948,9 @@ class CmdUpdateFlowTests:
         with mock.patch.object(up, 'build_plan', return_value=plan), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=active), \
              mock.patch.object(
-                 au,
+                 release_notices,
                  'poll_pypi_latest',
-                 return_value=au.VersionPollResult(latest_version='1.2.3'),
+                 return_value=release_notices.VersionPollResult(latest_version='1.2.3'),
              ) as poll, \
              mock.patch.object(up, '_installed_version', return_value='1.2.3'), \
              mock.patch(
@@ -956,12 +961,12 @@ class CmdUpdateFlowTests:
                  'daecore.inference.accelerator.verify_runtime_provider',
                  return_value=(True, ''),
              ), \
-             mock.patch.object(au, 'validate_runtime_candidate'), \
+             mock.patch.object(candidate_checks, 'validate_runtime_candidate'), \
              mock.patch.object(up, '_templates_current', return_value=True), \
              mock.patch.object(up, '_remaining_reconcile_rules', return_value=[]), \
              mock.patch.object(runtime_change, 'assurance_intent_pending', return_value=False), \
              mock.patch('daecore.daemon.runtime.detect_seed_drift', return_value=None), \
-             mock.patch.object(au, 'acquire_update_lock') as update_lock, \
+             mock.patch.object(update_ownership, 'acquire_update_lock') as update_lock, \
              mock.patch(
                  'daecore.daemon.activation.run_update_transition') as transition, \
              mock.patch.object(up, '_run') as run, \
@@ -971,7 +976,7 @@ class CmdUpdateFlowTests:
         assert 'Daecore is already up to date' in out.getvalue()
         assert 'Updated' not in out.getvalue()
         poll.assert_called_once_with()
-        update_lock.assert_called_once_with(runtime_switch.update_lock_path())
+        update_lock.assert_called_once_with(update_ownership.update_lock_path())
         update_lock.return_value.release.assert_called_once_with()
         transition.assert_not_called()
         run.assert_not_called()

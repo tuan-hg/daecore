@@ -13,7 +13,7 @@ def page_breach_disproved(home: Path) -> bool:
     An update that can still roll back would return to a runtime that cannot
     read the closing, so the closing waits until the update has finished.
     """
-    from daecore.daemon.update import update_in_progress
+    from daecore.daemon.update_ownership import update_in_progress
     from daecore.storage.integrity import pages_proven_intact
 
     return not update_in_progress() and pages_proven_intact(home)
@@ -71,11 +71,11 @@ def start_scheduler(
 
     from daecore.config import load_daemon_config
     from daecore.daemon.quiescence import background_mutation_unit
-    from daecore.daemon.scheduler import DEFERRED, Scheduler, default_state_path
-    from daecore.daemon.update import (
+    from daecore.daemon.release_notices import (
         DEFAULT_POLL_INTERVAL_SEC,
         start_release_notice_refresh,
     )
+    from daecore.daemon.scheduler import DEFERRED, Scheduler, default_state_path
 
     if config is None:
         # Singleton-daemon scheduler: policy comes from the global daemon

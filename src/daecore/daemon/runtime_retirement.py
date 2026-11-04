@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from daecore import file_probe, runtime_use
-from daecore.daemon import runtime_switch
+from daecore.daemon import update_ownership
 from daecore.filesystem_walk import logical_path
 from daecore.operations.contract import Authority, Effect
 
@@ -362,7 +362,7 @@ def collect_runtime_artifacts(home: Path):
     if root_info is not None and (not stat.S_ISDIR(root_info.st_mode) or getattr(root_info, 'st_file_attributes', 0) & 0x400):
         return (WorkResult(root, 'failed', 'runtime directory was replaced or linked'),)
     with contextlib.ExitStack() as locks:
-        for path in (runtime_switch.update_lock_path(home), home / 'runtime-update.lock'):
+        for path in (update_ownership.update_lock_path(home), home / 'runtime-update.lock'):
             lock = acquire_held_lock(path, purpose='retired-runtime-cleanup')
             if lock is None:
                 return (WorkResult(root, 'deferred', 'a runtime transition is active'),)

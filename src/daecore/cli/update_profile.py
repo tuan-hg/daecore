@@ -37,7 +37,9 @@ class ExecutionUpdate:
 def inspect_execution(pre_python: str, current_rt: Path | None) -> ExecutionUpdate | int:
     """Resolve and prove the requested execution profile before choosing a candidate."""
     from daecore import exit_codes
-    from daecore.daemon import update
+    from daecore.daemon import (
+        embedding_transition,
+    )
     from daecore.inference import profile as execution_profile
     from daecore.inference.accelerator import (
         runtime_install_plan,
@@ -83,7 +85,7 @@ def inspect_execution(pre_python: str, current_rt: Path | None) -> ExecutionUpda
     accelerator_pending = not accelerator_satisfied
     # The record must exist and name the target profile; anything else is
     # state drift the candidate transaction converges under its own fence.
-    profile_state_pending = update.profile_record_needs_rewrite(
+    profile_state_pending = embedding_transition.profile_record_needs_rewrite(
         profile_record,
         target_profile=target_profile,
         requested_mode=requested_mode,
@@ -98,8 +100,8 @@ def inspect_execution(pre_python: str, current_rt: Path | None) -> ExecutionUpda
     # This is a read-only currency probe. The candidate's own planner repairs
     # missing execution stamps or changed embedding identity under its fence.
     try:
-        served_embedding = update.index_embedding_identity()
-    except update.ConfigUnavailableError as exc:
+        served_embedding = embedding_transition.index_embedding_identity()
+    except embedding_transition.ConfigUnavailableError as exc:
         term.step(
             'fail',
             'Configuration could not be loaded',
@@ -112,7 +114,7 @@ def inspect_execution(pre_python: str, current_rt: Path | None) -> ExecutionUpda
             stream=sys.stderr,
         )
         return exit_codes.FAILED
-    embedding_execution_change = update.embedding_transition_required(
+    embedding_execution_change = embedding_transition.embedding_transition_required(
         served_embedding, target_profile,
     )
     return ExecutionUpdate(

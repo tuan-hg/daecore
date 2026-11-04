@@ -475,7 +475,7 @@ class _RetentionRun:
 
 def collect_update_artifacts(home: Path):
     """Release completed recovery copies; keep five compact terminal receipts."""
-    from daecore.daemon.runtime_switch import update_lock_path
+    from daecore.daemon.update_ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
     from daecore.operation_files import WorkResult
     from daecore.operations.context import require_operation_authority

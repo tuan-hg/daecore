@@ -40,7 +40,9 @@ def _source_home(tmp_path, monkeypatch, *, source_name='source'):
 
 
 def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source_name='source'):
-    from daecore.daemon import update
+    from daecore.daemon import (
+        candidate_checks,
+    )
     from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
     from daecore.package_install import create_runtime, install_packages, runtime_executable
 
@@ -71,7 +73,7 @@ def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source
         (root.parent / 'current').write_text(str(root))
         # This fixture exercises process lifetime with a real small interpreter.
         # Full installed package validation has its separate installed drill.
-        monkeypatch.setattr(update, 'validate_runtime_candidate', lambda _root: None)
+        monkeypatch.setattr(candidate_checks, 'validate_runtime_candidate', lambda _root: None)
     rename = Path.rename
 
     def busy(path, destination):

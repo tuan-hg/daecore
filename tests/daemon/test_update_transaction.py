@@ -27,7 +27,7 @@ def test_worker_keeps_the_forwarded_terminal_encoding(installation, monkeypatch,
     import subprocess
     import sys
 
-    from daecore.daemon.runtime_switch import update_lock_path
+    from daecore.daemon.update_ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
 
     real_run = subprocess.run
@@ -317,7 +317,7 @@ def test_the_read_window_trusts_only_the_newest_successful_receipt(installation,
 
 @pytest.mark.parametrize('unowned_receipt', [False, True])
 def test_completed_results_keep_the_last_five_and_exclude_active_readers(installation, monkeypatch, unowned_receipt):
-    from daecore.daemon.runtime_switch import update_lock_path
+    from daecore.daemon.update_ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 

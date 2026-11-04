@@ -7,7 +7,13 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.daemon import profile_setup as setup
-from daecore.daemon import runtime_change, runtime_retirement, update_state, update_transaction
+from daecore.daemon import (
+    release_notices,
+    runtime_change,
+    runtime_retirement,
+    update_state,
+    update_transaction,
+)
 from daecore.inference import profile
 from daecore.operations.registry import descriptor_for, operation_type_for_cli
 from daecore.setup.cli import parse_args
@@ -79,7 +85,7 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime_change, 'reconcile_assurance_intents', reconcile)
     def forbidden(*a, **kw):
         pytest.fail('same-release setup must not resolve a release or checkout')
-    monkeypatch.setattr(setup.update, 'poll_pypi_latest', forbidden)
+    monkeypatch.setattr(release_notices, 'poll_pypi_latest', forbidden)
     monkeypatch.setattr('daecore.package_build.source_tree_hash', forbidden)
     return prior, current, receipt
 
@@ -154,12 +160,11 @@ def test_cpu_seed_builds_and_managed_retry_finishes_publication(environment, mon
 
 
 def test_artifact_receipt_round_trip_has_no_passive_release_poll(tmp_path, monkeypatch):
-    from daecore.daemon import update
     state = update_state.UpdateState(source_kind='artifact', installed_version='1.0',
                                     runtime_target=str(tmp_path / 'runtime'), source_path='file:///exact.whl',
                                     source_hash='artifact-identity')
     restored = update_state.update_state_from_payload(update_state.update_state_payload(state))
     assert restored == state
     monkeypatch.setattr(update_state, 'read_update_state', lambda: restored)
-    monkeypatch.setattr(update, 'poll_pypi_latest', lambda **kw: pytest.fail('an artifact has no moving release source'))
-    assert update.refresh_release_notice() is False
+    monkeypatch.setattr(release_notices, 'poll_pypi_latest', lambda **kw: pytest.fail('an artifact has no moving release source'))
+    assert release_notices.refresh_release_notice() is False

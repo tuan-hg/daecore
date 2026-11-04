@@ -230,14 +230,17 @@ def _guarded_notify(notify):
 
 
 def _resolved_seams(seams: ActivationSeams | None) -> ActivationSeams:
-    from daecore.daemon import update as daemon_update
+    from daecore.daemon import (
+        candidate_checks,
+        runtime_install,
+    )
     from daecore.daemon.identity import runtime_version_for_install
 
     seams = seams or ActivationSeams()
     return ActivationSeams(
-        install=seams.install or daemon_update.install_side_by_side,
+        install=seams.install or runtime_install.install_side_by_side,
         validate_candidate=(
-            seams.validate_candidate or daemon_update.validate_runtime_candidate
+            seams.validate_candidate or candidate_checks.validate_runtime_candidate
         ),
         runtime_version=seams.runtime_version or runtime_version_for_install,
     )
@@ -299,18 +302,21 @@ def run_update_transition(
     update_lock=None,
 ) -> runtime_switch.ActivationOutcome:
     """Stage only, then let the exact candidate own fenced activation and data."""
-    from daecore.daemon import update as daemon_update
-    from daecore.daemon import update_state, update_transaction
+    from daecore.daemon import (
+        update_ownership,
+        update_state,
+        update_transaction,
+    )
     from daecore.daemon.version_policy import is_downgrade, same_public_version
 
     notify = _guarded_notify(notify or _noop_notify)
     resolved = _resolved_seams(seams)
     owns_lock = update_lock is None
-    lock = update_lock or daemon_update.acquire_update_lock(runtime_switch.update_lock_path())
+    lock = update_lock or update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     if lock is None:
         return runtime_switch.ActivationOutcome('refused-busy', 'another update holds update.lock')
     try:
-        if not lock.is_held or not _paths_match(str(lock.path), runtime_switch.update_lock_path()):
+        if not lock.is_held or not _paths_match(str(lock.path), update_ownership.update_lock_path()):
             return runtime_switch.ActivationOutcome('refused-state', 'the supplied update lock is not held')
         if file_probe.path_exists(update_transaction.active_path()):
             return update_transaction.recover_pending(update_lock=lock)

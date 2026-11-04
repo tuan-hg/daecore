@@ -19,13 +19,13 @@ def test_consoleless_nul_dispatch_cannot_allocate_a_console(tmp_path, monkeypatc
     from unittest.mock import Mock
 
     from daecore import term
-    from daecore.daemon import runtime_switch
+    from daecore.daemon import runtime_switch, update_ownership
     from daecore.daemon import update_transaction as tx
     from daecore.operations import runtime
 
     request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
     monkeypatch.setattr(tx, '_read_request', lambda _: (request, tmp_path))
-    monkeypatch.setattr(runtime_switch, 'update_lock_path', lambda: tmp_path / 'update.lock')
+    monkeypatch.setattr(update_ownership, 'update_lock_path', lambda: tmp_path / 'update.lock')
     monkeypatch.setattr(runtime_switch, 'candidate_exe', lambda *args: sys.executable)
     monkeypatch.setattr(runtime, 'yield_operation_admission', contextlib.nullcontext)
     monkeypatch.setattr(term, 'suspend_live_output', lambda **kwargs: contextlib.nullcontext())
@@ -77,7 +77,7 @@ def worker(command, **kwargs):
     assert '-u' in command
     return run([sys.executable, '-u', '-c', sys.argv[2], str(directory), tx._sha(request)], **kwargs)
 with patch.object(tx, '_read_request', return_value=(request, directory)), \
-     patch('daecore.daemon.runtime_switch.update_lock_path', return_value=directory/'update.lock'), \
+     patch('daecore.daemon.update_ownership.update_lock_path', return_value=directory/'update.lock'), \
      patch('daecore.daemon.runtime_switch.candidate_exe', return_value=sys.executable), \
      patch('daecore.operations.runtime.yield_operation_admission', contextlib.nullcontext), \
      patch.object(subprocess, 'run', worker):
@@ -153,13 +153,13 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
     from unittest.mock import Mock
 
     from daecore import term
-    from daecore.daemon import runtime_switch
+    from daecore.daemon import runtime_switch, update_ownership
     from daecore.daemon import update_transaction as tx
     from daecore.operations import runtime
 
     request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
     monkeypatch.setattr(tx, '_read_request', lambda _: (request, tmp_path))
-    monkeypatch.setattr(runtime_switch, 'update_lock_path', lambda: tmp_path/'update.lock')
+    monkeypatch.setattr(update_ownership, 'update_lock_path', lambda: tmp_path/'update.lock')
     monkeypatch.setattr(runtime_switch, 'candidate_exe', lambda *args: sys.executable)
     monkeypatch.setattr(runtime, 'yield_operation_admission', contextlib.nullcontext)
     monkeypatch.setattr(term, 'suspend_live_output', lambda **kwargs: contextlib.nullcontext())

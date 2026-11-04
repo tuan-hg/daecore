@@ -11,7 +11,10 @@ from unittest import mock
 import pytest
 
 from daecore.cli.commands import update as up
-from daecore.daemon import update, update_state
+from daecore.daemon import (
+    release_notices,
+    update_state,
+)
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
@@ -19,7 +22,7 @@ pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 class ResolveSourceProvenanceTests:
     def test_an_index_installed_runtime_resolves_to_the_published_name(self):
         with mock.patch.object(update_state, "read_update_state", return_value=None), \
-                mock.patch.object(update, "direct_artifact_origin", return_value=None):
+                mock.patch.object(release_notices, "direct_artifact_origin", return_value=None):
             assert up.resolve_source(None) == "daecore"
 
     def test_a_local_artifact_runtime_refuses_a_registry_replacement(self):
@@ -27,7 +30,7 @@ class ResolveSourceProvenanceTests:
         wheel = "file:///C:/dist/daecore-0.2.0-py3-none-any.whl"
         with mock.patch.object(update_state, "read_update_state", return_value=None), \
                 mock.patch.object(
-                    update, "direct_artifact_origin", return_value=wheel,
+                    release_notices, "direct_artifact_origin", return_value=wheel,
                 ):
             with pytest.raises(ValueError) as raised:
                 up.resolve_source(None)
@@ -38,7 +41,7 @@ class ResolveSourceProvenanceTests:
     def test_unprovable_provenance_refuses_rather_than_assuming_the_index(self):
         with mock.patch.object(update_state, "read_update_state", return_value=None), \
                 mock.patch.object(
-                    update,
+                    release_notices,
                     "direct_artifact_origin",
                     return_value="an installation whose distribution metadata is unavailable",
                 ):
@@ -57,7 +60,7 @@ class ResolveSourceProvenanceTests:
         )
         with mock.patch.object(update_state, "read_update_state", return_value=state), \
                 mock.patch.object(
-                    update, "direct_artifact_origin",
+                    release_notices, "direct_artifact_origin",
                 ) as probe:
             assert up.resolve_source(None) == str(tmp_path.resolve())
         probe.assert_not_called()

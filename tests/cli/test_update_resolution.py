@@ -8,7 +8,10 @@ import pytest
 
 from daecore import package_build
 from daecore.cli.commands import update as up
-from daecore.daemon import update, update_state
+from daecore.daemon import (
+    update_ownership,
+    update_state,
+)
 from daecore.subprocesses import no_window_kwargs
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
@@ -62,8 +65,8 @@ class ReconcilePlanProbeTests:
     """The active runtime owns one global, plan-only fingerprint decision."""
 
     def test_exact_runtime_probe_threads_cwd(self, monkeypatch):
-        proof = {update.UPDATE_CONVERGENCE_ENV_VAR: "validated-owner"}
-        monkeypatch.setattr(update, "update_convergence_environment", lambda: proof)
+        proof = {update_ownership.UPDATE_CONVERGENCE_ENV_VAR: "validated-owner"}
+        monkeypatch.setattr(update_ownership, "update_convergence_environment", lambda: proof)
         completed = mock.Mock(
             returncode=3,
             stdout=(
@@ -91,7 +94,7 @@ class ReconcilePlanProbeTests:
         }
         assert 'PYTHONPATH' not in env
         assert 'PYTHONHOME' not in env
-        assert env['DAECORE_UPDATE_CONVERGENCE'] == proof[update.UPDATE_CONVERGENCE_ENV_VAR]
+        assert env['DAECORE_UPDATE_CONVERGENCE'] == proof[update_ownership.UPDATE_CONVERGENCE_ENV_VAR]
 
     def _probe(self, *, returncode=3, stdout=None, expected_version='9.9.9'):
         completed = mock.Mock(

@@ -13,8 +13,8 @@ from daecore.daemon import (
     activation,
     runtime,
     runtime_change,
-    runtime_switch,
-    update,
+    runtime_install,
+    update_ownership,
     update_state,
     update_transaction,
 )
@@ -24,7 +24,7 @@ from daecore.daemon.runtime.packages import capture_packages
 def configure_accelerator(mode: str, *, expected_profile: str | None = None,
                           requested_source: str = 'explicit') -> int:
     """Keep installed package bytes while changing the supported execution profile."""
-    lock = update.acquire_update_lock(runtime_switch.update_lock_path())
+    lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     if lock is None:
         term.step('fail', 'Another runtime change is running', stream=sys.stderr)
         return 1
@@ -97,7 +97,7 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
                 installed_version=snapshot.version,
                 runtime_target=str(predecessor),
             )
-        root = update.default_runtime_root()
+        root = runtime_install.default_runtime_root()
         name, _notes = runtime_change.flavored_candidate(
             snapshot.version, resolution.profile.mode, current_runtime=current,
         )

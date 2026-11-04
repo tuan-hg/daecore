@@ -34,7 +34,7 @@ def _maybe_release_notice(args) -> None:
         return
     try:
         from daecore import term
-        from daecore.daemon.update import claim_human_release_notice
+        from daecore.daemon.release_notices import claim_human_release_notice
 
         message = claim_human_release_notice()
         if message:
@@ -96,7 +96,7 @@ def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
     from daecore.operations.registry import cli_entrypoint_path, while_disabled_permission
     active_update_child = False
     try:
-        from daecore.daemon.update import update_convergence_owner
+        from daecore.daemon.update_ownership import update_convergence_owner
 
         active_update_child = update_convergence_owner() is not None
     except (OSError, ValueError):

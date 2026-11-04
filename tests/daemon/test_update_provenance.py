@@ -13,7 +13,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.daemon import update  # noqa: E402
+from daecore.daemon import release_notices  # noqa: E402
 
 
 class DirectArtifactOriginTests:
@@ -43,7 +43,7 @@ class DirectArtifactOriginTests:
     def test_absent_record_reports_an_index_install(self, monkeypatch, tmp_path):
         self._with_metadata(monkeypatch, None, metadata_dir=tmp_path)
 
-        assert update.direct_artifact_origin() is None
+        assert release_notices.direct_artifact_origin() is None
 
     def test_an_unreadable_record_is_not_read_as_an_index_install(
         self, monkeypatch, tmp_path,
@@ -55,7 +55,7 @@ class DirectArtifactOriginTests:
         (tmp_path / 'direct_url.json').write_text('{}', encoding='utf-8')
         self._with_metadata(monkeypatch, None, metadata_dir=tmp_path)
 
-        assert update.direct_artifact_origin() == (
+        assert release_notices.direct_artifact_origin() == (
             'a local artifact whose recorded origin will not open'
         )
 
@@ -69,7 +69,7 @@ class DirectArtifactOriginTests:
             monkeypatch, None, metadata_dir=tmp_path / 'not-there',
         )
 
-        assert update.direct_artifact_origin() == (
+        assert release_notices.direct_artifact_origin() == (
             'a source whose provenance cannot be read'
         )
 
@@ -80,7 +80,7 @@ class DirectArtifactOriginTests:
         blocker.write_text('', encoding='utf-8')
         self._with_metadata(monkeypatch, None, metadata_dir=blocker)
 
-        assert update.direct_artifact_origin() == (
+        assert release_notices.direct_artifact_origin() == (
             'a source whose provenance cannot be read'
         )
 
@@ -88,7 +88,7 @@ class DirectArtifactOriginTests:
         # Absence cannot be established at all, so it is not assumed.
         self._with_metadata(monkeypatch, None, metadata_dir=None)
 
-        assert update.direct_artifact_origin() == (
+        assert release_notices.direct_artifact_origin() == (
             'a source whose provenance cannot be read'
         )
 
@@ -98,7 +98,7 @@ class DirectArtifactOriginTests:
             json.dumps({'url': 'file:///C:/dist/daecore-0.2.0-py3-none-any.whl'}),
         )
 
-        assert update.direct_artifact_origin() == (
+        assert release_notices.direct_artifact_origin() == (
             'file:///C:/dist/daecore-0.2.0-py3-none-any.whl'
         )
 
@@ -114,7 +114,7 @@ class DirectArtifactOriginTests:
     ):
         self._with_metadata(monkeypatch, recorded)
 
-        assert update.direct_artifact_origin() == 'an unnamed local artifact'
+        assert release_notices.direct_artifact_origin() == 'an unnamed local artifact'
 
     def test_missing_distribution_is_not_read_as_an_index_install(
         self, monkeypatch,
@@ -126,7 +126,7 @@ class DirectArtifactOriginTests:
 
         monkeypatch.setattr('importlib.metadata.distribution', absent)
 
-        assert update.direct_artifact_origin() == (
+        assert release_notices.direct_artifact_origin() == (
             'a source with no installed distribution metadata'
         )
 

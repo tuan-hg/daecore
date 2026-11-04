@@ -3,7 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon import update as daemon_update
+from daecore.daemon import (
+    embedding_transition,
+)
 from daecore.inference import profile
 
 
@@ -11,7 +13,7 @@ def _identity(profile_id: str, *, generation: int = 7):
     selected = profile.get_profile(profile_id)
     corpus = selected.placement(profile.ModelRole.CORPUS_EMBEDDING)
     query = selected.placement(profile.ModelRole.QUERY_EMBEDDING)
-    return daemon_update.ServedEmbeddingIdentity(
+    return embedding_transition.ServedEmbeddingIdentity(
         contract=selected.embedding_compatibility.contract_id,
         corpus_provider=str(corpus.provider),
         corpus_realization=str(corpus.realization),
@@ -26,7 +28,7 @@ def test_same_contract_still_rebuilds_when_corpus_realization_changes(source):
     target = profile.get_profile('cuda-hybrid.r3')
 
     assert served.contract == target.embedding_compatibility.contract_id
-    assert daemon_update.embedding_transition_required(served, target)
+    assert embedding_transition.embedding_transition_required(served, target)
 
 
 @pytest.mark.parametrize('profile_id', ['cpu.r3', 'vulkan.r1', 'cuda-hybrid.r3'])
@@ -34,17 +36,17 @@ def test_same_profile_keeps_the_exact_corpus_realization(profile_id):
     served = _identity(profile_id)
     target = profile.get_profile(profile_id)
 
-    assert not daemon_update.embedding_transition_required(served, target)
+    assert not embedding_transition.embedding_transition_required(served, target)
 
 
 def test_no_served_index_needs_no_transition_rebuild():
-    assert not daemon_update.embedding_transition_required(
+    assert not embedding_transition.embedding_transition_required(
         None, profile.get_profile('vulkan.r1'),
     )
 
 
 def test_present_base_index_is_debt_even_when_execution_stamps_match():
-    assert daemon_update.embedding_transition_required(
+    assert embedding_transition.embedding_transition_required(
         _identity('cpu.r3', generation=None), profile.get_profile('cpu.r3'),
     )
 
@@ -58,7 +60,7 @@ def test_profile_record_rewrites_when_its_runtime_target_is_stale():
         selection_reason='test', verification_detail='test',
     )
 
-    assert daemon_update.profile_record_needs_rewrite(
+    assert embedding_transition.profile_record_needs_rewrite(
         record,
         target_profile=profile.get_profile('cpu.r3'),
         requested_mode='auto', requested_source='auto',
@@ -70,7 +72,7 @@ def test_profile_record_rewrites_when_its_runtime_target_is_stale():
 
 def _resolve(root, version, **kwargs):
     kwargs.setdefault('protected', ())
-    from daecore.daemon.update import resolve_candidate_target
+    from daecore.daemon.runtime_install import resolve_candidate_target
     return resolve_candidate_target(root, version, **kwargs)
 
 
@@ -140,7 +142,7 @@ def test_candidate_target_suffixes_when_the_leftover_cannot_be_removed(
     root = tmp_path / 'runtime'
     stuck = root / 'daecore-0.2.0+srcabc.cuda'
     stuck.mkdir(parents=True)
-    monkeypatch.setattr('daecore.daemon.update.remove_runtime_tree', lambda path: False)
+    monkeypatch.setattr('daecore.daemon.runtime_install.remove_runtime_tree', lambda path: False)
 
     version, notes = _resolve(root, '0.2.0+srcabc.cuda', current_runtime=root / 'daecore-old')
 
@@ -193,7 +195,7 @@ def test_suspect_runtime_requires_a_fresh_proof(tmp_path, monkeypatch):
     profile.record_suspect(profile.ModelRole.CORPUS_EMBEDDING, 'device failure')
     record = profile.load_state_strict()
 
-    assert daemon_update.profile_record_needs_rewrite(
+    assert embedding_transition.profile_record_needs_rewrite(
         record,
         target_profile=profile.get_profile('cpu.r3'),
         requested_mode='cpu', requested_source='explicit',
@@ -218,8 +220,8 @@ def test_classifier_ledger_degradation_requires_fresh_update_proof(tmp_path, mon
     assert record.suspect is None
     kwargs = dict(target_profile=selected, requested_mode='cuda', requested_source='explicit',
                   current_runtime=None, runtime_version='1.24.4', runtime_distribution='onnxruntime-gpu')
-    assert not daemon_update.profile_record_needs_rewrite(record, **kwargs, profile_suspect=False)
+    assert not embedding_transition.profile_record_needs_rewrite(record, **kwargs, profile_suspect=False)
     profile.default_circuits().note_incident(profile.ModelRole.BULK_CLASSIFICATION, 'CUDAExecutionProvider', 'native fault')
-    assert daemon_update.profile_record_needs_rewrite(
+    assert embedding_transition.profile_record_needs_rewrite(
         record, **kwargs, profile_suspect=profile.effective_suspect(profile.active_profile()) is not None,
     )

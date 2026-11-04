@@ -86,7 +86,7 @@ def test_lookup_skips_current_and_relative_directories(tmp_path, monkeypatch, bu
 def test_git_consumers_never_launch_a_workspace_program(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from daecore.daemon.update import committed_revision
+    from daecore.daemon.release_notices import committed_revision
     from daecore.retrieval.corpus_date import GitState
     from daecore.workspace.identity import describe_root
 

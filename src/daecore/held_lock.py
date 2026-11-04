@@ -6,7 +6,7 @@ is decided from the JSON body's recorded pid, not the file mtime, so a crashed
 holder reads as stale regardless of age (no TTL). A non-blocking acquire
 returns ``None`` on contention — the caller defers, it never queues.
 
-This is the primitive behind ``daecore.daemon.update``'s update lock (the
+This is the primitive behind ``daecore.daemon.update_ownership``'s update lock (the
 shipped side-by-side-update primitive), so every other single-writer caller —
 native-import consent, watcher state, registry and authority
 transactions, doctor sessions — reuses the platform dance rather than

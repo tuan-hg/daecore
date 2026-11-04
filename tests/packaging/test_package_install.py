@@ -49,7 +49,7 @@ def test_managed_creation_is_enrolled_and_pinned_during_uv(tmp_path, monkeypatch
 @pytest.mark.parametrize('unknown_neighbor', [False, True])
 def test_failed_uv_creation_is_retired_and_same_target_can_retry(tmp_path, monkeypatch, unknown_neighbor):
     from daecore import runtime_use
-    from daecore.daemon.update import install_side_by_side
+    from daecore.daemon.runtime_install import install_side_by_side
 
     home = tmp_path / 'home'
     monkeypatch.setenv('DAECORE_HOME', str(home))
@@ -196,7 +196,7 @@ def test_installer_failure_stops_instead_of_retrying_with_another_installer(monk
 
 
 def test_published_updates_use_the_shared_installer(monkeypatch, tmp_path):
-    from daecore.daemon.update import install_side_by_side
+    from daecore.daemon.runtime_install import install_side_by_side
 
     calls = []
     monkeypatch.setattr(package_install, 'install_packages', lambda *args, **kwargs: calls.append((args, kwargs)))

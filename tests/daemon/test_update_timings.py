@@ -5,7 +5,10 @@ import json
 
 import pytest
 
-from daecore.daemon import update, update_transaction
+from daecore.daemon import (
+    runtime_install,
+    update_transaction,
+)
 from daecore.observability.semconv import validate_event_record
 from tests.daemon.test_update_transaction import installation as installation
 
@@ -49,7 +52,7 @@ def test_candidate_construction_records_duration_without_claiming_success(tmp_pa
         if failed:
             raise OSError('unavailable package source')
 
-    result = update.install_side_by_side(
+    result = runtime_install.install_side_by_side(
         target_version='0.2.0-test', runtime_root=home / 'runtime',
         create_venv=lambda path: path.mkdir(parents=True),
         pip_install=install, validate=lambda _path: None,
@@ -70,7 +73,7 @@ def test_interrupted_candidate_is_timed_and_the_original_error_survives(tmp_path
         raise error
 
     with pytest.raises(KeyboardInterrupt) as caught:
-        update.install_side_by_side(
+        runtime_install.install_side_by_side(
             target_version='0.2.0-test', runtime_root=tmp_path / 'runtime',
             create_venv=interrupted, pip_install=lambda *_: None, validate=lambda _: None,
         )
@@ -87,7 +90,7 @@ def test_missing_timing_does_not_refuse_update_work(tmp_path, monkeypatch, error
 
     monkeypatch.setattr(event_log, 'append_daemon_event', unavailable)
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    result = update.install_side_by_side(
+    result = runtime_install.install_side_by_side(
         target_version='0.2.0-test', runtime_root=tmp_path / 'runtime',
         create_venv=lambda path: path.mkdir(parents=True),
         pip_install=lambda *_: None, validate=lambda _: None,

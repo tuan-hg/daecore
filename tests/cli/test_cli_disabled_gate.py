@@ -289,17 +289,19 @@ def test_delegated_setup_path_is_gated_too(disabled_home, monkeypatch, capsys):
 def test_marked_setup_child_runs_only_while_the_update_lock_is_live(
     disabled_home, monkeypatch,
 ):
-    from daecore.daemon import runtime_switch, update
+    from daecore.daemon import (
+        update_ownership,
+    )
     from daecore.held_lock import hold_file_lock
 
     reached: list[str] = []
-    path = runtime_switch.update_lock_path()
+    path = update_ownership.update_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(json.dumps({'pid': os.getpid(), 'state': 'active', 'purpose': 'update'}).encode())
     argv = ['daecore', 'setup', '--refresh-templates', '--yes', '--force']
     with path.open('r+b') as handle, hold_file_lock(handle):
-        proof = update.update_convergence_environment()[update.UPDATE_CONVERGENCE_ENV_VAR]
-        monkeypatch.setenv(update.UPDATE_CONVERGENCE_ENV_VAR, proof)
+        proof = update_ownership.update_convergence_environment()[update_ownership.UPDATE_CONVERGENCE_ENV_VAR]
+        monkeypatch.setenv(update_ownership.UPDATE_CONVERGENCE_ENV_VAR, proof)
         capture_handoffs(monkeypatch)
         assert _run(argv, monkeypatch, handlers=_reaching_handlers('setup', reached)) == exit_codes.OK
     assert _run(argv, monkeypatch, handlers=_exploding_handlers('setup')) == exit_codes.DISABLED
@@ -309,11 +311,13 @@ def test_marked_setup_child_runs_only_while_the_update_lock_is_live(
 def test_update_child_marker_without_a_live_update_stays_fenced(
     disabled_home, monkeypatch,
 ):
-    from daecore.daemon import update
+    from daecore.daemon import (
+        update_ownership,
+    )
 
-    monkeypatch.setenv(update.UPDATE_CONVERGENCE_ENV_VAR, '1')
+    monkeypatch.setenv(update_ownership.UPDATE_CONVERGENCE_ENV_VAR, '1')
     capture_handoffs(monkeypatch)
-    monkeypatch.setattr(update, 'update_in_progress', lambda: False)
+    monkeypatch.setattr(update_ownership, 'update_in_progress', lambda: False)
 
     code = _run(
         ['daecore', 'setup', '--refresh-templates', '--yes', '--force'],

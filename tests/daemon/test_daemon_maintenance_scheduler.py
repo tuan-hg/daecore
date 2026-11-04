@@ -48,7 +48,7 @@ def test_release_refresh_starts_without_artifact_cleanup(monkeypatch, tmp_path) 
     stop = threading.Event()
     stop.set()  # This test exercises the synchronous cleanup/release pass.
     monkeypatch.setattr(
-        'daecore.daemon.update.start_release_notice_refresh',
+        'daecore.daemon.release_notices.start_release_notice_refresh',
         lambda: calls.append(True),
     )
 

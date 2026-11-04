@@ -82,7 +82,10 @@ def resolve_source(source: str | None) -> str:
     index resolved this installation; without it the update refuses and names
     the source the operator must supply."""
     if not source:
-        from daecore.daemon import update, update_state
+        from daecore.daemon import (
+            release_notices,
+            update_state,
+        )
         try:
             state = update_state.read_update_state()
         except update_state.UpdateStateError as exc:
@@ -103,7 +106,7 @@ def resolve_source(source: str | None) -> str:
                 f'recorded local update source is unavailable: {recorded}; '
                 'pass --source <local-tree>'
             )
-        origin = update.direct_artifact_origin()
+        origin = release_notices.direct_artifact_origin()
         if origin is not None:
             raise ValueError(
                 f'this runtime was installed from {origin}, not from a package '
@@ -174,7 +177,7 @@ def _isolated_runtime_env(overrides: dict | None = None) -> dict[str, str]:
 
 def _update_convergence_env() -> dict[str, str]:
     """Mark candidate children that belong to this live update process."""
-    from daecore.daemon.update import update_convergence_environment
+    from daecore.daemon.update_ownership import update_convergence_environment
 
     return update_convergence_environment()
 
@@ -629,7 +632,9 @@ def _repair_models(args) -> int:
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle rail for mutating convergence."""
     from daecore import exit_codes
-    from daecore.daemon import runtime_switch, update
+    from daecore.daemon import (
+        update_ownership,
+    )
 
     rail = None
     preflight = ExitStack()
@@ -638,7 +643,7 @@ def cmd_update(args) -> int:
     # change runtime/profile/host state between planning and activation. This
     # is never a background poll: passive release awareness uses its own short
     # read-compare-write lock and cannot enter this command.
-    update_lock = update.acquire_update_lock(runtime_switch.update_lock_path())
+    update_lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     if update_lock is None:
         term.step(
             'fail',
@@ -753,7 +758,11 @@ def _inspect_update_currency(plan: UpdatePlan, args) -> _UpdateResolution | int:
     """Read source, runtime, model and installation currency under the update lock."""
     from daecore import exit_codes
     from daecore.config import load_authority, resolve_setting
-    from daecore.daemon import runtime, update
+    from daecore.daemon import (
+        candidate_checks,
+        release_notices,
+        runtime,
+    )
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
 
     pin_gpu_reserve_mb(resolve_setting(load_authority('ordinary').raw, 'resources.gpu_reserve_mb'))
@@ -791,7 +800,7 @@ def _inspect_update_currency(plan: UpdatePlan, args) -> _UpdateResolution | int:
     published_target_version: str | None = None
     code_current = _code_current(source_hash, current_rt)
     if source_hash is None:
-        published_poll = update.poll_pypi_latest()
+        published_poll = release_notices.poll_pypi_latest()
         if published_poll.error or published_poll.latest_version is None:
             term.step(
                 'fail',
@@ -805,7 +814,7 @@ def _inspect_update_currency(plan: UpdatePlan, args) -> _UpdateResolution | int:
             return exit_codes.FAILED
         active_version = _installed_version(pre_venv) or plan.current_version
         published_target_version = published_poll.latest_version
-        if not update.version_is_newer(published_target_version, active_version):
+        if not release_notices.version_is_newer(published_target_version, active_version):
             published_target_version = active_version
         code_current = _published_code_current(published_target_version, current_rt)
 
@@ -820,7 +829,7 @@ def _inspect_update_currency(plan: UpdatePlan, args) -> _UpdateResolution | int:
     runtime_repair_detail: str | None = None
     if code_current:
         try:
-            update.validate_runtime_candidate(pre_venv)
+            candidate_checks.validate_runtime_candidate(pre_venv)
         except RuntimeError as exc:
             runtime_repair_detail = str(exc)
     if code_current and runtime_repair_detail is None and execution.activation_unproven:
@@ -984,7 +993,12 @@ def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flo
 def _prepare_update(args, resolved: _UpdateResolution, build_resources: ExitStack, flow) -> _PreparedUpdate | int:
     """Build the candidate while its source wheels remain owned by the command."""
     from daecore import exit_codes
-    from daecore.daemon import activation, update, update_state
+    from daecore.daemon import (
+        activation,
+        release_notices,
+        runtime_install,
+        update_state,
+    )
 
     if resolved.adopting_runtime:
         term.step(
@@ -1038,7 +1052,7 @@ def _prepare_update(args, resolved: _UpdateResolution, build_resources: ExitStac
     # What the installer is asked to resolve, fixed BEFORE any flavor suffix is added.
     # The suffix names a directory, never a published distribution.
     requirement_version = target_version
-    runtime_root = update.default_runtime_root()
+    runtime_root = runtime_install.default_runtime_root()
     if resolved.execution.accelerator_pending or resolved.runtime_repair_pending:
         # A provider switch or same-version runtime repair must land beside the
         # active directory; the installer still receives the real version above.
@@ -1070,7 +1084,7 @@ def _prepare_update(args, resolved: _UpdateResolution, build_resources: ExitStac
         source_path=resolved.plan.install_spec if resolved.source_hash is not None else None,
         source_hash=resolved.source_hash,
         source_revision=(
-            update.committed_revision(resolved.plan.install_spec)
+            release_notices.committed_revision(resolved.plan.install_spec)
             if resolved.source_hash is not None else None
         ),
         checked_at=time.time(),
@@ -1123,7 +1137,10 @@ def _publish_update_core(core: package_build.CompiledCore | None, outcome: Activ
 def _finish_committed_update(resolved: _UpdateResolution, prepared: _PreparedUpdate, outcome: ActivationOutcome, flow) -> int:
     """Finish installation currency and read back the already committed receipt."""
     from daecore import exit_codes
-    from daecore.daemon import runtime, update
+    from daecore.daemon import (
+        release_notices,
+        runtime,
+    )
 
     new_venv = outcome.target_dir
     assert new_venv is not None
@@ -1188,7 +1205,7 @@ def _finish_committed_update(resolved: _UpdateResolution, prepared: _PreparedUpd
         host_rc=host_rc,
         restarted=outcome.daemon_restarted,
         ok=final_rc == exit_codes.OK,
-        release_notes_url=update.CHANGELOG_URL if resolved.source_hash is None else None,
+        release_notes_url=release_notices.CHANGELOG_URL if resolved.source_hash is None else None,
         remains_disabled=prepared.remains_disabled,
         source_refresh=resolved.source_hash is not None,
         index_rebuild=_index_rebuild_outlook()

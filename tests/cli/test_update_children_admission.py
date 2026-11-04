@@ -18,7 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon import runtime_switch, update
+from daecore.daemon import (
+    update_ownership,
+)
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.contract import Initiator
 from daecore.operations.lease import acquire_operation_admission_lease
@@ -81,7 +83,7 @@ def _run_child_probe() -> subprocess.CompletedProcess[str]:
 def _run_disabled_update_child(proof=None) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env['PYTHONPATH'] = _SRC + os.pathsep + env.get('PYTHONPATH', '')
-    env.update(update.update_convergence_environment() if proof is None else proof)
+    env.update(update_ownership.update_convergence_environment() if proof is None else proof)
     return subprocess.run(
         [sys.executable, '-c', _DISABLED_UPDATE_CHILD_PROBE],
         capture_output=True,
@@ -162,7 +164,7 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
         })
         return SimpleNamespace(returncode=0, stdout='', stderr='')
     monkeypatch.setattr(transaction.runtime_use.subprocess, 'run', child)
-    lock = update.acquire_update_lock(runtime_switch.update_lock_path())
+    lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     assert lock is not None
     try:
         with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
@@ -211,7 +213,7 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(transaction.runtime_use.subprocess, 'run', child)
-    lock = update.acquire_update_lock(runtime_switch.update_lock_path())
+    lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     assert lock is not None
     try:
         with operation_scope('daecore.cli.serve', initiator=Initiator.CLI) as parent:
@@ -230,7 +232,7 @@ def test_live_update_lock_admits_its_marked_child_through_the_disabled_gate(
     home = Path(os.environ['DAECORE_HOME'])
     home.mkdir(parents=True, exist_ok=True)
     (home / 'disabled').write_text('{}', encoding='utf-8')
-    lock = update.acquire_update_lock(runtime_switch.update_lock_path())
+    lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     assert lock is not None
     try:
         result = _run_disabled_update_child()
@@ -245,9 +247,9 @@ def test_live_update_lock_does_not_admit_a_bare_ambient_marker(isolated_control)
     home = Path(os.environ['DAECORE_HOME'])
     home.mkdir(parents=True, exist_ok=True)
     (home / 'disabled').write_bytes(b'{}')
-    lock = update.acquire_update_lock(runtime_switch.update_lock_path())
+    lock = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
     assert lock is not None
     with lock:
-        result = _run_disabled_update_child({update.UPDATE_CONVERGENCE_ENV_VAR: '1'})
+        result = _run_disabled_update_child({update_ownership.UPDATE_CONVERGENCE_ENV_VAR: '1'})
     assert result.returncode != 0
     assert "REACHED=[]" in result.stdout

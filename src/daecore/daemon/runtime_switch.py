@@ -1,4 +1,4 @@
-"""Switching the installation to a runtime: the update lock, candidate executables, restart and proof.
+"""Switching the installation to a runtime: candidate executables, restart and proof.
 
 Shared by the update transaction and activation, which also report through :class:`ActivationOutcome`.
 """
@@ -11,22 +11,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import paths, runtime_use
+from daecore import runtime_use
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.relay_support.environment import child_environment
-
-
-def update_lock_path(home: Path | None = None) -> Path:
-    """The update lock every runtime transition serializes on.
-
-    Host launchers and relays refuse to spawn daemons while a live process
-    owns this lock, so a transition never races a demand start against a
-    half-moved runtime. The lock is OS-held for the owner's lifetime, which
-    also makes it the liveness authority for the update transaction's record:
-    a record whose lock is free was left by a dead owner, regardless of
-    whether its recorded pid has been recycled.
-    """
-    return (home if home is not None else paths.home()) / "update.lock"
 
 
 def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
@@ -223,6 +210,5 @@ __all__ = [
     'emit_flip_event',
     'emit_rollback_event',
     'restart_runtime_daemon',
-    'update_lock_path',
     'verify_activated_daemon',
 ]

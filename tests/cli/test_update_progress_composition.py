@@ -154,8 +154,10 @@ def test_streaming_child_suspends_the_outer_update_row() -> None:
 def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
     from types import SimpleNamespace
 
-    from daecore.daemon import update as owner
-    from daecore.daemon import update_transaction
+    from daecore.daemon import (
+        update_ownership,
+        update_transaction,
+    )
     from daecore.term import live_region
     from daecore.term.live_region import _active_lifecycle_rail
 
@@ -163,7 +165,7 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
     lock = mock.Mock()
     monkeypatch.setattr(sys, 'stdout', output)
     monkeypatch.setenv('NO_COLOR', '')
-    monkeypatch.setattr(owner, 'acquire_update_lock', lambda *_args: lock)
+    monkeypatch.setattr(update_ownership, 'acquire_update_lock', lambda *_args: lock)
     monkeypatch.setattr(update_transaction, 'recover_pending', lambda **_kw: None)
 
     def check(_args, *, activate_flow, **_kwargs):

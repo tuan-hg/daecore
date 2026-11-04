@@ -43,7 +43,7 @@ class ConvergenceResult:
 
 
 def _default_update_in_flight() -> bool:
-    from daecore.daemon.update import update_in_progress
+    from daecore.daemon.update_ownership import update_in_progress
     return update_in_progress()
 
 

@@ -11,14 +11,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import update, update_state
-from daecore.daemon.update import (
+from daecore.daemon import (
+    release_notices,
+    runtime_install,
+    update_ownership,
+    update_state,
+)
+from daecore.daemon.release_notices import (
     DEFAULT_POLL_INTERVAL_SEC,
     committed_revision,
-    install_side_by_side,
     poll_pypi_latest,
-    remove_runtime_tree,
 )
+from daecore.daemon.runtime_install import install_side_by_side, remove_runtime_tree
 from daecore.daemon.update_state import UpdateState, UpdateStateError
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
@@ -81,15 +85,10 @@ def test_passive_local_revision_probes_do_not_allocate_a_console(monkeypatch) ->
         calls.append((command, kwargs))
         return SimpleNamespace(returncode=0, stdout="a" * 40, stderr="")
 
-    monkeypatch.setattr(
-        update,
-        "no_window_kwargs",
-        lambda: {"creationflags": 77},
-        raising=False,
-    )
-    monkeypatch.setattr(update.subprocess, "run", fake_run)
+    monkeypatch.setattr(release_notices, "no_window_kwargs", lambda: {"creationflags": 77})
+    monkeypatch.setattr(release_notices.subprocess, "run", fake_run)
 
-    assert update.committed_revision("C:/source") == "a" * 40
+    assert release_notices.committed_revision("C:/source") == "a" * 40
     assert calls[0][1]["creationflags"] == 77
 
 
@@ -118,7 +117,7 @@ class PyPIPollerTests:
         assert result.error == "pypi-shape: no stable release"
 
     def test_post_release_orders_after_its_base_release(self):
-        assert update.version_is_newer("1.2.0.post1", "1.2.0") is True
+        assert release_notices.version_is_newer("1.2.0.post1", "1.2.0") is True
 
     def test_uses_stable_info_version_when_release_rows_are_absent(self):
         response = _pypi_response({}, info_version="2.1.0")
@@ -251,13 +250,13 @@ class UpdateStateTests:
             source_path=str(source), source_revision=base, source_hash="f" * 64,
         )
         update_state.write_update_state(original)
-        assert update.refresh_release_notice(now=100.0)
+        assert release_notices.refresh_release_notice(now=100.0)
         notice = update_state.read_update_state()
         assert (notice.latest_revision, notice.check_error) == (descendant, None)
 
         subprocess.run(["git", "-C", str(source), "checkout", "-q", "--detach", base], check=True)
         update_state.write_update_state(replace(original, source_revision=descendant))
-        assert update.refresh_release_notice(now=200.0)
+        assert release_notices.refresh_release_notice(now=200.0)
         notice = update_state.read_update_state()
         assert (notice.latest_revision, notice.check_error) == (None, None)
 
@@ -271,13 +270,13 @@ class UpdateStateTests:
         monkeypatch.setattr(daecore, "__version__", "1.0.0")
         monkeypatch.setattr(runtime, "current_target", lambda: tmp_path / "runtime")
         monkeypatch.setattr(
-            update,
+            runtime_install,
             "install_side_by_side",
             lambda **_kwargs: pytest.fail("passive refresh must not install"),
         )
         response = _pypi_response({"1.1.0": [{"yanked": False}]})
 
-        assert update.refresh_release_notice(
+        assert release_notices.refresh_release_notice(
             now=100.0,
             urlopen=lambda *_a, **_k: response,
         ) is True
@@ -293,7 +292,7 @@ class UpdateStateTests:
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
         monkeypatch.setattr(update_state, 'read_update_state',
                             lambda: pytest.fail('disabled notices must not read or claim state'))
-        assert update.claim_human_release_notice() is None
+        assert release_notices.claim_human_release_notice() is None
 
     def test_in_flight_probe_cannot_overwrite_new_provenance(self, tmp_path, monkeypatch):
         path = tmp_path / "update-state.json"
@@ -315,7 +314,7 @@ class UpdateStateTests:
             update_state.write_update_state(replacement, path)
             return _pypi_response({"2.0.0": [{"yanked": False}]})
 
-        assert update.refresh_release_notice(
+        assert release_notices.refresh_release_notice(
             now=200.0,
             urlopen=poll_then_replace,
         ) is False
@@ -338,19 +337,19 @@ class UpdateNoticeTests:
         observed = []
 
         def guarded_write(*args, **kwargs):
-            assert not update.update_in_progress()
-            assert update.acquire_update_lock(tmp_path / "update.lock") is None
+            assert not update_ownership.update_in_progress()
+            assert update_ownership.acquire_update_lock(tmp_path / "update.lock") is None
             observed.append(True)
             return write(*args, **kwargs)
 
         monkeypatch.setattr(update_state, "write_update_state", guarded_write)
         if action == "refresh":
             response = _pypi_response({"1.1.0": [{"yanked": False}]})
-            assert update.refresh_release_notice(
+            assert release_notices.refresh_release_notice(
                 now=100.0, urlopen=lambda *_a, **_k: response,
             )
         else:
-            assert update.claim_human_release_notice(now=100.0)
+            assert release_notices.claim_human_release_notice(now=100.0)
         assert observed == [True]
 
     def test_human_notice_is_claimed_at_most_daily(self, tmp_path, monkeypatch):
@@ -372,13 +371,13 @@ class UpdateNoticeTests:
         disabled = b'schema_version = 2\n[updates]\ncheck = false\n'
         settings.write_bytes(disabled)
         prior = path.read_bytes()
-        assert update.claim_human_release_notice(now=100.0) is None
+        assert release_notices.claim_human_release_notice(now=100.0) is None
         assert path.read_bytes() == prior
         settings.write_bytes(b'schema_version = 2\n[updates]\ncheck = true\n')
 
-        first = update.claim_human_release_notice(now=100.0)
-        second = update.claim_human_release_notice(now=101.0)
-        next_day = update.claim_human_release_notice(
+        first = release_notices.claim_human_release_notice(now=100.0)
+        second = release_notices.claim_human_release_notice(now=101.0)
+        next_day = release_notices.claim_human_release_notice(
             now=100.0 + DEFAULT_POLL_INTERVAL_SEC + 1,
         )
 
@@ -387,7 +386,7 @@ class UpdateNoticeTests:
         assert next_day is not None
         (tmp_path / 'daecore.toml.last-valid').write_bytes(disabled)
         settings.write_bytes(b'schema_version = 2\n[updates]\ncheck = 0\n')
-        assert update.claim_human_release_notice(now=100.0 + 2 * DEFAULT_POLL_INTERVAL_SEC) is None
+        assert release_notices.claim_human_release_notice(now=100.0 + 2 * DEFAULT_POLL_INTERVAL_SEC) is None
 
     def test_async_refresh_returns_before_probe_finishes(self, monkeypatch, tmp_path):
         started = threading.Event()
@@ -401,9 +400,9 @@ class UpdateNoticeTests:
             started.set()
             assert release.wait(timeout=5)
 
-        monkeypatch.setattr(update, "refresh_release_notice", slow_refresh)
+        monkeypatch.setattr(release_notices, "refresh_release_notice", slow_refresh)
 
-        thread = update.start_release_notice_refresh()
+        thread = release_notices.start_release_notice_refresh()
 
         assert thread is not None
         assert started.wait(timeout=2)
@@ -416,27 +415,27 @@ class UpdateNoticeTests:
 class UpdateLockTests:
     def test_second_handle_contends_and_release_allows_reacquire(self, tmp_path):
         path = tmp_path / "update.lock"
-        first = update.acquire_update_lock(path)
+        first = update_ownership.acquire_update_lock(path)
         assert first is not None
         try:
-            assert update.acquire_update_lock(path) is None
+            assert update_ownership.acquire_update_lock(path) is None
         finally:
             first.release()
 
-        second = update.acquire_update_lock(path)
+        second = update_ownership.acquire_update_lock(path)
         assert second is not None
         second.release()
 
     def test_live_lock_state_is_reported_without_mtime_heuristics(self, tmp_path, monkeypatch):
         monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
-        lock = update.acquire_update_lock(tmp_path / "update.lock")
+        lock = update_ownership.acquire_update_lock(tmp_path / "update.lock")
         assert lock is not None
         try:
             os.utime(lock.path, (1, 1))
-            assert update.update_in_progress() is True
+            assert update_ownership.update_in_progress() is True
         finally:
             lock.release()
-        assert update.update_in_progress() is False
+        assert update_ownership.update_in_progress() is False
 
 
 
@@ -570,7 +569,7 @@ class InstallPrimitiveTests:
         target.mkdir()
         sentinel = target / 'leftover'
         sentinel.write_bytes(b'keep')
-        monkeypatch.setattr(update, 'remove_runtime_tree', lambda path: False)
+        monkeypatch.setattr(runtime_install, 'remove_runtime_tree', lambda path: False)
         created = []
         installed = []
 
@@ -652,7 +651,7 @@ class InstallPrimitiveTests:
             assert 'native identity access denied' in outcome.detail
         else:
             with pytest.raises(PermissionError, match='native identity access denied'):
-                update.resolve_candidate_target(
+                runtime_install.resolve_candidate_target(
                     tmp_path, '0.2.0', current_runtime=None,
                     protected=[active] if seam == 'candidate-pending' else [],
                 )
@@ -879,4 +878,4 @@ class InstallPrimitiveTests:
     ('v1.2.4', '1.2.3', False),
 ])
 def test_versions_outside_the_stable_grammar_order_by_their_leading_numbers(target, current, newer):
-    assert update.version_is_newer(target, current) is newer
+    assert release_notices.version_is_newer(target, current) is newer
