@@ -11,7 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from daecore.relay_support.environment import HANDOFF_ENV_VARS, REMOVE_RUNTIME_EXIT
+from daecore.relay_support.environment import (
+    HANDOFF_ENV_VARS,
+    REMOVE_HOME_EXIT,
+    REMOVE_RUNTIME_EXIT,
+)
 from tests._helpers.runtime_targets import make_runtime_target
 
 SRC = Path(__file__).resolve().parents[2] / 'src'
@@ -245,7 +249,7 @@ def test_launcher_removes_the_runtime_a_finished_uninstall_ran_from(tmp_path, bu
     seed_python = _poisoned_seed(tmp_path / 'seed')
     home = tmp_path / 'home'
     target = make_runtime_target(home, 'daecore-selected')
-    _uninstall_probe(target, REMOVE_RUNTIME_EXIT)
+    _uninstall_probe(target, REMOVE_RUNTIME_EXIT if bundle else REMOVE_HOME_EXIT)
     (home / 'runtime/current').write_text(str(target), encoding='utf-8')
     # As the uninstall leaves the home: nothing but the runtime and any bundle.
     (home / 'work/.publication.lock').unlink()
@@ -294,23 +298,46 @@ def test_launcher_inside_the_runtime_cannot_offer_to_remove_it(tmp_path):
     assert (target / 'pyvenv.cfg').is_file()
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='an open file blocks deletion only on Windows')
-def test_a_busy_runtime_file_is_reported_and_a_later_command_reaches_the_seed(tmp_path, monkeypatch, capsys):
+def _selected_runtime(home: Path) -> Path:
+    target = make_runtime_target(home, 'daecore-selected')
+    (home / 'runtime/current').write_text(str(target), encoding='utf-8')
+    return target
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='an open file blocks a folder move only on Windows')
+def test_a_busy_runtime_file_leaves_the_runtime_whole_and_working(tmp_path, monkeypatch, capsys):
     import _daecore_entry as entry
 
     home = tmp_path / 'home'
-    target = make_runtime_target(home, 'daecore-selected')
-    (home / 'runtime/current').write_text(str(target), encoding='utf-8')
+    target = _selected_runtime(home)
     monkeypatch.setattr(entry, 'RUNTIME_REMOVAL_WAIT_SECONDS', 0.2)
 
     with open(target / 'pyvenv.cfg', 'rb'):
-        assert entry.remove_uninstalled_runtime(home) == 1
+        assert entry.remove_uninstalled_runtime(home, target, purge=False) == 1
 
-    assert str(home / 'runtime') in capsys.readouterr().err
-    assert (target / 'pyvenv.cfg').exists()
-    assert entry.select_runtime(home).managed is False
-    assert entry.remove_uninstalled_runtime(home) == 0
+    error = capsys.readouterr().err
+    assert str(home / 'runtime') in error and 'run `daecore uninstall` again' in error
+    assert entry.select_runtime(home).target == target.resolve()
+    assert entry.remove_uninstalled_runtime(home, target, purge=False) == 0
     assert not (home / 'runtime').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
+def test_a_process_running_from_the_runtime_keeps_it(tmp_path, monkeypatch):
+    import _daecore_entry as entry
+
+    home = tmp_path / 'home'
+    target = _selected_runtime(home)
+    monkeypatch.setattr(entry, 'RUNTIME_REMOVAL_WAIT_SECONDS', 0.2)
+
+    # The pin every process holds while it runs from a runtime, as a concurrent setup would.
+    with entry.RuntimeUsePin(target) as pin:
+        assert entry.remove_uninstalled_runtime(home, target, purge=False) == 1
+        assert entry.select_runtime(home).target == target.resolve()
+
+    assert entry.remove_uninstalled_runtime(home, target, purge=False) == 0
+    assert not (home / 'runtime').exists()
+    assert not pin.gate.exists()  # Nothing of it stays in the control folder either.
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
@@ -318,7 +345,7 @@ def test_a_file_going_during_the_walk_does_not_count_as_finished(tmp_path, monke
     import _daecore_entry as entry
 
     home = tmp_path / 'home'
-    make_runtime_target(home, 'daecore-selected')
+    target = make_runtime_target(home, 'daecore-selected')
     remove = shutil.rmtree
     walks = []
 
@@ -330,10 +357,103 @@ def test_a_file_going_during_the_walk_does_not_count_as_finished(tmp_path, monke
 
     monkeypatch.setattr(shutil, 'rmtree', goes_once)
 
-    assert entry.remove_uninstalled_runtime(home) == 0
+    assert entry.remove_uninstalled_runtime(home, target, purge=False) == 0
 
     assert len(walks) == 2
     assert not (home / 'runtime').exists()
+    assert [entry.name for entry in home.iterdir() if entry.name.startswith('.runtime-removing')] == []
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
+def test_a_runtime_rebuilt_after_the_move_is_never_touched(tmp_path, monkeypatch):
+    import _daecore_entry as entry
+
+    home = tmp_path / 'home'
+    target = make_runtime_target(home, 'daecore-selected')
+    remove = shutil.rmtree
+    walks = []
+
+    def rebuilt_while_blocked(path, **options):
+        walks.append(path)
+        if len(walks) == 1:
+            (home / 'runtime' / 'daecore-rebuilt').mkdir(parents=True)
+            raise PermissionError('a scanner holds a file')
+        remove(path, **options)
+
+    monkeypatch.setattr(shutil, 'rmtree', rebuilt_while_blocked)
+
+    assert entry.remove_uninstalled_runtime(home, target, purge=False) == 0
+
+    assert len(walks) == 2
+    assert (home / 'runtime' / 'daecore-rebuilt').is_dir()
+    assert not target.exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
+def test_a_folder_that_will_not_delete_after_the_move_is_named(tmp_path, monkeypatch, capsys):
+    import _daecore_entry as entry
+
+    home = tmp_path / 'home'
+    target = make_runtime_target(home, 'daecore-selected')
+    monkeypatch.setattr(entry, 'RUNTIME_REMOVAL_WAIT_SECONDS', 0.2)
+
+    def blocked(_path, **_options):
+        raise PermissionError('a scanner holds a file')
+
+    monkeypatch.setattr(shutil, 'rmtree', blocked)
+
+    assert entry.remove_uninstalled_runtime(home, target, purge=False) == 1
+
+    error = capsys.readouterr().err
+    assert '.runtime-removing' in error and 'Delete it once nothing is using it' in error
+    assert not (home / 'runtime').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
+def test_a_purge_reports_a_home_that_will_not_go(tmp_path, monkeypatch, capsys):
+    import _daecore_entry as entry
+
+    home = tmp_path / 'home'
+    target = make_runtime_target(home, 'daecore-selected')
+    (home / 'left-behind.txt').write_text('a program wrote this after the purge', encoding='utf-8')
+    monkeypatch.setattr(entry, 'RUNTIME_REMOVAL_WAIT_SECONDS', 0.2)
+
+    assert entry.remove_uninstalled_runtime(home, target, purge=True) == 1
+
+    assert str(home) in capsys.readouterr().err
+    assert (home / 'left-behind.txt').is_file() and not (home / 'runtime').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
+def test_an_already_extended_home_spelling_is_removed(tmp_path):
+    import _daecore_entry as entry
+
+    home = tmp_path / 'home'
+    make_runtime_target(home, 'daecore-selected')
+    extended = Path(chr(92) * 2 + '?' + chr(92) + str(home))
+
+    assert entry.remove_uninstalled_runtime(extended, extended / 'runtime' / 'daecore-selected', purge=False) == 0
+
+    assert not (home / 'runtime').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
+def test_a_runtime_folder_replaced_by_a_link_is_never_followed(tmp_path, monkeypatch):
+    import _winapi
+
+    import _daecore_entry as entry
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    elsewhere = tmp_path / 'elsewhere' / 'daecore-selected'
+    elsewhere.mkdir(parents=True)
+    (elsewhere / 'keep.txt').write_text('outside the home', encoding='utf-8')
+    _winapi.CreateJunction(str(elsewhere.parent), str(home / 'runtime'))
+    monkeypatch.setattr(entry, 'RUNTIME_REMOVAL_WAIT_SECONDS', 0.2)
+
+    assert entry.remove_uninstalled_runtime(home, home / 'runtime' / 'daecore-selected', purge=False) == 1
+
+    assert (elsewhere / 'keep.txt').read_text(encoding='utf-8') == 'outside the home'
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
@@ -353,7 +473,7 @@ def test_removal_reaches_read_only_files_beyond_the_path_limit(tmp_path, monkeyp
     walked = []
     monkeypatch.setattr(shutil, 'rmtree', lambda path, **options: (walked.append(path), remove(path, **options)))
 
-    assert entry.remove_uninstalled_runtime(home) == 0
+    assert entry.remove_uninstalled_runtime(home, prefix, purge=True) == 0
 
     assert not home.exists()
     # A machine with long paths switched on removes this tree either way, so name the route that needs no switch.

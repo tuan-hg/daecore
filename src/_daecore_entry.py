@@ -591,6 +591,8 @@ HANDOFF_ENV_VARS = frozenset({
 
 REMOVE_RUNTIME_EXIT = 0x44414543
 
+REMOVE_HOME_EXIT = 0x44414544
+
 _CAPTURED_HANDOFFS = None
 
 def capture_handoffs(source=None) -> None:
@@ -1127,22 +1129,26 @@ def _reexec_target(home: Path, *, selection: RuntimeSelection | None = None) -> 
     )
 
 
-def remove_uninstalled_runtime(home: Path) -> int:
+def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
     """Finish an uninstall by removing the runtime it ran from.
 
     Windows refuses to delete a program while it runs, so the uninstall leaves
     ``runtime/`` to this launcher, which runs from outside it and outlives it.
-    Its files free up as the child goes, and a scanner can hold them longer.
-    The pointer goes first: if a file stays busy, the next command must not
-    hand off to a runtime that is half gone.
+    The exclusive pin proves that nothing still runs from that runtime and keeps
+    new processes out; the move alone proves nothing, because Windows moves a
+    folder with a program running from it. The move then takes the pointer and
+    every runtime together, once: a runtime in use stays whole and working, and
+    one rebuilt after the move is never touched.
     """
     import shutil
     import stat
     import time
 
     root = home / "runtime"
+    aside = home / f".runtime-removing-{os.getpid()}"
+    text = os.path.abspath(aside)
     # Retired runtimes can exceed the ordinary Windows path limit.
-    extended = "\\\\?\\" + os.path.abspath(root)
+    extended = text if text.startswith("\\\\") else "\\\\?\\" + text
 
     def clear_read_only(function, path, exc):
         if function not in (os.unlink, os.rmdir):
@@ -1150,31 +1156,42 @@ def remove_uninstalled_runtime(home: Path) -> int:
         os.chmod(path, stat.S_IWRITE)
         function(path)
 
+    def move_aside():
+        with contextlib.ExitStack() as held:
+            pin = None
+            if runtime_use_record(target) is not None:
+                pin = held.enter_context(RuntimeUsePin(target, exclusive=True, home=home))
+            with contextlib.suppress(FileNotFoundError):
+                os.replace(root, aside)
+                if pin is not None:
+                    pin.retire_gate(aside / target.name)
+
+    left = root
     deadline = time.monotonic() + RUNTIME_REMOVAL_WAIT_SECONDS
     while True:
         try:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(root / "current")
-            # A file going during the walk raises this too, so only the check below says it finished.
-            with contextlib.suppress(FileNotFoundError):
-                shutil.rmtree(extended, onexc=clear_read_only)
-            if not file_probe.path_exists(root, follow_symlinks=False):
-                break
-            problem = "its files kept changing"
+            if left == root:
+                move_aside()
+                left = aside
+            if left == aside:
+                # A file going during the walk raises this too, so only the check below says it finished.
+                with contextlib.suppress(FileNotFoundError):
+                    shutil.rmtree(extended, onexc=clear_read_only)
+                if file_probe.path_exists(aside, follow_symlinks=False):
+                    raise OSError("its files kept changing")
+                left = home
+            if purge:
+                with contextlib.suppress(FileNotFoundError):
+                    os.rmdir(home)
+            return 0
         except OSError as exc:
             problem = exception_reason(exc)
         if time.monotonic() >= deadline:
-            print(
-                f"daecore: uninstall finished, but files remain in {root}: {problem}. "
-                "Close any program using them and run `daecore uninstall` again.",
-                file=sys.stderr,
-            )
+            remedy = ("Close any program using it and run `daecore uninstall` again." if left == root
+                      else "Delete it once nothing is using it.")
+            print(f"daecore: uninstall finished, but {left} remains: {problem}. {remedy}", file=sys.stderr)
             return 1
         time.sleep(0.1)
-    # A purge left nothing else here. An uninstall keeps its memory bundle, so this refuses.
-    with contextlib.suppress(OSError):
-        os.rmdir(home)
-    return 0
 
 
 def _run_real_cli() -> int | None:
@@ -1277,8 +1294,8 @@ def main() -> None:
                 kwargs[name] = stream
         try:
             proc = runtime_run(argv, env=env, **kwargs)
-            if waiting and proc.returncode == REMOVE_RUNTIME_EXIT:
-                sys.exit(remove_uninstalled_runtime(home))
+            if waiting and proc.returncode in (REMOVE_RUNTIME_EXIT, REMOVE_HOME_EXIT):
+                sys.exit(remove_uninstalled_runtime(home, target, purge=proc.returncode == REMOVE_HOME_EXIT))
         except KeyboardInterrupt:
             sys.exit(130)
         sys.exit(proc.returncode)

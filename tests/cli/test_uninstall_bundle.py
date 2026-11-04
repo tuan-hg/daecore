@@ -522,7 +522,7 @@ def test_recovery_receipt_survives_uninstall_lifecycle(
     )
     monkeypatch.setattr(
         'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
-        lambda: recovery,
+        lambda **_options: recovery,
     )
     monkeypatch.setattr(uninstall, 'build_uninstall_plan', lambda *_args, **_kwargs: [])
     monkeypatch.setattr(uninstall, 'resolve_uninstall_plan', lambda items: items)
@@ -1630,7 +1630,7 @@ def _stub_stopped_daemon(monkeypatch, home: Path) -> None:
 def test_cmd_uninstall_leaves_only_its_running_runtime_to_the_waiting_launcher(tmp_path, monkeypatch, purge):
     from daecore.cli.commands import setup as setup_commands
     from daecore.daemon.uninstall_transaction import read_uninstall_transaction
-    from daecore.relay_support.environment import REMOVE_RUNTIME_EXIT
+    from daecore.relay_support.environment import REMOVE_HOME_EXIT, REMOVE_RUNTIME_EXIT
 
     home = _make_home(tmp_path)
     _stub_stopped_daemon(monkeypatch, home)
@@ -1642,21 +1642,76 @@ def test_cmd_uninstall_leaves_only_its_running_runtime_to_the_waiting_launcher(t
 
     rc = setup_commands.cmd_uninstall(_uninstall_args(purge=purge, yes=True, tmp=tmp_path))
 
-    assert rc == REMOVE_RUNTIME_EXIT
+    assert rc == (REMOVE_HOME_EXIT if purge else REMOVE_RUNTIME_EXIT)
     # A process must not delete the code it may still import, so all of it stays.
     assert (running / 'Scripts' / 'python.exe').read_text(encoding='utf-8') == 'running'
     assert (home / 'runtime' / 'current').read_text(encoding='utf-8') == 'daecore-1'
     assert not (home / 'index.db.gen-0001').exists()
     transaction = read_uninstall_transaction()
     assert transaction.phase == 'complete'
+    # Neither step may read as done while the runtime is still there, or a recovery would skip it.
+    assert not {'home-reduced', 'home-removed'} & set(transaction.completed_steps)
     if purge:
         assert transaction.disposition == 'purged'
         assert [entry.name for entry in home.iterdir()] == ['runtime']
-        assert 'home-removed' not in transaction.completed_steps
     else:
         assert transaction.disposition == 'uninstalled'
         assert (home / 'projects' / 'default' / 'store.enc').exists()
         assert uninstall.read_orphaned_manifest(home) is not None
+
+
+def test_retrying_a_failed_uninstall_leaves_the_runtime_to_the_launcher_again(tmp_path, monkeypatch):
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
+    from daecore.relay_support.environment import REMOVE_RUNTIME_EXIT
+
+    home = _make_home(tmp_path)
+    _stub_stopped_daemon(monkeypatch, home)
+    running = _run_from_runtime(monkeypatch, home)
+    write_manifest = uninstall.write_orphaned_manifest
+    writes = []
+
+    def fails_once(*args, **kwargs):
+        writes.append(args)
+        return (False, 'the disk is full') if len(writes) == 1 else write_manifest(*args, **kwargs)
+
+    monkeypatch.setattr(uninstall, 'write_orphaned_manifest', fails_once)
+    args = _uninstall_args(purge=False, yes=True, tmp=tmp_path)
+
+    assert setup_commands.cmd_uninstall(args) == 1
+    assert read_uninstall_transaction().phase == 'recovery_failed'
+    assert (running / 'Scripts' / 'python.exe').exists()
+
+    assert setup_commands.cmd_uninstall(args) == REMOVE_RUNTIME_EXIT
+
+    assert read_uninstall_transaction().phase == 'complete'
+    assert (running / 'Scripts' / 'python.exe').read_text(encoding='utf-8') == 'running'
+    assert (home / 'projects' / 'default' / 'store.enc').exists()
+    assert uninstall.read_orphaned_manifest(home) is not None
+
+
+def test_retrying_a_failed_purge_leaves_the_runtime_and_clears_the_home(tmp_path, monkeypatch):
+    from daecore.cli.commands import setup as setup_commands
+    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
+    from daecore.relay_support.environment import REMOVE_HOME_EXIT
+
+    home = _make_home(tmp_path)
+    _stub_stopped_daemon(monkeypatch, home)
+    running = _run_from_runtime(monkeypatch, home)
+    import daecore.security.key_material as _km
+    monkeypatch.setattr(_km, 'credential_backend_available', lambda: True)
+    _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'failed'})
+    args = _uninstall_args(purge=True, yes=True, tmp=tmp_path)
+    assert setup_commands.cmd_uninstall(args) == 1
+
+    _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'removed'})
+
+    assert setup_commands.cmd_uninstall(args) == REMOVE_HOME_EXIT
+
+    transaction = read_uninstall_transaction()
+    assert transaction.phase == 'complete' and transaction.disposition == 'purged'
+    assert [entry.name for entry in home.iterdir()] == ['runtime']
+    assert (running / 'Scripts' / 'python.exe').read_text(encoding='utf-8') == 'running'
 
 
 def test_failed_purge_keeps_its_runtime_and_asks_the_launcher_for_nothing(tmp_path, monkeypatch):

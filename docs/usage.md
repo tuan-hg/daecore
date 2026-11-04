@@ -367,8 +367,8 @@ follow [switching installers](quickstart.md#switching-installers) instead.
 A reported removal failure or
 remaining file needs attention before you treat cleanup as complete.
 
-If the command reports runtime files still in use, close the programs using
-them and repeat `daecore uninstall` before removing the package.
+If the command reports that runtime files remain, follow the step it names
+before removing the package.
 
 Uninstall affects the whole installation. To disconnect just one agent, follow
 the manual removal instructions on [that host's page](integrations/README.md#hosts).

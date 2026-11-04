@@ -111,7 +111,8 @@ class RemovalExecution:
                 self.system_home, dry_run=self.dry_run,
                 remove_runtime=lambda p: remove_root(p, dry_run=self.dry_run, leave_for_launcher=self.leave_runtime),
             )
-            if not self.dry_run and not any(r.status == 'error' for r in self.system_reports):
+            # A runtime left for the launcher is not gone yet, so a recovery must still see this step as open.
+            if not self.dry_run and not any(r.status in {'error', 'deferred'} for r in self.system_reports):
                 self.complete_step('home-reduced')
         # A refused reduction (blast-radius guard: dangerous root / no ownership
         # marker) means the directory was NOT treated as a Daecore home — no

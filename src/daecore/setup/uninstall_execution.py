@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from daecore import file_probe
@@ -22,13 +23,13 @@ def execute_uninstall(
 ) -> types.UninstallResult:
     """Apply frozen intent, with the same ordering during command and recovery.
 
-    Only the command leaves the runtime: its launcher is told what to do by the
-    exit status, which a recovery run inside another command cannot send.
+    Only the uninstall command leaves the runtime: its launcher is told what to
+    do by the exit status, which a recovery inside another command cannot send.
     """
     return RemovalExecution(plan, checkpoint, completed_steps, on_notice, leave_runtime).run()
 
 
-def recover_committed_uninstall(record, checkpoint):
+def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False):
     """Apply and verify one committed external uninstall journal.
 
     Recovery is intentionally quiet: guarded callers such as ``serve`` emit
@@ -93,7 +94,7 @@ def recover_committed_uninstall(record, checkpoint):
             frozen_manifest_created_at=str(manifest.get('created_at') or ''),
             frozen_key_plan=frozen_key_plan, frozen_store_targets=frozen_store_targets,
         ),
-        checkpoint=checkpoint, completed_steps=record.completed_steps,
+        checkpoint=checkpoint, completed_steps=record.completed_steps, leave_runtime=leave_runtime,
     )
     if not result.success:
         if purge:
@@ -102,10 +103,23 @@ def recover_committed_uninstall(record, checkpoint):
                 return 1, stores_detail
         return 1, 'committed uninstall apply did not converge'
 
-    return _verify_recovery_postconditions(intent, system_home, purge, manifest)
+    return _verify_recovery_postconditions(intent, system_home, purge, manifest, leave_runtime)
 
 
-def _verify_recovery_postconditions(intent, system_home, purge, manifest):
+def recover_before_uninstall(system_home: Path):
+    """Converge an interrupted uninstall from the uninstall command itself.
+
+    Unlike a recovery inside another command, this one can leave the runtime to
+    its launcher, so a retry does not delete the code it is still running.
+    """
+    from daecore.daemon.uninstall_transaction import recover_uninstall_transaction
+
+    return recover_uninstall_transaction(executor=partial(
+        recover_committed_uninstall, leave_runtime=launcher_removes_runtime(system_home / 'runtime'),
+    ))
+
+
+def _verify_recovery_postconditions(intent, system_home, purge, manifest, leave_runtime=False):
     import json
 
     from daecore.daemon.uninstall_transaction import (
@@ -123,7 +137,8 @@ def _verify_recovery_postconditions(intent, system_home, purge, manifest):
     if not hosts_ok:
         return 1, hosts_detail
     if purge:
-        if file_probe.path_exists(system_home):
+        if file_probe.path_exists(system_home) and not (
+                leave_runtime and [entry.name.casefold() for entry in system_home.iterdir()] == ['runtime']):
             return 1, f'purge postcondition failed: {system_home} still exists'
         stores_ok, stores_detail = verify_store_terminal_states(intent)
         if not stores_ok:
@@ -154,7 +169,7 @@ def _verify_recovery_postconditions(intent, system_home, purge, manifest):
     reduction_probe = reduce_home_to_bundle(
         system_home,
         dry_run=True,
-        remove_runtime=lambda path: remove_root(path, dry_run=True),
+        remove_runtime=lambda path: remove_root(path, dry_run=True, leave_for_launcher=leave_runtime),
     )
     residual = [
         report for report in reduction_probe

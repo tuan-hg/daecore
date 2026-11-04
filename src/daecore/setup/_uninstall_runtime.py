@@ -48,12 +48,12 @@ def remove_root(runtime_root: Path, *, dry_run: bool, leave_for_launcher: bool =
     )
     if not file_probe.path_exists(runtime_root):
         return UninstallReport(item=item, status='noop', detail=f'{runtime_root} absent')
+    if leave_for_launcher:
+        return UninstallReport(item=item, status='deferred', detail=f'{runtime_root} goes when this command exits')
     if dry_run:
         return UninstallReport(
             item=item, status='removed', detail=f'dry-run: would remove {runtime_root}',
         )
-    if leave_for_launcher:
-        return UninstallReport(item=item, status='deferred', detail=f'{runtime_root} goes when this command exits')
     import os
     import shutil
     import stat

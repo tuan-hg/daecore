@@ -10,9 +10,11 @@ HANDOFF_ENV_VARS = frozenset({
 })
 
 # A runtime's exit status asking the launcher waiting for it to remove the
-# runtime. The launcher deletes files on seeing it, so it must never be a value
-# a failing process could return by accident. It stops at the launcher.
+# runtime, and after a purge the emptied home too. The launcher deletes files on
+# seeing one, so neither may be a value a failing process could return by
+# accident. They stop at the launcher.
 REMOVE_RUNTIME_EXIT = 0x44414543
+REMOVE_HOME_EXIT = 0x44414544
 
 _CAPTURED_HANDOFFS = None
 

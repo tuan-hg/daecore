@@ -13,7 +13,7 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
-from daecore.relay_support.environment import REMOVE_RUNTIME_EXIT
+from daecore.relay_support.environment import REMOVE_HOME_EXIT, REMOVE_RUNTIME_EXIT
 from daecore.setup import uninstall_execution, uninstall_types
 
 
@@ -210,13 +210,12 @@ def _cmd_uninstall(args, *, flow):
     from daecore.daemon.uninstall_transaction import (
         RecoveryStatus,
         inspect_uninstall_transaction,
-        recover_uninstall_transaction,
     )
 
     recovery = (
         inspect_uninstall_transaction()
         if dry_run
-        else recover_uninstall_transaction()
+        else uninstall_execution.recover_before_uninstall(system_home)
     )
     if recovery.fault is not None:
         raise recovery.fault  # Retrying cannot cure it; the command boundary names the operator's repair.
@@ -545,7 +544,9 @@ def _cmd_uninstall(args, *, flow):
     if result.success:
         flow.stage('verify', 'Verifying destructive final state', detail=f'exit={apply_rc}')
     flow.finish('complete' if result.success else 'failed', detail=result.detail)
-    return REMOVE_RUNTIME_EXIT if result.runtime_left else apply_rc
+    if result.runtime_left:
+        return REMOVE_HOME_EXIT if purge else REMOVE_RUNTIME_EXIT
+    return apply_rc
 
 
 def _render_uninstall_notice(notice: uninstall_types.UninstallNotice) -> None:
