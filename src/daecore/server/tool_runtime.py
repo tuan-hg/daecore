@@ -15,6 +15,7 @@ import asyncio
 import functools
 import math
 import os
+import sys
 import threading
 import time
 from collections import deque
@@ -44,11 +45,18 @@ _T = TypeVar('_T')
 _ACTIVE_LOCK = threading.Lock()
 _ACTIVE_TIMED_WORKERS = 0
 _WAITING_WORKERS: deque[Future] = deque()
+# How long a late worker may finish before the daemon exits. A late read changes
+# nothing and holds one worker slot, while an exit drops every session and its
+# warm models, so only a write keeps the short leash.
+_WRITE_GRACE_SEC = 5.0
+_READ_GRACE_SEC = 60.0
 # The longest post-timeout grace: within the 1e6-second wait Daecore supports
 # on every platform.
 _LONGEST_GRACE_SEC = 999_985.0
 # How long a due hard exit waits for its own diagnostic record.
 _EXIT_RECORD_WAIT_SEC = 1.0
+# How much of a stalled worker's stack its timeout record keeps.
+_STUCK_FRAMES = 8
 
 _TOOL_REQUEST: ContextVar[tuple[float, float] | None] = ContextVar(
     'daecore_tool_request', default=None,
@@ -297,6 +305,9 @@ class _TimedExecution(RequestDeadline):
         super().__init__(started, timeout_sec, check_wait=check_wait)
         self.name = name
         self.client_id = client_id
+        # Resolved before any worker runs: a timed-out body may hold the import lock.
+        self.grace = _resolve_timeout_hard_exit_seconds(name)
+        self.worker: int | None = None
         self.execution_started_at: list[float] = []
         self.execution_prevented = False
         self._execution_lock = threading.Lock()
@@ -311,10 +322,21 @@ class _TimedExecution(RequestDeadline):
                 raise self.deadline_error()
             self.execution_started_at.append(time.perf_counter())
 
-    def observe_timeout(self, error: RequestDeadlineExceeded, grace: float | None, *, active: int | None = None) -> None:
+    def observe_timeout(self, error: RequestDeadlineExceeded, grace: float | None, *, active: int | None = None,
+                        stuck_at: str | None = None) -> None:
         _runtime_observation(self.name, self.client_id, 'timed_out', timeout_sec=self.timeout_sec,
                              elapsed_ms=error.elapsed_ms, hard_exit_after_sec=grace,
-                             active_timed_workers=_active_worker_count() if active is None else active)
+                             active_timed_workers=_active_worker_count() if active is None else active,
+                             stuck_at=stuck_at)
+
+    def stuck_at(self) -> str | None:
+        """The code a running worker has reached, innermost first; names and lines only, never values."""
+        frame = sys._current_frames().get(self.worker)  # noqa: SLF001 - the one view of another thread's stack
+        steps = []
+        while frame is not None and len(steps) < _STUCK_FRAMES:
+            steps.append(f'{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno} {frame.f_code.co_qualname}')
+            frame = frame.f_back
+        return ' < '.join(steps) or None
 
     def check_complete(self) -> None:
         # Called before a finished body's reply is prepared, so a late read is
@@ -363,6 +385,7 @@ class _TimedExecution(RequestDeadline):
         timings, waiting = self.timings, self.waiting
 
         def timed_fn():
+            self.worker = threading.get_ident()
             if timings is not None:
                 timings.end(waiting)
             with bind_timings(timings), bind_deadline(self):
@@ -401,7 +424,7 @@ class _TimedExecution(RequestDeadline):
         active = _active_worker_count()
         self.shutdown()
         _release_slot_once_stopped(self.future, self.name, self.client_id,
-                                   self.execution_started_at, self.remaining())
+                                   self.execution_started_at, self.remaining(), self.grace)
         if isinstance(exc, RequestDeadlineExceeded):
             self.observe_timeout(exc, None, active=active)
 
@@ -411,7 +434,8 @@ class _TimedExecution(RequestDeadline):
             if not self.execution_started_at:
                 self.execution_prevented = True
         cancelled = self.future.cancel()
-        grace = None if cancelled else _resolve_timeout_hard_exit_seconds()
+        grace = None if cancelled else self.grace
+        stuck_at = None if cancelled else self.stuck_at()
         active = _active_worker_count()
         self.shutdown()
         # Contain before recording: a record that stalls must never leave a running body unbounded.
@@ -419,7 +443,7 @@ class _TimedExecution(RequestDeadline):
             _release_worker_slot()
         else:
             _contain_running_body(self.future, self.name, self.client_id, self.execution_started_at, grace)
-        self.observe_timeout(error, grace, active=active)
+        self.observe_timeout(error, grace, active=active, stuck_at=stuck_at)
         return error
 
     def result(self):
@@ -493,7 +517,8 @@ def _runtime_observation(name: str, client_id: str, outcome: str, **fields) -> N
         if outcome == 'timed_out':
             tool_audit.emit_timeout(name, client_id, fields['timeout_sec'], fields['elapsed_ms'],
                                     hard_exit_after_sec=fields['hard_exit_after_sec'],
-                                    active_timed_workers=fields['active_timed_workers'])
+                                    active_timed_workers=fields['active_timed_workers'],
+                                    stuck_at=fields['stuck_at'])
         elif outcome == 'late_finished':
             tool_audit.emit_late_finish(name, client_id, fields['elapsed_ms'])
         else:
@@ -570,24 +595,26 @@ def _operation_refusal_error(exc) -> MCPError:
     )
 
 
-def _resolve_timeout_hard_exit_seconds() -> float:
-    """Resolve post-timeout daemon hard-exit grace.
+def _resolve_timeout_hard_exit_seconds(name: str) -> float:
+    """Resolve the post-timeout daemon hard-exit grace for tool or route ``name``.
 
     A Python thread cannot be force-cancelled safely. If an MCP tool or HTTP retrieval
     exceeds its server deadline, the response returns promptly, but the worker
-    may keep burning CPU. The daemon therefore gives late finishers a short
-    grace period and then lets the OS terminate the process.
+    may keep burning CPU. The daemon therefore gives late finishers a grace
+    period and then lets the OS terminate the process. A configured grace applies
+    to reads and writes alike.
     """
+    default = _WRITE_GRACE_SEC if name in write_audit_tools() else _READ_GRACE_SEC
     try:
-        grace = float(envconf.get('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'))
+        grace = envconf.get('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC')
+        if grace is None:
+            return default
         if math.isnan(grace):
             raise ValueError('the hard-exit grace is not a number')
         # Bounded by the longest deadline the server holds, so one platform wait covers it.
         return min(max(0.0, grace), _LONGEST_GRACE_SEC)
     except ValueError:
-        return float(
-            envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'].default
-        )
+        return default
 
 
 def _extract_ctx(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any | None:
@@ -637,6 +664,7 @@ def _release_worker_slot() -> None:
 
 def _release_slot_once_stopped(
     future: Future, tool_name: str, client_id: str, execution_started_at: list[float], deadline_left: float,
+    grace: float,
 ) -> None:
     """Release a slot whose wait failed; a body still running keeps its deadline, then is contained.
 
@@ -646,10 +674,7 @@ def _release_slot_once_stopped(
     if future.done() or future.cancel():
         _release_worker_slot()
         return
-    _contain_running_body(
-        future, tool_name, client_id, execution_started_at,
-        max(0.0, deadline_left) + _resolve_timeout_hard_exit_seconds(),
-    )
+    _contain_running_body(future, tool_name, client_id, execution_started_at, max(0.0, deadline_left) + grace)
 
 
 def _contain_running_body(

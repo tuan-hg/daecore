@@ -250,7 +250,7 @@ def _count_lost(kind: str) -> None:
 
 
 def emit_timeout(tool_name: str, client: str, timeout_sec: float, elapsed_ms: float, *,
-                 hard_exit_after_sec: float | None, active_timed_workers: int) -> None:
+                 hard_exit_after_sec: float | None, active_timed_workers: int, stuck_at: str | None) -> None:
     fields: dict[str, Any] = {
         'tool': tool_name,
         'client_id': client,
@@ -258,6 +258,8 @@ def emit_timeout(tool_name: str, client: str, timeout_sec: float, elapsed_ms: fl
         'duration_ms': round(elapsed_ms, 1),
         'active_timed_workers': active_timed_workers,
     }
+    if stuck_at is not None:
+        fields['stuck_at'] = stuck_at
     if hard_exit_after_sec is None:
         fields['action_hint'] = (
             'native MCP deadline expired before any worker remained '

@@ -329,9 +329,10 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.SERVER,
     ),
     'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC': EnvVar(
-        'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', float, 5.0,
+        'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', float, None,
         'Grace after an MCP tool or CLI retrieval deadline before the daemon '
-        'exits if its worker is still running; 0 exits immediately, and a value above '
+        'exits if its worker is still running; unset gives a read 60 seconds and a '
+        'write 5, a value applies to both, 0 exits immediately, and a value above '
         '999985 is capped there',
         OwnerCategory.SERVER,
     ),

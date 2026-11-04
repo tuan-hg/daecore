@@ -118,7 +118,8 @@ def test_maintenance_diagnostics_are_recorded_as_emitted(tmp_path, kind, level, 
 
 
 @pytest.mark.parametrize('outcome,fields', [
-    ('timed_out', {'timeout_sec': 30, 'duration_ms': 30001.2, 'hard_exit_after_sec': 5, 'active_timed_workers': 1}),
+    ('timed_out', {'timeout_sec': 30, 'duration_ms': 30001.2, 'hard_exit_after_sec': 5, 'active_timed_workers': 1,
+                   'stuck_at': 'dense.py:12 search < recall.py:80 run'}),
     ('busy', {'active_timed_workers': 4}),
     ('late_finished', {'duration_ms': 31000.0}),
     ('hard_exit', {'hard_exit_after_sec': 5, 'exit_code': 124}),

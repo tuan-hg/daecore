@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a slow read no longer takes Daecore down for every session
+  (2026-11-04).** A read that ran past its 30-second deadline had five seconds
+  to finish before the daemon exited, which dropped every connected session and
+  its loaded models for over a minute. A late read now has a minute to finish;
+  its caller still gets the timeout on time, and a read that never finishes
+  still ends the daemon. A late write keeps five seconds. When set,
+  `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` applies to both. A timeout record now
+  names the step the call was stuck on.
+
 - **Fixed: Linux keeps recognizing a running process when the clock changes
   (2026-11-04).** A Linux start time depended on the wall clock, so correcting
   the clock could make a live service or model process look like a different

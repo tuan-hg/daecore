@@ -306,8 +306,9 @@ An agent host can impose its own shorter timeout. Failed Daecore tool results us
 failure. Read `error.code`, `message`, `retryable`, `action_by` and any `action` to tell
 whether the agent can retry or the operator must act.
 
-A timed-out worker may finish later. If it remains running beyond the configured
-hard-exit grace, the daemon exits to contain it. A lost connection or immediate
+A timed-out worker may finish later: a read has a minute to do so and a write five
+seconds. If it is still running after that, the daemon exits to contain it, and
+the next call restarts it. A lost connection or immediate
 exit can prevent the error reply from arriving. A client response timeout does
 not prove that the operation stopped or that the daemon is unavailable.
 For an uncertain MCP memory write, retry the identical call within its one-hour

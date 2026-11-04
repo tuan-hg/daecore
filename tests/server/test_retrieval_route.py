@@ -515,6 +515,7 @@ def test_http_deadline_replies_while_the_actual_body_still_owns_its_scopes(
         timeout, = runtime_probe.events
         assert timeout['kind'] == 'retrieval.runtime' and timeout['route'] == '/retrieval'
         assert timeout['outcome'] == 'timed_out' and timeout['active_timed_workers'] == 1
+        assert 'execute' in timeout['stuck_at']
     finally:
         release.set()
         assert runtime_probe.settled.wait(3)

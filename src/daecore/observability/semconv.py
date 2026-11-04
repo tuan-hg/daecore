@@ -205,6 +205,7 @@ _MCP_EVENTS = {
         'active_timed_workers': INT,
     }, {
         'hard_exit_after_sec': NUMBER,
+        'stuck_at': STR,
     }),
     'mcp_tool_timeout_hard_exit': _schema({
         'tool': STR,
@@ -236,7 +237,7 @@ _MCP_EVENTS = {
 _DAEMON_EVENTS = {
     'retrieval.runtime': _schema({'route': STR, 'outcome': STR}, {
         'timeout_sec': NUMBER, 'duration_ms': NUMBER, 'active_timed_workers': INT,
-        'hard_exit_after_sec': NUMBER, 'exit_code': INT,
+        'hard_exit_after_sec': NUMBER, 'exit_code': INT, 'stuck_at': STR,
     }, closed=True),
     'update.phase_duration': _schema({
         'phase': STR,

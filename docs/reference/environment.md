@@ -34,7 +34,7 @@ boolean to use its default. Empty values of other types are treated as unset.
 | `DAECORE_INGEST_MAX_RAM_PCT` | int | `95` | System-RAM percent at/above which ingest slows down — a last-resort guard against a 100%-RAM freeze, NOT a comfort margin. Below it the build runs at full batch (GPU fully utilized); at/above it the embed batch shrinks to claw back headroom. 0 or 100+ disables (also a no-op without psutil). |
 | `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Budget for host connector auto-spawn and CLI search preparation (start, identity and attachment) |
 | `DAECORE_LIVE_REINDEX_DEBUG` | bool | `false` | Verbose live-reindex tracing |
-| `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` | float | `5.0` | Grace after an MCP tool or CLI retrieval deadline before the daemon exits if its worker is still running; 0 exits immediately, and a value above 999985 is capped there |
+| `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` | float | _(unset)_ | Grace after an MCP tool or CLI retrieval deadline before the daemon exits if its worker is still running; unset gives a read 60 seconds and a write 5, a value applies to both, 0 exits immediately, and a value above 999985 is capped there |
 | `DAECORE_MODELS_READ_ONLY` | bool | `false` | Refuse to stage or modify model bundles |
 | `DAECORE_ORT_INTRA_OP_THREADS` | int | `0` | Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count)) |
 | `DAECORE_PROFILE_BUILD` | bool | `false` | Emit index-build stage profile events |

@@ -92,9 +92,9 @@ class DaemonDefaultsTests(unittest.TestCase):
     def test_daemon_port_default_is_7424(self):
         self.assertEqual(envconf.REGISTRY['DAECORE_DAEMON_PORT'].default, 7424)
 
-    def test_timeout_hard_exit_default_is_five_seconds(self):
+    def test_timeout_hard_exit_has_no_single_default(self):
         spec = envconf.REGISTRY['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC']
-        self.assertEqual(spec.default, 5.0)
+        self.assertIsNone(spec.default)  # the tool runtime gives reads and writes their own
         self.assertIs(spec.category, EnvCategory.TROUBLESHOOTING)
 
     def test_retired_environment_switches_are_unregistered(self):
