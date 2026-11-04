@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import socket
 import sys
 
 from daecore.daemon import serve
@@ -24,22 +23,15 @@ def _record(pid: int, config: str) -> dict:
     )
 
 
-def _live_socket(monkeypatch):
-    class _Socket:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-    monkeypatch.setattr(socket, 'create_connection', lambda *_a, **_k: _Socket())
+def _live_listener(monkeypatch):
+    monkeypatch.setattr('daecore.relay_support.identity.tcp_alive', lambda *_a, **_k: True)
 
 
 def test_singleton_accepts_matching_pidfile_and_health(monkeypatch, tmp_path):
     config = tmp_path / 'daecore.toml'
     pidfile = tmp_path / 'daemon.pid'
     write_pidfile(pidfile, _record(os.getpid(), str(config)))
-    _live_socket(monkeypatch)
+    _live_listener(monkeypatch)
     monkeypatch.setattr(serve, '_effective_config_identity', lambda: str(config))
     monkeypatch.setattr(
         'daecore.daemon.process_control.daemon_health',
@@ -59,7 +51,7 @@ def test_singleton_refuses_a_recycled_pidfile_bound_to_another_listener(
     config = tmp_path / 'daecore.toml'
     pidfile = tmp_path / 'daemon.pid'
     write_pidfile(pidfile, _record(os.getpid(), str(config)))
-    _live_socket(monkeypatch)
+    _live_listener(monkeypatch)
     monkeypatch.setattr(serve, '_effective_config_identity', lambda: str(config))
     monkeypatch.setattr(
         'daecore.daemon.process_control.daemon_health',
