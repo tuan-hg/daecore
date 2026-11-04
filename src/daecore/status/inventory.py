@@ -7,6 +7,9 @@ from daecore import exception_text, file_probe
 from daecore.time_utils import utc_now
 
 INVENTORY_REFRESH_SECONDS = 30.0
+# A process's first read also proves the store, which takes longer as the store
+# grows. A proof cut short starts over, so a rerun would get no further.
+FIRST_READ_SECONDS = 30.0
 
 
 class InventoryReader:
@@ -64,12 +67,14 @@ class InventoryReader:
             empty_inventory_counts,
         )
 
+        budget = {}
         if self._store is None:
             try:
                 self._store = MemoryStore(load_config(), create=False, recovery_ro=True)
             except StoreNotProvisionedError:
                 return empty_inventory_counts()
-        result = self._store.backend.inventory_counts(consent=consent_state(), now=utc_now())
+            budget['timeout_seconds'] = FIRST_READ_SECONDS
+        result = self._store.backend.inventory_counts(consent=consent_state(), now=utc_now(), **budget)
         result['bytes'] = self._store.backend.store_path.stat().st_size
         return result
 

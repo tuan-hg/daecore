@@ -72,12 +72,38 @@ def test_a_count_that_runs_out_of_time_is_marked_for_a_rerun(tmp_path, monkeypat
     count = SqlcipherBackend.inventory_counts
     # The real deadline, already spent: the snapshot's own time limit stops the count.
     monkeypatch.setattr(SqlcipherBackend, 'inventory_counts',
-                        lambda backend, **kwargs: count(backend, **kwargs, timeout_seconds=0))
+                        lambda backend, **kwargs: count(backend, **{**kwargs, 'timeout_seconds': 0}))
     with closing(MemoryStore(load_config())) as writer, closing(InventoryReader()) as observer:
         commit_test_records(writer.backend, [make_record('first memory')])
         memory = observer.sample()['memory']
     assert memory['state'] == 'unavailable' and memory['data'] is None
     assert memory['interrupted'] is True, memory['error']
+
+
+def test_a_first_count_outlasts_the_store_proof_that_later_reads_skip(tmp_path, monkeypatch, canonical_store_authority):
+    """Each ``status`` run is a new process, so a first read that cannot finish
+    proving the store would fail on every run, and a rerun could never help."""
+    from daecore.config import load_config, packaged_authority_template_bytes
+    from daecore.memory.canonical import store_schema
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.records import commit_test_records, make_record
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    (home / 'daecore.toml').write_bytes(packaged_authority_template_bytes())
+    validate = store_schema.validate_encrypted_schema
+
+    def slow_proof(connection):
+        time.sleep(2.2)  # Longer than a later read's whole budget, as a large store takes.
+        validate(connection)
+
+    with closing(MemoryStore(load_config())) as writer, closing(InventoryReader()) as observer:
+        commit_test_records(writer.backend, [make_record('first memory')])
+        monkeypatch.setattr(store_schema, 'validate_encrypted_schema', slow_proof)
+        memory = observer.sample()['memory']
+    assert memory['state'] == 'available', memory
+    assert memory['data']['usable'] == 1
 
 
 def test_corpus_counts_files_per_workspace_and_refuses_damaged_publication(tmp_path, monkeypatch):
