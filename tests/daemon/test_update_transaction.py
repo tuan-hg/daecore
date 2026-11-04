@@ -27,7 +27,7 @@ def test_worker_keeps_the_forwarded_terminal_encoding(installation, monkeypatch,
     import subprocess
     import sys
 
-    from daecore.daemon.switching import update_lock_path
+    from daecore.daemon.runtime_switch import update_lock_path
     from daecore.held_lock import acquire_held_lock
 
     real_run = subprocess.run
@@ -317,7 +317,7 @@ def test_the_read_window_trusts_only_the_newest_successful_receipt(installation,
 
 @pytest.mark.parametrize('unowned_receipt', [False, True])
 def test_completed_results_keep_the_last_five_and_exclude_active_readers(installation, monkeypatch, unowned_receipt):
-    from daecore.daemon.switching import update_lock_path
+    from daecore.daemon.runtime_switch import update_lock_path
     from daecore.held_lock import acquire_held_lock
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
@@ -780,7 +780,7 @@ def test_current_package_data_convergence_preserves_options_and_probes_before_ha
     installation, monkeypatch, skip_models, restart_daemon,
 ):
     from daecore.cli.commands import update as update_commands
-    from daecore.daemon.switching import ActivationOutcome, candidate_exe
+    from daecore.daemon.runtime_switch import ActivationOutcome, candidate_exe
 
     item = installation
     order, requests = [], []
@@ -956,7 +956,7 @@ def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp
 
     import packaging
 
-    from daecore.daemon.switching import candidate_exe
+    from daecore.daemon.runtime_switch import candidate_exe
 
     candidate = tmp_path / "candidate"
     venv.EnvBuilder(with_pip=False).create(candidate)
@@ -1005,7 +1005,7 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
     disabled,
     restart_service,
 ):
-    from daecore.daemon import switching
+    from daecore.daemon import runtime_switch
 
     item = installation
     item.payload["restart_daemon"] = restart
@@ -1036,12 +1036,12 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
         starts.append(exe)
         return False
 
-    monkeypatch.setattr(switching, "restart_runtime_daemon", cannot_start)
+    monkeypatch.setattr(runtime_switch, "restart_runtime_daemon", cannot_start)
     transaction._execute(item.payload, item.directory, restart_service=restart_service)
     expected_target = item.old if rollback else item.candidate
     assert runtime.current_target() == expected_target
     should_start = restart_service and (restart or rollback) and not disabled
-    assert starts == ([switching.candidate_exe(expected_target)] if should_start else [])
+    assert starts == ([runtime_switch.candidate_exe(expected_target)] if should_start else [])
     result = json.loads((item.directory / "result.json").read_text())
     expected_status = (
         ("restoration-failed" if rollback else "committed-incomplete")

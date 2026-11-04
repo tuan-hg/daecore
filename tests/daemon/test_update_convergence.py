@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from daecore.daemon import switching, update
+from daecore.daemon import runtime_switch, update
 from daecore.held_lock import hold_file_lock
 from daecore.lifecycle_gate import process_start_identity
 from daecore.relay_support.environment import child_environment
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.ci
 
 
 def test_owner_proof_survives_intended_children_but_not_lock_release(monkeypatch):
-    path = switching.update_lock_path()
+    path = runtime_switch.update_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(json.dumps({'pid': os.getpid(), 'state': 'active'}).encode())
     with path.open('r+b') as handle, hold_file_lock(handle):
@@ -41,7 +41,7 @@ def test_owner_proof_survives_intended_children_but_not_lock_release(monkeypatch
 @pytest.mark.parametrize('fault', ['bare-marker', 'malformed', 'deep', 'wrong-home', 'wrong-pid',
                                  'wrong-start', 'idle', 'notice-only', 'unlocked'])
 def test_ambient_convergence_value_grants_nothing(monkeypatch, fault):
-    path = switching.update_lock_path()
+    path = runtime_switch.update_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(json.dumps({'pid': os.getpid(), 'state': 'active'}).encode())
     with path.open('r+b') as handle, hold_file_lock(handle):

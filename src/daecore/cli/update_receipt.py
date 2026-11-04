@@ -11,7 +11,7 @@ from daecore.cli import data
 from daecore.relay_support.protocol import maintenance_refusal
 
 if TYPE_CHECKING:
-    from daecore.daemon.switching import ActivationOutcome
+    from daecore.daemon.runtime_switch import ActivationOutcome
 
 
 @dataclass(frozen=True)

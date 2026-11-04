@@ -16,7 +16,7 @@ import pytest
 
 from daecore import exit_codes, package_build
 from daecore.cli.commands import update as up
-from daecore.daemon import activation, switching
+from daecore.daemon import activation, runtime_switch
 from daecore.daemon import update as daemon_update
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
@@ -98,7 +98,7 @@ class RenderedTransitionOutcomeTests:
         )
 
     def test_restored_failure_says_which_runtime_is_serving_now(self):
-        result = self._render(switching.ActivationOutcome(
+        result = self._render(runtime_switch.ActivationOutcome(
             status='failed-restored',
             detail='the candidate daemon never proved its profile',
             notes=('the staged runtime directory was left in place',),
@@ -115,7 +115,7 @@ class RenderedTransitionOutcomeTests:
         assert 'staged runtime directory' in result.stdout
 
     def test_incomplete_restoration_earns_its_own_lifecycle_verdict(self):
-        result = self._render(switching.ActivationOutcome(
+        result = self._render(runtime_switch.ActivationOutcome(
             status='restoration-failed',
             detail='the runtime pointer could not be returned to daecore-9.9.8',
             notes=('the profile record still names the candidate',),
@@ -129,7 +129,7 @@ class RenderedTransitionOutcomeTests:
         assert 'the recovery record was kept' in result.stdout
 
     def test_incomplete_restoration_never_claims_the_predecessor_is_serving(self):
-        result = self._render(switching.ActivationOutcome(
+        result = self._render(runtime_switch.ActivationOutcome(
             status='restoration-failed',
             detail='the runtime pointer could not be returned to daecore-9.9.8',
         ))
@@ -143,7 +143,7 @@ class RenderedTransitionOutcomeTests:
 
     def test_unloadable_configuration_refuses_before_any_transition(self):
         result = self._render(
-            switching.ActivationOutcome(status='committed', detail='unused'),
+            runtime_switch.ActivationOutcome(status='committed', detail='unused'),
             config_error=daemon_update.ConfigUnavailableError(
                 'AuthorityMissingError: daecore.toml is missing',
             ),

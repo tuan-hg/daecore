@@ -11,7 +11,7 @@ import pytest
 
 from daecore import paths
 from daecore.daemon import update_transaction
-from daecore.daemon.switching import update_lock_path
+from daecore.daemon.runtime_switch import update_lock_path
 from daecore.held_lock import acquire_held_lock
 from daecore.lifecycle_gate import process_start_identity
 

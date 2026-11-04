@@ -367,7 +367,7 @@ def _observation_copies(record):
 
 def _require_runtime_independence(root):
     from daecore.daemon.runtime import recorded_seed_venv
-    from daecore.daemon.switching import durable_pending_target
+    from daecore.daemon.runtime_retirement import durable_pending_target
     from daecore.daemon.update_state import read_update_state, update_state_path
     from daecore.paths import home
     from daecore.relay_support.runtime_selection import read_runtime_pointer

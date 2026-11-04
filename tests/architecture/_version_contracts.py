@@ -88,7 +88,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/daemon/test_runtime_cleanup.py', rows={
-            'src/daecore/daemon/switching.py:_RUNTIME_RETIREMENT_SCHEMA_VERSION': 'runtime.retirement-intent',
+            'src/daecore/daemon/runtime_retirement.py:_RUNTIME_RETIREMENT_SCHEMA_VERSION': 'runtime.retirement-intent',
         },
     ),
     **_group(

@@ -880,7 +880,7 @@ UPDATE_CONVERGENCE_ENV_VAR = 'DAECORE_UPDATE_CONVERGENCE'
 
 def update_owner_is_live(pid: int, start: str) -> bool:
     """Prove the original coordinator still owns this home's OS update lock."""
-    from daecore.daemon.switching import update_lock_path
+    from daecore.daemon.runtime_switch import update_lock_path
     from daecore.held_lock import lock_is_held
     from daecore.lifecycle_gate import process_start_identity
     from daecore.relay_support.identity import read_lock_state
@@ -944,7 +944,7 @@ def _default_pip_install(venv_dir: Path, target_version: str) -> None:
 
 def remove_runtime_tree(path: Path) -> bool:
     """Retire through the shared runtime owner, preserving live or unknown use."""
-    from daecore.daemon.switching import retire_candidate_runtime
+    from daecore.daemon.runtime_retirement import retire_candidate_runtime
 
     return retire_candidate_runtime(path)
 

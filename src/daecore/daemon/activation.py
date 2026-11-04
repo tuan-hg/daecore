@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from daecore import file_probe, paths
-from daecore.daemon import switching
+from daecore.daemon import runtime_switch
 from daecore.operations.contract import Authority, Effect
 from daecore.relay_support import processes
 
@@ -297,7 +297,7 @@ def run_update_transition(
     notify: Callable[[str, str, str | None], None] | None = None,
     seams: ActivationSeams | None = None,
     update_lock=None,
-) -> switching.ActivationOutcome:
+) -> runtime_switch.ActivationOutcome:
     """Stage only, then let the exact candidate own fenced activation and data."""
     from daecore.daemon import update as daemon_update
     from daecore.daemon import update_state, update_transaction
@@ -306,12 +306,12 @@ def run_update_transition(
     notify = _guarded_notify(notify or _noop_notify)
     resolved = _resolved_seams(seams)
     owns_lock = update_lock is None
-    lock = update_lock or daemon_update.acquire_update_lock(switching.update_lock_path())
+    lock = update_lock or daemon_update.acquire_update_lock(runtime_switch.update_lock_path())
     if lock is None:
-        return switching.ActivationOutcome('refused-busy', 'another update holds update.lock')
+        return runtime_switch.ActivationOutcome('refused-busy', 'another update holds update.lock')
     try:
-        if not lock.is_held or not _paths_match(str(lock.path), switching.update_lock_path()):
-            return switching.ActivationOutcome('refused-state', 'the supplied update lock is not held')
+        if not lock.is_held or not _paths_match(str(lock.path), runtime_switch.update_lock_path()):
+            return runtime_switch.ActivationOutcome('refused-state', 'the supplied update lock is not held')
         if file_probe.path_exists(update_transaction.active_path()):
             return update_transaction.recover_pending(update_lock=lock)
         with _transition_authority():
@@ -319,16 +319,16 @@ def run_update_transition(
 
             load_state_strict()
             if request.runtime_root.resolve() != (paths.home() / 'runtime').resolve():
-                return switching.ActivationOutcome('refused-state', 'candidate runtime root is outside this installation')
+                return runtime_switch.ActivationOutcome('refused-state', 'candidate runtime root is outside this installation')
             current, refusal = _classify_current_pointer(request.runtime_root)
             if refusal:
-                return switching.ActivationOutcome('refused-state', refusal)
+                return runtime_switch.ActivationOutcome('refused-state', refusal)
             if current is not None and file_probe.path_exists(current):
                 version = _current_runtime_version(resolved, current)
                 if version is None:
-                    return switching.ActivationOutcome('refused-state', 'active package identity is unreadable')
+                    return runtime_switch.ActivationOutcome('refused-state', 'active package identity is unreadable')
                 if is_downgrade(request.candidate_version, version):
-                    return switching.ActivationOutcome('refused-downgrade', f'the active runtime is {version}; candidate {request.candidate_version} is older')
+                    return runtime_switch.ActivationOutcome('refused-downgrade', f'the active runtime is {version}; candidate {request.candidate_version} is older')
 
             def validate(candidate):
                 resolved.validate_candidate(candidate)
@@ -346,7 +346,7 @@ def run_update_transition(
                 runtime_root=request.runtime_root, pip_install=request.pip_install, validate=validate,
             )
             if staged.status == 'error' or staged.target_dir is None:
-                return switching.ActivationOutcome('failed', staged.detail)
+                return runtime_switch.ActivationOutcome('failed', staged.detail)
             journal_id = update_transaction.prepare_request(
                 request, staged.target_dir, explicit_accelerator=request.explicit_accelerator,
             )
@@ -356,7 +356,7 @@ def run_update_transition(
     except Exception as exc:  # noqa: BLE001 - every failure becomes the update's reported outcome
         from daecore.term import reason
 
-        return switching.ActivationOutcome(
+        return runtime_switch.ActivationOutcome(
             'restoration-failed' if file_probe.path_exists(update_transaction.active_path()) else 'failed',
             reason(exc),
         )

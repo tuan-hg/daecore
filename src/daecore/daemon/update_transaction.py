@@ -248,7 +248,7 @@ def _child_environment() -> dict[str, str]:
 
 def verify_protocol(candidate: Path) -> None:
     """Reject unsupported candidates before publishing a durable request."""
-    from daecore.daemon.switching import candidate_exe
+    from daecore.daemon.runtime_switch import candidate_exe
     from daecore.subprocesses import no_window_kwargs
 
     probe = runtime_use.runtime_run(
@@ -344,7 +344,7 @@ def _refuse_unstarted(journal: _Journal, summary: str, exc: BaseException, *,
 def dispatch(*, update_lock, journal_id: str | None = None, restart_service: bool = True):
     """Run the selected candidate once; custody and execution use real locks."""
     from daecore import term
-    from daecore.daemon.switching import ActivationOutcome, candidate_exe, update_lock_path
+    from daecore.daemon.runtime_switch import ActivationOutcome, candidate_exe, update_lock_path
     from daecore.lifecycle_gate import process_start_identity
     from daecore.operations.runtime import yield_operation_admission
     from daecore.subprocesses import console_handoff_kwargs
@@ -407,7 +407,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
 
 def recover_pending(*, update_lock=None, restart_service: bool = True):
     """Route abandoned maintenance to its pinned package before fence adoption."""
-    from daecore.daemon.switching import update_lock_path
+    from daecore.daemon.runtime_switch import update_lock_path
     from daecore.held_lock import acquire_held_lock
 
     if not file_probe.path_exists(active_path()):
@@ -432,7 +432,7 @@ def unresolved_recovery(update_lock) -> str | None:
 
 
 def _select_profile(journal: _Journal):
-    from daecore.daemon.switching import candidate_exe
+    from daecore.daemon.runtime_switch import candidate_exe
     from daecore.inference import profile
 
     request = journal.request
@@ -933,7 +933,9 @@ def _finalize(journal: _Journal) -> None:
 
 def _cleanup_committed(journal: _Journal):
     from daecore._exclusive_lock import LockHeldError
-    from daecore.daemon.switching import _emit_flip_event, _emit_rollback_event, gc_runtimes
+    from daecore.daemon.runtime_retirement import gc_runtimes
+    from daecore.daemon.runtime_switch import emit_flip_event as _emit_flip_event
+    from daecore.daemon.runtime_switch import emit_rollback_event as _emit_rollback_event
     from daecore.operation_files import WorkError
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect, Initiator
@@ -1176,12 +1178,12 @@ class _Completion:
 def _complete_service(journal: _Journal, timings, *, restart_service: bool) -> _Completion:
     """Finish eligible cleanup and restore the selected service, retaining failures."""
     from daecore import term
-    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
-    from daecore.daemon.switching import (
+    from daecore.daemon.runtime_switch import (
         candidate_exe,
         restart_runtime_daemon,
         verify_activated_daemon,
     )
+    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
 
     completion = _Completion()
     selected_profile = journal.selected_profile

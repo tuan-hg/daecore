@@ -62,9 +62,10 @@ LAYERS = {
         ),
         'switching': (
             'daecore.daemon.runtime_change',
+            'daecore.daemon.runtime_retirement',
+            'daecore.daemon.runtime_switch',
             'daecore.daemon.spawn_guard',
             'daecore.daemon.status',
-            'daecore.daemon.switching',
             'daecore.daemon.update',
         ),
         'daemon_control': (

@@ -17,7 +17,14 @@ import pytest
 
 from daecore import package_build
 from daecore.cli.commands import update as up
-from daecore.daemon import activation, runtime, runtime_change, switching, update, update_state
+from daecore.daemon import (
+    activation,
+    runtime,
+    runtime_change,
+    runtime_switch,
+    update,
+    update_state,
+)
 from daecore.daemon import update as daemon_update
 from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 
@@ -43,7 +50,7 @@ _OUTCOME_DETAIL = {
 def _outcome(status, **kw):
     """Build one typed activation outcome with a status-appropriate detail."""
     kw.setdefault('detail', _OUTCOME_DETAIL[status])
-    return switching.ActivationOutcome(status=status, **kw)
+    return runtime_switch.ActivationOutcome(status=status, **kw)
 
 
 def _committed_transition(requests, promoted):
@@ -847,7 +854,7 @@ class CmdUpdateFlowTests:
         assert result.rc == 0
         assert result.order[:2] == ['lock', 'currency']
         assert result.order[-1] == 'release'
-        result.acquire.assert_called_once_with(switching.update_lock_path())
+        result.acquire.assert_called_once_with(runtime_switch.update_lock_path())
         result.transition.assert_not_called()
 
     def test_command_lock_spans_post_commit_convergence(self):
@@ -964,7 +971,7 @@ class CmdUpdateFlowTests:
         assert 'Daecore is already up to date' in out.getvalue()
         assert 'Updated' not in out.getvalue()
         poll.assert_called_once_with()
-        update_lock.assert_called_once_with(switching.update_lock_path())
+        update_lock.assert_called_once_with(runtime_switch.update_lock_path())
         update_lock.return_value.release.assert_called_once_with()
         transition.assert_not_called()
         run.assert_not_called()
@@ -1020,7 +1027,7 @@ class CmdUpdateFlowTests:
         with mock.patch.object(up, 'build_plan', side_effect=AssertionError('resolved a source')), \
              mock.patch.object(up, '_installation_fenced_for_update', return_value=False), \
              mock.patch('daecore.cli.commands.models.cmd_models_prepare', side_effect=prepare), \
-             mock.patch('daecore.daemon.switching.restart_runtime_daemon',
+             mock.patch('daecore.daemon.runtime_switch.restart_runtime_daemon',
                         side_effect=lambda _exe: note('restart') or restarted), \
              mock.patch('daecore.daemon.activation.request_daemon_stop', side_effect=stop), \
              mock.patch('daecore.inference.profile.active_profile',

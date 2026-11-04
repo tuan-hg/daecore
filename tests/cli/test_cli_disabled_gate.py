@@ -289,11 +289,11 @@ def test_delegated_setup_path_is_gated_too(disabled_home, monkeypatch, capsys):
 def test_marked_setup_child_runs_only_while_the_update_lock_is_live(
     disabled_home, monkeypatch,
 ):
-    from daecore.daemon import switching, update
+    from daecore.daemon import runtime_switch, update
     from daecore.held_lock import hold_file_lock
 
     reached: list[str] = []
-    path = switching.update_lock_path()
+    path = runtime_switch.update_lock_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(json.dumps({'pid': os.getpid(), 'state': 'active', 'purpose': 'update'}).encode())
     argv = ['daecore', 'setup', '--refresh-templates', '--yes', '--force']

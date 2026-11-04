@@ -25,7 +25,7 @@ def transition(tmp_path, monkeypatch):
     events = []
     monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': True})
     monkeypatch.setattr('daecore.daemon.activation.request_daemon_stop', lambda: events.append('stop') or True)
-    monkeypatch.setattr('daecore.daemon.switching.restart_runtime_daemon', lambda _exe: events.append('restart') or True)
+    monkeypatch.setattr('daecore.daemon.runtime_switch.restart_runtime_daemon', lambda _exe: events.append('restart') or True)
     monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: tmp_path / 'runtime')
     monkeypatch.setattr('daecore.enablement.is_disabled', lambda **_kw: False)
     # Keep the real lifecycle gate and state/store operations. Model transfer,

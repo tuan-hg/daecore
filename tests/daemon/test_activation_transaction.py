@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from daecore import paths
-from daecore.daemon import activation, runtime, switching, update_state
+from daecore.daemon import activation, runtime, runtime_switch, update_state
 from daecore.daemon import update as daemon_update
 from daecore.daemon.update import InstallOutcome
 from daecore.inference import profile as execution_profile
@@ -128,7 +128,7 @@ def _request(
     )
 
 
-def _run(request, seams: _Seams, **kwargs) -> switching.ActivationOutcome:
+def _run(request, seams: _Seams, **kwargs) -> runtime_switch.ActivationOutcome:
     return activation.run_update_transition(request, seams=seams.build(), **kwargs)
 
 
@@ -154,7 +154,7 @@ class TestCandidateStaging:
             assert update_lock.is_held
             assert journal_id == 'a' * 32
             calls.append('dispatch')
-            return switching.ActivationOutcome('committed', 'candidate proof', target_dir=_runtime_root() / 'daecore-9.9.9')
+            return runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=_runtime_root() / 'daecore-9.9.9')
         monkeypatch.setattr(update_transaction, 'prepare_request', prepare)
         monkeypatch.setattr(update_transaction, 'dispatch', dispatch)
         if reused:
@@ -189,7 +189,7 @@ class TestCandidateStaging:
         assert not update_transaction.active_path().exists()
 
     def test_real_update_lock_refuses_competing_owner(self):
-        held = daemon_update.acquire_update_lock(switching.update_lock_path())
+        held = daemon_update.acquire_update_lock(runtime_switch.update_lock_path())
         assert held is not None
         try:
             assert _run(_request(), _Seams()).status == 'refused-busy'
@@ -253,7 +253,7 @@ def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_p
     monkeypatch.setattr(update_transaction, 'verify_protocol', lambda candidate: None)
     monkeypatch.setattr(update_transaction, 'prepare_request', lambda *a, **k: 'a' * 32)
     monkeypatch.setattr(update_transaction, 'dispatch', lambda **k:
-                        switching.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
+                        runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
     seams = _Seams()
     result = _run(_request(), seams)
     if state in ('current', 'missing'):
@@ -276,7 +276,7 @@ def test_an_extended_length_spelling_of_the_current_runtime_is_not_foreign(monke
     monkeypatch.setattr(update_transaction, 'verify_protocol', lambda candidate: None)
     monkeypatch.setattr(update_transaction, 'prepare_request', lambda *a, **k: 'a' * 32)
     monkeypatch.setattr(update_transaction, 'dispatch', lambda **k:
-                        switching.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
+                        runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
     seams = _Seams()
     assert _run(_request(), seams).status == 'committed'
     assert any(call[0] == 'install' for call in seams.calls)

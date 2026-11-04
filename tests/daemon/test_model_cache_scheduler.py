@@ -42,7 +42,7 @@ def test_shared_pass_runs_each_owner_once_and_retries_failure(monkeypatch, tmp_p
         assert runtime_targets is lease_runtime_targets
         return collect('model')
 
-    monkeypatch.setattr('daecore.daemon.switching.collect_runtime_artifacts', lambda _home: collect('runtime'))
+    monkeypatch.setattr('daecore.daemon.runtime_retirement.collect_runtime_artifacts', lambda _home: collect('runtime'))
     monkeypatch.setattr('daecore.inference.model.cache.collect_model_artifacts', models)
     _run(monkeypatch, tmp_path)
     # Both passes are due at first start: the five-minute pass retires

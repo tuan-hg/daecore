@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.daemon import profile_setup as setup
-from daecore.daemon import runtime_change, update_state, update_transaction
+from daecore.daemon import runtime_change, runtime_retirement, update_state, update_transaction
 from daecore.inference import profile
 from daecore.operations.registry import descriptor_for, operation_type_for_cli
 from daecore.setup.cli import parse_args
@@ -68,7 +68,7 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(setup.update_state, 'read_update_state', lambda: receipt[0])
     monkeypatch.setattr(setup.update_state, 'read_pending_update_state', lambda: None)
     monkeypatch.setattr(update_transaction, 'recover_pending', lambda **kw: None)
-    monkeypatch.setattr(setup.switching, 'durable_pending_target', lambda: None)
+    monkeypatch.setattr(runtime_retirement, 'durable_pending_target', lambda: None)
     monkeypatch.setattr(profile, 'load_state_strict', lambda: None)
     monkeypatch.setattr(profile, 'resolve_requested', lambda mode: SimpleNamespace(profile=profile.FLOOR_PROFILE))
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider', lambda *a, **kw: (False, 'needs change'))

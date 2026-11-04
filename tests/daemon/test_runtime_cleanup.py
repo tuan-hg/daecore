@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon import switching
+from daecore.daemon import runtime_retirement
 from daecore.daemon.runtime import restore_current_target
-from daecore.daemon.switching import collect_runtime_artifacts, gc_runtimes
+from daecore.daemon.runtime_retirement import collect_runtime_artifacts, gc_runtimes
 from daecore.operation_files import WorkArea
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
 
@@ -23,7 +23,7 @@ PASS_BUDGET_SECONDS = 60.0
 @pytest.fixture(autouse=True)
 def _one_pass_stays_one_pass(monkeypatch):
     """Tests here assert what one whole pass does, and a stall past the real budget would cut that pass short."""
-    monkeypatch.setattr(switching, '_RUNTIME_RETIREMENT_BUDGET_SEC', PASS_BUDGET_SECONDS)
+    monkeypatch.setattr(runtime_retirement, '_RUNTIME_RETIREMENT_BUDGET_SEC', PASS_BUDGET_SECONDS)
 
 
 def select_current(target):
@@ -134,7 +134,7 @@ def test_process_death_after_retirement_preserves_current_and_releases_unused_pr
     child = subprocess.run([sys.executable, '-c', '''
 import sys
 from pathlib import Path
-from daecore.daemon.switching import gc_runtimes
+from daecore.daemon.runtime_retirement import gc_runtimes
 gc_runtimes(Path(sys.argv[1]), keep={Path(sys.argv[2])})
 ''', str(current.parent), str(previous)], capture_output=True, text=True, timeout=30,
         env={**os.environ, 'DAECORE_CRASHPOINT': 'drill:runtime-prune-detached'})
@@ -191,7 +191,6 @@ def test_unrecognized_runtime_entries_do_not_block_owned_retirements(tmp_path, m
 
 @pytest.mark.parametrize('failure', ['unreadable-pointer', 'pending-state', 'denied-candidate', 'looping-candidate'])
 def test_uncertain_runtime_protection_defers_cleanup_without_failing_the_committed_change(tmp_path, monkeypatch, failure):
-    from daecore.daemon import switching
     from daecore.inference import profile
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -203,7 +202,7 @@ def test_uncertain_runtime_protection_defers_cleanup_without_failing_the_committ
         def unreadable(_home):
             raise profile.ProfileStateError('pending profile is unreadable', 'restore the profile record')
 
-        monkeypatch.setattr(switching, 'durable_pending_target', unreadable)
+        monkeypatch.setattr(runtime_retirement, 'durable_pending_target', unreadable)
     else:
         resolve = Path.resolve
 

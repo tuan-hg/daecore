@@ -50,7 +50,7 @@ from daecore.subprocesses import console_handoff_kwargs, no_window_kwargs
 
 if TYPE_CHECKING:
     from daecore.daemon.activation import UpdateActivationRequest
-    from daecore.daemon.switching import ActivationOutcome
+    from daecore.daemon.runtime_switch import ActivationOutcome
 
 
 # Terminal presentation rides `daecore.term` exclusively: the captured
@@ -557,7 +557,7 @@ def _restart_after_model_repair(args, *, running: bool, stopped: bool, rc: int) 
     """Restore a previously running daemon after the repair releases its lease."""
     from daecore import exit_codes
     from daecore.daemon import runtime
-    from daecore.daemon.switching import restart_runtime_daemon
+    from daecore.daemon.runtime_switch import restart_runtime_daemon
 
     # Daecore loads models only when it starts: a running one starts again
     # to use the repair, and one this step stopped starts again even after
@@ -629,7 +629,7 @@ def _repair_models(args) -> int:
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle rail for mutating convergence."""
     from daecore import exit_codes
-    from daecore.daemon import switching, update
+    from daecore.daemon import runtime_switch, update
 
     rail = None
     preflight = ExitStack()
@@ -638,7 +638,7 @@ def cmd_update(args) -> int:
     # change runtime/profile/host state between planning and activation. This
     # is never a background poll: passive release awareness uses its own short
     # read-compare-write lock and cannot enter this command.
-    update_lock = update.acquire_update_lock(switching.update_lock_path())
+    update_lock = update.acquire_update_lock(runtime_switch.update_lock_path())
     if update_lock is None:
         term.step(
             'fail',

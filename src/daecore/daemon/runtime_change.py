@@ -100,10 +100,10 @@ def flavored_candidate(
     like the current one, never loses its directory to the new candidate.
     Returns the directory version and any staging notes.
     """
-    from daecore.daemon import switching, update, update_state
+    from daecore.daemon import runtime_retirement, update, update_state
 
     separator = '.' if '+' in version else '+'
-    staged = switching.durable_pending_target()
+    staged = runtime_retirement.durable_pending_target()
     pending = update_state.read_pending_update_state()
     protected = [
         target

@@ -199,7 +199,7 @@ if __name__ == '__main__':
 
 @pytest.mark.usefixtures('artifact_prune_authority')
 def test_scheduled_retirement_waits_for_real_process_then_finishes_without_an_update(managed_runtime, tmp_path):
-    from daecore.daemon.switching import collect_runtime_artifacts
+    from daecore.daemon.runtime_retirement import collect_runtime_artifacts
 
     old = managed_runtime
     current = old.with_name('daecore-current')

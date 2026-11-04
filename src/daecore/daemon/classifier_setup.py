@@ -99,8 +99,8 @@ def configure_classifier(action: str, *, assume_yes: bool = False, no_restart: b
     from daecore.config import load_daemon_config
     from daecore.daemon.activation import request_daemon_stop
     from daecore.daemon.runtime import current_target
+    from daecore.daemon.runtime_switch import restart_runtime_daemon
     from daecore.daemon.status import build_snapshot
-    from daecore.daemon.switching import restart_runtime_daemon
     from daecore.enablement import is_disabled
     from daecore.inference.model_preparation import prepare_classifier
     from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease

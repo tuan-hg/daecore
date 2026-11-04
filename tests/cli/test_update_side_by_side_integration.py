@@ -8,7 +8,7 @@ import json
 
 from daecore.daemon import runtime
 from daecore.daemon import update_transaction as transaction
-from daecore.daemon.switching import collect_runtime_artifacts
+from daecore.daemon.runtime_retirement import collect_runtime_artifacts
 from daecore.runtime_use import RuntimeUsePin
 from tests.daemon.test_update_transaction import installation as _installation_fixture
 
@@ -55,13 +55,13 @@ def test_committed_update_releases_predecessors_after_their_users_exit(installat
 def test_collection_failure_keeps_the_verified_result_and_completion_event(
     installation, monkeypatch
 ):
-    from daecore.daemon import switching
+    from daecore.daemon import runtime_retirement
 
     item = installation
     def fail(*args, **kwargs):
         raise OSError("collection unavailable")
 
-    monkeypatch.setattr(switching, "gc_runtimes", fail)
+    monkeypatch.setattr(runtime_retirement, "gc_runtimes", fail)
     transaction._execute(item.payload, item.directory)
     assert runtime.current_target() == item.candidate
     assert not transaction.active_path().exists()

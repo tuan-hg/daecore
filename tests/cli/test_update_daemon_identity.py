@@ -16,7 +16,7 @@ from unittest import mock
 import pytest
 
 from daecore import paths
-from daecore.daemon import activation, switching, update_state
+from daecore.daemon import activation, runtime_switch, update_state
 from daecore.daemon.pidfile import PIDFILE_SCHEMA
 from daecore.relay_support import processes
 
@@ -164,7 +164,7 @@ def test_daemon_verification_requires_the_candidate_runtime_fingerprint(
         lambda root: 'candidate-fingerprint',
     )
     monkeypatch.setattr(
-        switching.subprocess,
+        runtime_switch.subprocess,
         'run',
         lambda *args, **kwargs: SimpleNamespace(
             returncode=0,
@@ -177,7 +177,7 @@ def test_daemon_verification_requires_the_candidate_runtime_fingerprint(
         ),
     )
 
-    assert switching.verify_activated_daemon(str(exe), 'cpu.r3') is False
+    assert runtime_switch.verify_activated_daemon(str(exe), 'cpu.r3') is False
 
 
 def test_daemon_verification_reads_the_candidate_internal_snapshot(
@@ -201,9 +201,9 @@ def test_daemon_verification_reads_the_candidate_internal_snapshot(
             'execution_profile': {'active_profile': 'cpu.r3'},
         }),
     ))
-    monkeypatch.setattr(switching.subprocess, 'run', run)
+    monkeypatch.setattr(runtime_switch.subprocess, 'run', run)
 
-    assert switching.verify_activated_daemon(str(exe), 'cpu.r3') is True
+    assert runtime_switch.verify_activated_daemon(str(exe), 'cpu.r3') is True
 
     command = run.call_args.args[0]
     assert command[0] == str(candidate / 'Scripts' / 'python.exe')

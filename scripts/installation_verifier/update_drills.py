@@ -90,11 +90,11 @@ def _runtime_python_with_payload(drive, manifest: Path) -> Path | None:
 # The supported predecessor and candidate use the same published lock paths.
 _LOCK_IMPORTS = (
     'from daecore import paths\n'
-    'from daecore.daemon.switching import update_lock_path\n'
     'from daecore.held_lock import acquire_held_lock\n'
     'from daecore.lifecycle_gate import (\n'
     '    LifecycleMode, acquire_host_config_lease, acquire_lifecycle_lease)\n'
     'from daecore.path_lock import serialized_path\n'
+    'from daecore.relay import update_lock_path\n'
 )
 
 
@@ -115,7 +115,7 @@ _SHARED_LOCKS = (
     'def take():\n'
     "    operation = 'verifier.lock-exclusion'\n"
     '    return {\n'
-    "        'update': acquire_held_lock(update_lock_path()),\n"
+    "        'update': acquire_held_lock(update_lock_path(paths.home())),\n"
     "        'lifecycle': acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation=operation).lease,\n"
     "        'host_config': acquire_host_config_lease(operation=operation).lease,\n"
     "        'telemetry': path_lock(paths.home() / 'queries.jsonl'),\n"
