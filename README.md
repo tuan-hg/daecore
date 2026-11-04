@@ -37,7 +37,7 @@ share the same memory.
 > commands below describe the release installation and require both `daecore`
 > and its compiled core package to be published.
 
-The supported platform is **Windows 11 x64**, using **uv or pipx**.
+Daecore is tested on **Windows 11 x64**, using **uv or pipx**.
 Both can install Python 3.14 for Daecore while leaving your system Python unchanged.
 Daecore runs on Python **3.12–3.14**; a system default of 3.15 is fine when
 the installation selects a supported version as shown below.
@@ -103,10 +103,8 @@ call Daecore's `health` tool. Then follow the
 to confirm that saved information is available in another session or agent.
 
 Setup works from any directory. Adding that directory's documents is a separate
-choice. Apple Silicon has a Metal profile with hosted installation and model
-checks; Linux has portability checks. Windows remains the launch support target.
-See [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions)
-for the Mac environment tested and its remaining limits.
+choice. macOS and Linux may work, but they have not been fully tested; see
+[platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions).
 
 <details open>
 <summary>Let an agent handle setup</summary>
