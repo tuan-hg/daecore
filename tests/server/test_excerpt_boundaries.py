@@ -7,8 +7,8 @@ import pytest
 from daecore.documents.excerpts import bounded_prefix
 from daecore.retrieval.context_composer import fit_excerpts
 from daecore.server.packets import activity_packet, memory_neighbors
-from daecore.server.reads.link_graph import EXCERPT_MAX
-from daecore.server.reads.link_graph import excerpt as link_excerpt
+from daecore.server.reads.link_presentation import EXCERPT_MAX
+from daecore.server.reads.link_presentation import excerpt as link_excerpt
 from daecore.storage.index.text_match import (
     MatchSpan,
     QueryLimits,
