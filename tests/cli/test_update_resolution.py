@@ -7,6 +7,7 @@ from unittest import mock
 import pytest
 
 from daecore import package_build
+from daecore.cli import update_currency, update_reconcile
 from daecore.cli.commands import update as up
 from daecore.daemon import (
     update_ownership,
@@ -20,21 +21,21 @@ pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 class VenvDetectionTests:
     def test_venv_root_is_grandparent_of_executable(self):
         exe = Path("C:/x/pipx/venvs/daecore/Scripts/python.exe")
-        assert up._venv_root(exe) == Path("C:/x/pipx/venvs/daecore")
+        assert update_currency.venv_root_of(exe) == Path("C:/x/pipx/venvs/daecore")
 
 
 class ResolveSourceTests:
     def test_local_tree_with_pyproject_resolves_absolute(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-        assert up.resolve_source(str(tmp_path)) == str(tmp_path.resolve())
+        assert update_currency.resolve_source(str(tmp_path)) == str(tmp_path.resolve())
 
     def test_published_version_pin_is_not_a_source_tree(self):
         with pytest.raises(ValueError, match="local source tree"):
-            up.resolve_source("daecore==2.0.0")
+            update_currency.resolve_source("daecore==2.0.0")
 
     def test_local_tree_without_pyproject_rejected(self, tmp_path):
         with pytest.raises(ValueError):
-            up.resolve_source(str(tmp_path))
+            update_currency.resolve_source(str(tmp_path))
 
     def test_no_source_reuses_recorded_local_source(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
@@ -46,7 +47,7 @@ class ResolveSourceTests:
             source_hash="a" * 64,
         )
         with mock.patch.object(update_state, "read_update_state", return_value=state):
-            assert up.resolve_source(None) == str(tmp_path.resolve())
+            assert update_currency.resolve_source(None) == str(tmp_path.resolve())
 
     def test_no_source_refuses_a_missing_recorded_local_tree(self, tmp_path):
         state = update_state.UpdateState(
@@ -58,7 +59,7 @@ class ResolveSourceTests:
         )
         with mock.patch.object(update_state, "read_update_state", return_value=state):
             with pytest.raises(ValueError, match="recorded local update source"):
-                up.resolve_source(None)
+                update_currency.resolve_source(None)
 
 
 class ReconcilePlanProbeTests:
@@ -76,13 +77,13 @@ class ReconcilePlanProbeTests:
             ),
         )
         with mock.patch.object(up.subprocess, 'run', return_value=completed) as run:
-            result = up._remaining_reconcile_rules(
+            result = update_reconcile.remaining_reconcile_rules(
                 'C:/runtime/daecore.exe',
                 'C:/unregistered-cwd',
                 expected_version='9.9.9',
             )
 
-        assert result == [up._ReconcileAction('schema', ('refresh', '--all'))]
+        assert result == [update_reconcile.ReconcileAction('schema', ('refresh', '--all'))]
         run.assert_called_once()
         command, = run.call_args.args
         kwargs = run.call_args.kwargs
@@ -90,7 +91,7 @@ class ReconcilePlanProbeTests:
         assert command == ['C:/runtime/daecore.exe', '_drift-plan']
         assert kwargs == {
             'capture_output': True, 'text': True, 'encoding': 'utf-8', 'errors': 'replace',
-            'cwd': 'C:/unregistered-cwd', 'timeout': up._DRIFT_PLAN_TIMEOUT_SEC, **no_window_kwargs(),
+            'cwd': 'C:/unregistered-cwd', 'timeout': update_reconcile._DRIFT_PLAN_TIMEOUT_SEC, **no_window_kwargs(),
         }
         assert 'PYTHONPATH' not in env
         assert 'PYTHONHOME' not in env
@@ -106,7 +107,7 @@ class ReconcilePlanProbeTests:
             ),
         )
         with mock.patch.object(up.subprocess, 'run', return_value=completed):
-            return up._remaining_reconcile_rules(
+            return update_reconcile.remaining_reconcile_rules(
                 'C:/runtime/daecore.exe', 'C:/cwd',
                 expected_version=expected_version,
             )
@@ -116,7 +117,7 @@ class ReconcilePlanProbeTests:
 
     def test_probe_fails_closed_when_expected_runtime_identity_is_unreadable(self):
         with mock.patch.object(up.subprocess, 'run') as run:
-            assert up._remaining_reconcile_rules('C:/runtime/daecore.exe', 'C:/cwd', expected_version=None) is None
+            assert update_reconcile.remaining_reconcile_rules('C:/runtime/daecore.exe', 'C:/cwd', expected_version=None) is None
         run.assert_not_called()
 
     def test_probe_accepts_pep440_equivalent_version_spellings(self):
@@ -131,7 +132,7 @@ class ReconcilePlanProbeTests:
             ),
             expected_version='0.3.0-rc1',
         )
-        assert result == [up._ReconcileAction('schema', ('refresh', '--all'))]
+        assert result == [update_reconcile.ReconcileAction('schema', ('refresh', '--all'))]
 
     def test_probe_fails_closed_on_unparseable_version_strings(self):
         assert self._probe(stdout='{"ok":true,"schema_version":2,"runtime_version":"not-a-version",' '"drift":false,"planned":[]}', expected_version='also!bad') is None
@@ -162,7 +163,7 @@ class ReconcilePlanProbeTests:
             up.subprocess, 'run',
             side_effect=up.subprocess.TimeoutExpired(cmd='x', timeout=1),
         ):
-            assert up._remaining_reconcile_rules('C:/runtime/daecore.exe', 'C:/cwd', expected_version='9.9.9') is None
+            assert update_reconcile.remaining_reconcile_rules('C:/runtime/daecore.exe', 'C:/cwd', expected_version='9.9.9') is None
 
 
 def test_update_plan_never_probes_workspace_state(tmp_path, capsys):
@@ -171,7 +172,7 @@ def test_update_plan_never_probes_workspace_state(tmp_path, capsys):
         'daecore.workspace.registry.current_process_scope',
         side_effect=OSError('registry unreadable'),
     ) as workspace_probe:
-        plan = up.build_plan(Namespace(source=str(tmp_path)))
+        plan = update_currency.build_plan(Namespace(source=str(tmp_path)))
     workspace_probe.assert_not_called()
     assert plan.install_spec == str(tmp_path.resolve())
     assert capsys.readouterr().err == ''

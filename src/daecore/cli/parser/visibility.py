@@ -145,7 +145,7 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
     '_drift-plan': RecoveryDisclosure(
         DiscoveryKind.CALLER,
         'Update probes the new runtime for package-owned data migrations.',
-        owner='cli/commands/update.py',
+        owner='cli/update_reconcile.py',
         evidence="'_drift-plan'",
     ),
     'relocate': RecoveryDisclosure(

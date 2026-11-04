@@ -786,7 +786,7 @@ def test_candidate_verification_rejects_a_later_configuration_save(installation,
 def test_current_package_data_convergence_preserves_options_and_probes_before_handoff(
     installation, monkeypatch, skip_models, restart_daemon,
 ):
-    from daecore.cli.commands import update as update_commands
+    from daecore.cli import update_reconcile
     from daecore.daemon.runtime_switch import ActivationOutcome, candidate_exe
 
     item = installation
@@ -806,9 +806,9 @@ def test_current_package_data_convergence_preserves_options_and_probes_before_ha
 
     monkeypatch.setattr(update_journal, 'prepare_request', prepare)
     monkeypatch.setattr(transaction, 'dispatch', dispatch)
-    result = update_commands._converge_data_migrations(
+    result = update_reconcile.converge_data_migrations(
         candidate_exe(item.old),
-        [update_commands._ReconcileAction('schema', ('refresh', '--all'))],
+        [update_reconcile.ReconcileAction('schema', ('refresh', '--all'))],
         expected_version='0.2.0', update_lock=object(),
         skip_models=skip_models, restart_daemon=restart_daemon,
     )

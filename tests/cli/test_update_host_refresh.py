@@ -6,6 +6,7 @@ from unittest import mock
 
 import pytest
 
+from daecore.cli import update_currency
 from daecore.cli.commands import update as up
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
@@ -20,7 +21,7 @@ def test_installed_runtime_environment_cannot_be_shadowed_by_source(
     home = str(tmp_path / 'operator' / '.daecore')
     monkeypatch.setenv('DAECORE_HOME', home)
 
-    env = up._isolated_runtime_env()
+    env = update_currency.isolated_runtime_env()
 
     assert 'PYTHONPATH' not in env
     assert 'PYTHONHOME' not in env
@@ -40,7 +41,7 @@ def test_template_probe_runs_the_selected_runtime_without_temporary_work(
         return SimpleNamespace(returncode=0)
 
     with mock.patch.object(up.subprocess, 'run', side_effect=capture_run):
-        current = up._templates_current('C:/runtime/daecore.exe')
+        current = update_currency.templates_current('C:/runtime/daecore.exe')
 
     assert current is True
 

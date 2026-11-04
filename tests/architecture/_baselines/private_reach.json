@@ -36,20 +36,10 @@
   "_restart"
  ],
  "daecore.cli.commands.update": [
-  "_ReconcileAction",
   "_cmd_update",
-  "_code_current",
-  "_converge_data_migrations",
-  "_installation_fenced_for_update",
-  "_installed_version",
-  "_isolated_runtime_env",
-  "_published_code_current",
   "_refresh_host_configs",
-  "_remaining_reconcile_rules",
   "_run",
-  "_runtime_pip_install",
-  "_templates_current",
-  "_venv_root"
+  "_runtime_pip_install"
  ],
  "daecore.cli.dispatch": [
   "_dispatch",

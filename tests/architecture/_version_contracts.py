@@ -278,7 +278,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         test_owner='tests/cli/test_reconcile_json_contract.py', rows={
             'src/daecore/cli/commands/drift.py:_DRIFT_JSON_SCHEMA':
                 'reconcile.drift-plan',
-            'src/daecore/cli/commands/update.py:_DRIFT_PLAN_SCHEMA':
+            'src/daecore/cli/update_reconcile.py:_DRIFT_PLAN_SCHEMA':
                 'reconcile.drift-plan',
         },
     ),

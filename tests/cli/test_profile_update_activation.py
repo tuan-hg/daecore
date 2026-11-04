@@ -15,6 +15,7 @@ from unittest import mock
 import pytest
 
 from daecore import exit_codes, package_build
+from daecore.cli import update_currency
 from daecore.cli.commands import update as up
 from daecore.daemon import (
     activation,
@@ -56,7 +57,7 @@ class RenderedTransitionOutcomeTests:
         run reaches the transition owner and the returned outcome is the only
         thing under test.
         """
-        plan = up.UpdatePlan(
+        plan = update_currency.UpdatePlan(
             venv_root=Path('C:/u/pipx/venvs/daecore'),
             install_spec='daecore',
             current_version='9.9.8',
@@ -67,12 +68,12 @@ class RenderedTransitionOutcomeTests:
             {'side_effect': config_error} if config_error is not None
             else {'return_value': served}
         )
-        with mock.patch.object(up, 'build_plan', return_value=plan), \
+        with mock.patch.object(update_currency, 'build_plan', return_value=plan), \
              mock.patch.object(package_build, 'source_tree_hash', return_value=None), \
-             mock.patch.object(up, '_published_code_current', return_value=False), \
+             mock.patch.object(update_currency, 'published_code_current', return_value=False), \
              mock.patch.object(embedding_transition, 'index_embedding_identity', **identity), \
              mock.patch.object(up.update_build, 'source_wheels', return_value=contextlib.nullcontext(None)), \
-             mock.patch.object(up, '_installed_version', return_value='9.9.8'), \
+             mock.patch.object(update_currency, 'installed_version', return_value='9.9.8'), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=None), \
              mock.patch('daecore.daemon.runtime.detect_seed_drift', return_value=None), \
              mock.patch(
