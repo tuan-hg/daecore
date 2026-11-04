@@ -110,6 +110,120 @@ def delete_document(conn, workspace_id: str, source_path: str) -> bool:
     return delete_document_by_id(conn, document_id(workspace_id, source_path))
 
 
+_STORED_ROW = (
+    'SELECT workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
+    'text_sha256_bytes, origin, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, extraction_json, '
+    'record_units_ref_bytes, recorded_at, time_basis, first_indexed_at '
+    'FROM documents WHERE id = ?'
+)
+
+
+def _optional_bytes(value) -> bytes | None:
+    return bytes(value) if value is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class _DocumentDates:
+    recorded_at: str
+    basis: str
+    first_indexed_at: str
+
+
+def _document_dates(document: IndexedDocument, existing, input_digest: bytes) -> _DocumentDates:
+    """The dates this write records; unchanged input keeps the ones already stored."""
+    same_input = existing is not None and bytes(existing[4]) == input_digest
+    recorded_at, basis = document.recorded_at, document.time_basis
+    first_indexed_at = document.first_indexed_at
+    if first_indexed_at is None:
+        from daecore.time_utils import format_time, utc_now
+
+        first_indexed_at = str(existing[16]) if same_input else format_time(utc_now())
+    if recorded_at is None:
+        if same_input:
+            recorded_at, basis = str(existing[14]), str(existing[15])
+        else:
+            # This transaction really records these bytes locally. Upstream
+            # producers supply earlier captured provenance when it is known.
+            recorded_at = first_indexed_at
+    if (source_time(recorded_at) is None or source_time(first_indexed_at) is None
+            or len(first_indexed_at) == 10 or basis not in TIME_BASES):
+        raise ValueError('a document date must identify a valid captured day or UTC instant')
+    return _DocumentDates(recorded_at, basis, first_indexed_at)
+
+
+@dataclass(frozen=True, slots=True)
+class _DocumentRow:
+    """What one document's row holds, apart from its dates."""
+
+    document: IndexedDocument
+    source_path: str
+    folder_key: str
+    name_keys: tuple[str, str, str | None]
+    declared: str | None
+    input_digest: bytes
+    text: bytes | None
+    text_digest: bytes | None
+    units: bytes | None
+    units_digest: bytes | None
+    extraction: str | None
+
+    @classmethod
+    def of(cls, document: IndexedDocument) -> _DocumentRow:
+        source_path = normalize_path(document.source_path)
+        filename = source_path.rsplit('/', 1)[-1]
+        declared = document.outline.declared_name if document.outline is not None else None
+        name_keys = (filename.casefold(), filename.rsplit('.', 1)[0].casefold(), declared.casefold() if declared else None)
+        input_digest = bytes.fromhex(document.input_sha256)
+        text = document.outline.text.encode('utf-8') if document.outline is not None else None
+        units = encode_record_units(document.record_units) if document.format == 'records' else None
+        if document.format != 'records' and document.record_units is not None:
+            raise ValueError('only a records document can carry parser-unit text')
+        extraction = (json.dumps(document.extraction, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+                      if document.extraction is not None else None)
+        return cls(
+            document, source_path, fold_path(source_path.rpartition('/')[0]), name_keys, declared, input_digest,
+            text, hashlib.sha256(text).digest() if text is not None else None,
+            units, hashlib.sha256(units).digest() if units is not None else None, extraction,
+        )
+
+    def matches(self, existing, dates: _DocumentDates) -> bool:
+        """Whether a stored row already says all of this."""
+        document = self.document
+        stored = (
+            existing[6], existing[0], existing[1], existing[7], tuple(existing[8:11]), existing[11], existing[12],
+            existing[2], existing[3], bytes(existing[4]), _optional_bytes(existing[5]), _optional_bytes(existing[13]),
+            existing[14], existing[15], existing[16],
+        )
+        return stored == (
+            document.origin, document.workspace_id, self.source_path, fold_path(self.source_path), self.name_keys,
+            self.folder_key, self.extraction, document.format, document.corpus_state, self.input_digest,
+            self.text_digest, self.units_digest, dates.recorded_at, dates.basis, dates.first_indexed_at,
+        )
+
+    def values(self, dates: _DocumentDates) -> tuple:
+        """The row in the column order of the statements that write it."""
+        document = self.document
+        return (
+            document.workspace_id,
+            self.source_path,
+            fold_path(self.source_path),
+            self.folder_key,
+            *self.name_keys,
+            document.origin,
+            document.format,
+            document.corpus_state,
+            self.input_digest,
+            self.text_digest,
+            len(self.text) if self.text is not None else None,
+            self.declared,
+            self.extraction,
+            self.units_digest,
+            dates.recorded_at,
+            dates.basis,
+            dates.first_indexed_at,
+        )
+
+
 def write_document(conn, document: IndexedDocument) -> bool:
     """Record one file's document inside the caller's transaction.
 
@@ -121,85 +235,18 @@ def write_document(conn, document: IndexedDocument) -> bool:
     from daecore.storage.index.payloads import payloads
 
     doc_id = document.id
-    source_path = normalize_path(document.source_path)
-    filename = source_path.rsplit('/', 1)[-1]
-    folder_key = fold_path(source_path.rpartition('/')[0])
-    declared = document.outline.declared_name if document.outline is not None else None
-    name_keys = (filename.casefold(), filename.rsplit('.', 1)[0].casefold(), declared.casefold() if declared else None)
-    input_digest = bytes.fromhex(document.input_sha256)
-    text = document.outline.text.encode('utf-8') if document.outline is not None else None
-    text_digest = hashlib.sha256(text).digest() if text is not None else None
-    units = encode_record_units(document.record_units) if document.format == 'records' else None
-    if document.format != 'records' and document.record_units is not None:
-        raise ValueError('only a records document can carry parser-unit text')
-    units_digest = hashlib.sha256(units).digest() if units is not None else None
-    extraction = (json.dumps(document.extraction, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-                  if document.extraction is not None else None)
-    existing = conn.execute(
-        'SELECT workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
-        'text_sha256_bytes, origin, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, extraction_json, '
-        'record_units_ref_bytes, recorded_at, time_basis, first_indexed_at '
-        'FROM documents WHERE id = ?',
-        (doc_id,),
-    ).fetchone()
-    recorded_at, basis = document.recorded_at, document.time_basis
-    first_indexed_at = document.first_indexed_at
-    if first_indexed_at is None:
-        from daecore.time_utils import format_time, utc_now
-
-        first_indexed_at = str(existing[16]) if existing is not None and bytes(existing[4]) == input_digest else format_time(utc_now())
-    if recorded_at is None:
-        if existing is not None and bytes(existing[4]) == input_digest:
-            recorded_at, basis = str(existing[14]), str(existing[15])
-        else:
-            # This transaction really records these bytes locally. Upstream
-            # producers supply earlier captured provenance when it is known.
-            recorded_at = first_indexed_at
-    if (source_time(recorded_at) is None or source_time(first_indexed_at) is None
-            or len(first_indexed_at) == 10 or basis not in TIME_BASES):
-        raise ValueError('a document date must identify a valid captured day or UTC instant')
-    if existing is not None and (
-        existing[6] == document.origin
-        and existing[0] == document.workspace_id
-        and existing[1] == normalize_path(document.source_path)
-        and existing[7] == fold_path(normalize_path(document.source_path))
-        and tuple(existing[8:11]) == name_keys
-        and existing[11] == folder_key
-        and existing[12] == extraction
-        and existing[2] == document.format
-        and existing[3] == document.corpus_state
-        and bytes(existing[4]) == input_digest
-        and (bytes(existing[5]) if existing[5] is not None else None) == text_digest
-        and (bytes(existing[13]) if existing[13] is not None else None) == units_digest
-        and existing[14] == recorded_at and existing[15] == basis
-        and existing[16] == first_indexed_at
-    ):
+    row = _DocumentRow.of(document)
+    existing = conn.execute(_STORED_ROW, (doc_id,)).fetchone()
+    dates = _document_dates(document, existing, row.input_digest)
+    if existing is not None and row.matches(existing, dates):
         return False
-    if text is not None and payloads(conn).stage(text) != text_digest:
+    if row.text is not None and payloads(conn).stage(row.text) != row.text_digest:
         raise ValueError('document text payload identity does not match its bytes')
-    if units is not None and payloads(conn).stage(units) != units_digest:
+    if row.units is not None and payloads(conn).stage(row.units) != row.units_digest:
         raise ValueError('record dependency text does not match its payload identity')
     previous = _file_words(conn, doc_id) if existing is not None else None
     _delete_children(conn, doc_id)
-    values = (
-        document.workspace_id,
-        source_path,
-        fold_path(source_path),
-        folder_key,
-        *name_keys,
-        document.origin,
-        document.format,
-        document.corpus_state,
-        input_digest,
-        text_digest,
-        len(text) if text is not None else None,
-        declared,
-        extraction,
-        units_digest,
-        recorded_at,
-        basis,
-        first_indexed_at,
-    )
+    values = row.values(dates)
     # A plain update, never an upsert: an upsert's conflict handling would
     # override the retention trigger's, and a text withdrawn again while its
     # first withdrawal still waits would then fail the write.
@@ -222,11 +269,11 @@ def write_document(conn, document: IndexedDocument) -> bool:
             (*values, doc_id),
         )
     if document.outline is None:
-        words = input_digest
+        words = row.input_digest
     else:
         _write_outline(conn, doc_id, document)
         words = document.outline.entries[0].subtree_fingerprint
-    placement = _Placement(document.workspace_id, document.origin, source_path.rpartition('/')[0])
+    placement = _Placement(document.workspace_id, document.origin, row.source_path.rpartition('/')[0])
     _document_changed(
         conn, doc_id, document.workspace_id, (words, previous[1] if previous is not None else None),
         (placement, *((previous[0],) if previous is not None else ())),

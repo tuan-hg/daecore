@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from daecore.evidence_dates import TIME_BASES
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
-from daecore.sqlite_identity import sql_contract_tokens
+from daecore.sqlite_identity import schema_contract_faults, sql_contract_tokens
 from daecore.storage.index.document_visibility import DocumentVisibility
 
 _DATE_BASES_SQL = ', '.join(f"'{basis}'" for basis in sorted(TIME_BASES))
@@ -260,20 +260,7 @@ def init_document_schema(conn) -> None:
 
 def document_schema_faults(conn) -> list[str]:
     """Names of document tables or indexes whose definition is not current."""
-    present = {
-        row[0]: (row[1], row[2])
-        for row in conn.execute('SELECT name, type, sql FROM sqlite_master')
-    }
-    faults = []
-    for name, (kind, expected) in _CONTRACTS.items():
-        actual_kind, definition = present.get(name, (None, None))
-        try:
-            matches = actual_kind == kind and sql_contract_tokens(definition or '') == expected
-        except ValueError:
-            matches = False
-        if not matches:
-            faults.append(name)
-    return sorted(faults)
+    return schema_contract_faults(conn, _CONTRACTS)
 
 
 def document_integrity_faults(conn) -> list[str]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from contextlib import contextmanager
 from hashlib import sha256
 from typing import Any
@@ -83,6 +84,28 @@ def sql_contract_tokens(sql: str) -> tuple[str, ...]:
     if tokens and tokens[-1] == ';':
         tokens.pop()
     return tuple(tokens)
+
+
+def schema_contract_faults(conn: Any, contracts: Mapping[str, tuple[str, tuple[str, ...]]], *, skip=None) -> list[str]:
+    """Names of the objects whose stored definition differs from its contract, sorted.
+
+    ``contracts`` maps each object to its kind and definition tokens. ``skip``
+    takes a name and what the database holds, and answers for objects another
+    contract covers.
+    """
+    present = {row[0]: (row[1], row[2]) for row in conn.execute('SELECT name, type, sql FROM sqlite_master')}
+    faults = []
+    for name, (kind, expected) in contracts.items():
+        if skip is not None and skip(name, present):
+            continue
+        actual_kind, definition = present.get(name, (None, None))
+        try:
+            matches = actual_kind == kind and sql_contract_tokens(definition or '') == expected
+        except ValueError:
+            matches = False
+        if not matches:
+            faults.append(name)
+    return sorted(faults)
 
 
 def require_database_integrity(conn: Any) -> None:
@@ -204,6 +227,7 @@ __all__ = [
     "read_snapshot",
     "row_digest",
     "semantic_database_digest",
+    "schema_contract_faults",
     "sql_contract_tokens",
     "update_with_rowset",
 ]

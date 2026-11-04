@@ -12,7 +12,7 @@ import json
 import sqlite3
 from itertools import islice
 
-from daecore.sqlite_identity import sql_contract_tokens
+from daecore.sqlite_identity import schema_contract_faults, sql_contract_tokens
 from daecore.storage import native
 from daecore.storage.index.lexical import DDL as LEXICAL_DDL
 from daecore.storage.index.lexical import DELETE_BODY, INSERT_BODY
@@ -378,19 +378,11 @@ def code_schema_matches(conn, embed_dim: int) -> bool:
 
 def search_schema_faults(conn) -> list[str]:
     """Read-only structural checks for the shared text/vector ownership."""
-    present = {row[0]: (row[1], row[2]) for row in conn.execute('SELECT name, type, sql FROM sqlite_master')}
-    faults = []
-    for name, (kind, expected) in _SCHEMA_CONTRACTS.items():
-        if name.startswith(_CODE_TRIGGER_PREFIXES) and ('vec_chunks' not in present or 'vec_codes' not in present):
-            continue  # Missing dense storage has its own lane-degradation contract.
-        actual_kind, definition = present.get(name, (None, None))
-        try:
-            matches = actual_kind == kind and sql_contract_tokens(definition or '') == expected
-        except ValueError:
-            matches = False
-        if not matches:
-            faults.append(name)
-    return sorted(faults)
+    def has_its_own_contract(name, present):
+        # Missing dense storage has its own lane-degradation contract.
+        return name.startswith(_CODE_TRIGGER_PREFIXES) and ('vec_chunks' not in present or 'vec_codes' not in present)
+
+    return schema_contract_faults(conn, _SCHEMA_CONTRACTS, skip=has_its_own_contract)
 
 
 def search_integrity_faults(conn) -> list[str]:
