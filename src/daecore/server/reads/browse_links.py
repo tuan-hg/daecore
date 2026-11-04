@@ -107,7 +107,7 @@ def links_sql(links: Mapping[str, Any], *, consent: dict, scopes: Collection[str
             memory = None if links.get('moved') else _cited_memory_sql(links.get('status'), consent)
             if memory is not None:
                 parts.append(_any_citation('rec.payload', memory[0]))
-                params.extend(memory[1] * 2)
+                params.extend(memory[1])
         else:
             parts.append(_any_citation('rec.payload', '1'))
     if kind in ('cites', 'any') and into:

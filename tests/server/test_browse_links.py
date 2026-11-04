@@ -404,6 +404,17 @@ def test_stats_include_local_annotation_links_on_consented_imported_memories(ser
     assert packet['links']['written']['resolved'] == 1
 
 
+def test_a_citation_status_filter_works_once_an_imported_source_is_consented(served, graph):
+    from daecore.sync.consent import grant_install_sources
+
+    # Consent gives the eligibility clause its parameters; with none, a wrong count binds nothing.
+    grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                                           path=Path(os.environ['DAECORE_HOME']) / 'native', segment_key='', files=())])
+    assert _listed(served, {'type': 'cites', 'status': 'stale'}) == {graph.stale, graph.cites_old}
+    assert graph.current in _listed(served, {'type': 'cites', 'status': 'current'})
+    assert _listed(served, {'type': 'cites', 'status': 'unresolved'}, workspaces=['test']) == {graph.other}
+
+
 def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, graph, monkeypatch):
     from daecore.server.reads import browse_links
 
