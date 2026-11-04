@@ -272,18 +272,7 @@ def _seed_update_baseline(
     return managed if _baseline_daemon_ready(drive, managed) else None
 
 
-def exercise_update(
-    drive: runner.Runner,
-    *,
-    candidate_manifest: Path,
-    baseline_manifest: Path,
-    candidate_version: str,
-    candidate_source: Path,
-    crash_at: str | None = None,
-    accelerator: str = 'cpu',
-    candidate_dependency_wheels: list[Path] | None = None,
-) -> bool:
-    """Promote one explicit supported baseline and prove state continuity."""
+def _baseline_supports_update(drive: runner.Runner) -> bool:
     capability = drive.run("update", "--help", timeout=120)
     source_update = capability.ok and "--source" in (
         capability.stdout + capability.stderr
@@ -302,7 +291,7 @@ def exercise_update(
         and handoff.ok
         and handoff.stdout.strip() == 'UPDATE-HANDOFF-OK'
     )
-    runner.check(
+    return runner.check(
         drive, "baseline_update_capability", supported,
         passed="the explicit baseline supports the candidate-owned update protocol",
         failed="the explicit baseline lacks the required update handoff protocol",
@@ -315,20 +304,9 @@ def exercise_update(
         duration_ms=capability.duration_ms
             + (handoff.duration_ms if handoff is not None else 0.0),
     )
-    if not supported:
-        return False
-    predecessor = _seed_update_baseline(
-        drive, token="promotaris", baseline_manifest=baseline_manifest,
-        accelerator=accelerator,
-    )
-    if predecessor is None:
-        drive.receipt.open_claim(
-            name="candidate_source_update",
-            status=STATUS_NOT_RUN,
-            reason="the explicit baseline did not establish readable state",
-        )
-        return False
 
+
+def _complete_baseline_state(drive: runner.Runner, predecessor: Path, accelerator: str) -> dict | None:
     before_probe, before_state = update_pipeline.update_pipeline_readback(
         drive, python=predecessor, verify_vectors=False,
     )
@@ -347,12 +325,10 @@ def exercise_update(
         failed='baseline content, projection, or requested profile did not match',
         data={**before_probe.receipt_evidence(), **update_pipeline.pipeline_evidence(before_state)},
     )
-    if not baseline_complete:
-        return False
+    return before_state if baseline_complete else None
 
-    if candidate_dependency_wheels is not None:
-        drive.bind_dependency_wheels(candidate_dependency_wheels)
 
+def _freeze_candidate_source(drive: runner.Runner, candidate_manifest: Path, candidate_source: Path) -> Path | None:
     try:
         source = equivalence.freeze_candidate_source(
             Path(candidate_source).resolve(), candidate_manifest.resolve(),
@@ -364,12 +340,51 @@ def exercise_update(
             status=STATUS_FAILED,
             detail=f'candidate source could not be frozen: {type(exc).__name__}',
         )
-        return False
+        return None
     drive.record(
         'candidate_source_frozen', status=STATUS_PASSED,
         detail='normal update and repeat use one immutable source-archive extraction',
         data={'payload_sha256': payload_identity.manifest_payload_identity(candidate_manifest)},
     )
+    return source
+
+
+def exercise_update(
+    drive: runner.Runner,
+    *,
+    candidate_manifest: Path,
+    baseline_manifest: Path,
+    candidate_version: str,
+    candidate_source: Path,
+    crash_at: str | None = None,
+    accelerator: str = 'cpu',
+    candidate_dependency_wheels: list[Path] | None = None,
+) -> bool:
+    """Promote one explicit supported baseline and prove state continuity."""
+    if not _baseline_supports_update(drive):
+        return False
+    predecessor = _seed_update_baseline(
+        drive, token="promotaris", baseline_manifest=baseline_manifest,
+        accelerator=accelerator,
+    )
+    if predecessor is None:
+        drive.receipt.open_claim(
+            name="candidate_source_update",
+            status=STATUS_NOT_RUN,
+            reason="the explicit baseline did not establish readable state",
+        )
+        return False
+
+    before_state = _complete_baseline_state(drive, predecessor, accelerator)
+    if before_state is None:
+        return False
+
+    if candidate_dependency_wheels is not None:
+        drive.bind_dependency_wheels(candidate_dependency_wheels)
+
+    source = _freeze_candidate_source(drive, candidate_manifest, candidate_source)
+    if source is None:
+        return False
 
     # The forward update is judged against the predecessor as the drills
     # leave it: their closing memory read may add delivery history.

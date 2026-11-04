@@ -252,11 +252,7 @@ _SANDBOX_QUIET = (
 
 def _predecessor_probe(drive, predecessor: Path, script: str) -> dict:
     outcome = drive.probe_python(script, python=predecessor, timeout=_RECOVERY_SPAWN_TIMEOUT_SEC + 60)
-    try:
-        observed = json.loads(outcome.stdout) if outcome.ok else {}
-    except ValueError:
-        observed = {}
-    return observed if isinstance(observed, dict) else {}
+    return (runner.json_object(outcome) if outcome.ok else None) or {}
 
 
 def await_quiet(drive, predecessor: Path, *, seconds: int = _RECOVERY_SPAWN_TIMEOUT_SEC) -> dict:
@@ -337,6 +333,15 @@ class _ChangedConfiguration:
     decision: Any
     result: Any
 
+    @property
+    def held_closed(self) -> bool:
+        """Recovery can finish neither direction while the change stands."""
+        return bool(
+            self.decision == 'rollback' and self.quiet['quiet'] and self.result is None
+            and not self.served
+            and (self.restart is None or self.restart.returncode == 1)
+        )
+
 
 @dataclass(frozen=True)
 class _ExactConfiguration:
@@ -350,6 +355,14 @@ class _ExactConfiguration:
     served: bool
     ended: bool
     result: dict
+
+    def restored_because_of(self, recovery: dict) -> bool:
+        """Whether recovery ended by restoring, for this request and the injected cause."""
+        return bool(
+            self.ended and recovery['status'] == 'failed-restored'
+            and recovery['bound_to_request'] and recovery['names_configuration_change']
+            and (self.restart is None or self.restart.ok)
+        )
 
 
 @dataclass(frozen=True)
@@ -367,6 +380,14 @@ class _RestoredPredecessor:
     daemon_is_predecessor: bool
     relay_current: bool
     relay_evidence: dict
+
+    def is_exactly(self, predecessor: Path, expected_payload) -> bool:
+        """Whether this runtime, payload, state, daemon and relay are the predecessor's."""
+        return bool(
+            self.selected == predecessor and expected_payload is not None
+            and self.payload == expected_payload and not self.problems
+            and self.daemon_is_predecessor and self.relay_current
+        )
 
 
 def _while_configuration_changed(drive, host, predecessor: Path, journal_id, boundary: str) -> _ChangedConfiguration:
@@ -457,7 +478,7 @@ def _read_restored_predecessor(drive, predecessor: Path, before_state: dict) -> 
                                 identity, daemon_is_predecessor, relay_current, relay_evidence)
 
 
-def _rollback_evidence(boundary, interrupted, changed, held_closed, recovered, restored, recovery, predecessor,
+def _rollback_evidence(boundary, interrupted, changed, recovered, restored, recovery, predecessor,
                        expected_payload, after) -> dict:
     decided_rollback = changed.decision == 'rollback'
     return {
@@ -473,7 +494,7 @@ def _rollback_evidence(boundary, interrupted, changed, held_closed, recovered, r
             'update_status': (changed.result or {}).get('status'),
             'sandbox_quiet': changed.quiet['quiet'],
             'still_running': changed.quiet['processes'],
-            'held_closed': held_closed,
+            'held_closed': changed.held_closed,
         },
         'recovery_with_exact_configuration': {
             'host_request': _host_request_evidence(recovered.outcome, recovered.payload),
@@ -523,25 +544,11 @@ def _rollback_drill(drive, boundary: str, *, source: Path, predecessor: Path, be
         return False
     journal_id = crash_state.get('id')
     changed = _while_configuration_changed(drive, host, predecessor, journal_id, boundary)
-    # Recovery can finish neither direction while the change stands.
-    held_closed = bool(
-        changed.decision == 'rollback' and changed.quiet['quiet'] and changed.result is None
-        and not changed.served
-        and (changed.restart is None or changed.restart.returncode == 1)
-    )
     recovered = _after_configuration_restored(drive, host, predecessor, journal_id)
     recovery = _recovery_facts(recovered.result, crash_state)
-    restored = bool(
-        held_closed and recovered.ended and recovery['status'] == 'failed-restored'
-        and recovery['bound_to_request'] and recovery['names_configuration_change']
-        and (recovered.restart is None or recovered.restart.ok)
-    )
+    restored = changed.held_closed and recovered.restored_because_of(recovery)
     after = _read_restored_predecessor(drive, predecessor, before_state)
-    passed = bool(
-        recovered.served and restored and after.selected == predecessor and expected_payload is not None
-        and after.payload == expected_payload and not after.problems
-        and after.daemon_is_predecessor and after.relay_current
-    )
+    passed = recovered.served and restored and after.is_exactly(predecessor, expected_payload)
     recovery_steps = [
         outcome for outcome in (
             changed.outcome, changed.restart, recovered.outcome, recovered.restart, recovered.served_outcome,
@@ -554,7 +561,7 @@ def _rollback_drill(drive, boundary: str, *, source: Path, predecessor: Path, be
         drive, name, passed,
         passed='the candidate restored and verified the predecessor, which serves unchanged state',
         failed='the predecessor was not restored with unchanged state and service',
-        data=_rollback_evidence(boundary, interrupted, changed, held_closed, recovered, restored, recovery, predecessor,
+        data=_rollback_evidence(boundary, interrupted, changed, recovered, restored, recovery, predecessor,
                                 expected_payload, after),
         duration_ms=crashed.duration_ms + sum(outcome.duration_ms for outcome in recovery_steps),
     )

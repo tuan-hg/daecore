@@ -82,6 +82,15 @@ def _artifact_step(name: str, role: str) -> str:
     return f'{name}:{role}'
 
 
+def json_object(outcome: Outcome) -> dict | None:
+    """The object a command printed as JSON, never prose or a JSON scalar."""
+    try:
+        payload = json.loads(outcome.stdout)
+    except (TypeError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def _last_json_line(stdout: str) -> dict[str, object] | None:
     """The probe protocol: one JSON object on the child's last stdout line."""
     try:

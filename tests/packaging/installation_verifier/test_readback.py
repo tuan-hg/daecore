@@ -5,7 +5,15 @@ from types import SimpleNamespace
 
 import psutil
 import pytest
-from installation_verifier import lifecycle, measurements, memory_readback, runner, sandbox
+from installation_verifier import (
+    checkpoint_restore,
+    daemon_lifecycle,
+    lifecycle,
+    measurements,
+    memory_readback,
+    runner,
+    sandbox,
+)
 
 from tests._helpers.status import status_snapshot
 
@@ -40,10 +48,10 @@ def test_restore_waits_for_owned_daemon_exit_before_approving_a_plan(tmp_path, m
     drive = SimpleNamespace(box=box, run=run)
     if defect:
         with pytest.raises(RuntimeError, match='idle'):
-            lifecycle.restore_checkpoint(drive, tmp_path / 'checkpoint', crash_at=crash_at)
+            checkpoint_restore.restore_checkpoint(drive, tmp_path / 'checkpoint', crash_at=crash_at)
         assert 'restore' not in events
     else:
-        assert lifecycle.restore_checkpoint(drive, tmp_path / 'checkpoint', crash_at=crash_at).accepted
+        assert checkpoint_restore.restore_checkpoint(drive, tmp_path / 'checkpoint', crash_at=crash_at).accepted
         assert events == ['exited', 'restore']
 
 
@@ -300,15 +308,15 @@ def test_lifecycle_runs_one_full_doctor_before_intake_and_one_after_daemon_readi
             return True
 
     monkeypatch.setattr(
-        lifecycle, '_exercise_custody', lambda _drive: events.append(('custody',)) or True,
+        checkpoint_restore, 'exercise_checkpoint_restore', lambda _drive: events.append(('custody',)) or True,
     )
 
-    def daemon_lifecycle(_drive, _args, *, index_published):
+    def daemon_exercise(_drive, _args, *, index_published):
         events.append(('daemon_lifecycle', index_published))
         return True, True
 
     monkeypatch.setattr(
-        lifecycle, '_exercise_daemon_lifecycle', daemon_lifecycle,
+        daemon_lifecycle, 'exercise_daemon_lifecycle', daemon_exercise,
     )
     monkeypatch.setattr(
         lifecycle, '_exercise_sync',

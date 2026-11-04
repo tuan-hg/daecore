@@ -1,7 +1,6 @@
 """Read back what a memory write and a search actually delivered."""
 from __future__ import annotations
 
-import json
 import time
 
 from installation_verifier import (
@@ -65,11 +64,8 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
     """Verify the served index count reported by `status --json`."""
     if not outcome.ok:
         return None
-    try:
-        payload = json.loads(outcome.stdout)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(payload, dict):
+    payload = runner.json_object(outcome)
+    if payload is None:
         return None
     inventory = payload.get('inventory')
     corpus = inventory.get('corpus') if isinstance(inventory, dict) else None
@@ -92,18 +88,9 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
     return None
 
 
-def search_payload(outcome: runner.Outcome) -> dict | None:
-    """The parsed ``search --json`` answer, or None when there is none."""
-    try:
-        payload = json.loads(outcome.stdout)
-    except (TypeError, ValueError):
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
 def _names_memory(outcome: runner.Outcome, token: str) -> bool:
     """Whether a delivered memory item of the answer carries the marker."""
-    payload = search_payload(outcome)
+    payload = runner.json_object(outcome)
     items = payload.get("items") if payload is not None else None
     return bool(
         outcome.accepted
@@ -127,7 +114,7 @@ _TRANSIENT_SEARCH_CODES = frozenset({'models_warming', 'daemon_unavailable'})
 
 def _search_is_transient(outcome: runner.Outcome) -> bool:
     """Retry a documented temporary answer without accepting it as a read."""
-    payload = search_payload(outcome)
+    payload = runner.json_object(outcome)
     return bool(
         outcome.returncode == 1
         and payload is not None
@@ -164,7 +151,7 @@ def memory_search_readback(
         clock=clock,
         sleep=sleep,
     )
-    payload = search_payload(outcome)
+    payload = runner.json_object(outcome)
     items = payload.get("items") if payload is not None else None
     return outcome, _names_memory(outcome, token), {
         **outcome.receipt_evidence(operation="search"),
@@ -212,9 +199,9 @@ def record_relevance_mapping(
         'print(json.dumps({"calibration_id": matches[0].identity, "runtime_sha256": runtime_sha}))\n',
         python=active,
     ) if active is not None else None
-    expected = search_payload(probe) if probe is not None and probe.ok else None
+    expected = runner.json_object(probe) if probe is not None and probe.ok else None
     identifier = expected.get('calibration_id') if isinstance(expected, dict) else None
-    if not isinstance(identifier, str) or doctor_readback.SHA256.fullmatch(identifier) is None:
+    if not doctor_readback.valid_digest(identifier):
         if probe is not None:
             drive.retain_for_diagnosis(probe)
         drive.record('qualified_relevance_mapping', status=STATUS_FAILED,
@@ -222,7 +209,7 @@ def record_relevance_mapping(
         return False
 
     def mapped(outcome):
-        payload = search_payload(outcome) or {}
+        payload = runner.json_object(outcome) or {}
         selection = payload.get('selection') or {}
         return (_names_memory(outcome, token)
                 and selection.get('calibration_id') == identifier
@@ -235,7 +222,7 @@ def record_relevance_mapping(
     passed = mapped(outcome)
     if not passed:
         drive.retain_for_diagnosis(outcome)
-    payload = search_payload(outcome) or {}
+    payload = runner.json_object(outcome) or {}
     runner.check(
         drive, 'qualified_relevance_mapping', passed,
         passed='indexed search consumed the installed runtime-specific relevance mapping',

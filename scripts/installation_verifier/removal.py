@@ -24,7 +24,7 @@ def exercise_removal(drive: runner.Runner) -> bool:
     """Remove an installed system, then adopt its retained memory through setup."""
     content = 'The archivellis marker survives uninstall and later setup.'
     written = drive.run('remember', content, '--json')
-    reference = (memory_readback.search_payload(written) or {}).get('memory_id')
+    reference = (runner.json_object(written) or {}).get('memory_id')
     drive.step('removal_memory_seed', written, proof='a synthetic memory was committed before removal')
     if not written.ok or not isinstance(reference, str) or not reference:
         drive.record('uninstall_retains_memory_bundle', status=STATUS_FAILED,
@@ -68,7 +68,7 @@ def exercise_removal(drive: runner.Runner) -> bool:
     host_ready = host_wiring.record_host_setup(drive, name='adopted_host_setup', installed=adopted,
                                     proof='normal setup rewired the retained home')
     inspected = drive.run('search', '--inspect', reference, '--json') if host_ready else adopted
-    body_matches = inspected.ok and memory_readback.exact_memory_matches(memory_readback.search_payload(inspected) or {}, reference, content)
+    body_matches = inspected.ok and memory_readback.exact_memory_matches(runner.json_object(inspected) or {}, reference, content)
     adopted_ok = (host_ready and body_matches and not manifest.exists() and host_wiring.foreign_host_content_survived(drive))
     if not adopted_ok:
         drive.retain_for_diagnosis(inspected)

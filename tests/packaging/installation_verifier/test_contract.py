@@ -23,6 +23,8 @@ from zipfile import ZipFile
 
 import pytest
 from installation_verifier import (
+    checkpoint_restore,
+    daemon_lifecycle,
     doctor_readback,
     equivalence,
     host_wiring,
@@ -55,6 +57,33 @@ def box(tmp_path, monkeypatch):
 
 def _members() -> dict[str, str]:
     return {'daecore/__init__.py': 'a' * 64, '_daecore_entry.py': 'b' * 64}
+
+
+@pytest.mark.parametrize(('holds', 'status', 'detail'), [
+    ({'pid': 42}, receipt.STATUS_PASSED, 'it held'),
+    (None, receipt.STATUS_FAILED, 'it did not'),
+])
+def test_one_check_records_the_sentence_of_its_own_outcome(holds, status, detail):
+    recorded = []
+    drive = SimpleNamespace(record=lambda name, **fields: recorded.append((name, fields)))
+
+    verdict = runner.check(drive, 'step', holds, passed='it held', failed='it did not', data={'key': 1})
+
+    assert verdict is bool(holds)
+    assert recorded == [('step', {'status': status, 'detail': detail, 'data': {'key': 1}})]
+
+
+@pytest.mark.parametrize(('stdout', 'expected'), [
+    ('{"ok": true}', {'ok': True}),
+    ('{}', {}),
+    ('[1]', None),
+    ('7', None),
+    ('not json', None),
+    ('', None),
+    (None, None),
+])
+def test_only_a_printed_json_object_counts_as_an_answer(stdout, expected):
+    assert runner.json_object(SimpleNamespace(stdout=stdout)) == expected
 
 
 def test_verifier_digest_binds_its_source_test_support(tmp_path, monkeypatch, verify_installation):
@@ -1141,7 +1170,7 @@ def test_interrupted_restore_proves_the_registered_rollback_side(
         def retain_for_diagnosis(self, outcome):
             raise AssertionError(f'unexpected failure: {outcome}')
 
-    assert lifecycle._exercise_interrupted_restore(
+    assert checkpoint_restore._exercise_interrupted_restore(
         FakeDrive(),
         tmp_path / 'checkpoint',
         rollback_token='quolvane',
@@ -1622,7 +1651,7 @@ def test_model_cache_publication_happens_only_after_daemon_shutdown(
 
     tooling_root = tooling.ensure_root(tmp_path / 'tooling')
     monkeypatch.setattr(
-        lifecycle,
+        daemon_lifecycle,
         'port_settles',
         lambda *_args, **_kwargs: False,
     )

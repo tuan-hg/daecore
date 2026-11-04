@@ -1,8 +1,9 @@
 """Read an installation's state through the update probe and compare it across an update."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
+
+from installation_verifier import runner
 
 _UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
 
@@ -18,11 +19,8 @@ def update_pipeline_readback(
         f'verify_vectors={verify_vectors!r}), sort_keys=True))\n'
     )
     outcome = drive.probe_python(script, python=python, timeout=300)
-    try:
-        payload = json.loads(outcome.stdout) if outcome.ok else None
-    except (TypeError, ValueError):
-        payload = None
-    if not isinstance(payload, dict) or payload.get('schema') != _PROBE_SCHEMA:
+    payload = runner.json_object(outcome) if outcome.ok else None
+    if payload is None or payload.get('schema') != _PROBE_SCHEMA:
         payload = None
     return outcome, payload
 
@@ -68,27 +66,8 @@ _RESTORED_IDENTITIES = (
 )
 
 
-def pipeline_problems(before, after, *, candidate):
-    """Why *after* does not preserve *before*, as named problems; empty when it does.
-
-    Canonical records and their events are compared field by field, event
-    history in order, every stored record by id, every count exactly, and the
-    corpus source atoms by digest. Content and vector digests must also hold
-    while the embedding identity is unchanged. After a candidate update the
-    state must be fully current; after a restored predecessor it must equal
-    the state before: stored bytes, stamps, profile, and every restorable
-    identity included.
-    """
-    if not isinstance(before, dict) or not isinstance(after, dict):
-        return ['a pipeline readback is missing']
-    required = (
-        'records', 'events', 'event_order_sha256', 'stored_records', 'stored_events',
-        *_PRESERVED_COUNTS, 'corpus_atoms_sha256', 'embedding_identity', *_DERIVED_DIGESTS,
-        *_RESTORED_IDENTITIES,
-    )
-    missing = [key for key in required if key not in before or key not in after]
-    if missing:
-        return [f'a pipeline readback lacks {missing}']
+def _preservation_problems(before, after):
+    """What both directions owe: the same records, events, counts and corpus."""
     problems = _entry_differences('record', before['records'], after['records'])
     problems += _entry_differences('event', before['events'], after['events'])
     if (
@@ -112,30 +91,45 @@ def pipeline_problems(before, after, *, candidate):
             f'{key} changed under the same embedding identity'
             for key in _DERIVED_DIGESTS if before[key] != after[key]
         ]
+    return problems
+
+
+def _settling_problems(after):
+    """Work a finished update must not leave behind, in either direction."""
+    problems = []
     if after.get('maintenance_active') is not False:
         problems.append('maintenance is still active')
     if not after.get('projection_matches'):
         problems.append('the memory projection does not match its records')
     if after.get('pending_projection') != 0 or after.get('pending_withdrawals') != 0:
         problems.append('projection work is still pending')
-    if not candidate:
-        # A rollback restores bytes; loading could hide a normalized change.
-        problems += [
-            f'stored record {key} changed its bytes'
-            for key in sorted(stored_before.keys() & stored_after.keys())
-            if stored_before[key] != stored_after[key]
-        ]
-        if before['stored_events'] != after['stored_events']:
-            problems.append('stored events changed their bytes or order')
-        problems += [
-            f'{key} differs from the predecessor before the update'
-            for key in (
-                'embedding_identity', 'fingerprints', 'drift',
-                'active_profile', 'profile_mode', *_RESTORED_IDENTITIES,
-            )
-            if before.get(key) != after.get(key)
-        ]
-        return problems
+    return problems
+
+
+def _restoration_problems(before, after):
+    """A rollback restores bytes; loading could hide a normalized change."""
+    stored_before, stored_after = before['stored_records'], after['stored_records']
+    problems = [
+        f'stored record {key} changed its bytes'
+        for key in sorted(stored_before.keys() & stored_after.keys())
+        if stored_before[key] != stored_after[key]
+    ]
+    if before['stored_events'] != after['stored_events']:
+        problems.append('stored events changed their bytes or order')
+    problems += [
+        f'{key} differs from the predecessor before the update'
+        for key in (
+            'embedding_identity', 'fingerprints', 'drift',
+            'active_profile', 'profile_mode', *_RESTORED_IDENTITIES,
+        )
+        if before.get(key) != after.get(key)
+    ]
+    return problems
+
+
+def _currency_problems(after):
+    """What only a candidate owes: everything fully current for the new runtime."""
+    problems = []
     if after.get('drift') != []:
         problems.append(f"drift remains: {after.get('drift')}")
     if after.get('valid_corpus_vectors') != after['corpus_chunks']:
@@ -151,6 +145,34 @@ def pipeline_problems(before, after, *, candidate):
     ):
         problems.append('classifier placements do not match the selected profile')
     return problems
+
+
+def pipeline_problems(before, after, *, candidate):
+    """Why *after* does not preserve *before*, as named problems; empty when it does.
+
+    Canonical records and their events are compared field by field, event
+    history in order, every stored record by id, every count exactly, and the
+    corpus source atoms by digest. Content and vector digests must also hold
+    while the embedding identity is unchanged. After a candidate update the
+    state must be fully current; after a restored predecessor it must equal
+    the state before: stored bytes, stamps, profile, and every restorable
+    identity included.
+    """
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return ['a pipeline readback is missing']
+    required = (
+        'records', 'events', 'event_order_sha256', 'stored_records', 'stored_events',
+        *_PRESERVED_COUNTS, 'corpus_atoms_sha256', 'embedding_identity', *_DERIVED_DIGESTS,
+        *_RESTORED_IDENTITIES,
+    )
+    missing = [key for key in required if key not in before or key not in after]
+    if missing:
+        return [f'a pipeline readback lacks {missing}']
+    return (
+        _preservation_problems(before, after)
+        + _settling_problems(after)
+        + (_currency_problems(after) if candidate else _restoration_problems(before, after))
+    )
 
 
 def unchanged_pipeline_problems(before, after):

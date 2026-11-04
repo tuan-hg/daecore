@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 import build_release as release_custody  # noqa: E402
 from installation_verifier import (  # noqa: E402
+    daemon_lifecycle,
     lifecycle,
     measurements,
     memory_readback,
@@ -796,7 +797,7 @@ def _stop_sandbox_daemon(drive, box) -> bool:
     # The independent read-back: even a successful lifecycle exit is not proof
     # that the listener is gone. A survivor also makes removal partial on
     # Windows, so it remains a hard failure.
-    listening = lifecycle.port_settles(box.port, expected=False)
+    listening = daemon_lifecycle.port_settles(box.port, expected=False)
     runner.check(
         drive, 'no_daemon_left_listening', not listening,
         passed=f'nothing is listening on the run port {box.port}',

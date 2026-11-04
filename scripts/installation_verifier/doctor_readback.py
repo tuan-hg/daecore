@@ -9,7 +9,7 @@ from installation_verifier import (
     runner,
 )
 
-SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 _UPDATE_ALLOWED_ATTENTION = {
@@ -56,8 +56,8 @@ def _doctor_checks(payload: object) -> tuple[dict[str, object], ...] | None:
     return tuple(checks)
 
 
-def _valid_digest(value: object) -> bool:
-    return isinstance(value, str) and SHA256.fullmatch(value) is not None
+def valid_digest(value: object) -> bool:
+    return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
 def _attention_supported(row: dict) -> bool:
@@ -104,51 +104,40 @@ def await_planned_retries(drive: runner.Runner, *, seconds: float = PLANNED_RETR
         time.sleep(2)
 
 
-def doctor_campaign_readback(
-    drive: runner.Runner,
-    *,
-    require_no_failures: bool = False,
-) -> tuple[runner.Outcome, bool, dict[str, object]]:
-    """Run and parse one complete installed Doctor campaign."""
-    outcome = drive.run(
-        "doctor", "--json", timeout=2400, accept=(0, 1),
-    )
-    try:
-        payload = json.loads(outcome.stdout)
-    except (TypeError, ValueError):
-        payload = None
-    scan = payload.get("scan") if isinstance(payload, dict) else None
-    providers = scan.get("providers") if isinstance(scan, dict) else None
-    checks = _doctor_checks(payload)
-    provider_evidence: dict[str, str] = {}
-    allowed_provider_verdicts = (
+def _read_providers(providers: object, *, require_no_failures: bool) -> tuple[dict[str, str], bool]:
+    """The evidence digest of each provider up to the first bad row, and whether all held."""
+    evidence: dict[str, str] = {}
+    if not isinstance(providers, list) or not providers:
+        return evidence, False
+    allowed_verdicts = (
         {"pass", "warn", "not_applicable"}
         if require_no_failures
         else {"pass", "warn", "fail", "not_applicable"}
     )
-    providers_valid = isinstance(providers, list) and bool(providers)
-    if providers_valid:
-        for provider in providers:
-            health_id = provider.get("health_id") if isinstance(provider, dict) else None
-            evidence_digest = (
-                provider.get("evidence_digest") if isinstance(provider, dict) else None
-            )
-            valid = bool(
-                isinstance(health_id, str)
-                and health_id.strip()
-                and isinstance(provider.get("provider_id"), str)
-                and str(provider["provider_id"]).strip()
-                and provider.get("terminal") in {"observed", "not_applicable"}
-                and provider.get("verdict") in allowed_provider_verdicts
-                and _valid_digest(provider.get("identity_digest"))
-                and _valid_digest(evidence_digest)
-                and health_id not in provider_evidence
-            ) if isinstance(provider, dict) else False
-            if not valid:
-                providers_valid = False
-                break
-            provider_evidence[health_id] = evidence_digest
-    supported_attention = bool(
+    for provider in providers:
+        if not isinstance(provider, dict):
+            return evidence, False
+        health_id = provider.get("health_id")
+        evidence_digest = provider.get("evidence_digest")
+        valid = bool(
+            isinstance(health_id, str)
+            and health_id.strip()
+            and isinstance(provider.get("provider_id"), str)
+            and str(provider["provider_id"]).strip()
+            and provider.get("terminal") in {"observed", "not_applicable"}
+            and provider.get("verdict") in allowed_verdicts
+            and valid_digest(provider.get("identity_digest"))
+            and valid_digest(evidence_digest)
+            and health_id not in evidence
+        )
+        if not valid:
+            return evidence, False
+        evidence[health_id] = evidence_digest
+    return evidence, True
+
+
+def _attention_is_supported(checks: tuple | None, providers: object) -> bool:
+    return bool(
         checks is not None
         and _supported_update_attention(checks)
         and isinstance(providers, list)
@@ -162,52 +151,77 @@ def doctor_campaign_readback(
             if isinstance(provider, dict)
         )
     )
-    completed = bool(
+
+
+def _campaign_sealed(outcome: runner.Outcome, payload: dict | None, scan: object) -> bool:
+    """Whether Doctor finished and persisted one complete, identified scan."""
+    return bool(
         outcome.accepted
-        and isinstance(payload, dict)
+        and payload is not None
         and payload.get("completed") is True
         and payload.get("evidence_persisted") is True
         and isinstance(scan, dict)
         and scan.get("completeness") == "complete"
-        and checks is not None
-        and providers_valid
         and isinstance(scan.get("scan_id"), str)
         and bool(str(scan["scan_id"]).strip())
-        and _valid_digest(scan.get("baseline_digest"))
-        and _valid_digest(scan.get("seal_digest"))
+        and valid_digest(scan.get("baseline_digest"))
+        and valid_digest(scan.get("seal_digest"))
+    )
+
+
+def _nothing_failed(outcome: runner.Outcome, payload: dict, checks: tuple) -> bool:
+    return bool(
+        outcome.ok
+        and payload.get("verdict") in {"pass", "attention"}
+        and all(
+            check.get("verdict") in {
+                "pass", "attention", "not_applicable",
+            }
+            for check in checks
+        )
+    )
+
+
+def _checks_with_verdict(checks: tuple | None, verdict: str) -> list[str]:
+    return sorted(
+        str(check["id"])
+        for check in checks or ()
+        if check.get("verdict") == verdict
+    )
+
+
+def doctor_campaign_readback(
+    drive: runner.Runner,
+    *,
+    require_no_failures: bool = False,
+) -> tuple[runner.Outcome, bool, dict[str, object]]:
+    """Run and parse one complete installed Doctor campaign."""
+    outcome = drive.run(
+        "doctor", "--json", timeout=2400, accept=(0, 1),
+    )
+    payload = runner.json_object(outcome)
+    scan = payload.get("scan") if payload is not None else None
+    providers = scan.get("providers") if isinstance(scan, dict) else None
+    checks = _doctor_checks(payload)
+    provider_evidence, providers_valid = _read_providers(providers, require_no_failures=require_no_failures)
+    supported_attention = _attention_is_supported(checks, providers)
+    completed = bool(
+        _campaign_sealed(outcome, payload, scan)
+        and checks is not None
+        and providers_valid
         and (
             not require_no_failures
-            or (
-                outcome.ok
-                and payload.get("verdict") in {"pass", "attention"}
-                and all(
-                    check.get("verdict") in {
-                        "pass", "attention", "not_applicable",
-                    }
-                    for check in checks
-                )
-                and supported_attention
-            )
+            or (_nothing_failed(outcome, payload, checks) and supported_attention)
         )
     )
     return outcome, completed, {
         **outcome.receipt_evidence(operation="doctor"),
-        "completed": payload.get("completed") if isinstance(payload, dict) else None,
-        "verdict": payload.get("verdict") if isinstance(payload, dict) else None,
+        "completed": payload.get("completed") if payload is not None else None,
+        "verdict": payload.get("verdict") if payload is not None else None,
         "completeness": scan.get("completeness") if isinstance(scan, dict) else None,
-        "evidence_persisted": (
-            payload.get("evidence_persisted") if isinstance(payload, dict) else None
-        ),
+        "evidence_persisted": payload.get("evidence_persisted") if payload is not None else None,
         "provider_count": len(providers) if isinstance(providers, list) else None,
         "provider_evidence": provider_evidence,
-        "attention_checks": sorted(
-            str(check["id"])
-            for check in checks or ()
-            if check.get("verdict") == "attention"
-        ),
-        "failed_checks": sorted(
-            str(check["id"])
-            for check in checks or ()
-            if check.get("verdict") == "failed"
-        ),
+        "attention_checks": _checks_with_verdict(checks, "attention"),
+        "failed_checks": _checks_with_verdict(checks, "failed"),
     }

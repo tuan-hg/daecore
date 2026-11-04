@@ -68,11 +68,8 @@ def _daemon_ready_readback(
     require_resident: bool,
 ) -> tuple[bool, dict]:
     """Read the public status contract for a healthy sandbox daemon."""
-    try:
-        payload = json.loads(outcome.stdout)
-    except (TypeError, ValueError):
-        payload = None
-    daemon = payload.get("daemon") if isinstance(payload, dict) else None
+    payload = runner.json_object(outcome)
+    daemon = payload.get("daemon") if payload is not None else None
     attachments = daemon.get("attachments") if isinstance(daemon, dict) else None
     running = bool(
         outcome.ok

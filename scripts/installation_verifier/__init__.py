@@ -22,6 +22,7 @@ Modules:
 * :mod:`~installation_verifier.runner` — installed command execution and
   measurement; and
 * the exercises a profile runs, each module named for what it proves: `lifecycle`,
+  `daemon_lifecycle`, `checkpoint_restore`,
   `removal`, `update_exercise`, `update_drills`, with the readbacks they share in
   `memory_readback`, `host_wiring`, `doctor_readback`, `daemon_readiness`,
   `payload_identity`, `update_pipeline` and `measurements`.

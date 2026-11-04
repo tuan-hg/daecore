@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from installation_verifier import (
+    daemon_lifecycle,
     daemon_readiness,
     doctor_readback,
     equivalence,
@@ -691,8 +692,8 @@ def test_release_measurement_contract_matches_every_implemented_driver(
     driven = (
         *measurements.BASELINE_MEASUREMENTS,
         *measurements.INDEX_DERIVED_MEASUREMENTS,
-        *lifecycle.DAEMON_MEASUREMENTS,
-        *lifecycle.COLD_START_MEASUREMENTS,
+        *daemon_lifecycle.DAEMON_MEASUREMENTS,
+        *daemon_lifecycle.COLD_START_MEASUREMENTS,
     )
 
     assert profiles.resolve("release").measurements == driven
@@ -1833,7 +1834,7 @@ def test_enable_is_followed_by_a_real_demand_before_listener_proof(
         lambda *_args, **_kwargs: {"pid": 42},
     )
     monkeypatch.setattr(
-        lifecycle,
+        daemon_lifecycle,
         "port_settles",
         lambda *_args, **_kwargs: True,
     )
@@ -1841,7 +1842,7 @@ def test_enable_is_followed_by_a_real_demand_before_listener_proof(
     monkeypatch.setattr(daemon_readiness, "port_settles", lambda *_args, **_kwargs: False)
 
     operations_unfenced, daemon_ready = (
-        lifecycle._exercise_daemon_lifecycle(
+        daemon_lifecycle.exercise_daemon_lifecycle(
             Drive(), SimpleNamespace(repeats=1), index_published=True,
         )
     )
