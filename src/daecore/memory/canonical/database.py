@@ -1,17 +1,18 @@
-"""Encrypted canonical generated-memory database.
+"""The encrypted database that holds canonical memory.
 
-Public API matches the public surface used by :class:`MemoryStore` and
-the final-erasure engine:
+This module owns three things: admitting connections, giving readers a
+consistent snapshot, and completing write transactions. Everything else has its
+own owner and works through this connection: record and history queries in
+``_record_reads`` and ``_history_reads``, which the class inherits; holds in
+``record_holds``; the reference index in ``reference_index``; and each feature's
+rows in its private module.
 
-  - ``read_records()``
-  - ``commit_record_events(records, events)`` — the one ordinary
-    lifecycle mutation: records, their typed events and
-    projection obligations in a single transaction
-  - the specialized atomic transactions (remember, correction, delivery
-    return recording, mirror reconciliation, native-mirror removal, permanent erasure,
-    continuity-transfer publication), each of which touches additional tables
-    or carries its own idempotency and recovery contract
-  - ``list_events()``
+``commit_record_events(records, events)`` is the one ordinary lifecycle
+mutation: records, their typed events and projection obligations in a single
+transaction. The specialized atomic transactions (remember, correction, delivery
+return recording, mirror reconciliation, native-mirror removal, permanent
+erasure, continuity-transfer publication) each touch additional tables or carry
+their own idempotency and recovery contract.
 
 There is no general whole-table record or event writer: a semantic
 record change commits its lifecycle event in the same transaction.
@@ -31,8 +32,6 @@ serialization.
 """
 from __future__ import annotations
 
-import hmac
-import json
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
@@ -55,9 +54,9 @@ from daecore.memory.canonical import (
 )
 from daecore.memory.canonical._erasure import ErasureCommitCounts
 from daecore.memory.canonical._facet_labels import StoredLabel
-from daecore.memory.canonical.citation_index import write_event_citations, write_record_citations
+from daecore.memory.canonical._history_reads import HistoryReads
+from daecore.memory.canonical._record_reads import RecordReads
 from daecore.memory.canonical.erasure_ledger import (
-    ERASURE_GENERATION_FLOOR_META_KEY,
     ErasurePermission,
 )
 from daecore.memory.canonical.errors import (
@@ -67,13 +66,10 @@ from daecore.memory.canonical.errors import (
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
-from daecore.memory.canonical.query_projection import (
-    padded_time_sql,
-    succession_join_sql,
-    write_record_query,
-)
-from daecore.memory.canonical.reference_cleanup import (
-    indexed_reference_rows,
+from daecore.memory.canonical.record_holds import revalidate_stale_holds
+from daecore.memory.canonical.reference_index import (
+    converge_reference_index,
+    rebuild_reference_index,
 )
 from daecore.memory.canonical.retry_outcomes import (
     current_invocation,
@@ -85,14 +81,11 @@ from daecore.memory.canonical.store_schema import (
     init_encrypted_schema,
     validate_encrypted_schema,
 )
-from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.lifecycle import OUTCOME_DUPLICATE
-from daecore.memory.records.revisions import ObservedMemory
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
     ProjectionObligation,
-    parse_time,
 )
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
@@ -100,14 +93,6 @@ from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
-DURABLE_REFERENCE_INDEX_REVISION = 8
-"""Semantic revision of the reconstructible durable-reference projection."""
-_REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
-_OBSERVED_RECORDS_SQL = (
-    'SELECT id, incarnation_id, payload, state_revision, '
-    '(SELECT value FROM daecore_meta WHERE key=?) AS publication_epoch '
-    'FROM records WHERE id NOT IN (SELECT record_id FROM record_holds)'
-)
 
 
 def _requires_store_effect(effect: Effect):
@@ -125,7 +110,7 @@ STORE_FILENAME = 'store.enc'
 """Canonical encrypted store filename within the installation's store directory."""
 
 
-class CanonicalDatabase:
+class CanonicalDatabase(RecordReads, HistoryReads):
     """The canonical generated-memory database.
 
     The high-level :class:`MemoryStore` resolves the canonical directory and
@@ -188,8 +173,8 @@ class CanonicalDatabase:
         with self._conn_lock:
             if self._conn is not None:
                 if self._open_maintenance_pending and not read_posture.active():
-                    self._revalidate_stale_holds(self._conn)
-                    self._converge_reference_index(self._conn)
+                    revalidate_stale_holds(self._conn)
+                    converge_reference_index(self._conn)
                     self._open_maintenance_pending = False
                 return self._conn
             store_existed = file_probe.path_exists(self.store_path)
@@ -275,267 +260,12 @@ class CanonicalDatabase:
                 self._open_maintenance_pending = read_posture.active()
                 if not self._open_maintenance_pending:
                     if store_existed:
-                        self._revalidate_stale_holds(conn)
-                    self._converge_reference_index(conn)
+                        revalidate_stale_holds(conn)
+                    converge_reference_index(conn)
         except BaseException:
             conn.close()
             raise
         return conn
-
-    def _revalidate_stale_holds(self, conn: Any) -> None:
-        """Release only exact held bytes that pass the current validator."""
-
-        from daecore.memory.canonical.record_holds import (
-            decode_record,
-            payload_sha256,
-            record_revalidation_failure,
-            release_hold,
-            runtime_identity,
-            stale_holds,
-        )
-        from daecore.operations.runtime import domain_authority_scope
-
-        current_runtime = runtime_identity()
-        rows = stale_holds(conn, current_runtime_identity=current_runtime)
-        if not rows:
-            return
-        with domain_authority_scope(
-            internal_operation_type=_DIRECT_STORE_MUTATION,
-            authority=Authority.CANONICAL_STORE,
-            effect=Effect.MUTATE,
-        ):
-            try:
-                conn.execute('BEGIN IMMEDIATE')
-            except Exception as exc:  # noqa: BLE001 - opportunistic maintenance
-                # Revalidation is opportunistic: a concurrent writer holding
-                # the database lock must not fail this open. The holds stay
-                # held (their records remain withheld — fail-safe) and the
-                # next open retries.
-                if 'locked' in str(exc).lower() or 'busy' in str(exc).lower():
-                    return
-                raise
-            try:
-                # Re-read under the write transaction so a concurrent recovery
-                # cannot replace bytes between proof and release.
-                rows = stale_holds(conn, current_runtime_identity=current_runtime)
-                for held in rows:
-                    record_id = str(held['record_id'])
-                    raw_payload = held['payload']
-                    if raw_payload is None:
-                        record_revalidation_failure(
-                            conn,
-                            record_id=record_id,
-                            reason_code='held_record_missing',
-                            current_runtime_identity=current_runtime,
-                            record_schema_version=held['record_schema_version'],
-                        )
-                        continue
-                    raw_hash = payload_sha256(raw_payload)
-                    if not hmac.compare_digest(raw_hash, str(held['payload_sha256'])):
-                        record_revalidation_failure(
-                            conn,
-                            record_id=record_id,
-                            reason_code='held_payload_hash_changed',
-                            current_runtime_identity=current_runtime,
-                            record_schema_version=held['record_schema_version'],
-                        )
-                        continue
-                    record, failure = decode_record(record_id, raw_payload)
-                    if failure is not None or record is None:
-                        record_revalidation_failure(
-                            conn,
-                            record_id=record_id,
-                            reason_code=(
-                                failure.reason_code
-                                if failure is not None
-                                else 'payload_schema_invalid'
-                            ),
-                            current_runtime_identity=current_runtime,
-                            record_schema_version=(
-                                failure.record_schema_version
-                                if failure is not None
-                                else held['record_schema_version']
-                            ),
-                        )
-                        continue
-                    release_hold(
-                        conn,
-                        record_id=record_id,
-                        raw_hash=raw_hash,
-                        current_runtime_identity=current_runtime,
-                    )
-                    payload = record.to_dict()
-                    rowid = conn.execute('SELECT rowid FROM records WHERE id=?', (record.id,)).fetchone()[0]
-                    write_record_query(conn, rowid, record.id, payload)
-                    write_record_citations(conn, payload)
-                    _rows.enqueue_projection(
-                        conn,
-                        record_id,
-                        'upsert' if record.is_current else 'delete',
-                    )
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-
-    @staticmethod
-    def _reference_index_revision(conn: Any) -> int:
-        row = conn.execute(
-            'SELECT value FROM runtime_state WHERE key = ?',
-            (_REFERENCE_INDEX_STATE_KEY,),
-        ).fetchone()
-        if row is None:
-            return 0
-        try:
-            revision = int(row[0])
-        except (TypeError, ValueError) as exc:
-            raise MemoryStoreIntegrityError(
-                'durable reference-index revision is malformed'
-            ) from exc
-        if revision < 0:
-            raise MemoryStoreIntegrityError(
-                'durable reference-index revision cannot be negative'
-            )
-        if revision > DURABLE_REFERENCE_INDEX_REVISION:
-            raise MemoryStoreIntegrityError(
-                'the durable reference index was written by a newer runtime'
-            )
-        return revision
-
-    @classmethod
-    def _rebuild_reference_index_core(cls, conn: Any) -> bool:
-        """Rebuild the derived index under the caller's write transaction.
-
-        The index is reconstructible state, so a semantic change advances one
-        durable revision and rebuilds through this permanent mechanism. Invalid
-        payloads contribute no rows: they are already withheld by their own
-        hold/event integrity path and cannot be served as evidence.
-        """
-
-        if cls._reference_index_revision(conn) == DURABLE_REFERENCE_INDEX_REVISION:
-            return False
-        conn.execute('DELETE FROM durable_reference_index')
-        conn.execute('DELETE FROM canonical_citations')
-        for row in conn.execute('SELECT id, payload FROM records ORDER BY id'):
-            references = set()
-            try:
-                payload = json.loads(row['payload'])
-                references = (
-                    indexed_reference_rows(payload)
-                    if isinstance(payload, dict)
-                    else set()
-                )
-                if isinstance(payload, dict):
-                    MemoryRecord.from_dict(payload)
-                    write_record_citations(conn, payload)
-            except (KeyError, TypeError, ValueError, RecursionError):
-                # Malformed citations cannot be navigated, but erasure must
-                # retain any structural references already extracted.
-                pass
-            _rows.replace_reference_index(
-                conn,
-                owner_kind='record',
-                owner_id=str(row['id']),
-                references=references,
-            )
-        for row in conn.execute('SELECT event_id, payload FROM events ORDER BY rowid'):
-            references = set()
-            try:
-                payload = json.loads(row['payload'])
-                references = (
-                    indexed_reference_rows(payload, event=True)
-                    if isinstance(payload, dict)
-                    else set()
-                )
-                if isinstance(payload, dict):
-                    MemoryEvent.from_dict(payload)
-                    write_event_citations(conn, payload)
-            except (KeyError, TypeError, ValueError, RecursionError):
-                pass
-            _rows.replace_reference_index(
-                conn,
-                owner_kind='event',
-                owner_id=str(row['event_id']),
-                references=references,
-            )
-        conn.execute(
-            'INSERT INTO runtime_state(key, value) VALUES (?, ?) '
-            'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-            (_REFERENCE_INDEX_STATE_KEY, str(DURABLE_REFERENCE_INDEX_REVISION)),
-        )
-        return True
-
-    def _converge_reference_index(self, conn: Any) -> None:
-        """Bring the derived index to the current body/reference policy once."""
-
-        if self._reference_index_revision(conn) == DURABLE_REFERENCE_INDEX_REVISION:
-            return
-        from daecore.operations.runtime import domain_authority_scope
-
-        with domain_authority_scope(
-            internal_operation_type=_DIRECT_STORE_MUTATION,
-            authority=Authority.CANONICAL_STORE,
-            effect=Effect.MUTATE,
-        ):
-            try:
-                conn.execute('BEGIN IMMEDIATE')
-            except Exception as exc:  # noqa: BLE001 - translate driver lock errors
-                if 'locked' in str(exc).lower() or 'busy' in str(exc).lower():
-                    raise MemoryStoreWriteError(
-                        'the durable reference index needs a one-time rebuild, '
-                        'but another process is using the memory store; retry '
-                        'after that operation finishes'
-                    ) from exc
-                raise
-            try:
-                self._rebuild_reference_index_core(conn)
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-
-    def _decode_or_hold(self, row: Any) -> MemoryRecord | None:
-        """Decode one row or atomically isolate its exact malformed payload."""
-
-        from daecore.memory.canonical.record_holds import (
-            create_hold,
-            decode_record,
-            runtime_identity,
-        )
-        from daecore.operations.runtime import domain_authority_scope
-
-        record_id = str(row['id'])
-        record, failure = decode_record(record_id, row['payload'])
-        if failure is None:
-            return record
-        if self._mode == 'recovery-ro':
-            raise MemoryStoreIntegrityError(
-                f"record {record_id!r} fails the current memory contract "
-                f"({failure.reason_code}); read-only recovery left it unchanged"
-            )
-        with domain_authority_scope(
-            internal_operation_type=_DIRECT_STORE_MUTATION,
-            authority=Authority.CANONICAL_STORE,
-            effect=Effect.MUTATE,
-        ):
-            conn = self._connection()
-            try:
-                conn.execute('BEGIN IMMEDIATE')
-                if create_hold(
-                    conn,
-                    record_id=record_id,
-                    raw_payload=row['payload'],
-                    failure=failure,
-                    current_runtime_identity=runtime_identity(),
-                ):
-                    # Canonical eligibility hides the held record immediately;
-                    # the index copy goes too.
-                    _rows.enqueue_projection(conn, record_id, 'delete')
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-        return None
 
     def close(self) -> None:
         from daecore.memory.canonical.admission import CanonicalAdmission
@@ -737,26 +467,8 @@ class CanonicalDatabase:
         )
 
     # ------------------------------------------------------------------
-    # Public API — records
+    # Diagnostics and bounded observation
     # ------------------------------------------------------------------
-
-    def read_records(self) -> dict[str, MemoryRecord]:
-        """Return ``{id: MemoryRecord}`` for every stored record."""
-        conn = self._connection()
-        out: dict[str, MemoryRecord] = {}
-        for row in conn.execute(
-            'SELECT id, payload FROM records '
-            'WHERE id NOT IN (SELECT record_id FROM record_holds)'
-        ).fetchall():
-            record = self._decode_or_hold(row)
-            if record is not None:
-                out[record.id] = record
-        return out
-
-    def has_records(self) -> bool:
-        """Whether the canonical store contains any memory identity."""
-        conn = self._connection()
-        return conn.execute('SELECT 1 FROM records LIMIT 1').fetchone() is not None
 
     def health_counts(self) -> dict[str, int | float | None]:
         """One read snapshot of counts; never decode content or lifecycle events.
@@ -820,146 +532,6 @@ class CanonicalDatabase:
         with self.metadata_snapshot(timeout_seconds=timeout_seconds) as connection:
             return inventory.counts(connection, consent=consent, now=now)
 
-    def read_native_mirror_record_ids(
-        self,
-        consent_key: str,
-    ) -> tuple[str, ...]:
-        """Return one consent unit's exact identities, including held rows."""
-
-        return _mirrors.record_ids(
-            self._connection(),
-            consent_key,
-        )
-
-    def read_native_file_records(self, consent_key: str, source_path: str) -> list[MemoryRecord]:
-        """Read a source file's current and withdrawn identities through its index.
-
-        Withdrawn identities remain reserved. An unreadable or held member
-        refuses reconciliation instead of being mistaken for a new passage.
-        """
-        rows = self._connection().execute(
-            'SELECT r.id, r.payload, h.record_id AS held FROM record_queries q '
-            'JOIN records r ON r.id = q.id '
-            'LEFT JOIN record_holds h ON h.record_id = r.id '
-            "WHERE q.origin = 'imported' AND q.source_consent_key = ? "
-            'AND q.source_path = ? ORDER BY r.id',
-            (consent_key, source_path),
-        ).fetchall()
-        records = []
-        for row in rows:
-            record = None if row['held'] is not None else self._decode_or_hold(row)
-            if record is None:
-                raise MemoryStoreIntegrityError(
-                    f'native file reconciliation cannot read {row["id"]}; '
-                    'run `daecore doctor --verbose`'
-                )
-            records.append(record)
-        return records
-
-    def iter_record_batches(self, *, batch_size: int = 256):
-        """Read bounded keyset pages without pinning a cursor during inference."""
-        if batch_size < 1:
-            raise ValueError("record batch size must be positive")
-        last_id: str | None = None
-        while True:
-            if last_id is None:
-                rows = self._connection().execute(
-                    "SELECT id, payload FROM records "
-                    "WHERE id NOT IN (SELECT record_id FROM record_holds) "
-                    "ORDER BY id LIMIT ?",
-                    (batch_size,),
-                ).fetchall()
-            else:
-                rows = self._connection().execute(
-                    "SELECT id, payload FROM records WHERE id > ? "
-                    "AND id NOT IN (SELECT record_id FROM record_holds) "
-                    "ORDER BY id LIMIT ?",
-                    (last_id, batch_size),
-                ).fetchall()
-            if not rows:
-                break
-            last_id = str(rows[-1]["id"])
-            decoded = [self._decode_or_hold(row) for row in rows]
-            yield [record for record in decoded if record is not None]
-
-    def record_erasure_target_rows(self) -> list[tuple[str, str]]:
-        """Every record's public id and authoritative incarnation id.
-
-        Held rows are included and no payload is decoded. Ordering remains
-        stable for approval output without making wall time part of erasure
-        identity.
-        """
-
-        return [
-            (str(row['id']), str(row['incarnation_id']))
-            for row in self._connection().execute(
-                'SELECT id, incarnation_id FROM records '
-                'ORDER BY created_at, id'
-            ).fetchall()
-        ]
-
-    def record_incarnations(self, record_ids: Iterable[str]) -> dict[str, str]:
-        """Indexed incarnation lookup for an exact planning set."""
-
-        ordered = tuple(dict.fromkeys(str(value) for value in record_ids))
-        out: dict[str, str] = {}
-        for offset in range(0, len(ordered), 400):
-            batch = ordered[offset:offset + 400]
-            if not batch:
-                continue
-            placeholders = ','.join('?' for _ in batch)
-            out.update({
-                str(row['id']): str(row['incarnation_id'])
-                for row in self._connection().execute(
-                    'SELECT id, incarnation_id FROM records '
-                    f'WHERE id IN ({placeholders})',
-                    batch,
-                ).fetchall()
-            })
-        return out
-
-    def _record_row(self, record_id: str):
-        from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
-
-        return self._connection().execute(
-            _OBSERVED_RECORDS_SQL + ' AND id=?',
-            (PUBLICATION_EPOCH_KEY, record_id),
-        ).fetchone()
-
-    def get_record(self, record_id: str) -> MemoryRecord | None:
-        """O(1) single-record read by primary key — NOT a full-store scan.
-
-        ``read_records`` deserializes every row (O(store)); this reads exactly
-        one via the ``id`` PK index. Because supersession is lossless (tombstones
-        accumulate while the recallable set stays bounded), reading a specific
-        record — e.g. a reaped supersession tombstone — must stay constant-time
-        as the store grows. Returns terminal/superseded records too: state
-        gating is a recall-layer concern, not a get-by-id concern.
-        """
-        row = self._record_row(record_id)
-        if row is None:
-            return None
-        return self._decode_or_hold(row)
-
-    def observe_record(self, record_id: str) -> ObservedMemory | None:
-        """Read a body and its edit token in one SQL snapshot, or withhold both."""
-        return self._observe_row(self._record_row(record_id))
-
-    def observe_records(self) -> list[ObservedMemory]:
-        """Read the full population and its tokens without decoding each body twice."""
-        from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
-
-        rows = self._connection().execute(_OBSERVED_RECORDS_SQL, (PUBLICATION_EPOCH_KEY,)).fetchall()
-        return [observed for row in rows if (observed := self._observe_row(row)) is not None]
-
-    def _observe_row(self, row) -> ObservedMemory | None:
-        from daecore.memory.canonical._revisions import observe
-
-        if row is None:
-            return None
-        record = self._decode_or_hold(row)
-        return observe(record, row) if record is not None else None
-
     @_requires_store_effect(Effect.MUTATE)
     def rotate_publication_epoch(self) -> None:
         """Retire old edit handles when a fenced replacement becomes publishable."""
@@ -968,140 +540,7 @@ class CanonicalDatabase:
         with mutation_transaction(self, [], []) as conn:
             rotate_publication_epoch(conn)
 
-    def require_write_time(self, record_ids: Iterable[str], at: datetime) -> None:
-        """Refuse a local change earlier than its records, current notes or retained events.
 
-        Call under the canonical writer lock, before mutating storage. The
-        event-time index includes removals whose citation set is now empty; a
-        withdrawn note keeps no time. Receipt starts a new local clock
-        boundary; carried source dates, those of a note still as it was
-        carried included, remain provenance and cannot block an immediate
-        edit. A note written or edited here counts again.
-        """
-        from daecore.memory.canonical.errors import MemoryWriteTimeError
-        from daecore.memory.records.contracts import ANNOTATIONS_KEY
-
-        at = parse_time(at)
-        conn = self._connection()
-        event_time = padded_time_sql('created_at')
-        for record_id in dict.fromkeys(record_ids):
-            row = conn.execute(
-                'SELECT created_at, updated_at, invalid_at, payload FROM records WHERE id=?', (record_id,),
-            ).fetchone()
-            if row is None:
-                continue
-            times = [value for value in tuple(row)[:3] if value is not None]
-            try:
-                if any(not isinstance(value, str) or not value for value in times):
-                    raise ValueError('missing stored date')
-                stored_times = [parse_time(value) for value in times]
-                receipt = conn.execute(
-                    "SELECT rowid, payload FROM events WHERE record_id=? AND event_type='arrived' "
-                    'ORDER BY rowid DESC LIMIT 1',
-                    (record_id,),
-                ).fetchone()
-                local_clause = ' AND rowid >= ?' if receipt is not None else ''
-                parameters = (record_id, receipt[0]) if receipt is not None else (record_id,)
-                latest_event = conn.execute(
-                    f'SELECT {event_time} AS at FROM events WHERE record_id=?{local_clause} '
-                    f'ORDER BY {event_time} DESC LIMIT 1', parameters,
-                ).fetchone()
-                carried = set()
-                if receipt is not None:
-                    stored_times = []
-                    carried = set(json.loads(receipt['payload'])['metadata']['carried_notes'])
-                # A note records no event: its write time is stored with it.
-                metadata = json.loads(row['payload']).get('metadata') or {}
-                stored_times.extend(parse_time(note['at']) for note in metadata.get(ANNOTATIONS_KEY) or []
-                                    if note['revision'] not in carried)
-                if latest_event is not None:
-                    if not isinstance(latest_event['at'], str) or not latest_event['at']:
-                        raise ValueError('missing event date')
-                    stored_times.append(parse_time(latest_event['at']))
-                latest = max(stored_times)
-            except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
-                raise MemoryStoreIntegrityError(f'memory {record_id} has an invalid stored timestamp') from exc
-            if at < latest:
-                raise MemoryWriteTimeError.precedes(record_id, at, latest)
-
-    def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
-        """Records whose ``superseded_by`` points at ``record_id`` — the reverse
-        supersession edge, used to walk a correction chain backward from a head.
-
-        Served from ``idx_records_superseded_by`` so it stays cheap as the
-        tombstone set grows. Usually 0 or 1 row; >1 only under content-addressed
-        convergence (two records corrected to the same winner id), which the
-        caller resolves deterministically. Returns terminal/superseded rows
-        (those ARE the predecessors); never the record itself.
-        """
-        conn = self._connection()
-        rows = conn.execute(
-            'SELECT r.id, r.payload FROM records r JOIN record_queries p ON p.id=r.id '
-            f'JOIN record_queries w ON {succession_join_sql("p", "w")} WHERE w.id=? '
-            'AND r.id NOT IN (SELECT record_id FROM record_holds)',
-            (record_id,),
-        ).fetchall()
-        decoded = [self._decode_or_hold(row) for row in rows]
-        return [record for record in decoded if record is not None]
-
-    def record_exists(self, record_id: str) -> bool:
-        """Identity-level presence check — held rows included.
-
-        Erasure planning must be able to seal a quarantined record: its
-        payload is unreadable, but its identity row is exactly what the
-        erasure transaction deletes, so existence here is decided without
-        decoding anything and without the hold exclusion serving reads apply.
-        """
-        row = self._connection().execute(
-            'SELECT 1 FROM records WHERE id = ?', (record_id,),
-        ).fetchone()
-        return row is not None
-
-
-    def query_revision(self) -> int:
-        """Read only the changes that can invalidate a relevance snapshot."""
-        row = self._connection().execute(
-            'SELECT value FROM runtime_state WHERE key=?', (_rows._QUERY_REVISION_KEY,),
-        ).fetchone()
-        value = row[0] if row is not None else '0'
-        if not str(value).isdecimal():
-            raise MemoryStoreIntegrityError('the canonical query revision is invalid')
-        return int(value)
-
-
-    def links_revision(self, scopes) -> int:
-        """Canonical graph changes visible to these scopes, independent of indexing."""
-        return _rows.links_revision(self._connection(), scopes)
-
-    def activity_revision(self) -> tuple[int, int]:
-        """Eligibility and committed activity changes, without scanning event history.
-
-        An existing store starts at zero until its next activity write. Bodies
-        and cursors are process-owned, so no persisted cache needs that store's
-        historical event count. Record/erasure changes also advance query_revision.
-        """
-        row = self._connection().execute(
-            'SELECT value FROM runtime_state WHERE key=?', (_rows._ACTIVITY_REVISION_KEY,),
-        ).fetchone()
-        value = str(row[0]) if row is not None else '0'
-        if not value.isascii() or not value.isdecimal():
-            raise MemoryStoreIntegrityError('the canonical activity revision is invalid')
-        return self.query_revision(), int(value)
-
-    def record_revision(self) -> int:
-        """Return the record-table revision without observing other tables."""
-        row = self._connection().execute(
-            'SELECT value FROM runtime_state WHERE key = ?',
-            (_rows._RECORD_REVISION_KEY,),
-        ).fetchone()
-        if row is None:
-            return 0
-        try:
-            return int(row[0])
-        except (TypeError, ValueError) as exc:
-            raise MemoryStoreIntegrityError(
-                'memory record revision is malformed'
-            ) from exc
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_remember(
@@ -1228,7 +667,7 @@ class CanonicalDatabase:
                     _rows.upsert_record(writer.connection, record, force_projection=True)
                 _rows.insert_events(writer.connection, events)
                 _erasure.minimize_cancellation(writer.connection, decision)
-                self._rebuild_reference_index_core(writer.connection)
+                rebuild_reference_index(writer.connection)
                 erasure = _erasure.prepare(writer.connection, removals)
                 from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
 
@@ -1274,7 +713,7 @@ class CanonicalDatabase:
 
         with mutation_writer(self) as writer:
             conn = writer.connection
-            self._rebuild_reference_index_core(conn)
+            rebuild_reference_index(conn)
             instances = {identity: incarnation for identity, incarnation in self.record_erasure_target_rows()
                          if identity.startswith(EvidenceKind.MEMORY.prefix)}
             converted_refusals = {identity for identity in converted_records if exclusions.matching(identity)}
@@ -1321,11 +760,6 @@ class CanonicalDatabase:
             _erasure.advance_generation(conn, generation)
         return counts
 
-    def read_mirror_presence_states(self) -> dict[str, Any]:
-        """Read durable native-mirror absence evidence."""
-
-        return _mirrors.presence_states(self._connection())
-
     @_requires_store_effect(Effect.MUTATE)
     def commit_mirror_reconciliation(
         self,
@@ -1368,7 +802,7 @@ class CanonicalDatabase:
             if not record_ids:
                 conn.commit()
                 return 0
-            self._rebuild_reference_index_core(conn)
+            rebuild_reference_index(conn)
             removed = _mirrors.remove(conn, record_ids)
             conn.commit()
             return removed
@@ -1400,7 +834,7 @@ class CanonicalDatabase:
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            self._rebuild_reference_index_core(conn)
+            rebuild_reference_index(conn)
             prepared = _erasure.prepare(conn, target_map, retained_successions=retained_successions)
             if admit is not None:
                 permission = admit(prepared)
@@ -1414,31 +848,6 @@ class CanonicalDatabase:
         except BaseException:
             conn.rollback()
             raise
-
-    def erasure_generation_floor(self, *, connection=None) -> int:
-        """The monotone completed-erasure floor this store proves existed."""
-        row = (connection if connection is not None else self._connection()).execute(
-            'SELECT value FROM daecore_meta WHERE key = ?',
-            (ERASURE_GENERATION_FLOOR_META_KEY,),
-        ).fetchone()
-        if row is None:
-            return 0
-        try:
-            return max(0, int(str(row['value']).strip()))
-        except (TypeError, ValueError) as exc:
-            raise MemoryStoreIntegrityError(
-                'the stored erasure-generation floor is malformed'
-            ) from exc
-
-    def publication_generation_floor(self) -> int:
-        """Read fresh publication state using this owner's file/schema admission.
-
-        No generation value or connection is retained. Reusing the existing
-        integrity proof avoids a whole-store scan at preparation and handoff;
-        a replacement or schema change still requires full validation.
-        """
-        with self.metadata_snapshot() as connection:
-            return self.erasure_generation_floor(connection=connection)
 
     # ------------------------------------------------------------------
     # Completed response writes and delivered-query history
@@ -1505,23 +914,6 @@ class CanonicalDatabase:
             conn.rollback()
             raise
 
-    def query_occurrences_for_record(
-        self,
-        record_id: str,
-        *,
-        limit: int = 50,
-    ) -> list[dict[str, Any]]:
-        """Retained delivered-query occurrences naming ``record_id``, newest first."""
-        return _returns.query_occurrences_for_record(self._connection(), record_id, limit=limit)
-
-    def query_occurrence_count_for_record(self, record_id: str) -> int:
-        """Exact retained delivered-query count naming ``record_id``."""
-        return _returns.query_occurrence_count_for_record(self._connection(), record_id)
-
-    def query_occurrence(self, occurrence_id: str) -> dict[str, Any] | None:
-        """One occurrence with its retained result links, or None."""
-        return _returns.query_occurrence(self._connection(), occurrence_id)
-
 
     # ------------------------------------------------------------------
     # Durable projection outbox
@@ -1538,17 +930,6 @@ class CanonicalDatabase:
         except BaseException:
             conn.rollback()
             raise
-
-    def pending_projection(
-        self,
-        *,
-        limit: int | None = None,
-        max_attempts: int | None = None,
-        newest_first: bool = False,
-    ) -> list[ProjectionObligation]:
-        return _projection.pending(
-            self._connection(), limit=limit, max_attempts=max_attempts, newest_first=newest_first,
-        )
 
     @contextmanager
     def _worker_transaction(self):
@@ -1582,28 +963,6 @@ class CanonicalDatabase:
         with self._worker_transaction() as conn:
             conn.execute('DELETE FROM projection_outbox WHERE seq = ?', (seq,))
 
-    def is_record_held(self, record_id: str) -> bool:
-        """Whether maintenance currently holds this record against mutation."""
-        row = self._connection().execute(
-            'SELECT 1 FROM record_holds WHERE record_id = ?', (record_id,),
-        ).fetchone()
-        return row is not None
-
-    def name_targets(self, *, cancelled=None):
-        return tuple(_name_history.read_targets(self._connection(), cancelled=cancelled))
-
-    def name_assertion_targets(self, record_ids):
-        return _name_history.assertion_targets(self._connection(), record_ids)
-
-    def name_histories(self, record_ids):
-        return _name_history.histories(self._connection(), record_ids)
-
-    def name_history_revision(self):
-        return _name_history.revision(self._connection())
-
-    def name_reviews(self, record_ids):
-        return _name_history.reviews(self._connection(), record_ids)
-
     @_requires_store_effect(Effect.MUTATE)
     def change_name_reviews(self, record_id: str, *, memory_revision: str, assertion_id: str,
                             entries=None, withdraw=()) -> int:
@@ -1636,29 +995,6 @@ class CanonicalDatabase:
     # ------------------------------------------------------------------
     # Classifier labels, keyed by the exact text they describe
     # ------------------------------------------------------------------
-
-    def facet_labels(self, digests: Iterable[bytes], *, contract: str) -> dict[bytes, StoredLabel]:
-        """The labels stored for these inputs under ``contract``; an unlabeled input is absent."""
-        return _facet_labels.read(self._connection(), digests, contract=contract)
-
-    def facet_label_count(self) -> int:
-        """All retained derived labels, including superseded inference contracts."""
-        return int(self._connection().execute('SELECT COUNT(*) FROM facet_labels').fetchone()[0])
-
-    def owed_memory_inputs(self, *, contract: str, now: datetime, limit: int) -> list[tuple[str, bytes]]:
-        """Records whose input still lacks a label under ``contract`` and is due for an attempt."""
-        return _facet_labels.owed_records(self._connection(), contract=contract, now=now, limit=limit)
-
-    def owed_memory_digests(self, *, contract: str) -> dict[bytes, int]:
-        """Each memory input still lacking a label under ``contract``, with its record count."""
-        return _facet_labels.owed_record_inputs(self._connection(), contract=contract)
-
-    def facet_label_retries(self, *, contract: str) -> dict[bytes, datetime]:
-        """When each input that failed under ``contract`` may be attempted again."""
-        return _facet_labels.retries(self._connection(), contract=contract)
-
-    def label_revision(self) -> int:
-        return _facet_labels.revision(self._connection())
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_facet_labels(
@@ -1723,321 +1059,6 @@ class CanonicalDatabase:
         with self._worker_transaction() as conn:
             return _projection.record_failure(conn, seq, error, spend_attempt=spend_attempt)
 
-    def pending_projection_observations(self, *, limit: int | None = None) -> list[ObservedMemory]:
-        """Records behind pending upsert obligations, oldest-first.
-
-        Capped at the drainer's retry budget on purpose. A dead-lettered row
-        (attempts at or past the cap) will never be projected by the drainer,
-        so it is NOT an acknowledged-but-imminently-indexed write; serving it
-        here made a permanently failing record occupy a reserved recall slot
-        for the life of the store, invisible to the very drainer expected to
-        clear it.
-
-        ``limit`` selects the NEWEST obligations and the result is returned in
-        oldest-first order, so a bounded read cannot starve the most recent
-        write.
-        """
-        items = self.pending_projection(
-            limit=limit,
-            max_attempts=MAX_PROJECTION_ATTEMPTS,
-            newest_first=limit is not None,
-        )
-        if limit is not None:
-            items = list(reversed(items))
-        out: list[ObservedMemory] = []
-        for item in items:
-            if item.op != 'upsert':
-                continue
-            observation = self.observe_record(item.record_id)
-            if observation is not None:
-                out.append(observation)
-        return out
-
-
-    # ------------------------------------------------------------------
-    # Public API — events
-    # ------------------------------------------------------------------
-
-    def list_events(self) -> list[MemoryEvent]:
-        conn = self._connection()
-        out: list[MemoryEvent] = []
-        for row in conn.execute(
-            'SELECT payload FROM events ORDER BY rowid ASC'
-        ).fetchall():
-            out.append(MemoryEvent.from_dict(json.loads(row['payload'])))
-        return out
-
-    def event_count(self) -> int:
-        """Count retained lifecycle events without decoding their payloads."""
-        row = self._connection().execute('SELECT COUNT(*) FROM events').fetchone()
-        return int(row[0])
-
-    def matching_correction_ids(self, prefix: str, *, limit: int) -> list[str]:
-        """Correction ids matching a prefix among visible owned history.
-
-        Match in the event index, excluding held or erased subjects before
-        deduplication and the limit. A merge's events name one correction.
-        No event bodies need decoding to resolve a reference.
-        """
-        from daecore.memory.policy import canonical_selection_sql
-
-        eligible, parameters = canonical_selection_sql({})
-        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
-        # Keep this a correction-id range lookup. An event-type index would
-        # scan unrelated corrections before applying the prefix and limit.
-        return [str(row[0]) for row in self._connection().execute(
-            "SELECT DISTINCT json_extract(payload, '$.metadata.correction_id') AS correction_id "
-            "FROM events INDEXED BY idx_events_correction "
-            "WHERE json_extract(payload, '$.metadata.correction_id') >= ? "
-            "AND json_extract(payload, '$.metadata.correction_id') < ? AND event_type IN (?, ?) "
-            f'AND EXISTS (SELECT 1 FROM record_queries r WHERE r.id = events.record_id AND {eligible}) '
-            'ORDER BY correction_id LIMIT ?',
-            (prefix, upper, MemoryEventType.SUPERSEDED.value, MemoryEventType.CANCELED_CORRECTION.value, *parameters, limit),
-        )]
-
-    def correction_events(self, correction_id: str) -> list[MemoryEvent]:
-        """The operation's applied, canceled and undo facts, in append order.
-
-        Keep every participant here, including a held merge target: the undo
-        must refuse the whole operation if any target cannot be restored.
-        """
-        rows = self._connection().execute(
-            "SELECT payload FROM events WHERE json_extract(payload, '$.metadata.correction_id') = ? "
-            'AND event_type IN (?, ?, ?) ORDER BY rowid',
-            (correction_id, MemoryEventType.SUPERSEDED.value, MemoryEventType.CANCELED_CORRECTION.value,
-             MemoryEventType.CORRECTION_REVERTED.value),
-        )
-        return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
-
-    def correction_dependents(self, correction_id: str, winner_id: str) -> list[MemoryEvent]:
-        """Active later corrections that retire or reuse this correction's winner.
-
-        Follow indexed references, including winner-side references on another
-        target's event. Append order distinguishes corrections even at equal
-        timestamps. Unrelated history and already reverted operations stay out.
-        """
-        rows = self._connection().execute(
-            'SELECT DISTINCT e.payload FROM durable_reference_index r JOIN events e ON e.event_id=r.owner_id '
-            "WHERE r.target_id=? AND r.owner_kind='event' AND e.event_type=? "
-            "AND (e.record_id=? OR json_extract(e.payload, '$.metadata.winner_id')=?) "
-            'AND e.rowid > (SELECT MAX(rowid) FROM events '
-            "WHERE json_extract(payload, '$.metadata.correction_id')=?) "
-            'AND NOT EXISTS (SELECT 1 FROM events undo '
-            "WHERE json_extract(undo.payload, '$.metadata.correction_id')="
-            "json_extract(e.payload, '$.metadata.correction_id') AND undo.event_type=?) "
-            'ORDER BY e.rowid',
-            (winner_id, MemoryEventType.SUPERSEDED.value, winner_id, winner_id, correction_id,
-             MemoryEventType.CORRECTION_REVERTED.value),
-        )
-        return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
-
-    def subject_events_after_correction(
-        self, record_id: str, correction_id: str, *, applied_only: bool = False,
-    ) -> list[MemoryEvent]:
-        """Later work in append order, including equal-clock writes."""
-        phase = " AND event_type='superseded'" if applied_only else ''
-        rows = self._connection().execute(
-            'SELECT payload FROM events WHERE record_id=? AND rowid > '
-            "(SELECT MAX(rowid) FROM events WHERE json_extract(payload,'$.metadata.correction_id')=?"
-            + phase + ') ORDER BY rowid',
-            (record_id, correction_id),
-        )
-        return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
-
-    def carried_correction_dates(self) -> list[tuple[str, dict]]:
-        """Only correction-date metadata, without decoding unrelated memory bodies."""
-        from daecore.memory.records.contracts import SAC_FIRST_RECORDED_KEY
-
-        path = '$.metadata.' + SAC_FIRST_RECORDED_KEY
-        return [(str(row[0]), json.loads(row[1])) for row in self._connection().execute(
-            "SELECT id,json_extract(payload,?) FROM records WHERE json_type(payload,?)='object' ORDER BY id",
-            (path, path),
-        )]
-
-    def has_held_records(self) -> bool:
-        """Whether unreadable retained rows prevent a complete reference proof."""
-        return self._connection().execute('SELECT 1 FROM record_holds LIMIT 1').fetchone() is not None
-
-    def correction_reference_records(self) -> Iterable[str]:
-        """Every retained body and note, including retired and unprojected rows.
-
-        A raw substring predicate in SQL cannot cover the written-link parser's
-        URL escapes and HTML entities, so every body is read; the dependency
-        proof decodes those spellings before deciding which bodies to parse.
-        """
-        rows = self._connection().execute('SELECT payload FROM records ORDER BY id')
-        yield from (str(row[0]) for row in rows)
-
-    def correction_reference_events(self, target_id: str) -> Iterable[str]:
-        """Retained event references and relevant assertion chains, in append order."""
-        from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES
-
-        event_types = sorted({event.value for event in ASSERTION_EVENT_TYPES} | {'citations_changed'})
-        slots = ','.join('?' for _ in event_types)
-        rows = self._connection().execute(
-            'SELECT e.payload FROM events e WHERE EXISTS (SELECT 1 FROM durable_reference_index d '
-            "WHERE d.owner_kind='event' AND d.owner_id=e.event_id AND d.target_id=?) "
-            f'OR e.event_type IN ({slots}) OR e.reason IS NOT NULL ORDER BY e.rowid', (target_id, *event_types),
-        )
-        yield from (str(row[0]) for row in rows)
-
-    def retirement_event(self, record_id: str, correction_id: str) -> MemoryEvent | None:
-        """The unique indexed closing event; missing or ambiguous history proves none."""
-        rows = self._connection().execute(
-            "SELECT payload FROM events WHERE record_id=? AND event_type='superseded' "
-            "AND json_extract(payload, '$.metadata.correction_id')=? LIMIT 2",
-            (record_id, correction_id),
-        ).fetchall()
-        return MemoryEvent.from_dict(json.loads(rows[0][0])) if len(rows) == 1 else None
-
-    def correction_relationships(self, record_id: str, **page):
-        """Visible, uncanceled correction descriptors and exact snapshot counts."""
-        from daecore.memory.canonical.correction_reads import correction_rows
-
-        return correction_rows(self._connection(), record_id, **page)
-
-    def latest_transition_for_record(self, record_id: str, *, after: int = 0) -> tuple[int, MemoryEvent] | None:
-        """Last correction, inverse or adoption touching a record, by append order.
-
-        The subject index covers a record's own transitions. The reference index
-        covers a reused winner or a readoption terminal without duplicating the
-        event's subject inside its metadata. Both candidates use one snapshot.
-        """
-        event_types = (MemoryEventType.SUPERSEDED.value, MemoryEventType.CORRECTION_REVERTED.value,
-                       MemoryEventType.READOPTED.value)
-        transition = ("e.event_type IN (?, ?, ?) AND (e.event_type='readopted' "
-                      "OR json_extract(e.payload, '$.metadata.correction_id') IS NOT NULL)")
-        row = self._connection().execute(
-            'WITH subject AS (SELECT e.rowid AS position, e.payload FROM events e '
-            f'WHERE e.record_id=? AND {transition} AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1), '
-            'related AS (SELECT e.rowid AS position, e.payload FROM durable_reference_index r '
-            'JOIN events e ON e.event_id=r.owner_id '
-            f"WHERE r.target_id=? AND r.owner_kind='event' AND {transition} "
-            "AND (json_extract(e.payload, '$.metadata.winner_id')=? "
-            "OR (e.event_type='readopted' AND json_extract(e.payload, '$.metadata.path[#-1].id')=?)) "
-            'AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1) '
-            'SELECT position,payload FROM (SELECT * FROM subject UNION ALL SELECT * FROM related) '
-            'ORDER BY position DESC LIMIT 1',
-            (record_id, *event_types, after, record_id, *event_types, record_id, record_id, after),
-        ).fetchone()
-        return (int(row[0]), MemoryEvent.from_dict(json.loads(row[1]))) if row is not None else None
-
-    def subject_events_for_records(
-        self, record_ids: Iterable[str],
-    ) -> dict[str, list[MemoryEvent]]:
-        """Events whose SUBJECT is any of ``record_ids``, grouped by record.
-
-        One index-served read for the whole set, in event order per record.
-        Lifecycle, correction, inspection, and composed recall all use this
-        one bounded path; no payload scan is needed. Every requested id is a
-        key, so a record with no events maps to an empty list.
-        """
-        ids = list(dict.fromkeys(record_ids))
-        events: dict[str, list[MemoryEvent]] = {record_id: [] for record_id in ids}
-        if not ids:
-            return events
-        conn = self._connection()
-        placeholders = ','.join('?' * len(ids))
-        for row in conn.execute(
-            'SELECT record_id, payload FROM events '
-            f'WHERE record_id IN ({placeholders}) ORDER BY rowid ASC',
-            ids,
-        ).fetchall():
-            try:
-                event = MemoryEvent.from_dict(json.loads(row['payload']))
-            except (KeyError, TypeError, ValueError, RecursionError) as exc:
-                raise MemoryStoreIntegrityError(
-                    f"the event history of {row['record_id']} is unreadable"
-                ) from exc
-            events[str(row['record_id'])].append(event)
-        return events
-
-    def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:
-        """Events whose SUBJECT is ``record_id`` — fully index-served."""
-        return self.subject_events_for_records([record_id])[record_id]
-
-    def incoming_citation_candidates(self, target_id: str, *, document, moved, after, limit, consent, history):
-        from daecore.memory.canonical.citation_index import incoming_candidates
-        from daecore.memory.policy import canonical_selection_sql
-
-        return incoming_candidates(
-            self._connection(), target_id, document=document, moved=moved, after=after, limit=limit,
-            selection=canonical_selection_sql(consent, current=not history),
-        )
-
-    def reason_citation_candidates(self, holder_id: str, *, after, limit, consent, history):
-        from daecore.memory.canonical.citation_index import reason_candidates
-        from daecore.memory.policy import canonical_selection_sql
-
-        return reason_candidates(self._connection(), holder_id, after=after, limit=limit,
-                                 selection=canonical_selection_sql(consent, current=not history))
-
-    def get_event(self, event_id: str) -> MemoryEvent | None:
-        """Read one indexed citation owner, never its subject's entire history."""
-        row = self._connection().execute('SELECT payload FROM events WHERE event_id=?', (event_id,)).fetchone()
-        if row is None:
-            return None
-        try:
-            return MemoryEvent.from_dict(json.loads(row['payload']))
-        except (KeyError, TypeError, ValueError, RecursionError) as exc:
-            raise MemoryStoreIntegrityError(f'citation event {event_id!r} is unreadable') from exc
-
-    def replacement_details(self, retired_id: str, winner_id: str, correction_id: str | None) -> dict:
-        """Distinguish correction, later adoption and erasure-preserved routing."""
-        from daecore.memory.records.correction_occurrences import correction_mode
-        from daecore.memory.records.succession import erasure_succession
-
-        adoption = self._connection().execute(
-            "SELECT e.event_id FROM events e JOIN record_queries p ON p.id=? "
-            "WHERE e.event_type='readopted' AND e.record_id=? AND p.superseded_by=e.record_id "
-            "AND p.closed_by IS ? "
-            "AND json_extract(e.payload,'$.metadata.path[#-1].id')=p.id "
-            "AND json_extract(e.payload,'$.metadata.path[#-1].incarnation_id')=p.incarnation_id "
-            "AND json_extract(e.payload,'$.metadata.path[#-1].closed_by') IS p.closed_by "
-            "AND json_extract(e.payload,'$.metadata.path[#-1].invalid_at')=p.invalid_at "
-            'ORDER BY e.rowid DESC LIMIT 1', (retired_id, winner_id, correction_id),
-        ).fetchone()
-        if adoption is not None:
-            return {'adoption_event_id': str(adoption[0])}
-        row = self._connection().execute(
-            "SELECT json_extract(payload, '$.metadata') FROM events "
-            "WHERE record_id=? AND event_type='superseded' "
-            "AND json_extract(payload, '$.metadata.correction_id')=? "
-            'LIMIT 1',
-            (retired_id, correction_id),
-        ).fetchone()
-        if row is None:
-            raise MemoryStoreIntegrityError('the standing replacement has no matching correction event')
-        metadata = json.loads(row[0])
-        route = erasure_succession(metadata)
-        if route is not None and route.target_id == winner_id:
-            return {'erasure': True}
-        if metadata.get('winner_id') != winner_id:
-            raise MemoryStoreIntegrityError('the standing replacement disagrees with its history')
-        return {'correction': correction_mode(metadata)}
-
-    def predecessor_ids(self, record_id: str, *, after: str, limit: int, consent: dict) -> list[str]:
-        """One visible page of a replacement's predecessors, before hydration."""
-        from daecore.memory.policy import canonical_selection_sql
-
-        eligible, parameters = canonical_selection_sql(consent, alias='p')
-        rows = self._connection().execute(
-            f'SELECT p.id FROM record_queries p JOIN record_queries w ON {succession_join_sql("p", "w")} '
-            f'WHERE w.id=? AND p.id>? AND {eligible} ORDER BY p.id LIMIT ?',
-            (record_id, after, *parameters, limit),
-        ).fetchall()
-        return [str(row[0]) for row in rows]
-
-    def predecessor_count(self, record_id: str, *, consent: dict) -> int:
-        """Count the same visible predecessor population without reading bodies."""
-        from daecore.memory.policy import canonical_selection_sql
-
-        eligible, parameters = canonical_selection_sql(consent, alias='p')
-        row = self._connection().execute(
-            f'SELECT COUNT(*) FROM record_queries p JOIN record_queries w ON {succession_join_sql("p", "w")} '
-            f'WHERE w.id=? AND {eligible}', (record_id, *parameters),
-        ).fetchone()
-        return int(row[0])
 
     # ------------------------------------------------------------------
     # Continuity transfer: one coherent read-only snapshot, one empty-store publication.
@@ -2049,10 +1070,6 @@ class CanonicalDatabase:
     # history that a registered corpus workspace can produce without a memory
     # record, so they do not make the destination non-empty. Result links are
     # allowed only when they name corpus evidence.
-
-    def transfer_population_is_empty(self) -> bool:
-        """Whether every canonical family that a transfer publishes is empty."""
-        return _transfer.population_is_empty(self._connection())
 
     def iter_transfer_snapshot(self) -> Iterable[tuple[str, Any]]:
         """Yield one coherent snapshot of the transferable families.
@@ -2111,7 +1128,6 @@ class CanonicalDatabase:
 
 
 __all__ = [
-    'DURABLE_REFERENCE_INDEX_REVISION',
     'STORE_FILENAME',
     'EncryptedDbUnavailable',
     'MemoryStoreIntegrityError',

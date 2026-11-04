@@ -160,8 +160,8 @@ def test_late_transport_telemetry_obeys_doctor_and_offline_exclusion(tmp_path, m
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('maintenance', ['reference-index', 'held-record'])
 def test_cold_recall_defers_optional_maintenance_then_converges_on_reuse(frozen_world, monkeypatch, maintenance):  # noqa: F811
-    from daecore.memory.canonical.database import DURABLE_REFERENCE_INDEX_REVISION
     from daecore.memory.canonical.record_holds import payload_sha256
+    from daecore.memory.canonical.reference_index import DURABLE_REFERENCE_INDEX_REVISION
     from daecore.server import lifecycle
     from daecore.server.tools.recall import recall
 

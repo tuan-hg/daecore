@@ -74,7 +74,7 @@ update probes and transfer peers retain their separately checked boundaries.
 |---|---|---|
 | Workspace membership digest | `REGISTRY_SIGNATURE_VERSION` in [workspace/registry.py](../../src/daecore/workspace/registry.py) | Change the digest recipe and golden vectors together; unrelated registry metadata must not change membership identity. |
 | Memory record validation | Runtime fingerprint in [record_holds.py](../../src/daecore/memory/canonical/record_holds.py) | A changed runtime rechecks exact held bytes under its current validator. No additional validator counter or stored identity is needed. |
-| Durable references | `DURABLE_REFERENCE_INDEX_REVISION` in [memory/canonical/database.py](../../src/daecore/memory/canonical/database.py) | Rebuild derived references on a writable open; read-only recovery must not rewrite them, and an unknown newer revision is refused. |
+| Durable references | `DURABLE_REFERENCE_INDEX_REVISION` in [memory/canonical/reference_index.py](../../src/daecore/memory/canonical/reference_index.py) | Rebuild derived references on a writable open; read-only recovery must not rewrite them, and an unknown newer revision is refused. |
 | Transferred memory's origin description | `CONTINUITY_PROVENANCE_SCHEMA` in [memory/records/continuity_provenance.py](../../src/daecore/memory/records/continuity_provenance.py) | Validate this optional record field through ordinary record validation; assess its validator, payload and inspection contracts separately. |
 
 Digest and cache-key revisions describe recipes, not migration steps. Model and

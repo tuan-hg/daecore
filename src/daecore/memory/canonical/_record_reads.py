@@ -1,0 +1,462 @@
+"""Every read of stored records, their revisions and what is derived from them."""
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from datetime import datetime
+from typing import Any
+
+from daecore.memory.canonical import (
+    _facet_labels,
+    _mirrors,
+    _name_history,
+    _projection,
+    _returns,
+    _rows,
+    _transfer,
+)
+from daecore.memory.canonical._facet_labels import StoredLabel
+from daecore.memory.canonical._revisions import require_write_time
+from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
+from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS, MemoryStoreIntegrityError
+from daecore.memory.canonical.query_projection import succession_join_sql
+from daecore.memory.canonical.record_holds import decode_or_hold
+from daecore.memory.records.revisions import ObservedMemory
+from daecore.memory.records.schema import MemoryRecord, ProjectionObligation
+
+_OBSERVED_RECORDS_SQL = (
+    'SELECT id, incarnation_id, payload, state_revision, '
+    '(SELECT value FROM daecore_meta WHERE key=?) AS publication_epoch '
+    'FROM records WHERE id NOT IN (SELECT record_id FROM record_holds)'
+)
+
+
+class RecordReads:
+    """The canonical database's record queries.
+
+    The inheriting database supplies ``_connection``, which every query reads
+    through, and ``_mode``.
+    """
+
+    def _connection(self) -> Any:
+        raise NotImplementedError
+
+    def _decode_or_hold(self, row: Any) -> MemoryRecord | None:
+        """Decode one row or atomically isolate its exact malformed payload."""
+        return decode_or_hold(row, connection=self._connection, read_only=self._mode == 'recovery-ro')
+
+    def require_write_time(self, record_ids: Iterable[str], at: datetime) -> None:
+        """Refuse a local change earlier than its records, current notes or retained events."""
+        require_write_time(self._connection(), record_ids, at)
+
+    def read_records(self) -> dict[str, MemoryRecord]:
+        """Return ``{id: MemoryRecord}`` for every stored record."""
+        conn = self._connection()
+        out: dict[str, MemoryRecord] = {}
+        for row in conn.execute(
+            'SELECT id, payload FROM records '
+            'WHERE id NOT IN (SELECT record_id FROM record_holds)'
+        ).fetchall():
+            record = self._decode_or_hold(row)
+            if record is not None:
+                out[record.id] = record
+        return out
+
+    def has_records(self) -> bool:
+        """Whether the canonical store contains any memory identity."""
+        conn = self._connection()
+        return conn.execute('SELECT 1 FROM records LIMIT 1').fetchone() is not None
+
+    def read_native_mirror_record_ids(
+        self,
+        consent_key: str,
+    ) -> tuple[str, ...]:
+        """Return one consent unit's exact identities, including held rows."""
+
+        return _mirrors.record_ids(
+            self._connection(),
+            consent_key,
+        )
+
+    def read_native_file_records(self, consent_key: str, source_path: str) -> list[MemoryRecord]:
+        """Read a source file's current and withdrawn identities through its index.
+
+        Withdrawn identities remain reserved. An unreadable or held member
+        refuses reconciliation instead of being mistaken for a new passage.
+        """
+        rows = self._connection().execute(
+            'SELECT r.id, r.payload, h.record_id AS held FROM record_queries q '
+            'JOIN records r ON r.id = q.id '
+            'LEFT JOIN record_holds h ON h.record_id = r.id '
+            "WHERE q.origin = 'imported' AND q.source_consent_key = ? "
+            'AND q.source_path = ? ORDER BY r.id',
+            (consent_key, source_path),
+        ).fetchall()
+        records = []
+        for row in rows:
+            record = None if row['held'] is not None else self._decode_or_hold(row)
+            if record is None:
+                raise MemoryStoreIntegrityError(
+                    f'native file reconciliation cannot read {row["id"]}; '
+                    'run `daecore doctor --verbose`'
+                )
+            records.append(record)
+        return records
+
+    def iter_record_batches(self, *, batch_size: int = 256):
+        """Read bounded keyset pages without pinning a cursor during inference."""
+        if batch_size < 1:
+            raise ValueError("record batch size must be positive")
+        last_id: str | None = None
+        while True:
+            if last_id is None:
+                rows = self._connection().execute(
+                    "SELECT id, payload FROM records "
+                    "WHERE id NOT IN (SELECT record_id FROM record_holds) "
+                    "ORDER BY id LIMIT ?",
+                    (batch_size,),
+                ).fetchall()
+            else:
+                rows = self._connection().execute(
+                    "SELECT id, payload FROM records WHERE id > ? "
+                    "AND id NOT IN (SELECT record_id FROM record_holds) "
+                    "ORDER BY id LIMIT ?",
+                    (last_id, batch_size),
+                ).fetchall()
+            if not rows:
+                break
+            last_id = str(rows[-1]["id"])
+            decoded = [self._decode_or_hold(row) for row in rows]
+            yield [record for record in decoded if record is not None]
+
+    def record_erasure_target_rows(self) -> list[tuple[str, str]]:
+        """Every record's public id and authoritative incarnation id.
+
+        Held rows are included and no payload is decoded. Ordering remains
+        stable for approval output without making wall time part of erasure
+        identity.
+        """
+
+        return [
+            (str(row['id']), str(row['incarnation_id']))
+            for row in self._connection().execute(
+                'SELECT id, incarnation_id FROM records '
+                'ORDER BY created_at, id'
+            ).fetchall()
+        ]
+
+    def record_incarnations(self, record_ids: Iterable[str]) -> dict[str, str]:
+        """Indexed incarnation lookup for an exact planning set."""
+
+        ordered = tuple(dict.fromkeys(str(value) for value in record_ids))
+        out: dict[str, str] = {}
+        for offset in range(0, len(ordered), 400):
+            batch = ordered[offset:offset + 400]
+            if not batch:
+                continue
+            placeholders = ','.join('?' for _ in batch)
+            out.update({
+                str(row['id']): str(row['incarnation_id'])
+                for row in self._connection().execute(
+                    'SELECT id, incarnation_id FROM records '
+                    f'WHERE id IN ({placeholders})',
+                    batch,
+                ).fetchall()
+            })
+        return out
+
+    def _record_row(self, record_id: str):
+        from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
+
+        return self._connection().execute(
+            _OBSERVED_RECORDS_SQL + ' AND id=?',
+            (PUBLICATION_EPOCH_KEY, record_id),
+        ).fetchone()
+
+    def get_record(self, record_id: str) -> MemoryRecord | None:
+        """O(1) single-record read by primary key — NOT a full-store scan.
+
+        ``read_records`` deserializes every row (O(store)); this reads exactly
+        one via the ``id`` PK index. Because supersession is lossless (tombstones
+        accumulate while the recallable set stays bounded), reading a specific
+        record — e.g. a reaped supersession tombstone — must stay constant-time
+        as the store grows. Returns terminal/superseded records too: state
+        gating is a recall-layer concern, not a get-by-id concern.
+        """
+        row = self._record_row(record_id)
+        if row is None:
+            return None
+        return self._decode_or_hold(row)
+
+    def observe_record(self, record_id: str) -> ObservedMemory | None:
+        """Read a body and its edit token in one SQL snapshot, or withhold both."""
+        return self._observe_row(self._record_row(record_id))
+
+    def observe_records(self) -> list[ObservedMemory]:
+        """Read the full population and its tokens without decoding each body twice."""
+        from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
+
+        rows = self._connection().execute(_OBSERVED_RECORDS_SQL, (PUBLICATION_EPOCH_KEY,)).fetchall()
+        return [observed for row in rows if (observed := self._observe_row(row)) is not None]
+
+    def _observe_row(self, row) -> ObservedMemory | None:
+        from daecore.memory.canonical._revisions import observe
+
+        if row is None:
+            return None
+        record = self._decode_or_hold(row)
+        return observe(record, row) if record is not None else None
+
+    def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
+        """Records whose ``superseded_by`` points at ``record_id`` — the reverse
+        supersession edge, used to walk a correction chain backward from a head.
+
+        Served from ``idx_records_superseded_by`` so it stays cheap as the
+        tombstone set grows. Usually 0 or 1 row; >1 only under content-addressed
+        convergence (two records corrected to the same winner id), which the
+        caller resolves deterministically. Returns terminal/superseded rows
+        (those ARE the predecessors); never the record itself.
+        """
+        conn = self._connection()
+        rows = conn.execute(
+            'SELECT r.id, r.payload FROM records r JOIN record_queries p ON p.id=r.id '
+            f'JOIN record_queries w ON {succession_join_sql("p", "w")} WHERE w.id=? '
+            'AND r.id NOT IN (SELECT record_id FROM record_holds)',
+            (record_id,),
+        ).fetchall()
+        decoded = [self._decode_or_hold(row) for row in rows]
+        return [record for record in decoded if record is not None]
+
+    def record_exists(self, record_id: str) -> bool:
+        """Identity-level presence check — held rows included.
+
+        Erasure planning must be able to seal a quarantined record: its
+        payload is unreadable, but its identity row is exactly what the
+        erasure transaction deletes, so existence here is decided without
+        decoding anything and without the hold exclusion serving reads apply.
+        """
+        row = self._connection().execute(
+            'SELECT 1 FROM records WHERE id = ?', (record_id,),
+        ).fetchone()
+        return row is not None
+
+    def query_revision(self) -> int:
+        """Read only the changes that can invalidate a relevance snapshot."""
+        row = self._connection().execute(
+            'SELECT value FROM runtime_state WHERE key=?', (_rows._QUERY_REVISION_KEY,),
+        ).fetchone()
+        value = row[0] if row is not None else '0'
+        if not str(value).isdecimal():
+            raise MemoryStoreIntegrityError('the canonical query revision is invalid')
+        return int(value)
+
+    def links_revision(self, scopes) -> int:
+        """Canonical graph changes visible to these scopes, independent of indexing."""
+        return _rows.links_revision(self._connection(), scopes)
+
+    def activity_revision(self) -> tuple[int, int]:
+        """Eligibility and committed activity changes, without scanning event history.
+
+        An existing store starts at zero until its next activity write. Bodies
+        and cursors are process-owned, so no persisted cache needs that store's
+        historical event count. Record/erasure changes also advance query_revision.
+        """
+        row = self._connection().execute(
+            'SELECT value FROM runtime_state WHERE key=?', (_rows._ACTIVITY_REVISION_KEY,),
+        ).fetchone()
+        value = str(row[0]) if row is not None else '0'
+        if not value.isascii() or not value.isdecimal():
+            raise MemoryStoreIntegrityError('the canonical activity revision is invalid')
+        return self.query_revision(), int(value)
+
+    def record_revision(self) -> int:
+        """Return the record-table revision without observing other tables."""
+        row = self._connection().execute(
+            'SELECT value FROM runtime_state WHERE key = ?',
+            (_rows._RECORD_REVISION_KEY,),
+        ).fetchone()
+        if row is None:
+            return 0
+        try:
+            return int(row[0])
+        except (TypeError, ValueError) as exc:
+            raise MemoryStoreIntegrityError(
+                'memory record revision is malformed'
+            ) from exc
+
+    def read_mirror_presence_states(self) -> dict[str, Any]:
+        """Read durable native-mirror absence evidence."""
+
+        return _mirrors.presence_states(self._connection())
+
+    def erasure_generation_floor(self, *, connection=None) -> int:
+        """The monotone completed-erasure floor this store proves existed."""
+        row = (connection if connection is not None else self._connection()).execute(
+            'SELECT value FROM daecore_meta WHERE key = ?',
+            (ERASURE_GENERATION_FLOOR_META_KEY,),
+        ).fetchone()
+        if row is None:
+            return 0
+        try:
+            return max(0, int(str(row['value']).strip()))
+        except (TypeError, ValueError) as exc:
+            raise MemoryStoreIntegrityError(
+                'the stored erasure-generation floor is malformed'
+            ) from exc
+
+    def publication_generation_floor(self) -> int:
+        """Read fresh publication state using this owner's file/schema admission.
+
+        No generation value or connection is retained. Reusing the existing
+        integrity proof avoids a whole-store scan at preparation and handoff;
+        a replacement or schema change still requires full validation.
+        """
+        with self.metadata_snapshot() as connection:
+            return self.erasure_generation_floor(connection=connection)
+
+    def query_occurrences_for_record(
+        self,
+        record_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Retained delivered-query occurrences naming ``record_id``, newest first."""
+        return _returns.query_occurrences_for_record(self._connection(), record_id, limit=limit)
+
+    def query_occurrence_count_for_record(self, record_id: str) -> int:
+        """Exact retained delivered-query count naming ``record_id``."""
+        return _returns.query_occurrence_count_for_record(self._connection(), record_id)
+
+    def query_occurrence(self, occurrence_id: str) -> dict[str, Any] | None:
+        """One occurrence with its retained result links, or None."""
+        return _returns.query_occurrence(self._connection(), occurrence_id)
+
+    def pending_projection(
+        self,
+        *,
+        limit: int | None = None,
+        max_attempts: int | None = None,
+        newest_first: bool = False,
+    ) -> list[ProjectionObligation]:
+        return _projection.pending(
+            self._connection(), limit=limit, max_attempts=max_attempts, newest_first=newest_first,
+        )
+
+    def is_record_held(self, record_id: str) -> bool:
+        """Whether maintenance currently holds this record against mutation."""
+        row = self._connection().execute(
+            'SELECT 1 FROM record_holds WHERE record_id = ?', (record_id,),
+        ).fetchone()
+        return row is not None
+
+    def name_targets(self, *, cancelled=None):
+        return tuple(_name_history.read_targets(self._connection(), cancelled=cancelled))
+
+    def name_assertion_targets(self, record_ids):
+        return _name_history.assertion_targets(self._connection(), record_ids)
+
+    def name_histories(self, record_ids):
+        return _name_history.histories(self._connection(), record_ids)
+
+    def name_history_revision(self):
+        return _name_history.revision(self._connection())
+
+    def name_reviews(self, record_ids):
+        return _name_history.reviews(self._connection(), record_ids)
+
+    def facet_labels(self, digests: Iterable[bytes], *, contract: str) -> dict[bytes, StoredLabel]:
+        """The labels stored for these inputs under ``contract``; an unlabeled input is absent."""
+        return _facet_labels.read(self._connection(), digests, contract=contract)
+
+    def facet_label_count(self) -> int:
+        """All retained derived labels, including superseded inference contracts."""
+        return int(self._connection().execute('SELECT COUNT(*) FROM facet_labels').fetchone()[0])
+
+    def owed_memory_inputs(self, *, contract: str, now: datetime, limit: int) -> list[tuple[str, bytes]]:
+        """Records whose input still lacks a label under ``contract`` and is due for an attempt."""
+        return _facet_labels.owed_records(self._connection(), contract=contract, now=now, limit=limit)
+
+    def owed_memory_digests(self, *, contract: str) -> dict[bytes, int]:
+        """Each memory input still lacking a label under ``contract``, with its record count."""
+        return _facet_labels.owed_record_inputs(self._connection(), contract=contract)
+
+    def facet_label_retries(self, *, contract: str) -> dict[bytes, datetime]:
+        """When each input that failed under ``contract`` may be attempted again."""
+        return _facet_labels.retries(self._connection(), contract=contract)
+
+    def label_revision(self) -> int:
+        return _facet_labels.revision(self._connection())
+
+    def pending_projection_observations(self, *, limit: int | None = None) -> list[ObservedMemory]:
+        """Records behind pending upsert obligations, oldest-first.
+
+        Capped at the drainer's retry budget on purpose. A dead-lettered row
+        (attempts at or past the cap) will never be projected by the drainer,
+        so it is NOT an acknowledged-but-imminently-indexed write; serving it
+        here made a permanently failing record occupy a reserved recall slot
+        for the life of the store, invisible to the very drainer expected to
+        clear it.
+
+        ``limit`` selects the NEWEST obligations and the result is returned in
+        oldest-first order, so a bounded read cannot starve the most recent
+        write.
+        """
+        items = self.pending_projection(
+            limit=limit,
+            max_attempts=MAX_PROJECTION_ATTEMPTS,
+            newest_first=limit is not None,
+        )
+        if limit is not None:
+            items = list(reversed(items))
+        out: list[ObservedMemory] = []
+        for item in items:
+            if item.op != 'upsert':
+                continue
+            observation = self.observe_record(item.record_id)
+            if observation is not None:
+                out.append(observation)
+        return out
+
+    def carried_correction_dates(self) -> list[tuple[str, dict]]:
+        """Only correction-date metadata, without decoding unrelated memory bodies."""
+        from daecore.memory.records.contracts import SAC_FIRST_RECORDED_KEY
+
+        path = '$.metadata.' + SAC_FIRST_RECORDED_KEY
+        return [(str(row[0]), json.loads(row[1])) for row in self._connection().execute(
+            "SELECT id,json_extract(payload,?) FROM records WHERE json_type(payload,?)='object' ORDER BY id",
+            (path, path),
+        )]
+
+    def has_held_records(self) -> bool:
+        """Whether unreadable retained rows prevent a complete reference proof."""
+        return self._connection().execute('SELECT 1 FROM record_holds LIMIT 1').fetchone() is not None
+
+    def predecessor_ids(self, record_id: str, *, after: str, limit: int, consent: dict) -> list[str]:
+        """One visible page of a replacement's predecessors, before hydration."""
+        from daecore.memory.policy import canonical_selection_sql
+
+        eligible, parameters = canonical_selection_sql(consent, alias='p')
+        rows = self._connection().execute(
+            f'SELECT p.id FROM record_queries p JOIN record_queries w ON {succession_join_sql("p", "w")} '
+            f'WHERE w.id=? AND p.id>? AND {eligible} ORDER BY p.id LIMIT ?',
+            (record_id, after, *parameters, limit),
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def predecessor_count(self, record_id: str, *, consent: dict) -> int:
+        """Count the same visible predecessor population without reading bodies."""
+        from daecore.memory.policy import canonical_selection_sql
+
+        eligible, parameters = canonical_selection_sql(consent, alias='p')
+        row = self._connection().execute(
+            f'SELECT COUNT(*) FROM record_queries p JOIN record_queries w ON {succession_join_sql("p", "w")} '
+            f'WHERE w.id=? AND {eligible}', (record_id, *parameters),
+        ).fetchone()
+        return int(row[0])
+
+    def transfer_population_is_empty(self) -> bool:
+        """Whether every canonical family that a transfer publishes is empty."""
+        return _transfer.population_is_empty(self._connection())
+
+
+__all__ = ['RecordReads']

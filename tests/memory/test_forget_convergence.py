@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.canonical.reference_index import rebuild_reference_index
 from daecore.memory.forget import (
     FORGET_DELAY,
     ForgetSweepPartialError,
@@ -206,7 +207,7 @@ def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path):
                         failure=PayloadFailure('payload_schema_invalid', survivor.schema_version),
                         current_runtime_identity='erasure-test')
             conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
-            store.database._rebuild_reference_index_core(conn)
+            rebuild_reference_index(conn)
             conn.commit()
         assert conn.execute(
             'SELECT owner FROM durable_reference_index WHERE owner_id=? AND target_id=?',
@@ -258,7 +259,7 @@ def test_a_held_correction_never_blocks_erasure_and_is_counted_only_when_well_fo
                         failure=PayloadFailure('payload_schema_invalid', winner.schema_version),
                         current_runtime_identity='erasure-test')
             conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
-            store.database._rebuild_reference_index_core(conn)
+            rebuild_reference_index(conn)
             conn.commit()
         _schedule(config, target)
 
@@ -316,7 +317,7 @@ def test_erasure_refuses_when_an_indexed_citation_event_cannot_be_decoded(tmp_pa
         with store._locked():
             conn.execute('UPDATE events SET payload=? WHERE event_id=?', (json.dumps(payload), event.event_id))
             conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
-            store.database._rebuild_reference_index_core(conn)
+            rebuild_reference_index(conn)
             conn.commit()
         assert conn.execute('SELECT owner FROM durable_reference_index WHERE owner_id=? AND target_id=?',
                             (event.event_id, target.id)).fetchone()[0] == 'body'

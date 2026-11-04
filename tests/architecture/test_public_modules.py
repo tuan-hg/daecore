@@ -166,6 +166,7 @@ PUBLIC_MODULES = {
         'daecore.memory.canonical.location',
         'daecore.memory.canonical.query_projection',
         'daecore.memory.canonical.record_holds',
+        'daecore.memory.canonical.reference_index',
         'daecore.memory.canonical.reference_cleanup',
         'daecore.memory.canonical.retry_outcomes',
         'daecore.memory.canonical.store_schema',

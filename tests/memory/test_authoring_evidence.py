@@ -67,10 +67,8 @@ def test_harness_identity_and_model_family_are_independent(host, model, basis):
 
 
 def test_revision_five_reference_index_rebuilds_without_touching_author_history(tmp_path, canonical_store_authority):
-    from daecore.memory.canonical.database import (
-        DURABLE_REFERENCE_INDEX_REVISION,
-        CanonicalDatabase,
-    )
+    from daecore.memory.canonical.database import CanonicalDatabase
+    from daecore.memory.canonical.reference_index import DURABLE_REFERENCE_INDEX_REVISION
     from tests._helpers.records import make_record
 
     model = 'mem_' + 'e' * 64

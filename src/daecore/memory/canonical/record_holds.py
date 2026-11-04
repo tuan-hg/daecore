@@ -3,16 +3,27 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from daecore.memory.canonical import _rows
+from daecore.memory.canonical._revisions import advance_record
+from daecore.memory.canonical.citation_index import write_record_citations
+from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+from daecore.memory.canonical.query_projection import write_record_query
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
 )
+from daecore.operations.contract import Authority, Effect
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.time_utils import format_time, utc_now
+
+_DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,11 +83,8 @@ def _insert_event(conn: Any, event: MemoryEvent) -> None:
     Hold auditing used to carry its own INSERT and its own payload
     serializer; two writers against one table drift in column list and in
     stored bytes (separators differed), so the ledger's own rows were not
-    byte-comparable. Imported at call time because the database reaches back
-    into this module for hold decisions.
+    byte-comparable.
     """
-    from daecore.memory.canonical import _rows
-
     _rows.insert_event(conn, event)
 
 
@@ -126,9 +134,6 @@ def create_hold(
             metadata=metadata,
         ),
     )
-    from daecore.memory.canonical import _rows
-    from daecore.memory.canonical._revisions import advance_record
-
     advance_record(conn, record_id)
     _rows.advance_record_revision(conn)
     return True
@@ -214,14 +219,115 @@ def release_hold(
         ),
     )
     conn.execute("DELETE FROM record_holds WHERE record_id = ?", (record_id,))
-    from daecore.memory.canonical import _rows
-    from daecore.memory.canonical._revisions import advance_record
-
     advance_record(conn, record_id)
     _rows.advance_record_revision(conn)
 
 
+def decode_or_hold(row: Any, *, connection: Callable[[], Any], read_only: bool) -> MemoryRecord | None:
+    """Decode one row or atomically isolate its exact malformed payload."""
+
+    from daecore.operations.runtime import domain_authority_scope
+
+    record_id = str(row['id'])
+    record, failure = decode_record(record_id, row['payload'])
+    if failure is None:
+        return record
+    if read_only:
+        raise MemoryStoreIntegrityError(
+            f"record {record_id!r} fails the current memory contract "
+            f"({failure.reason_code}); read-only recovery left it unchanged"
+        )
+    with domain_authority_scope(
+        internal_operation_type=_DIRECT_STORE_MUTATION,
+        authority=Authority.CANONICAL_STORE,
+        effect=Effect.MUTATE,
+    ):
+        conn = connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            if create_hold(
+                conn,
+                record_id=record_id,
+                raw_payload=row['payload'],
+                failure=failure,
+                current_runtime_identity=runtime_identity(),
+            ):
+                # Canonical eligibility hides the held record immediately;
+                # the index copy goes too.
+                _rows.enqueue_projection(conn, record_id, 'delete')
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    return None
+
+
+def _revalidate_held(conn: Any, held: Any, *, current_runtime: str) -> None:
+    """Release one held row, or record why its exact bytes stay held."""
+    record_id = str(held['record_id'])
+    raw_payload = held['payload']
+    failure, version = None, held['record_schema_version']
+    record = raw_hash = None
+    if raw_payload is None:
+        failure = 'held_record_missing'
+    else:
+        raw_hash = payload_sha256(raw_payload)
+        if hmac.compare_digest(raw_hash, str(held['payload_sha256'])):
+            record, decoded = decode_record(record_id, raw_payload)
+            if decoded is not None or record is None:
+                failure = decoded.reason_code if decoded is not None else 'payload_schema_invalid'
+                version = decoded.record_schema_version if decoded is not None else version
+        else:
+            failure = 'held_payload_hash_changed'
+    if failure is not None:
+        record_revalidation_failure(conn, record_id=record_id, reason_code=failure,
+                                    current_runtime_identity=current_runtime, record_schema_version=version)
+        return
+    release_hold(conn, record_id=record_id, raw_hash=raw_hash, current_runtime_identity=current_runtime)
+    payload = record.to_dict()
+    rowid = conn.execute('SELECT rowid FROM records WHERE id=?', (record.id,)).fetchone()[0]
+    write_record_query(conn, rowid, record.id, payload)
+    write_record_citations(conn, payload)
+    _rows.enqueue_projection(conn, record_id, 'upsert' if record.is_current else 'delete')
+
+
+def revalidate_stale_holds(conn: Any) -> None:
+    """Release only exact held bytes that pass the current validator."""
+
+    from daecore.operations.runtime import domain_authority_scope
+
+    current_runtime = runtime_identity()
+    if not stale_holds(conn, current_runtime_identity=current_runtime):
+        return
+    with domain_authority_scope(
+        internal_operation_type=_DIRECT_STORE_MUTATION,
+        authority=Authority.CANONICAL_STORE,
+        effect=Effect.MUTATE,
+    ):
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+        except Exception as exc:  # noqa: BLE001 - opportunistic maintenance
+            # Revalidation is opportunistic: a concurrent writer holding
+            # the database lock must not fail this open. The holds stay
+            # held (their records remain withheld — fail-safe) and the
+            # next open retries.
+            if 'locked' in str(exc).lower() or 'busy' in str(exc).lower():
+                return
+            raise
+        try:
+            # Re-read under the write transaction so a concurrent recovery
+            # cannot replace bytes between proof and release.
+            for held in stale_holds(conn, current_runtime_identity=current_runtime):
+                _revalidate_held(conn, held, current_runtime=current_runtime)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
 __all__ = [
+    "decode_or_hold",
+    "revalidate_stale_holds",
     "PayloadFailure",
     "create_hold",
     "decode_record",

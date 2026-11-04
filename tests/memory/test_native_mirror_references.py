@@ -5,7 +5,6 @@ import json
 
 import pytest
 
-from daecore.memory.canonical.database import DURABLE_REFERENCE_INDEX_REVISION
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 from daecore.memory.canonical.reference_cleanup import (
     durable_event_references,
@@ -13,6 +12,7 @@ from daecore.memory.canonical.reference_cleanup import (
     owned_record_references,
     scrub_event_fields,
 )
+from daecore.memory.canonical.reference_index import DURABLE_REFERENCE_INDEX_REVISION
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     native_mirror_record_ids,

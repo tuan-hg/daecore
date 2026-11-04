@@ -18,6 +18,7 @@ from daecore.memory.canonical.reference_cleanup import (
     scrub_record_fields,
     scrub_record_references,
 )
+from daecore.memory.canonical.reference_index import rebuild_reference_index
 from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY
 from tests._helpers.annotations import make_annotation
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -108,7 +109,7 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
         with store._locked():
             conn.execute('DELETE FROM durable_reference_index')
             conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
-            store.database._rebuild_reference_index_core(conn)
+            rebuild_reference_index(conn)
             conn.commit()
         assert {tuple(row) for row in conn.execute(sql)} == written
 
@@ -255,10 +256,8 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
     """A quoted ID indexed by an older runtime is removed once, not forever."""
     from datetime import UTC, datetime
 
-    from daecore.memory.canonical.database import (
-        DURABLE_REFERENCE_INDEX_REVISION,
-        CanonicalDatabase,
-    )
+    from daecore.memory.canonical.database import CanonicalDatabase
+    from daecore.memory.canonical.reference_index import DURABLE_REFERENCE_INDEX_REVISION
     from daecore.memory.records.schema import MemoryEvent
     from tests._helpers.records import make_record
 
@@ -313,11 +312,9 @@ def test_a_newer_reference_projection_is_refused_without_rewriting(
     tmp_path,
     canonical_store_authority,
 ) -> None:
-    from daecore.memory.canonical.database import (
-        DURABLE_REFERENCE_INDEX_REVISION,
-        CanonicalDatabase,
-    )
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+    from daecore.memory.canonical.reference_index import DURABLE_REFERENCE_INDEX_REVISION
 
     memory_dir = tmp_path / 'memory'
     memory_dir.mkdir()
@@ -348,16 +345,13 @@ def test_reference_projection_upgrade_never_opens_with_a_stale_index(
     monkeypatch,
     canonical_store_authority,
 ) -> None:
-    from daecore.memory.canonical.database import (
-        DURABLE_REFERENCE_INDEX_REVISION,
-        CanonicalDatabase,
-    )
+    from daecore.memory.canonical import reference_index
     from daecore.memory.canonical.errors import MemoryStoreWriteError
+    from daecore.memory.canonical.reference_index import DURABLE_REFERENCE_INDEX_REVISION
 
-    database = CanonicalDatabase(tmp_path / 'memory', b'l' * 32)
     monkeypatch.setattr(
-        database,
-        '_reference_index_revision',
+        reference_index,
+        'reference_index_revision',
         lambda _conn: DURABLE_REFERENCE_INDEX_REVISION - 1,
     )
 
@@ -368,7 +362,7 @@ def test_reference_projection_upgrade_never_opens_with_a_stale_index(
             raise RuntimeError('database is locked')
 
     with pytest.raises(MemoryStoreWriteError, match='reference index.*retry'):
-        database._converge_reference_index(_LockedConnection())
+        reference_index.converge_reference_index(_LockedConnection())
 
 
 def test_malformed_unhashable_supersession_is_left_for_typed_validation() -> None:

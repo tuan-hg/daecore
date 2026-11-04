@@ -325,7 +325,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='rebuild', disposition='current',
         test_owner='tests/memory/test_memory_bodies_are_not_references.py', rows={
-            'src/daecore/memory/canonical/database.py:DURABLE_REFERENCE_INDEX_REVISION':
+            'src/daecore/memory/canonical/reference_index.py:DURABLE_REFERENCE_INDEX_REVISION':
                 'memory.durable-reference-index',
         },
     ),
@@ -752,7 +752,7 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     'src/daecore/retrieval/searcher.py:reader:canonical_revision=0': LiteralExclusion(
         3, 'mutable memory change counter; zero denotes no canonical reader',
     ),
-    'src/daecore/memory/canonical/database.py:reader:revision=0': LiteralExclusion(
+    'src/daecore/memory/canonical/reference_index.py:reader:revision=0': LiteralExclusion(
         count=1,
         reason='absence sentinel before the named reference-index rebuild revision',
     ),
