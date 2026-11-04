@@ -31,7 +31,9 @@ State file format (`~/.daecore/scheduler_state.json`):
     }
 
 Existing version-1 files may omit failures. A successful retry clears the
-failure only if it still owns the recorded attempt. One validator and a
+failure only if it still owns the recorded attempt. A task that returns
+``DEFERRED`` did not run, so it is due again after the retry delay and neither
+adds nor clears a failure. One validator and a
 64 KiB bound govern both reads and writes. The scheduler can rebuild unreadable
 state on startup; read-only Doctor/status report it as unreadable. State
 publication uses the shared leased-file owner. Once callbacks are reserved,
@@ -57,6 +59,8 @@ logger = logging.getLogger(__name__)
 
 SCHEDULER_STATE_VERSION = 1
 _MAX_STATE_BYTES = 65536
+#: What a task returns when the daemon could not admit it, such as during maintenance.
+DEFERRED = object()
 
 
 def _validate_state(data: object) -> dict:
@@ -217,13 +221,16 @@ class Scheduler:
         for name, callback, was_failed in to_fire:
             failure: Exception | None = None
             follow_up = None
+            result = None
             try:
-                follow_up = _follow_up_delay(callback(), self._registered[name][0])
+                result = callback()
+                follow_up = _follow_up_delay(result, self._registered[name][0])
             except Exception as exc:  # noqa: BLE001 - one failing task is logged and recorded, never fatal
                 failure = exc
                 logger.error("daecore scheduler: task %r raised %s", name, exception_text.type_name(exc))
             fired.append(name)
-            if failure is None and not was_failed and follow_up is None:
+            deferred = result is DEFERRED
+            if failure is None and not was_failed and follow_up is None and not deferred:
                 continue
             try:
                 # An older callback must not replace a newer attempt's result.
@@ -231,7 +238,9 @@ class Scheduler:
                     outcome = self._read_state_locked()
                     if outcome['tasks'].get(name) != now:
                         continue
-                    if failure is not None:
+                    if deferred:
+                        outcome['tasks'][name] = now - self._registered[name][0] + self.RETRY_SEC
+                    elif failure is not None:
                         interval = self._registered[name][0]
                         outcome['tasks'][name] = now - interval + self.RETRY_SEC
                         outcome['failures'][name] = {

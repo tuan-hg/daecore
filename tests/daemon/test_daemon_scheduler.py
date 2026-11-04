@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,9 +23,11 @@ import pytest
 
 from daecore.config import UpdatesConfig
 from daecore.daemon.scheduler import (
+    DEFERRED,
     SCHEDULER_STATE_VERSION,
     Scheduler,
     default_state_path,
+    read_status,
 )
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import (
@@ -49,7 +52,6 @@ def _under_scheduler_authority(callback):
 def test_an_older_attempt_cannot_clear_or_replace_a_newer_failure(tmp_path, older_fails):
     from concurrent.futures import ThreadPoolExecutor
 
-    from daecore.daemon.scheduler import read_status
 
     scheduler = Scheduler(tmp_path / 'scheduler_state.json')
     started = threading.Event()
@@ -81,6 +83,42 @@ def test_an_older_attempt_cannot_clear_or_replace_a_newer_failure(tmp_path, olde
     assert read_status(tmp_path / 'scheduler_state.json')['failed_tasks'] == {
         'task': {'failed_at': 1600, 'retry_at': 1900, 'error_type': 'OSError'},
     }
+
+
+def test_a_deferred_task_is_no_failure_and_runs_again_after_the_retry_delay(tmp_path):
+    scheduler = Scheduler(tmp_path / 'scheduler_state.json')
+    outcomes = [DEFERRED, None]
+    scheduler.register('task', 3600, lambda: outcomes.pop(0))
+
+    assert scheduler.replay_overdue(now=1000) == ['task']
+    assert read_status(tmp_path / 'scheduler_state.json')['failed_tasks'] == {}
+
+    assert scheduler.replay_overdue(now=1299) == []
+    assert scheduler.replay_overdue(now=1300) == ['task']
+    assert outcomes == []
+
+
+def test_a_deferred_retry_keeps_the_real_failure_on_record(tmp_path):
+    """A task that did not run has proved nothing, so only a real run may clear a failure."""
+    scheduler = Scheduler(tmp_path / 'scheduler_state.json')
+    outcomes = [OSError('real failure'), DEFERRED, None]
+
+    def task():
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    scheduler.register('task', 3600, task)
+    expected = {'task': {'failed_at': 1000, 'retry_at': 1300, 'error_type': 'OSError'}}
+    scheduler.replay_overdue(now=1000)
+    assert read_status(tmp_path / 'scheduler_state.json')['failed_tasks'] == expected
+
+    assert scheduler.replay_overdue(now=1300) == ['task']
+    assert read_status(tmp_path / 'scheduler_state.json')['failed_tasks'] == expected
+
+    assert scheduler.replay_overdue(now=1600) == ['task']
+    assert read_status(tmp_path / 'scheduler_state.json')['failed_tasks'] == {}
 
 
 def test_an_unsaved_task_outcome_does_not_skip_other_reserved_callbacks(tmp_path, monkeypatch):
@@ -415,6 +453,26 @@ class DaemonCommandSchedulerWiringTests:
         scheduler = daemon_services.start_scheduler(config=cfg, stop_event=stop)
         assert set(scheduler._registered) == {'resource_observation', 'name_observation'}
         assert not (tmp_path / 'scheduler_state.json').exists()
+
+    def test_a_task_the_daemon_cannot_admit_is_deferred_without_running(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
+        import daecore.daemon.services as daemon_services
+
+        @contextmanager
+        def refused(_name):
+            yield False
+
+        monkeypatch.setattr('daecore.daemon.quiescence.background_mutation_unit', refused)
+        stop = threading.Event()
+        stop.set()
+        scheduler = daemon_services.start_scheduler(
+            config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop,
+        )
+
+        assert scheduler._registered['resource_observation'][1]() is DEFERRED
 
     def test_start_scheduler_registers_passive_release_refresh(
         self, monkeypatch, tmp_path,

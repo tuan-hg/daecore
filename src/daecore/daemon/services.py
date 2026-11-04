@@ -71,7 +71,7 @@ def start_scheduler(
 
     from daecore.config import load_daemon_config
     from daecore.daemon.quiescence import background_mutation_unit
-    from daecore.daemon.scheduler import Scheduler, default_state_path
+    from daecore.daemon.scheduler import DEFERRED, Scheduler, default_state_path
     from daecore.daemon.update import (
         DEFAULT_POLL_INTERVAL_SEC,
         start_release_notice_refresh,
@@ -91,11 +91,7 @@ def start_scheduler(
     def _admitted_task(name, callback):
         def _run():
             with background_mutation_unit(name) as admitted:
-                if not admitted:
-                    raise RuntimeError(
-                        f"background operation {name!r} was deferred by maintenance"
-                    )
-                return callback()
+                return callback() if admitted else DEFERRED
 
         return _run
 
