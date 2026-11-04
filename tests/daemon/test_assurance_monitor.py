@@ -6,6 +6,25 @@ import time
 import pytest
 
 
+@pytest.mark.parametrize(('updating', 'intact', 'expected', 'checked'), [
+    (False, True, True, True),
+    (False, False, False, True),
+    (True, True, False, False),
+])
+def test_a_page_breach_closes_only_once_no_update_can_roll_back(
+    tmp_path, monkeypatch, updating, intact, expected, checked,
+) -> None:
+    from daecore.daemon import services, update
+    from daecore.storage import integrity
+
+    calls = []
+    monkeypatch.setattr(update, 'update_in_progress', lambda: updating)
+    monkeypatch.setattr(integrity, 'pages_proven_intact', lambda home: calls.append(home) or intact)
+
+    assert services.page_breach_disproved(tmp_path) is expected
+    assert calls == ([tmp_path] if checked else [])
+
+
 def test_assurance_monitor_default_poll_avoids_one_hertz_idle_work() -> None:
     from daecore.daemon.services import ASSURANCE_MONITOR_POLL_SECONDS
 

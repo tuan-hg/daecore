@@ -292,6 +292,9 @@ def _project_recovery_policy(conn, event: AssuranceLedgerEvent) -> None:
 
 
 def _project_breach(conn, event: AssuranceLedgerEvent) -> None:
+    if event.event_type is AssuranceEventType.BREACH_CLOSED:
+        conn.execute("DELETE FROM assurance_breach_state WHERE scope_ref=?", (event.scope_ref,))
+        return
     payload = event.payload
     existing = conn.execute(
         "SELECT opened_at FROM assurance_breach_state WHERE scope_ref=?",

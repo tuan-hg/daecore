@@ -82,8 +82,14 @@ def inspect_page_integrity(
     home: Path | str,
     *,
     master_supplier=None,
+    read_every_store: bool = False,
 ) -> PageIntegrityReport:
-    """Verify every project store without writing breach or ledger state."""
+    """Verify every project store without writing breach or ledger state.
+
+    ``read_every_store`` has SQLite read every store instead of only one that
+    fails the page check. SQLite's read alone decides a breach, so this is what
+    proves health, where the page check is the routine search for damage.
+    """
     root = Path(home) / "projects"
     try:
         stores = tuple(
@@ -128,10 +134,12 @@ def inspect_page_integrity(
         try:
             project_key = derive_project_key(bytes(master_key), path.parent.name)
             connection = open_encrypted_db(path, project_key, mode="recovery-ro")
-            if _page_check_passes(connection):
+            if not read_every_store and _page_check_passes(connection):
                 verified += 1
             elif _readers_see_damage(path, project_key):
                 breaches += 1
+            elif read_every_store:
+                verified += 1
             else:
                 transient += 1
         except Exception as exc:  # noqa: BLE001 - driver exception classes vary by platform
@@ -153,6 +161,12 @@ def inspect_page_integrity(
         True,
         True,
     )
+
+
+def pages_proven_intact(home: Path | str, *, master_supplier=None) -> bool:
+    """Whether at least one store exists and SQLite reads every store without damage."""
+    report = inspect_page_integrity(home, master_supplier=master_supplier, read_every_store=True)
+    return report.store_count > 0 and report.verified_count == report.store_count
 
 
 def content_bearing_state(path: Path) -> str:
@@ -267,6 +281,7 @@ __all__ = [
     "PlaintextResidueReport",
     "content_bearing_state",
     "inspect_page_integrity",
+    "pages_proven_intact",
     "inspect_plaintext_residue",
     "plaintext_index_residue_paths",
     "serving_index_encryption_probe",

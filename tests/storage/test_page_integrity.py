@@ -13,7 +13,7 @@ import pytest
 from daecore import sqlite_identity
 from daecore.storage import database
 from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
-from daecore.storage.integrity import inspect_page_integrity
+from daecore.storage.integrity import inspect_page_integrity, pages_proven_intact
 
 MASTER = secrets.token_bytes(32)
 ROWS = 1200
@@ -145,3 +145,71 @@ def test_a_recheck_that_could_not_finish_proves_nothing(tmp_path, monkeypatch, c
     report = _inspect(tmp_path)
 
     assert (report.breach_count, report.transient_count) == (breach, transient)
+
+
+def test_a_proof_of_health_needs_a_store_and_a_clean_read_of_it(tmp_path, monkeypatch):
+    supplier = lambda: SimpleNamespace(key=MASTER, strong=True)  # noqa: E731
+    assert pages_proven_intact(tmp_path, master_supplier=supplier) is False
+
+    _path, writer = _store(tmp_path)
+    writer.close()
+    assert pages_proven_intact(tmp_path, master_supplier=supplier) is True
+
+    def readers_fail(_connection):
+        raise sqlite_identity.DatabaseIntegrityError('SQLite quick_check failed: a damaged write-log page')
+
+    monkeypatch.setattr(sqlite_identity, 'require_database_integrity', readers_fail)
+    assert pages_proven_intact(tmp_path, master_supplier=supplier) is False
+
+
+def test_damage_a_reader_would_hit_is_no_proof_of_health(tmp_path):
+    path, writer = _store(tmp_path)
+    _damage(path, _root_page(writer, 'kept') + 5, writer)
+    writer.close()
+
+    assert pages_proven_intact(
+        tmp_path, master_supplier=lambda: SimpleNamespace(key=MASTER, strong=True)) is False
+
+
+def test_damage_in_the_write_log_is_no_proof_of_health(tmp_path):
+    """Readers take the newest page from the write log, so the proof must read it there."""
+    path, writer = _store(tmp_path)
+    writer.execute('PRAGMA wal_autocheckpoint=0')
+    with writer:
+        writer.execute('UPDATE kept SET body=? WHERE id<400', (secrets.token_bytes(300),))
+    log_header, frame_header = 32, 24
+    with path.with_name(f'{path.name}-wal').open('r+b') as stream:
+        stream.seek(log_header + frame_header + 200)
+        byte = stream.read(1)
+        stream.seek(-1, 1)
+        stream.write(bytes([byte[0] ^ 0xFF]))
+
+    assert pages_proven_intact(
+        tmp_path, master_supplier=lambda: SimpleNamespace(key=MASTER, strong=True)) is False
+    writer.close()
+
+
+def test_a_page_the_write_log_replaces_cannot_hold_a_breach_open(tmp_path):
+    path, writer = _store(tmp_path)
+    writer.execute('PRAGMA wal_autocheckpoint=0')
+    with writer:
+        writer.execute('UPDATE kept SET body=? WHERE id<400', (secrets.token_bytes(300),))
+    _damage(path, _root_page(writer, 'kept') + 2, writer)
+
+    assert pages_proven_intact(
+        tmp_path, master_supplier=lambda: SimpleNamespace(key=MASTER, strong=True)) is True
+    writer.close()
+
+
+def test_a_free_page_cannot_hold_a_breach_open(tmp_path):
+    """Nothing can open a breach here, so nothing may keep one open either."""
+    path, writer = _store(tmp_path)
+    with writer:
+        writer.execute('DROP TABLE dropped')
+    writer.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()
+    assert int(writer.execute('PRAGMA freelist_count').fetchone()[0])
+    _damage(path, int(writer.execute('PRAGMA page_count').fetchone()[0]) - 3, writer)
+    writer.close()
+
+    assert pages_proven_intact(
+        tmp_path, master_supplier=lambda: SimpleNamespace(key=MASTER, strong=True)) is True

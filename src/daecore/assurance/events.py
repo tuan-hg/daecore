@@ -62,6 +62,7 @@ class AssuranceEventType(str, Enum):
     CHECKPOINT_FAILED = "checkpoint.failed"
     RECOVERY_APPLICABILITY_LATCHED = "recovery.applicability_latched"
     BREACH_OPENED = "breach.opened"
+    BREACH_CLOSED = "breach.closed"
 
 
 _OBSERVATION_TYPES = frozenset({
@@ -105,6 +106,7 @@ _RECOVERY_POLICY_TYPES = frozenset({
 })
 _BREACH_TYPES = frozenset({
     AssuranceEventType.BREACH_OPENED,
+    AssuranceEventType.BREACH_CLOSED,
 })
 
 _EVENT_FAMILIES = {
@@ -476,6 +478,8 @@ def validate_event_payload(
                     raise ValueError(f"{key} values must be non-negative integers")
     if kind is AssuranceEventType.BREACH_OPENED and normalized["state"] != "open":
         raise ValueError("breach.opened state must be open")
+    if kind is AssuranceEventType.BREACH_CLOSED and normalized["state"] != "closed":
+        raise ValueError("breach.closed state must be closed")
     encoded = json.dumps(
         normalized,
         sort_keys=True,

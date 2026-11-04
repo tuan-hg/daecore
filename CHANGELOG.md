@@ -6,6 +6,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: a false integrity alarm no longer needs a restore
+  (2026-11-03).** A page breach now needs SQLite's own read of a store to
+  fail, because the raw page check also fails on healthy pages: one a
+  checkpoint is writing, one the write log replaces, and a free page. A fault
+  of the machine, such as a full disk, is no longer a breach. Daecore closes
+  an open page breach itself once the ledger proves whole and every store
+  reads without damage, and records the closing beside the opening. `health`
+  reports a breach that is refusing reads, and while one is open Daecore keeps
+  every checkpoint and takes no scheduled ones. Ledger and signature breaches
+  still need a trusted restore.
+
 - **Changed: indexed documents are never archived (2026-10-30).** Every
   indexed document is searchable: folders named `archive` or `archived`, an
   opening status such as superseded, a workspace `[archive]` table and a

@@ -7,6 +7,18 @@ from pathlib import Path
 from daecore import envconf, exception_text
 
 
+def page_breach_disproved(home: Path) -> bool:
+    """Whether the daemon may close a page-check breach now.
+
+    An update that can still roll back would return to a runtime that cannot
+    read the closing, so the closing waits until the update has finished.
+    """
+    from daecore.daemon.update import update_in_progress
+    from daecore.storage.integrity import pages_proven_intact
+
+    return not update_in_progress() and pages_proven_intact(home)
+
+
 def _replay_scheduler_if_due(scheduler) -> list[str]:
     """Run due scheduler work without tracing an idle cadence poll."""
     if not scheduler.has_overdue():
@@ -363,6 +375,7 @@ def start_assurance_monitor(
             ledger=ledger,
             meta_store=meta_store,
             master_key=bytes(master_key),
+            pages_intact=lambda: page_breach_disproved(resolved_home),
         )
         provider_set = build_assurance_provider_set(
             home=resolved_home,

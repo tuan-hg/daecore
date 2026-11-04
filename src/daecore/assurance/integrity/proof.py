@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
 from daecore.assurance.events import AssuranceEventType
-from daecore.assurance.integrity.breach import BreachState, BreachWatcher
+from daecore.assurance.integrity.breach import BreachKind, BreachState, BreachWatcher
 from daecore.assurance.integrity.transparency import (
     LEDGER_SEGMENT_ID,
     build_inclusion_proof,
@@ -94,6 +94,9 @@ _LEDGER_BREACH_REASONS = frozenset({
     "checkpoint_root_invalid",
     "checkpoint_signature_invalid",
 })
+_PAGE_CHECK_HEALTH = "storage.integrity-signals.health"
+#: The page check found nothing. The monitor reports an open breach in place of a pass.
+_PAGE_CHECK_CLEAN_REASONS = frozenset({"breach_active", "storage_integrity_verified"})
 
 
 class AssuranceIntegrityOwner:
@@ -107,11 +110,13 @@ class AssuranceIntegrityOwner:
         meta_store: Any,
         master_key: bytes,
         watcher: BreachWatcher | None = None,
+        pages_intact: Callable[[], bool] | None = None,
     ) -> None:
         self._ledger = ledger
         self._meta_store = meta_store
         self._signing_seed = derive_signing_seed(bytes(master_key))
         self._watcher = watcher or BreachWatcher(home)
+        self._pages_intact = pages_intact
 
     @property
     def watcher(self) -> BreachWatcher:
@@ -405,29 +410,60 @@ class AssuranceIntegrityOwner:
     ) -> None:
         """Publish a sealed integrity failure; providers never write breach state."""
         reason = result.reason_code
-        if health_id == "storage.integrity-signals.health" and reason == (
-            "storage_breach_detected"
-        ):
+        if health_id == _PAGE_CHECK_HEALTH and reason == "storage_breach_detected":
             self._watcher.record_page_integrity_failure(reason)
         elif reason in _LEDGER_BREACH_REASONS:
             self._watcher.record_integrity_failure(reason)
+        elif health_id == _PAGE_CHECK_HEALTH and reason in _PAGE_CHECK_CLEAN_REASONS:
+            self._close_disproved_breach()
         state = self._watcher.current_state()
         if state.active:
             self._record_breach_projection(state)
+
+    def _close_disproved_breach(self) -> None:
+        """Close a breach that a complete check no longer supports.
+
+        A page check can be repeated, so its breach lasts only while it keeps
+        failing: SQLite must read every store and the ledger must prove whole.
+        The opening and this closing both stay on the record. A record open
+        with no gate behind it came back with a restored checkpoint and ends
+        the same way. A ledger breach has no such retest and still needs a
+        trusted restore. Only the daemon's monitor supplies the page proof, so
+        Doctor closes nothing.
+        """
+        state = self._watcher.current_state()
+        if self._pages_intact is None or (state.active and state.kind != BreachKind.PAGE_CHECKSUM_MISMATCH):
+            return
+        try:
+            opened = self._ledger.active_breach()
+            if opened is None and not state.active:
+                return
+            proof = self._prove_full(event_semantics=None, enforce_active_sentinel=False)
+            if not proof.ok or not self._pages_intact():
+                return
+            if opened is not None:
+                # Named for the opening it ends, because the gate can change identity while one stays open.
+                evidence = json.loads(opened["payload"])["evidence_digest"]
+                self._ledger.append(
+                    AssuranceEventType.BREACH_CLOSED,
+                    {
+                        "issue_key": "integrity.breach",
+                        "state": "closed",
+                        "reason_code": "breach_disproved",
+                        "evidence_digest": evidence,
+                    },
+                    correlation_id=f"BR-{evidence[:40]}",
+                    event_id=f"BC-{evidence[:40]}",
+                )
+            self._watcher.clear_verified_recovery()
+        except Exception:  # noqa: BLE001 - the denial stands and the next pass tries again
+            return
 
     def _record_breach_projection(self, state: BreachState) -> None:
         try:
             if self._ledger.active_breach() is not None:
                 return
-            facts = {
-                "kind": state.kind,
-                "stream": state.stream,
-                "row_index": state.row_index,
-                "detected_at": state.detected_at,
-            }
-            evidence = hashlib.sha256(
-                json.dumps(facts, sort_keys=True, separators=(",", ":")).encode()
-            ).hexdigest()
+            evidence = _breach_evidence(state)
             identity = evidence[:40]
             self._ledger.append(
                 AssuranceEventType.BREACH_OPENED,
@@ -456,6 +492,16 @@ class AssuranceIntegrityOwner:
             projection_digest=projection,
             checkpoint_count=len(checkpoints),
         )
+
+
+def _breach_evidence(state: BreachState) -> str:
+    facts = {
+        "kind": state.kind,
+        "stream": state.stream,
+        "row_index": state.row_index,
+        "detected_at": state.detected_at,
+    }
+    return hashlib.sha256(json.dumps(facts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 __all__ = [
