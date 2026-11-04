@@ -6,21 +6,25 @@ import sys
 from pathlib import Path
 
 
-def measure_process_memory(pid: int | None, started_at: float | None, home: Path) -> dict:
+def measure_process_memory(pid: int | None, home: Path) -> dict:
     """Each part's private RAM and peak, and the GPU memory the service and workers recorded.
 
     Private memory is what a process holds alone, Task Manager's default column
-    on Windows. A recycled PID counts as no service. Committed memory is space
-    the system promised to back, mostly GPU runtime reservations; JSON keeps it.
+    on Windows. A PID that no longer shows the start its service published is a
+    recycled one and counts as no service. Committed memory is space the system
+    promised to back, mostly GPU runtime reservations; JSON keeps it.
     """
     import psutil
 
+    from daecore.daemon.process_control import published_start_token
+    from daecore.relay_support.identity import process_start_token
+
     service = None
-    if pid is not None and started_at is not None:
+    if pid is not None:
         try:
-            process = psutil.Process(pid)
-            if process.create_time() <= started_at:
-                service = process
+            published = published_start_token(pid)
+            if published is not None and process_start_token(pid) == published:
+                service = psutil.Process(pid)
         except (psutil.Error, OSError):
             pass
     services = [service] if service is not None else []

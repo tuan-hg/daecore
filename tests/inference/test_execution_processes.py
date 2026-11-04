@@ -12,6 +12,7 @@ import psutil
 import pytest
 
 from daecore.inference.execution import MODEL_SCHEDULER
+from daecore.lifecycle_gate import process_start_mark
 from daecore.subprocesses import no_window_kwargs
 
 
@@ -203,7 +204,7 @@ def test_dead_waiter_is_pruned_without_accumulating_files(processes):
     queued(root, 'dead')
     identity = MODEL_SCHEDULER.snapshot()['waiting'][0]['owner']
     executing_owner = owner(root, 'dead')
-    assert identity == [executing_owner.pid, executing_owner.create_time()]
+    assert identity == [executing_owner.pid, process_start_mark(executing_owner)]
     executing_owner.kill()
     executing_owner.wait(timeout=10)
     dead.wait(timeout=10)

@@ -16,7 +16,7 @@ from daecore.inference.hardware import CUDA_PROVIDER
 from daecore.inference.memory_budget import MEMORY_BUDGET, DeviceMemory
 from daecore.lifecycle_gate import lifecycle_control_dir, process_start_mark
 from daecore.subprocesses import no_window_kwargs
-from tests._helpers.processes import correct_wall_clock
+from tests._helpers.processes import correct_wall_clock, publish_service
 
 
 def publish(state, *, torn=False):
@@ -93,7 +93,8 @@ def test_status_finds_the_gpu_memory_its_own_service_recorded(tmp_path):
         'identity': [os.getpid(), process_start_mark(psutil.Process())],
         'used': 1000, 'models': {}, 'observed': 0}}, 'peaks': [], 'unknown_until': 0, 'total': 8000}
     publish(state)
-    memory = measure_process_memory(os.getpid(), time.time(), tmp_path)
+    publish_service()
+    memory = measure_process_memory(os.getpid(), tmp_path)
     assert memory['gpu'] == {'used_bytes': 1000, 'total_bytes': 8000}
 
 

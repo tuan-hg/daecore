@@ -472,6 +472,7 @@ CI_MARKED_MODULES = frozenset({
     'test_execution_state.py',
     'test_lifecycle_gate.py',
     'test_memory_state.py',
+    'test_process_memory.py',
 })
 
 

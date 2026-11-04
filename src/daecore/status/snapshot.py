@@ -279,8 +279,7 @@ def build_status_snapshot(
     # Only the readiness block decides; a reply without one stays unknown.
     recall_ready = readiness_phase == "ready" if readiness_phase is not None else None
     # Agent connections can outlive a stopped service, so they are measured either way.
-    memory = measure_process_memory(daemon_raw.get('pid') if alive else None, daemon_raw.get('started_at'),
-                                    Path(lifecycle.daecore_home))
+    memory = measure_process_memory(daemon_raw.get('pid') if alive else None, Path(lifecycle.daecore_home))
     daemon = DaemonStatus(
         state="running" if alive else "starting" if daemon_raw.get("starting") else "stopped",
         host=str(daemon_raw.get("host")) if alive and daemon_raw.get("host") else None,

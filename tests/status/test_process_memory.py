@@ -8,12 +8,16 @@ import time
 from types import SimpleNamespace
 
 import psutil
+import pytest
 
 from daecore import lifecycle_gate
+from daecore.daemon import process_control
 from daecore.lifecycle_gate import lifecycle_control_dir
 from daecore.paths import relay_script_path
+from daecore.relay_support import identity
 from daecore.status.process_memory import measure_process_memory
 from daecore.subprocesses import no_window_kwargs
+from tests._helpers.processes import correct_wall_clock, publish_service
 
 
 def _started(pid, script):
@@ -40,11 +44,12 @@ def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start
                                          **no_window_kwargs()))
         children.append(subprocess.Popen([interpreter, '-I', str(script)], **no_window_kwargs()))
         _started(children[-1].pid, script)
-        stopped = measure_process_memory(None, None, tmp_path)
+        stopped = measure_process_memory(None, tmp_path)
         assert stopped['service']['processes'] == stopped['workers']['processes'] == 0
         assert stopped['connections']['processes'] == 1 and stopped['connections']['private_bytes'] > 0
         assert stopped['gpu'] is None
-        running = measure_process_memory(os.getpid(), time.time(), tmp_path)
+        publish_service()
+        running = measure_process_memory(os.getpid(), tmp_path)
         service = running['service']
         assert service['processes'] == 1 and service['private_bytes'] > 0
         # Here the relay is this process's child too; a real relay belongs to its agent app.
@@ -52,11 +57,22 @@ def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start
         if os.name == 'nt' or sys.platform.startswith('linux'):
             assert service['peak_bytes'] >= service['private_bytes']
         assert (running['committed_bytes'] is not None) is (os.name == 'nt')
-        assert measure_process_memory(os.getpid(), 1, tmp_path)['service']['processes'] == 0  # a recycled PID
+        start = identity.process_start_token(os.getpid())
+        publish_service(process_start_token=start[:-1] + str((int(start[-1]) + 1) % 10))
+        assert measure_process_memory(os.getpid(), tmp_path)['service']['processes'] == 0  # a recycled PID
     finally:
         for child in children:
             child.kill()
             child.wait()
+
+
+@pytest.mark.ci
+@pytest.mark.skipif(sys.platform != 'linux', reason='only Linux derives a start time from the boot time')
+def test_a_clock_correction_leaves_the_service_counted(tmp_path, monkeypatch):
+    # The service records the time moments after its process began.
+    publish_service(started_at=psutil.Process().create_time() + 1)
+    correct_wall_clock(tmp_path, monkeypatch, os.getpid())
+    assert measure_process_memory(os.getpid(), tmp_path)['service']['processes'] == 1
 
 
 def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(monkeypatch, tmp_path):
@@ -93,11 +109,13 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     monkeypatch.setattr(psutil, 'process_iter', lambda attrs=None: [relay, elsewhere, Fake(6, 'chrome.exe')])
     monkeypatch.setattr(budget, 'private_resident_bytes', lambda pid: pid << 20)
     monkeypatch.setattr(lifecycle_gate, 'process_start_mark', lambda process: process.create_time())
+    monkeypatch.setattr(process_control, 'published_start_token', lambda pid: 'a start')
+    monkeypatch.setattr(identity, 'process_start_token', lambda pid: 'a start')
     recorded = budget.recorded_gpu_use
     asked = []
     monkeypatch.setattr(budget, 'recorded_gpu_use',
                         lambda identities: asked.append(sorted(identities)) or {'used_bytes': 5, 'total_bytes': 8})
-    memory = measure_process_memory(1, 100.0, tmp_path)
+    memory = measure_process_memory(1, tmp_path)
     assert memory['workers'] == {'processes': 1, 'private_bytes': 2 << 20, 'peak_bytes': 2 << 21}
     assert memory['connections'] == {'processes': 1, 'private_bytes': 4 << 20, 'peak_bytes': 4 << 21}
     # Only the service and its worker hold Daecore's GPU memory.
@@ -108,6 +126,10 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     journal = lifecycle_control_dir() / 'model-memory.state'
     journal.parent.mkdir(parents=True, exist_ok=True)
     journal.write_bytes(bytes(100))
-    memory = measure_process_memory(1, 100.0, tmp_path)
+    memory = measure_process_memory(1, tmp_path)
     assert memory['gpu'] == {'used_bytes': None, 'total_bytes': None}
     assert memory['service']['processes'] == 1
+    # A service that published no start proves nothing, even where no start can be read.
+    monkeypatch.setattr(process_control, 'published_start_token', lambda pid: None)
+    monkeypatch.setattr(identity, 'process_start_token', lambda pid: None)
+    assert measure_process_memory(1, tmp_path)['service']['processes'] == 0

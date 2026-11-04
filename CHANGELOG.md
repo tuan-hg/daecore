@@ -9,8 +9,10 @@ Notable changes to Daecore are recorded here. The format follows
 - **Fixed: Linux keeps recognizing a running process when the clock changes
   (2026-11-04).** A Linux start time depended on the wall clock, so correcting
   the clock could make a live service or model process look like a different
-  one. Daecore now identifies a Linux process by the kernel's boot id and start
-  ticks. Windows and macOS start times never moved, so nothing changes there.
+  one, and `daecore status` could stop counting the service. Daecore now
+  identifies a Linux process by the kernel's boot id and start ticks, and
+  status checks the service against the start it published. Windows and macOS
+  start times never moved, so their records are unchanged.
 
 - **Fixed: uninstall finishes in one run on Windows (2026-11-04).** The
   managed runtime ran the uninstall and could not delete itself, so a purge

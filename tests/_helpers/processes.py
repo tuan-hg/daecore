@@ -16,16 +16,36 @@ def correct_wall_clock(root: Path, monkeypatch, *pids: int) -> None:
     """Show psutil the boot time a Linux clock correction leaves behind.
 
     The kernel reports boot time as the wall clock minus uptime, so moving the
-    clock moves it. Nothing else in a process's record changes.
+    clock moves it. Nothing else in a process's record changes. Some psutil
+    releases keep boot time once read, and there this would test nothing, so
+    it stops unless psutil's own answer moved.
     """
     proc = root / 'proc'
     for pid in pids:
         (proc / str(pid)).mkdir(parents=True)
-        (proc / str(pid) / 'stat').write_bytes(Path(f'/proc/{pid}/stat').read_bytes())
+        for name in ('stat', 'statm'):
+            (proc / str(pid) / name).write_bytes(Path(f'/proc/{pid}/{name}').read_bytes())
     moved = re.sub(rb'^btime (\d+)$', lambda found: b'btime %d' % (int(found[1]) + 5),
                    Path('/proc/stat').read_bytes(), flags=re.MULTILINE)
     (proc / 'stat').write_bytes(moved)
+    started = {pid: psutil.Process(pid).create_time() for pid in pids}
     monkeypatch.setattr(psutil, 'PROCFS_PATH', str(proc))
+    assert all(psutil.Process(pid).create_time() != started[pid] for pid in pids), 'psutil did not see the correction'
+
+
+def publish_service(**changes) -> None:
+    """Publish this test process as the installation's running service."""
+    from daecore.daemon.pidfile import running_record, write_pidfile
+    from daecore.paths import home
+    from daecore.relay_support.identity import process_start_token
+    from tests._helpers.daemon_tls import fixture_certificate
+
+    record = running_record(pid=os.getpid(), host='127.0.0.1', port=7424, started_at=1., version='0.1.0',
+                            runtime_fingerprint='test-runtime', python_executable=sys.executable, config=None,
+                            attach_token='test-attachment', tls_certificate=fixture_certificate(),
+                            process_start_token=process_start_token(os.getpid()))
+    record.update(changes)
+    write_pidfile(home() / 'daemon.pid', record)
 
 
 @functools.cache
