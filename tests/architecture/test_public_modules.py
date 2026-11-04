@@ -281,6 +281,7 @@ PUBLIC_MODULES = {
         'daecore.storage.index.ingestion_reports',
         'daecore.storage.index.key',
         'daecore.storage.index.lexical',
+        'daecore.storage.index.link_revisions',
         'daecore.storage.index.metadata',
         'daecore.storage.index.model_policy',
         'daecore.storage.index.name_inventory',

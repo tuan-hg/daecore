@@ -259,7 +259,7 @@ def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) ->
     Returns False when the record is skipped.
     """
     from daecore.memory.consent import imported_record_is_eligible
-    from daecore.storage.index.document_state import links_changed, links_key
+    from daecore.storage.index.link_revisions import links_changed, links_key
 
     if not record.is_current or not imported_record_is_eligible(record, consent):
         return False

@@ -50,11 +50,11 @@ from daecore.storage.index.citation_reading import CitationReading, IndexCitatio
 from daecore.storage.index.document_state import (
     IndexLinkView,
     StoredDocument,
-    links_revision,
     read_document_by_id,
     read_document_links,
     read_document_text,
 )
+from daecore.storage.index.link_revisions import links_revision
 
 EXCERPT_MIN = 256
 EXCERPT_MAX = 512

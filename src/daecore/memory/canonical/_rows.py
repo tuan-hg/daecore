@@ -214,7 +214,7 @@ def advance_links_revision(conn: Any, record_ids) -> None:
     The typed query projection retains scope for a quarantined payload;
     no decoding of that damaged payload is needed to hide or release it.
     """
-    from daecore.storage.index.document_state import links_key
+    from daecore.storage.index.link_revisions import links_key
 
     scopes = conn.execute(
         "SELECT DISTINCT CASE WHEN origin = 'imported' THEN source_id END "
@@ -235,7 +235,7 @@ def advance_links_revision(conn: Any, record_ids) -> None:
 
 
 def links_revision(conn: Any, scopes, *, database: str = 'main') -> int:
-    from daecore.storage.index.document_state import LINKS_MEMORY, links_scope
+    from daecore.storage.index.link_revisions import LINKS_MEMORY, links_scope
 
     keys = [LINKS_MEMORY, *(links_scope(scope) for scope in set(scopes))]
     values = [str(row[0]) for row in conn.execute(
