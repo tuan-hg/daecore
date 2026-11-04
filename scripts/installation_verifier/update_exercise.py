@@ -414,9 +414,7 @@ def exercise_update(
 
 
 def _interrupt_candidate_update(drive, source, crash_at: str, predecessor) -> bool:
-    crashed, crash_state, proven_crash = update_drills.interrupt_update(
-        drive, source, crash_at, predecessor=predecessor,
-    )
+    crashed, crash_state, proven_crash = update_drills.interrupt_update(drive, source, crash_at)
     drive.record(
         'candidate_update_interrupted', status=STATUS_PASSED if proven_crash else STATUS_FAILED,
         detail='the exact candidate process died at the selected durable boundary',

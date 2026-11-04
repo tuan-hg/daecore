@@ -77,7 +77,8 @@ def attempt_automatic_maintenance_recovery(
 
         manifest = read_maintenance_manifest()
         if manifest is not None and manifest.operation_journal_kind == 'runtime-update-v1':
-            from daecore.daemon.update_transaction import RESOLVED_RECOVERY, recover_pending
+            from daecore.daemon.update_journal import RESOLVED_RECOVERY
+            from daecore.daemon.update_transaction import recover_pending
 
             outcome = recover_pending(restart_service=restart_daemon)
             if outcome is None or outcome.status not in RESOLVED_RECOVERY:

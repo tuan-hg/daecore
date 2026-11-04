@@ -22,7 +22,8 @@ installation = _installation_fixture
 DRIVER = r"""
 import json, sys
 from pathlib import Path
-from daecore.daemon import candidate_checks, embedding_transition, identity, release_notices, runtime, runtime_install, update_ownership, update_transaction as tx
+from daecore.daemon import identity, runtime, update_journal
+from daecore.daemon import update_transaction as tx
 from daecore.inference import accelerator
 from daecore.security import key_material
 identity.installed_payload_sha256 = lambda _: 'a' * 64
@@ -32,9 +33,9 @@ runtime.publish_relay = lambda _: None
 key_material.provisioning_order = tuple
 from daecore.daemon.maintenance import identity as maintenance_identity
 maintenance_identity._runtime_fingerprint = lambda: 'c' * 32
-original_read = tx._read_request
-tx._read_request = lambda journal_id=None, **kw: original_read(journal_id, executing=False)
-request, directory = tx._read_request()
+original_read = update_journal.read_request
+update_journal.read_request = lambda journal_id=None, **kw: original_read(journal_id, executing=False)
+request, directory = update_journal.read_request()
 if sys.argv[1] == 'fail':
     tx._converge_data = lambda *a: (_ for _ in ()).throw(RuntimeError('candidate migration failed'))
 if sys.argv[1] == 'accepted-write':
@@ -79,8 +80,10 @@ def run(item, action, *, boundary=None):
 def test_interruption_recovers_one_selected_candidate_without_replaying_committed_data(
     installation, boundary
 ):
-    from daecore.daemon import runtime
-    from daecore.daemon import update_transaction as tx
+    from daecore.daemon import (
+        runtime,
+        update_journal,
+    )
     from daecore.daemon.maintenance.status import read_maintenance_status
     from tests._helpers.memory_state import read_installed_memory
 
@@ -88,7 +91,7 @@ def test_interruption_recovers_one_selected_candidate_without_replaying_committe
     crashed = run(item, "run", boundary=boundary)
     assert crashed.returncode == 97, crashed.stdout + crashed.stderr
     assert read_maintenance_status().active is (boundary != "maintenance-reopened")
-    state = tx._state(item.directory)
+    state = update_journal.read_state(item.directory)
     if boundary in {"maintenance-selected-before-reopen", "maintenance-reopened"}:
         assert state["decided"] is True
     accepted = None
@@ -101,7 +104,7 @@ def test_interruption_recovers_one_selected_candidate_without_replaying_committe
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
     assert runtime.current_target() == item.candidate
     assert not read_maintenance_status().active
-    assert not tx.active_path().exists()
+    assert not update_journal.active_path().exists()
     if accepted:
         assert read_installed_memory(accepted).id == accepted
 

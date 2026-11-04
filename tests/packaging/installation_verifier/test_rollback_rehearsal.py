@@ -178,6 +178,8 @@ class _Drive:
         if args[0] == 'update':
             self.journal = next(self.journals)
             self._write('state', {'schema': 1, 'decision': 'forward'})
+            self._write('request', {'id': self.journal, 'candidate': str(self.candidate.parent.parent)})
+            (self.box.home / 'runtime-update.json').write_text(json.dumps({'id': self.journal}), encoding='utf-8')
             return _outcome(returncode=1, accept=kwargs.get('accept', (0,)))
         if args[:2] == ('search', 'promotaris'):
             return _outcome(json.dumps({
@@ -200,7 +202,9 @@ class _Drive:
             reached = self._journal('result').exists()
             return _outcome(json.dumps({'reached': reached, 'ended': reached}))
         self.calls.append(('probe_python', python, 'acquire_exclusive' in script))
-        if '_read_request' in script:
+        if 'child-exit.json' in script:
+            assert python == self.candidate, 'recovery reads the journal in the candidate'
+            assert 'read_request' in script and 'read_state' in script, 'a journal recovery refuses must not read as proven'
             return _outcome(json.dumps({
                 'id': self.journal, 'child_exit': self.child_exit, 'maintenance_active': True,
                 'decided': self.decided, 'request_sha256': REQUEST_SHA256,
@@ -314,8 +318,8 @@ def test_every_switch_boundary_rolls_back_to_a_serving_unchanged_predecessor(reh
     # the host's environment and a longer spawn wait.
     assert drive.servers == [(HOST_COMMAND, HOST_ENV, update_drills._RECOVERY_SPAWN_TIMEOUT_SEC)] * 12
     assert drive.config.read_bytes() == CONFIG
-    # The predecessor read back each interrupted request and every state.
-    assert drive.calls.count(('probe_python', drive.predecessor, False)) == 4
+    # The candidate read back each interrupted journal, and the predecessor every state.
+    assert drive.calls.count(('probe_python', drive.candidate, False)) == 4
     assert rehearsal.states == [drive.predecessor] * 5
     # The candidate's code probed the locks, with the predecessor as holder.
     assert ('probe_python', drive.candidate, True) in drive.calls
@@ -860,3 +864,16 @@ def test_the_update_profile_refuses_to_start_without_an_installed_runtime(
         verify_installation.main(arguments)
     assert caught.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_a_crash_that_left_no_pending_request_proves_nothing(tmp_path):
+    """Without a request naming the candidate there is no journal to judge, so nothing is probed."""
+    drive = SimpleNamespace(
+        box=SimpleNamespace(home=tmp_path),
+        run=lambda *_args, **_kwargs: _outcome(returncode=1, accept=(1,)),
+        probe_python=lambda *_args, **_kwargs: pytest.fail('no candidate is known to read the journal'),
+    )
+
+    _crashed, evidence, proven = update_drills.interrupt_update(drive, tmp_path, 'update-data-verified')
+
+    assert evidence == {} and proven is False

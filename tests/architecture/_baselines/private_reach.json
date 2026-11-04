@@ -94,13 +94,8 @@
   "_converge",
   "_converge_data",
   "_execute",
-  "_progress_stage",
-  "_read_request",
   "_rollback",
-  "_sha",
-  "_state",
-  "_verify_candidate",
-  "_write"
+  "_verify_candidate"
  ],
  "daecore.inference.device_memory": [
   "_cudart_reading",

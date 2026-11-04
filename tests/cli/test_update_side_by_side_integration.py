@@ -6,7 +6,10 @@ verifier. These tests keep the local pointer, event, and collection fault signal
 
 import json
 
-from daecore.daemon import runtime
+from daecore.daemon import (
+    runtime,
+    update_journal,
+)
 from daecore.daemon import update_transaction as transaction
 from daecore.daemon.runtime_retirement import collect_runtime_artifacts
 from daecore.runtime_use import RuntimeUsePin
@@ -64,11 +67,11 @@ def test_collection_failure_keeps_the_verified_result_and_completion_event(
     monkeypatch.setattr(runtime_retirement, "gc_runtimes", fail)
     transaction._execute(item.payload, item.directory)
     assert runtime.current_target() == item.candidate
-    assert not transaction.active_path().exists()
+    assert not update_journal.active_path().exists()
     result = json.loads((item.directory / "result.json").read_text())
     assert result['status'] == 'committed'
     assert 'cleanup is pending' in result['detail']
-    state = transaction._state(item.directory)
+    state = update_journal.read_state(item.directory)
     assert state['completion_reported'] is True
     assert any('collection unavailable' in note for note in state['cleanup_notes'])
     events = [json.loads(line) for line in (item.home / 'daemon_events.jsonl').read_text().splitlines()]

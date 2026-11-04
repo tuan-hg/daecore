@@ -140,13 +140,14 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
 ):
     from types import SimpleNamespace
 
+    from daecore.daemon import update_journal, update_protocol
     from daecore.daemon import update_transaction as transaction
 
     payload = {
         'id': 'a' * 32, 'candidate': str(tmp_path / 'candidate'),
         'home': str(tmp_path), 'cwd': str(tmp_path / 'removed-source'),
     }
-    monkeypatch.setattr(transaction, '_read_request', lambda *_a, **_kw: (payload, tmp_path))
+    monkeypatch.setattr(update_journal, 'read_request', lambda *_a, **_kw: (payload, tmp_path))
     entered = []
     def child(_argv, **kwargs):
         assert _argv[1:7] == ['-I', '-X', 'utf8', '-u', '-m', 'daecore.daemon.update_transaction']
@@ -158,8 +159,8 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
         lease.release()
         assert kwargs['stdout'] is transaction.sys.stdout
         assert kwargs['stderr'] is transaction.sys.stderr
-        transaction._write(tmp_path / 'result.json', {
-            'id': payload['id'], 'request_sha256': transaction._sha(payload),
+        update_protocol.write_record(tmp_path / 'result.json', {
+            'id': payload['id'], 'request_sha256': update_protocol.digest(payload),
             'status': 'committed', 'detail': 'verified', 'daemon_restarted': False,
         })
         return SimpleNamespace(returncode=0, stdout='', stderr='')
@@ -179,6 +180,7 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
 ):
     from types import SimpleNamespace
 
+    from daecore.daemon import update_journal, update_protocol
     from daecore.daemon import update_transaction as transaction
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.errors import OperationAuthorityError
@@ -188,7 +190,7 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
         'candidate': str(tmp_path / 'candidate'),
         'home': str(tmp_path),
     }
-    monkeypatch.setattr(transaction, '_read_request', lambda *_a, **_kw: (payload, tmp_path))
+    monkeypatch.setattr(update_journal, 'read_request', lambda *_a, **_kw: (payload, tmp_path))
     entered = []
 
     def child(argv, **kwargs):
@@ -203,9 +205,9 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
         assert lease is not None, 'candidate waited on the serve context'
         lease.release()
         entered.append(True)
-        transaction._write(tmp_path / 'result.json', {
+        update_protocol.write_record(tmp_path / 'result.json', {
             'id': payload['id'],
-            'request_sha256': transaction._sha(payload),
+            'request_sha256': update_protocol.digest(payload),
             'status': 'committed',
             'detail': 'verified',
             'daemon_restarted': False,

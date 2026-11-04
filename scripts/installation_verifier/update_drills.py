@@ -37,22 +37,28 @@ UPDATE_CRASH_BOUNDARIES = (
 ROLLBACK_BOUNDARIES = UPDATE_CRASH_BOUNDARIES[:4]
 
 
-def interrupt_update(drive, source: Path, boundary: str, *, predecessor: Path):
+# Run by the candidate, whose readers recovery will use on this same journal.
+_CRASH_READBACK = (
+    "import json; "
+    "from daecore.daemon.maintenance.status import read_maintenance_status; "
+    "from daecore.daemon.update_journal import read_request, read_state; "
+    "request,directory=read_request(); state=read_state(directory); "
+    "observed=json.loads((directory/'child-exit.json').read_text()); "
+    "print(json.dumps({'id':request['id'], 'child_exit':observed['returncode'], 'maintenance_active':read_maintenance_status().active, 'decided':state.get('decided',False), 'request_sha256':observed['request_sha256']}))"
+)
+
+
+def interrupt_update(drive, source: Path, boundary: str):
     """Kill the candidate at one durable boundary: ``(outcome, evidence, proven)``.
 
-    The readback runs in the predecessor's interpreter, which wrote the request.
+    A journal recovery would refuse is never a proven interruption, so the
+    readback validates it with the candidate's own readers.
     """
     crashed = drive.run('update', '--source', str(source), timeout=3600, crash_at=boundary, accept=(1,))
-    probe = drive.probe_python(
-        "import json; from daecore.daemon.update_transaction import _read_request, _state; "
-        "from daecore.daemon.maintenance.status import read_maintenance_status; "
-        "request,directory=_read_request(); state=_state(directory); "
-        "observed=json.loads((directory/'child-exit.json').read_text()); "
-        "print(json.dumps({'id':request['id'], 'child_exit':observed['returncode'], 'maintenance_active':read_maintenance_status().active, 'decided':state.get('decided',False), 'request_sha256':observed['request_sha256']}))",
-        python=predecessor,
-    )
+    candidate = _pending_candidate_python(drive)
+    probe = drive.probe_python(_CRASH_READBACK, python=candidate) if candidate is not None else None
     try:
-        crash_state = json.loads(probe.stdout) if probe.ok else {}
+        crash_state = json.loads(probe.stdout) if probe is not None and probe.ok else {}
     except ValueError:
         crash_state = {}
     proven = bool(
@@ -73,6 +79,19 @@ def _update_journal(drive, journal_id: object, name: str) -> dict | None:
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def _pending_candidate_python(drive) -> Path | None:
+    """The interpreter of the candidate an interrupted update left pending, as its request names it."""
+    try:
+        active = json.loads((drive.box.home / 'runtime-update.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    request = _update_journal(drive, active.get('id') if isinstance(active, dict) else None, 'request') or {}
+    candidate = request.get('candidate')
+    if not isinstance(candidate, str):
+        return None
+    return Path(candidate) / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 
 
 def _runtime_python_with_payload(drive, manifest: Path) -> Path | None:
@@ -523,7 +542,7 @@ def _rollback_drill(drive, boundary: str, *, source: Path, predecessor: Path, be
                     expected_payload) -> bool:
     """One forced rollback at one boundary, as :func:`exercise_forced_rollbacks` describes."""
     name = f'candidate_rollback_restores_predecessor:{boundary}'
-    crashed, crash_state, proven = interrupt_update(drive, source, boundary, predecessor=predecessor)
+    crashed, crash_state, proven = interrupt_update(drive, source, boundary)
     interrupted = {**crashed.receipt_evidence(), **crash_state}
     # Before the decision the transaction is still undecided.
     if not (proven and crash_state.get('decided') is False):

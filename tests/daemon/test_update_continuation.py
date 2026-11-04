@@ -10,7 +10,10 @@ from pathlib import Path
 import pytest
 
 from daecore import paths
-from daecore.daemon import update_transaction
+from daecore.daemon import (
+    update_journal,
+    update_transaction,
+)
 from daecore.daemon.update_ownership import update_lock_path
 from daecore.held_lock import acquire_held_lock
 from daecore.lifecycle_gate import process_start_identity
@@ -33,7 +36,7 @@ def test_update_child_accepts_live_parent_before_checking_request(tmp_path, defe
     """A real child accepts the parent's lock, then refuses a different request."""
     home = paths.home()
     home.mkdir(parents=True, exist_ok=True)
-    update_transaction.active_path().write_text(json.dumps({
+    update_journal.active_path().write_text(json.dumps({
         'schema': update_transaction.PROTOCOL_VERSION,
         'id': 'f' * 32, 'request_sha256': '0' * 64,
     }), encoding='utf-8')

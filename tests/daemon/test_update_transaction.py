@@ -11,7 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import runtime, update_artifacts, update_state
+from daecore.daemon import (
+    model_evidence,
+    runtime,
+    update_artifacts,
+    update_journal,
+    update_protocol,
+    update_state,
+)
 from daecore.daemon import update_transaction as transaction
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.inference import profile
@@ -108,8 +115,8 @@ def installation(tmp_path, monkeypatch):
             update_state.UpdateState("published", "0.2.0", str(candidate), checked_at=2.0)
         ),
     )
-    journal_id = transaction.prepare_request(requested, candidate, explicit_accelerator=False)
-    payload, directory = transaction._read_request(journal_id)
+    journal_id = update_journal.prepare_request(requested, candidate, explicit_accelerator=False)
+    payload, directory = update_journal.read_request(journal_id)
     yield SimpleNamespace(
         home=home,
         old=old,
@@ -127,10 +134,10 @@ def test_a_directml_request_is_refused(installation):
         'candidate_version', 'predecessor_exe', 'requested_source',
         'skip_models', 'restart_daemon', 'new_update_state',
     )}, requested_mode='dml')
-    transaction.active_path().unlink()
+    update_journal.active_path().unlink()
     with pytest.raises(RuntimeError, match='accelerator mode is invalid'):
-        transaction.prepare_request(request, installation.candidate)
-    assert not transaction.active_path().exists()
+        update_journal.prepare_request(request, installation.candidate)
+    assert not update_journal.active_path().exists()
 
 
 def test_empty_installation_update_checkpoints_before_selecting_and_reopens(installation):
@@ -138,7 +145,7 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
 
     item = installation
     transaction._execute(item.payload, item.directory)
-    state = transaction._state(item.directory)
+    state = update_journal.read_state(item.directory)
     assert state["checkpoint"]["empty"]
     assert Path(state["checkpoint"]["path"]).is_dir()
     assert state["data_verified"] and state["decided"]
@@ -146,7 +153,7 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
     assert runtime.current_target() == item.candidate
     assert profile.load_state_strict().active_runtime["runtime_target"] == str(item.candidate)
     assert not read_maintenance_status().active
-    assert not transaction.active_path().exists()
+    assert not update_journal.active_path().exists()
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
     before = {path.name: path.read_bytes() for path in item.directory.iterdir() if path.is_file()}
     census = update_artifacts.observe_update_artifacts(item.home, ObservationBudget())
@@ -191,18 +198,18 @@ def test_read_window_measurement_requires_the_matching_successful_local_receipt(
         receipt['phase_durations_ms']['recovery_convergence'] = 1000
     elif fault == 'events_only':
         del receipt['phase_durations_ms']
-    transaction._write(result_path, receipt)
+    update_protocol.write_record(result_path, receipt)
     rows = [dict(kind='update.phase_duration', phase=phase, update_id=item.payload['id'], duration_ms=1000)
             for phase in phases]
     if fault == 'unfinished':
-        state = transaction._state(item.directory)
+        state = update_journal.read_state(item.directory)
         state['data_verified'] = False
-        transaction._write(item.directory / 'state.json', state)
+        update_protocol.write_record(item.directory / 'state.json', state)
     elif fault == 'receipt_changed':
-        transaction._write(result_path, dict(receipt, request_sha256='0' * 64))
+        update_protocol.write_record(result_path, dict(receipt, request_sha256='0' * 64))
     elif fault == 'child_failed':
-        transaction._write(item.directory / 'child-exit.json', {
-            'id': item.payload['id'], 'request_sha256': transaction._sha(item.payload), 'returncode': 1})
+        update_protocol.write_record(item.directory / 'child-exit.json', {
+            'id': item.payload['id'], 'request_sha256': update_protocol.digest(item.payload), 'returncode': 1})
     logged = rows if fault == 'events_only' else []
     (item.home / 'daemon_events.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in logged), encoding='utf-8')
     request = SimpleNamespace(**{name: item.payload[name] for name in (
@@ -210,8 +217,8 @@ def test_read_window_measurement_requires_the_matching_successful_local_receipt(
         'skip_models', 'restart_daemon', 'new_update_state',
     )})
     request.predecessor_exe = str(item.candidate / 'Scripts' / 'daecore.exe')
-    journal_id = transaction.prepare_request(request, item.candidate)
-    payload, directory = transaction._read_request(journal_id)
+    journal_id = update_journal.prepare_request(request, item.candidate)
+    payload, directory = update_journal.read_request(journal_id)
     measurements = []
 
     def observe_entry(*_args, **kwargs):
@@ -242,7 +249,7 @@ def test_the_read_window_trusts_only_the_newest_successful_receipt(installation,
         'candidate_version', 'requested_mode', 'requested_source', 'skip_models', 'restart_daemon',
         'new_update_state',
     )}, predecessor_exe=str(item.candidate / 'Scripts' / 'daecore.exe'))
-    write = transaction._write
+    write = update_protocol.write_record
     atomic_write = _atomic_file.atomic_write_bytes
 
     def restarted(directory):
@@ -264,7 +271,7 @@ def test_the_read_window_trusts_only_the_newest_successful_receipt(installation,
 
         with monkeypatch.context() as patch:
             patch.setattr(_atomic_file, 'atomic_write_bytes', guarded)
-            payload, directory = transaction._read_request(transaction.prepare_request(request, item.candidate))
+            payload, directory = update_journal.read_request(update_journal.prepare_request(request, item.candidate))
             transaction._execute(payload, directory)
         return restarted(directory)
 
@@ -277,7 +284,7 @@ def test_the_read_window_trusts_only_the_newest_successful_receipt(installation,
 
         with monkeypatch.context() as patch:
             patch.setattr(fence, 'enter_offline_maintenance', observe_entry)
-            transaction._execute(*transaction._read_request(transaction.prepare_request(request, item.candidate)))
+            transaction._execute(*update_journal.read_request(update_journal.prepare_request(request, item.candidate)))
         return seen[0]
 
     transaction._execute(item.payload, item.directory)
@@ -308,8 +315,8 @@ def test_the_read_window_trusts_only_the_newest_successful_receipt(installation,
         patch.setattr(Path, 'unlink', in_use)
         assert update(refused='.completed-order') == 'committed-incomplete'
     with pytest.raises(RuntimeError, match='still needs recovery'):
-        transaction.prepare_request(request, item.candidate)
-    payload, directory = transaction._read_request()
+        update_journal.prepare_request(request, item.candidate)
+    payload, directory = update_journal.read_request()
     transaction._execute(payload, directory)
     assert restarted(directory) == 'committed'
     assert measured() is not None
@@ -342,8 +349,8 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
     with monkeypatch.context() as steady:
         steady.setattr(transaction.os, 'scandir', no_rescan)
         for index in range(6):
-            journal_id = transaction.prepare_request(request, item.candidate)
-            payload, directory = transaction._read_request(journal_id)
+            journal_id = update_journal.prepare_request(request, item.candidate)
+            payload, directory = update_journal.read_request(journal_id)
             rollback = index % 2 == 0
             with monkeypatch.context() as attempt:
                 if rollback:
@@ -411,9 +418,9 @@ def test_actual_allocation_contention_cannot_revoke_update_completion(installati
     assert result['detail'].endswith(
         '; cleanup is pending; automatic maintenance or a later update can retry eligible removals')
     assert elapsed < 1.0, 'housekeeping must not wait on a busy allocation lock'
-    assert transaction._state(item.directory)['completion_reported'] is True
+    assert update_journal.read_state(item.directory)['completion_reported'] is True
     assert (item.directory / 'preimage').exists()
-    assert not transaction.active_path().exists()
+    assert not update_journal.active_path().exists()
     assert not read_maintenance_status().active
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
         assert not any(outcome.status == 'failed' for outcome in update_artifacts.collect_update_artifacts(item.home))
@@ -438,7 +445,7 @@ def test_failed_order_bootstrap_still_publishes_a_protected_success(installation
     assert result['status'] == 'committed'
     assert result['completed_order'] is None
     assert 'receipt is retained' in result['detail']
-    assert not transaction.active_path().exists()
+    assert not update_journal.active_path().exists()
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
         observations = update_artifacts.collect_update_artifacts(item.home)
     assert any(item.status == 'retained' and 'order' in item.reason for item in observations)
@@ -480,10 +487,10 @@ def test_receipt_replacement_after_inspection_is_preserved(installation, monkeyp
         other = item.directory.with_name(f'{index:032x}')
         other.mkdir()
         copied = {**request, 'id': other.name}
-        transaction._write(other / 'request.json', copied)
-        transaction._write(other / 'state.json', transaction._state(item.directory))
-        transaction._write(other / 'result.json', {
-            **result, 'id': other.name, 'request_sha256': transaction._sha(copied),
+        update_protocol.write_record(other / 'request.json', copied)
+        update_protocol.write_record(other / 'state.json', update_journal.read_state(item.directory))
+        update_protocol.write_record(other / 'result.json', {
+            **result, 'id': other.name, 'request_sha256': update_protocol.digest(copied),
             'completed_order': result['completed_order'] + index + 1,
         })
     allocate = WorkArea.allocate
@@ -537,12 +544,12 @@ def test_preimage_cleanup_failure_keeps_a_verified_outcome_and_retries(installat
     assert result['status'] == ('failed-restored' if rollback else 'committed')
     assert 'cleanup is pending' in result['detail']
     assert (item.directory / 'preimage').exists()
-    assert not transaction.active_path().exists()
+    assert not update_journal.active_path().exists()
     assert not read_maintenance_status().active
     if diagnostic:
         (item.directory / 'diagnostic.txt').write_text('kept for inspection')
-    transaction._write(item.directory / 'child-exit.json', {
-        'id': item.payload['id'], 'request_sha256': transaction._sha(item.payload),
+    update_protocol.write_record(item.directory / 'child-exit.json', {
+        'id': item.payload['id'], 'request_sha256': update_protocol.digest(item.payload),
         'returncode': 1 if rollback else 0,
     })
     child = subprocess.Popen([sys.executable, '-c', '''
@@ -652,10 +659,10 @@ def test_save_between_preparation_and_fence_cannot_commit_a_different_index(inst
     assert result['status'] == 'failed-restored'
     assert 'configuration changed during update preparation' in result['detail']
     assert runtime.current_target() == item.old
-    assert not transaction._state(item.directory).get('preimage_sha256')
+    assert not update_journal.read_state(item.directory).get('preimage_sha256')
     assert active.read_bytes() == authored[0]
     assert not read_maintenance_status().active
-    assert not transaction.active_path().exists()
+    assert not update_journal.active_path().exists()
 
 
 def test_a_refused_pause_names_daecore_once_and_leaves_no_pending_update(installation, monkeypatch):
@@ -674,7 +681,7 @@ def test_a_refused_pause_names_daecore_once_and_leaves_no_pending_update(install
     assert result['repair'] == 'daecore disable, then daecore update'
     assert runtime.current_target() == installation.old
     assert not read_maintenance_status().active
-    assert not transaction.active_path().exists()
+    assert not update_journal.active_path().exists()
 
 
 def test_a_refused_folder_stops_the_update_with_its_path_and_fix(installation, monkeypatch, capsys):
@@ -797,7 +804,7 @@ def test_current_package_data_convergence_preserves_options_and_probes_before_ha
         assert kwargs['journal_id'] == 'a' * 32
         return ActivationOutcome('committed', 'verified')
 
-    monkeypatch.setattr(transaction, 'prepare_request', prepare)
+    monkeypatch.setattr(update_journal, 'prepare_request', prepare)
     monkeypatch.setattr(transaction, 'dispatch', dispatch)
     result = update_commands._converge_data_migrations(
         candidate_exe(item.old),
@@ -819,7 +826,7 @@ def test_clean_failure_restores_predecessor_and_never_reports_success(installati
 
     monkeypatch.setattr(transaction, "_converge_data", fail)
     transaction._execute(item.payload, item.directory)
-    state = transaction._state(item.directory)
+    state = update_journal.read_state(item.directory)
     assert state["rolled_back"] and state["decided"]
     assert runtime.current_target() == item.old
     from daecore.daemon.runtime_change import profile_payload_matches
@@ -836,7 +843,7 @@ def test_clean_failure_restores_predecessor_and_never_reports_success(installati
 def test_candidate_mutation_refuses_before_entering_maintenance(installation, monkeypatch):
     monkeypatch.setattr("daecore.daemon.identity.installed_payload_sha256", lambda _: "c" * 64)
     with pytest.raises(RuntimeError, match="candidate bytes changed"):
-        transaction._read_request(installation.payload["id"])
+        update_journal.read_request(installation.payload["id"])
     assert runtime.current_target() == installation.old
     assert not read_maintenance_status().active
 
@@ -844,7 +851,7 @@ def test_candidate_mutation_refuses_before_entering_maintenance(installation, mo
 @pytest.mark.parametrize("invalid", ["candidate", "skip_models", "requested_mode", "new_update_state"])
 def test_invalid_request_never_publishes_a_blocking_handoff(installation, invalid):
     item = installation
-    transaction.active_path().unlink()
+    update_journal.active_path().unlink()
     request = SimpleNamespace(**item.payload)
     candidate = item.candidate
     if invalid == "candidate":
@@ -855,10 +862,10 @@ def test_invalid_request_never_publishes_a_blocking_handoff(installation, invali
         setattr(request, invalid, "invalid")
     existing = set(item.directory.parent.iterdir())
     with pytest.raises((RuntimeError, ValueError)):
-        transaction.prepare_request(request, candidate)
-    assert not transaction.active_path().exists()
+        update_journal.prepare_request(request, candidate)
+    assert not update_journal.active_path().exists()
     assert set(item.directory.parent.iterdir()) == existing
-    transaction.prepare_request(SimpleNamespace(**item.payload), item.candidate)
+    update_journal.prepare_request(SimpleNamespace(**item.payload), item.candidate)
 
 
 @pytest.mark.parametrize("failure", ["checkpoint", "snapshot", "seal"])
@@ -879,21 +886,21 @@ def test_failed_preparation_reopens_unchanged_predecessor(installation, monkeypa
             fail()
         monkeypatch.setattr(core, "snapshot_restore_targets", partial_snapshot)
     else:
-        write = transaction._write
+        write = update_protocol.write_record
         def fail_seal(path, value):
             if path.name == "state.json" and value.get("preimage_sha256"):
                 fail()
             write(path, value)
-        monkeypatch.setattr(transaction, "_write", fail_seal)
+        monkeypatch.setattr(update_protocol, "write_record", fail_seal)
 
     transaction._execute(item.payload, item.directory)
-    state = transaction._state(item.directory)
+    state = update_journal.read_state(item.directory)
     assert state["rolled_back"] and state["decided"]
     assert not state.get("preimage_sha256")
     assert runtime.current_target() == item.old
     assert update_state.read_update_state() == item.receipt
     assert not read_maintenance_status().active
-    assert not transaction.active_path().exists()
+    assert not update_journal.active_path().exists()
     assert not (item.directory / ".preimage-stage").exists()
     assert not (item.directory / "preimage").exists()
     result = json.loads((item.directory / "result.json").read_text())
@@ -919,7 +926,7 @@ def test_preparation_failure_cannot_reopen_changed_canonical_state(installation,
     with pytest.raises(RuntimeError, match="identity mismatch"):
         transaction._execute(installation.payload, installation.directory)
     assert read_maintenance_status().active
-    assert transaction.active_path().exists()
+    assert update_journal.active_path().exists()
 
 
 @pytest.mark.parametrize('failure', ['config', 'provider'])
@@ -934,17 +941,17 @@ def test_failure_before_maintenance_allows_a_fresh_update(installation, monkeypa
     with monkeypatch.context() as patch:
         patch.setattr(target, fail)
         transaction._execute(item.payload, item.directory)
-    assert not transaction.active_path().exists()
+    assert not update_journal.active_path().exists()
     assert not read_maintenance_status().active
     assert runtime.current_target() == item.old
     assert json.loads((item.directory / 'result.json').read_text())['status'] == 'failed'
     assert update_artifacts.checkpoint_retention_blockers(item.home) == ()
     # Only the exact no-maintenance state may release a failed receipt.
-    state = transaction._state(item.directory)
-    transaction._write(item.directory / 'state.json', {**state, 'checkpoint': {'path': 'partial'}})
+    state = update_journal.read_state(item.directory)
+    update_protocol.write_record(item.directory / 'state.json', {**state, 'checkpoint': {'path': 'partial'}})
     assert update_artifacts.checkpoint_retention_blockers(item.home)
-    transaction._write(item.directory / 'state.json', state)
-    transaction.prepare_request(SimpleNamespace(**item.payload), item.candidate)
+    update_protocol.write_record(item.directory / 'state.json', state)
+    update_journal.prepare_request(SimpleNamespace(**item.payload), item.candidate)
     assert update_artifacts.checkpoint_retention_blockers(item.home)
 
 
@@ -1032,7 +1039,7 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
 
     def cannot_start(exe):
         assert not read_maintenance_status().active
-        assert transaction._state(item.directory)["decided"]
+        assert update_journal.read_state(item.directory)["decided"]
         starts.append(exe)
         return False
 
@@ -1049,7 +1056,7 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
         else ("failed-restored" if rollback else "committed")
     )
     assert result["status"] == expected_status
-    assert transaction.active_path().exists() == should_start
+    assert update_journal.active_path().exists() == should_start
     timings = [json.loads(line) for line in (item.home / 'daemon_events.jsonl').read_text().splitlines()]
     restarts = [row for row in timings if row.get('kind') == 'update.phase_duration'
                 and row.get('phase') == 'restart']
@@ -1074,9 +1081,9 @@ def test_completed_update_never_replays_a_checkpoint_after_new_writes(installati
         transaction, "_rollback", lambda *args: pytest.fail("restored historical checkpoint")
     )
     # _execute consumes a validated request; restore only its dispatch marker.
-    transaction._write(
-        transaction.active_path(),
-        {"schema": 1, "id": item.payload["id"], "request_sha256": transaction._sha(item.payload)},
+    update_protocol.write_record(
+        update_journal.active_path(),
+        {"schema": 1, "id": item.payload["id"], "request_sha256": update_protocol.digest(item.payload)},
     )
     transaction._execute(item.payload, item.directory)
     assert read_installed_memory(accepted_id).to_dict() == before
@@ -1153,7 +1160,7 @@ def test_a_model_download_that_cannot_fit_is_refused_before_any_byte_moves(insta
     observed = []
 
     def cleanup(*args, **kwargs):
-        checkpoint = Path(transaction._state(item.directory)['checkpoint']['path'])
+        checkpoint = Path(update_journal.read_state(item.directory)['checkpoint']['path'])
         roots = (item.directory / 'preimage', checkpoint)
         before = {root: {path.relative_to(root): path.read_bytes() for path in root.rglob('*') if path.is_file()}
                   for root in roots}
@@ -1223,11 +1230,11 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     monkeypatch.setattr('daecore.inference.hardware.detect_gpu_hardware', lambda: (True, gpu[0]))
 
     def update(earlier_check=None):
-        payload, directory = transaction._read_request(transaction.prepare_request(request, item.candidate))
+        payload, directory = update_journal.read_request(update_journal.prepare_request(request, item.candidate))
         if earlier_check is not None:
             # An interrupted attempt of this same update already proved its models.
-            transaction._write(directory / 'state.json',
-                               {**transaction._state(directory), 'model_fingerprint': earlier_check})
+            update_protocol.write_record(directory / 'state.json',
+                               {**update_journal.read_state(directory), 'model_fingerprint': earlier_check})
         transaction._execute(payload, directory)
         result = json.loads((directory / 'result.json').read_bytes())
         assert result['status'] == 'committed'
@@ -1332,7 +1339,7 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     assert len(prepared) == len(tested) + 4
     profile.record_suspect('profile', 'the reranker kept failing')
     reranker[0] = 'failed'
-    payload, directory = transaction._read_request(transaction.prepare_request(request, item.candidate))
+    payload, directory = update_journal.read_request(update_journal.prepare_request(request, item.candidate))
     transaction._execute(payload, directory)
     assert json.loads((directory / 'result.json').read_bytes())['status'] == 'failed-restored'
     assert len(prepared) == len(tested) + 5
@@ -1378,7 +1385,7 @@ def test_the_model_fingerprint_covers_every_package_the_inference_code_imports()
     assert {'onnxruntime', 'fastembed', 'tokenizers'} <= third_party
     # A new import there must name its distribution among the fingerprint's roots.
     assert [name for name in sorted(third_party)
-            if not re.sub(r'[-_.]+', '-', name).lower().startswith(transaction._MODEL_PACKAGES)] == []
+            if not re.sub(r'[-_.]+', '-', name).lower().startswith(model_evidence.MODEL_PACKAGES)] == []
 
 
 def test_failed_first_adoption_restores_an_absent_profile(installation, monkeypatch):
@@ -1477,7 +1484,7 @@ def test_update_rebuilds_an_index_owing_new_stamps_without_losing_source_content
         assert pointer.read_pointer(config.index_path).generation == served
         assert plan_current(config)
     else:
-        assert runtime.current_target() == item.candidate, transaction._state(item.directory)
+        assert runtime.current_target() == item.candidate, update_journal.read_state(item.directory)
         assert pointer.read_pointer(config.index_path).generation > served
         assert plan_current(config) == ()
     conn = connections.open_db_readonly(config.index_path, allow_wal=True)
@@ -1510,7 +1517,7 @@ def test_lost_profile_publication_cannot_pass_readback(installation, monkeypatch
         with pytest.raises(RuntimeError, match="predecessor profile did not read back"):
             transaction._execute(item.payload, item.directory)
         assert read_maintenance_status().active
-        assert transaction.active_path().exists()
+        assert update_journal.active_path().exists()
     else:
         transaction._execute(item.payload, item.directory)
         assert (

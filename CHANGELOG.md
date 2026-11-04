@@ -15,6 +15,12 @@ Notable changes to Daecore are recorded here. The format follows
   `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` applies to both. A timeout record now
   names the step the call was stuck on.
 
+- **Fixed: an update that fails during recovery says so once, naming the step
+  that stopped (2026-11-04).** When an update failed while finishing an
+  interrupted one, the failure was blamed on the recovery as a whole, and one
+  already shown was told a second time with a crash log. It now names the step
+  that stopped and is told once.
+
 - **Changed: every part of Daecore agrees whether a process is running
   (2026-11-04).** Status, the relay, index builds and the connection list each
   had their own check, and they could disagree. A process now counts as gone

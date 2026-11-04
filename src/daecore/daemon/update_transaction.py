@@ -9,176 +9,35 @@ any maintenance authority. No operation context crosses the process boundary.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
-import re
 import sys
-import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 
 from daecore import file_probe, paths, runtime_use
 from daecore._exclusive_lock import lock_fault
-from daecore.daemon import update_artifacts
+from daecore.daemon import (
+    model_evidence,
+    update_artifacts,
+    update_completion,
+    update_journal,
+    update_progress,
+    update_protocol,
+)
 from daecore.daemon.maintenance.events import measure_update_phases, measure_update_step
-from daecore.daemon.runtime_change import RuntimeSelection
 from daecore.daemon.update_protocol import PROTOCOL_VERSION as PROTOCOL_VERSION
-from daecore.daemon.update_protocol import digest as _sha
-from daecore.daemon.update_protocol import validate_request as _validate_request
-from daecore.daemon.update_protocol import write_record as _write
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
 from daecore.relay_support.environment import capture_handoffs, child_environment
 from daecore.tree_copy import remove_control_tree
 
 OPERATION = "daecore.internal.runtime.update"
+
+
 JOURNAL_KIND = "runtime-update-v1"
+
+
 _FAMILY = RollbackSnapshotFamily("runtime-update", OPERATION, RuntimeError)
-#: Outcomes that finish a runtime change and leave none pending, so a new one may start.
-RESOLVED_RECOVERY = frozenset({"committed", "failed-restored"})
-
-
-def active_path() -> Path:
-    return paths.home() / "runtime-update.json"
-
-
-def executor_lock_path() -> Path:
-    return paths.home() / "runtime-update.lock"
-
-
-def _directory(journal_id: str) -> Path:
-    if len(journal_id) != 32 or any(c not in "0123456789abcdef" for c in journal_id):
-        raise RuntimeError("update journal identity is invalid")
-    return paths.home() / "recovery" / "updates" / journal_id
-
-
-def _read_request(journal_id: str | None = None, *, executing: bool = False):
-    active = json.loads(active_path().read_text(encoding="utf-8"))
-    if (
-        not isinstance(active, dict)
-        or set(active) != {"schema", "id", "request_sha256"}
-        or type(active["schema"]) is not int
-        or active["schema"] != PROTOCOL_VERSION
-    ):
-        raise RuntimeError("update handoff protocol is invalid")
-    if journal_id is not None and active["id"] != journal_id:
-        raise RuntimeError("maintenance names a different update request")
-    directory = _directory(active["id"])
-    request = json.loads((directory / "request.json").read_text(encoding="utf-8"))
-    _validate_request(request, executing=executing)
-    if request["id"] != active["id"] or _sha(request) != active["request_sha256"]:
-        raise RuntimeError("update request identity is invalid")
-    return request, directory
-
-
-def _state(directory: Path) -> dict:
-    value = json.loads((directory / "state.json").read_text(encoding="utf-8"))
-    digest = value.pop("state_sha256", None)
-    if (
-        digest != _sha(value)
-        or type(value.get("schema")) is not int
-        or value["schema"] != PROTOCOL_VERSION
-        or value.get("decision") not in {"forward", "rollback"}
-    ):
-        raise RuntimeError("update continuation state is invalid")
-    if value.get("decided") and not value.get(
-        "data_verified" if value["decision"] == "forward" else "rolled_back"
-    ):
-        raise RuntimeError("update decision has no completed domain verification")
-    return value
-
-
-def _receipt(payload):
-    from daecore.daemon import update_state
-
-    return update_state.update_state_from_payload(payload) if payload is not None else None
-
-
-@dataclass
-class _Journal:
-    """One journaled update: its validated request, its directory and its continuation state.
-
-    The request names what the update installs and replaces; the state records
-    how far it got. :meth:`record` and :meth:`save` publish the state, and
-    :meth:`reload` re-reads it where another owner (central recovery, or the
-    rollback after a failed convergence) may have written it. The journal also
-    states what each decision must leave selected.
-    """
-
-    request: dict
-    directory: Path
-    state: dict
-
-    @classmethod
-    def open(cls, request: dict, directory: Path) -> _Journal:
-        return cls(request, directory, _state(directory))
-
-    @property
-    def id(self) -> str:
-        return self.request["id"]
-
-    @property
-    def candidate(self) -> Path:
-        return Path(self.request["candidate"])
-
-    @property
-    def old_runtime(self) -> Path | None:
-        return Path(self.request["old_runtime"]) if self.request["old_runtime"] else None
-
-    @property
-    def predecessor(self) -> Path | None:
-        """The runtime a rollback selects: the old managed runtime, or the tool install it replaced."""
-        if self.old_runtime is not None:
-            return self.old_runtime
-        executable = self.request["predecessor_exe"]
-        return Path(executable).parent.parent if executable else None
-
-    @property
-    def replaces_runtime(self) -> bool:
-        """Whether the candidate is a different directory from the runtime it replaces."""
-        return self.old_runtime is None or self.candidate.resolve() != self.old_runtime.resolve()
-
-    @property
-    def forward(self) -> bool:
-        return self.state["decision"] == "forward"
-
-    @property
-    def selected_runtime(self) -> Path | None:
-        """The runtime the current decision selects."""
-        return self.candidate if self.forward else self.predecessor
-
-    @property
-    def selected_profile(self) -> dict | None:
-        """The stored profile payload the current decision selects."""
-        return self.state["new_profile"] if self.forward else self.state["previous_profile"]
-
-    def save(self) -> None:
-        _write(self.directory / "state.json", self.state)
-
-    def record(self, **changes) -> None:
-        self.state.update(changes)
-        self.save()
-
-    def reload(self) -> None:
-        self.state = _state(self.directory)
-
-    def forward_selection(self) -> RuntimeSelection:
-        """What a committed update leaves selected: the candidate, its settled profile and receipt."""
-        return RuntimeSelection(
-            runtime=self.candidate,
-            profile=self.state["new_profile"],
-            settled=True,
-            receipt=_receipt(self.request["new_update_state"]),
-        )
-
-    def restored_selection(self) -> RuntimeSelection:
-        """What a rollback restores: the old pointer, profile and both update receipts."""
-        return RuntimeSelection(
-            runtime=self.old_runtime,
-            profile=self.state["previous_profile"],
-            receipt=_receipt(self.state["previous_update"]),
-            pending=_receipt(self.state["previous_pending"]),
-        )
 
 
 _FORWARD_MISMATCH = {
@@ -186,55 +45,14 @@ _FORWARD_MISMATCH = {
     "profile": "selected profile does not match the update candidate",
     "receipt": "selected runtime provenance is not the candidate receipt",
 }
+
+
 _RESTORED_MISMATCH = {
     "runtime": "predecessor runtime did not read back after restoration",
     "profile": "predecessor profile did not read back after restoration",
     "receipt": "predecessor provenance did not read back after restoration",
     "pending": "predecessor provenance did not read back after restoration",
 }
-
-
-def prepare_request(request, candidate: Path, *, explicit_accelerator: bool = False) -> str:
-    """Publish one immutable handoff while the predecessor owns update.lock."""
-    from daecore.daemon import runtime
-    from daecore.daemon.identity import installed_payload_sha256, runtime_fingerprint_for_install
-    from daecore.security.key_material import home_identity
-
-    if file_probe.path_exists(active_path()):
-        raise RuntimeError("an earlier update still needs recovery")
-    journal_id = uuid.uuid4().hex
-    directory = _directory(journal_id)
-    old = runtime.current_target()
-    payload = {
-        "schema": PROTOCOL_VERSION,
-        "id": journal_id,
-        "home": str(paths.home().resolve()),
-        "home_id": home_identity(),
-        "candidate": str(candidate.resolve()),
-        "candidate_sha256": installed_payload_sha256(candidate),
-        "candidate_fingerprint": runtime_fingerprint_for_install(candidate),
-        "candidate_version": request.candidate_version,
-        "old_runtime": str(old.resolve()) if old is not None else None,
-        "predecessor_exe": request.predecessor_exe,
-        "requested_mode": request.requested_mode,
-        "requested_source": request.requested_source,
-        "explicit_accelerator": explicit_accelerator,
-        "skip_models": request.skip_models,
-        "restart_daemon": request.restart_daemon,
-        "new_update_state": request.new_update_state,
-        # Caller origin is provenance only. Recovery runs from the stable home
-        # even if that checkout/directory no longer exists.
-        "cwd": str(Path.cwd().resolve()),
-    }
-    _validate_request(payload)
-    directory.mkdir(parents=True, exist_ok=False)
-    _write(directory / "request.json", payload)
-    _write(directory / "state.json", {"schema": PROTOCOL_VERSION, "decision": "forward"})
-    _write(
-        active_path(),
-        {"schema": PROTOCOL_VERSION, "id": journal_id, "request_sha256": _sha(payload)},
-    )
-    return journal_id
 
 
 def _child_environment() -> dict[str, str]:
@@ -272,49 +90,7 @@ def verify_protocol(candidate: Path) -> None:
         raise RuntimeError("candidate does not support the required normal-update protocol")
 
 
-# The stage a failure belongs to; this single-use worker reports one at a time.
-_STAGE = ["Updating Daecore"]
-
-
-class _ShownFailure(RuntimeError):
-    """A failure the worker already showed where it happened."""
-
-
-def _progress_stage(label: str) -> None:
-    """Name actual work on the worker's live row; captured output keeps only
-    problems and the parent's settled stages, like the finished screen."""
-    from daecore import term
-
-    _STAGE[0] = label
-    with contextlib.suppress(OSError, ValueError):
-        term.step("info", label, stream=sys.stdout)
-
-
-def _show_failure(exc: BaseException) -> None:
-    """Tell a failure once, on the stage it stopped, instead of a traceback,
-    and keep an unexpected failure's traceback in the crash log."""
-    from daecore import term
-    from daecore.observability.crash_log import write_crash_log
-    from daecore.private_files import ControlCustodyError, custody_refusal
-
-    if isinstance(exc, ControlCustodyError):
-        problem, remedy = custody_refusal(exc)
-        with contextlib.suppress(OSError, ValueError):
-            term.step("fail", _STAGE[0], detail=problem, path=exc.path,
-                      fix=f"{remedy}, then run daecore update", stream=sys.stdout)
-    elif (fault := lock_fault(exc)) is not None:
-        # The operator's to repair, not a crash: its fix, and no crash log.
-        with contextlib.suppress(OSError, ValueError):
-            term.step("fail", _STAGE[0], detail=fault.problem, fix=fault.action, stream=sys.stdout)
-    elif not isinstance(exc, _ShownFailure):
-        with contextlib.suppress(OSError, ValueError):
-            term.step("fail", _STAGE[0], detail=term.reason(exc), stream=sys.stdout)
-        # A failure re-told from an interrupted run has no traceback to keep.
-        if exc.__traceback__ is not None:
-            write_crash_log(exc, ["update"])
-
-
-def _refuse_unstarted(journal: _Journal, summary: str, exc: BaseException, *,
+def _refuse_unstarted(journal: update_journal.Journal, summary: str, exc: BaseException, *,
                       repair: str | None = None) -> None:
     """Record an update that failed before maintenance changed anything, and leave no pending update.
 
@@ -327,18 +103,18 @@ def _refuse_unstarted(journal: _Journal, summary: str, exc: BaseException, *,
     reason = term.reason(fault or exc)
     if summary.startswith("Daecore ") and reason.startswith("Daecore "):
         reason = "it " + reason.removeprefix("Daecore ")
-    result = {"id": journal.id, "request_sha256": _sha(journal.request), "status": "failed",
+    result = {"id": journal.id, "request_sha256": update_protocol.digest(journal.request), "status": "failed",
               "detail": f"{summary}: {reason}", "daemon_restarted": False,
               "completed_order": update_artifacts.next_completed_order(paths.home(), journal.directory)}
     if repair is not None and fault is None:
         result["repair"] = repair
-    _write(journal.directory / "result.json", result)
+    update_protocol.write_record(journal.directory / "result.json", result)
     with contextlib.suppress(OSError):
         from daecore.daemon.runtime import record_runtime_outcome
 
         if journal.request['candidate'] != journal.request['old_runtime']:
             record_runtime_outcome(journal.candidate, verified=False)
-    active_path().unlink()
+    update_journal.active_path().unlink()
 
 
 def dispatch(*, update_lock, journal_id: str | None = None, restart_service: bool = True):
@@ -352,7 +128,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
 
     if not update_lock.is_held or update_lock.path.resolve() != update_lock_path().resolve():
         raise RuntimeError("update continuation requires the actual held update lock")
-    request, directory = _read_request(journal_id)
+    request, directory = update_journal.read_request(journal_id)
     # The worker owns the terminal until it returns. Capturing its output hides
     # real model/index progress and accumulates an unbounded transcript in RAM.
     # Suspension transfers the existing live row; the durable result still owns
@@ -378,11 +154,11 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
             check=False,
             **console_handoff_kwargs(),
         )
-        _write(
+        update_protocol.write_record(
             directory / "child-exit.json",
             {
                 "id": request["id"],
-                "request_sha256": _sha(request),
+                "request_sha256": update_protocol.digest(request),
                 "returncode": completed.returncode,
             },
         )
@@ -395,7 +171,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
             target_dir=Path(request["candidate"]),
         )
     result = json.loads(result_path.read_text(encoding="utf-8"))
-    if result.get("id") != request["id"] or result.get("request_sha256") != _sha(request):
+    if result.get("id") != request["id"] or result.get("request_sha256") != update_protocol.digest(request):
         raise RuntimeError("update result does not belong to the dispatched candidate")
     return ActivationOutcome(
         status=result["status"],
@@ -411,7 +187,7 @@ def recover_pending(*, update_lock=None, restart_service: bool = True):
     from daecore.daemon.update_ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
 
-    if not file_probe.path_exists(active_path()):
+    if not file_probe.path_exists(update_journal.active_path()):
         return None
     owns_lock = update_lock is None
     lock = update_lock or acquire_held_lock(update_lock_path())
@@ -427,12 +203,12 @@ def recover_pending(*, update_lock=None, restart_service: bool = True):
 def unresolved_recovery(update_lock) -> str | None:
     """Finish an interrupted runtime change first; return why it still blocks a new one."""
     recovered = recover_pending(update_lock=update_lock)
-    if recovered is not None and recovered.status not in RESOLVED_RECOVERY:
+    if recovered is not None and recovered.status not in update_journal.RESOLVED_RECOVERY:
         return recovered.detail
     return None
 
 
-def _select_profile(journal: _Journal):
+def _select_profile(journal: update_journal.Journal):
     from daecore.daemon.runtime_switch import candidate_exe
     from daecore.inference import profile
 
@@ -451,7 +227,7 @@ def _select_profile(journal: _Journal):
     return selected
 
 
-def _capture_predecessor(journal: _Journal, fence) -> None:
+def _capture_predecessor(journal: update_journal.Journal, fence) -> None:
     """Capture small predecessor metadata before fallible snapshot preparation."""
     from daecore.daemon import update_state
     from daecore.inference import profile
@@ -469,7 +245,7 @@ def _capture_predecessor(journal: _Journal, fence) -> None:
     )
 
 
-def _capture_preimage(config, journal: _Journal, fence, *, next_phase) -> None:
+def _capture_preimage(config, journal: update_journal.Journal, fence, *, next_phase) -> None:
     from daecore.backup import core
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.security.key_material import resolve_master
@@ -477,14 +253,14 @@ def _capture_preimage(config, journal: _Journal, fence, *, next_phase) -> None:
 
     directory = journal.directory
     if journal.state.get("preimage_sha256"):
-        _progress_stage("Verifying the saved recovery copy")
+        update_progress.progress_stage("Verifying the saved recovery copy")
         if _FAMILY.snapshot_sha256(directory / "preimage") != journal.state["preimage_sha256"]:
             raise RuntimeError("update predecessor snapshot changed")
         return
     # Only the exclusive fence reaches this branch; no candidate mutation is
     # permitted before both the verified checkpoint and sealed preimage exist.
     _capture_predecessor(journal, fence)
-    _progress_stage("Backing up memories and settings")
+    update_progress.progress_stage("Backing up memories and settings")
     crashpoint("update-before-checkpoint")
     key = resolve_master(config=config).key
     with measure_update_step('checkpoint', update_id=journal.id):
@@ -494,7 +270,7 @@ def _capture_preimage(config, journal: _Journal, fence, *, next_phase) -> None:
         ).ensure_pre_mutation()
     if checkpoint is None:
         raise RuntimeError("update did not produce a canonical checkpoint")
-    _progress_stage("Saving the previous index for recovery")
+    update_progress.progress_stage("Saving the previous index for recovery")
     staging = directory / ".preimage-stage"
     if file_probe.path_exists(staging):
         remove_control_tree(staging)
@@ -531,13 +307,13 @@ def _converge_data(config, fence) -> dict:
     update_id = fence.manifest.operation_journal_id
     seen = set()
     while rules := plan_current(config):
-        signature = _sha(stored_fingerprints_for(config))
+        signature = update_protocol.digest(stored_fingerprints_for(config))
         if signature in seen:
             raise RuntimeError("normal update data migration made no progress")
         seen.add(signature)
         command = tuple(rules[0].command)
         if command == ("refresh", "--all"):
-            _progress_stage("Rebuilding the search index")
+            update_progress.progress_stage("Rebuilding the search index")
             with measure_update_step('index_rebuild', update_id=update_id):
                 rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
         else:
@@ -553,7 +329,7 @@ def _converge_data(config, fence) -> dict:
             and store is not None
             and store.list_records(include_inactive=True)
         ):
-            _progress_stage("Building the memory search index")
+            update_progress.progress_stage("Building the memory search index")
             with measure_update_step('index_rebuild', update_id=update_id):
                 rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
         embedder = None
@@ -564,14 +340,14 @@ def _converge_data(config, fence) -> dict:
                 embedder = make_embedder(model_id=config.embedder_model)
             return embedder.embed(texts)
 
-        _progress_stage("Updating searchable memories")
+        update_progress.progress_stage("Updating searchable memories")
         with (term.task("Updating searchable memories", stream=sys.stdout) as progress,
               measure_update_step('projection', update_id=update_id)):
             result = converge_projection(
                 config, store, fence=fence, embed_fn=embed,
                 on_progress=lambda done: progress.set_note(f"{term.count(done, 'change')} applied"),
             )
-        _progress_stage("Verifying the rebuilt data")
+        update_progress.progress_stage("Verifying the rebuilt data")
         if plan_current(config):
             raise RuntimeError("data drift remains after projection convergence")
         return result
@@ -580,14 +356,14 @@ def _converge_data(config, fence) -> dict:
             store.close()
 
 
-def _prepare_profile(journal: _Journal):
+def _prepare_profile(journal: update_journal.Journal):
     """Persist the selected profile before publishing its pending activation."""
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan
 
     request = journal.request
     if "new_profile" not in journal.state:
-        _progress_stage("Verifying hardware and preparing acceleration support")
+        update_progress.progress_stage("Verifying hardware and preparing acceleration support")
         with measure_update_step('profile', update_id=journal.id):
             selected, mode, source, reason = _select_profile(journal)
         record = profile.build_activation_record(
@@ -627,7 +403,7 @@ def _prepare_profile(journal: _Journal):
     return record, selected
 
 
-def _prepare_models(config, journal: _Journal, record, selected) -> None:
+def _prepare_models(config, journal: update_journal.Journal, record, selected) -> None:
     """Reuse only proven model checks; persist the evidence of this attempt."""
     from daecore import term
     from daecore.daemon import runtime
@@ -641,7 +417,7 @@ def _prepare_models(config, journal: _Journal, record, selected) -> None:
         _detected, gpu_detail = detect_gpu_hardware()
     term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
     if not journal.request["skip_models"]:
-        fingerprint = _model_fingerprint(config, record, gpu_detail)
+        fingerprint = model_evidence.model_fingerprint(config, record, gpu_detail)
         with measure_update_step('models', update_id=journal.id):
             # The last passing check already proved these exact models, code,
             # runtime, profile and GPU; this version only takes over the lease.
@@ -655,7 +431,7 @@ def _prepare_models(config, journal: _Journal, record, selected) -> None:
                 from daecore.artifact_cleanup import prepare_model_capacity
                 from daecore.inference.model.cache import collect_model_cache
 
-                _progress_stage("Preparing and verifying the models")
+                update_progress.progress_stage("Preparing and verifying the models")
                 prepared = prepare_or_refuse(
                     config, rerun="daecore update", stream=sys.stdout,
                     collect=lambda: collect_model_cache(runtime_targets=runtime.lease_runtime_targets),
@@ -665,10 +441,10 @@ def _prepare_models(config, journal: _Journal, record, selected) -> None:
             term.step("skip", "Model check", detail="models unchanged since the last verified update", stream=sys.stdout)
         else:
             if prepared is None:
-                raise _ShownFailure("not enough disk space for model preparation")
+                raise update_progress.ShownFailure("not enough disk space for model preparation")
             if not prepared.servable:
                 # Each failing model already showed its own row and cause.
-                raise _ShownFailure(
+                raise update_progress.ShownFailure(
                     "required model preparation failed: "
                     + "; ".join(r.detail for r in prepared.roles if r.state != "ready")
                 )
@@ -681,7 +457,7 @@ def _prepare_models(config, journal: _Journal, record, selected) -> None:
         )
 
 
-def _converge(config, journal: _Journal, fence, *, next_phase) -> None:
+def _converge(config, journal: update_journal.Journal, fence, *, next_phase) -> None:
     from daecore.daemon import runtime, update_state
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.inference import profile
@@ -696,7 +472,7 @@ def _converge(config, journal: _Journal, fence, *, next_phase) -> None:
     with measure_update_step('data', update_id=journal.id):
         journal.state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
-    _progress_stage("Activating the new version")
+    update_progress.progress_stage("Activating the new version")
     with measure_update_step('activation', update_id=journal.id):
         runtime.publish_relay(journal.candidate)
         if runtime.current_target() != journal.candidate:
@@ -705,137 +481,15 @@ def _converge(config, journal: _Journal, fence, *, next_phase) -> None:
     profile.restore_record(record)
     update_state.write_update_state(update_state.update_state_from_payload(journal.request["new_update_state"]))
     update_state.clear_pending_update_state()
-    _progress_stage("Verifying the new version, models and stored data")
+    update_progress.progress_stage("Verifying the new version, models and stored data")
     with measure_update_step('verification', update_id=journal.id):
         _verify_candidate(config, journal, plan_read_back=True)
     journal.record(data_verified=True)
     crashpoint("update-data-verified")
 
 
-# Distributions the inference code imports to load and run models: the ONNX
-# runtimes and NVIDIA libraries, the embedding and tokenizer libraries, and
-# what they read models and devices through.
-_MODEL_PACKAGES = ('onnxruntime', 'nvidia', 'pynvml', 'fastembed', 'tokenizers', 'numpy',
-                   'huggingface-hub', 'transformers', 'torch', 'psutil')
-
-
-def _model_packages() -> list[tuple[str, str]]:
-    """The installed model-loading distributions and every distribution
-    they require, each with its version. Their code runs whenever a model
-    loads; optional extras do not count."""
-    import importlib.metadata
-
-    def normalized(name) -> str:
-        return re.sub(r"[-_.]+", "-", str(name or "")).lower()
-
-    installed = {}
-    for dist in importlib.metadata.distributions():
-        try:
-            # The first on the path is the one imports load.
-            installed.setdefault(normalized(dist.metadata["Name"]), dist)
-        except Exception:  # noqa: BLE001 - a package without metadata loads no model
-            continue
-    pending = [name for name in installed if name.startswith(_MODEL_PACKAGES)]
-    seen = set()
-    while pending:
-        name = pending.pop()
-        if name in seen or name not in installed:
-            continue
-        seen.add(name)
-        try:
-            requirements = installed[name].requires or ()
-        except Exception:  # noqa: BLE001 - unreadable requirements add nothing
-            requirements = ()
-        for requirement in requirements:
-            if "extra" not in requirement.partition(";")[2]:
-                pending.append(normalized(re.match(r"[A-Za-z0-9._-]*", requirement).group()))
-    return sorted((name, installed[name].version) for name in seen)
-
-
-def _model_code_sources() -> dict[str, bytes]:
-    """The code a model check runs, by path: the preparation and every Daecore
-    module it imports, directly or through another, with their packages.
-    Operation admission governs publication of the installed choice, not model
-    execution; its control-plane dependencies do not invalidate model proof.
-    The choice and its reader remain part of the fingerprint."""
-    import ast
-
-    import daecore
-
-    root = Path(daecore.__file__).parent.parent
-
-    def module_file(parts):
-        base = root.joinpath(*parts)
-        return next((path for path in (base.with_suffix(".py"), base / "__init__.py") if file_probe.path_is_file(path)), None)
-
-    # A runtime without this source names nothing, and no check is reused.
-    pending = list(filter(None, [module_file(("daecore", "inference", "model_preparation"))]))
-    seen = {}
-    while pending:
-        path = pending.pop()
-        if path in seen:
-            continue
-        seen[path] = source = path.read_bytes()
-        package = path.relative_to(root).parent.parts
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Import):
-                names = [tuple(alias.name.split(".")) for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                stem = (*(package[:len(package) - node.level + 1] if node.level else ()),
-                        *(node.module.split(".") if node.module else ()))
-                names = [stem, *((*stem, alias.name) for alias in node.names)]
-            else:
-                continue
-            for parts in names:
-                if parts[:1] != ("daecore",):
-                    continue
-                if parts[:2] == ('daecore', 'operations'):
-                    continue
-                # Importing a module also runs every package above it.
-                pending.extend(filter(None, map(module_file, (parts[:end] for end in range(1, len(parts) + 1)))))
-    return {path.relative_to(root).as_posix(): source for path, source in seen.items()}
-
-
-def _model_code() -> str | None:
-    """Digest of the code :func:`_model_code_sources` names, or ``None``
-    when this runtime has none to read."""
-    sources = _model_code_sources()
-    if not sources:
-        return None
-    code = hashlib.sha256()
-    for name, source in sorted(sources.items()):
-        code.update(name.encode("utf-8") + b"\0")
-        code.update(hashlib.sha256(source).digest())
-    return code.hexdigest()
-
-
-def _model_fingerprint(config, record, gpu_detail) -> str | None:
-    """Everything a passing model check proves: the configured models, the
-    code the check runs, the packages and interpreter it runs on, the
-    execution profile and the GPU. ``None`` when the preparation source is
-    absent, so nothing can show that the code is unchanged."""
-    from daecore.classifier_installation import requested_for_preparation
-
-    model_code = _model_code()
-    if model_code is None:
-        return None
-    # Each update builds a fresh environment, so unrelated packages can move
-    # between builds; only a change to one whose code runs as models load
-    # tests again.
-    return _sha({
-        "models": [str(config.embedder_model), str(config.reranker_model)],
-        "classifier_requested": requested_for_preparation(),
-        "model_code": model_code,
-        "packages": _model_packages(),
-        "python": sys.version,
-        "profile": [record.active_profile, record.active_runtime["distribution"], record.roles,
-                    record.embedding_compatibility, record.acceleration_unfinished is None],
-        "gpu": gpu_detail,
-    })
-
-
 def _verify_candidate(
-    config, journal: _Journal, *, check_data: bool = True, plan_read_back: bool = False,
+    config, journal: update_journal.Journal, *, check_data: bool = True, plan_read_back: bool = False,
 ) -> None:
     from daecore.reconcile import plan_current
 
@@ -861,8 +515,8 @@ def _verify_candidate(
             raise RuntimeError("selected candidate still owes a data migration")
 
 
-def _rollback(config, journal: _Journal, fence) -> None:
-    _progress_stage("Restoring the previous version and data")
+def _rollback(config, journal: update_journal.Journal, fence) -> None:
+    update_progress.progress_stage("Restoring the previous version and data")
     from daecore.backup import core
     from daecore.daemon import runtime, update_state
     from daecore.daemon.maintenance.records import MaintenancePhase
@@ -920,59 +574,16 @@ def _rollback(config, journal: _Journal, fence) -> None:
     journal.record(rolled_back=True)
 
 
-def _verify_predecessor(journal: _Journal) -> None:
+def _verify_predecessor(journal: update_journal.Journal) -> None:
     mismatch = journal.restored_selection().mismatch()
     if mismatch is not None:
         raise RuntimeError(_RESTORED_MISMATCH[mismatch])
 
 
-def _finalize(journal: _Journal) -> None:
+def _finalize(journal: update_journal.Journal) -> None:
     # The domain decision is durable before the fence reopens. Cleanup belongs
     # after reopening and is never a reason to restore a historical checkpoint.
     journal.record(decided=True)
-
-
-def _cleanup_committed(journal: _Journal):
-    from daecore._exclusive_lock import LockHeldError
-    from daecore.daemon.runtime_retirement import gc_runtimes
-    from daecore.daemon.runtime_switch import emit_flip_event as _emit_flip_event
-    from daecore.daemon.runtime_switch import emit_rollback_event as _emit_rollback_event
-    from daecore.operation_files import WorkError
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect, Initiator
-    from daecore.operations.runtime import operation_scope
-
-    state = journal.state
-    if not state.get("decided"):
-        raise RuntimeError("update cleanup requires a durable domain decision")
-    with operation_scope("daecore.internal.runtime.update.cleanup", initiator=Initiator.INTERNAL):
-        require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-        candidate = journal.candidate
-        old = journal.old_runtime
-        notes = []
-        try:
-            from daecore.daemon.runtime import record_runtime_outcome
-
-            record_runtime_outcome(candidate, verified=state['decision'] == 'forward' or candidate == old)
-        except OSError as exc:
-            notes.append(f'runtime outcome could not be published: {exc}')
-        try:
-            cleanup = update_artifacts.release_preimages(paths.home(), journal.directory)
-            notes.extend(f'{result.path}: {result.reason}' for result in cleanup
-                         if result.status not in {'removed', 'absent'})
-        except (OSError, WorkError, LockHeldError) as exc:
-            notes.append(f'predecessor cleanup refused: {exc}')
-        try:
-            notes.extend(gc_runtimes(candidate.parent, keep=set()))
-        except (OSError, RuntimeError) as exc:
-            notes.append(f'runtime cleanup refused: {exc}')
-        if state["decision"] == "forward" and not state.get("completion_reported"):
-            _emit_flip_event(
-                target_version=journal.request["candidate_version"], target_dir=candidate, prior_dir=old
-            )
-        elif state["decision"] == "rollback" and not state.get("completion_reported"):
-            _emit_rollback_event(target_dir=old, prior_dir=candidate)
-        journal.record(completion_reported=True, cleanup_notes=list(notes))
 
 
 class _UpdateRecoveryAdapter:
@@ -980,22 +591,22 @@ class _UpdateRecoveryAdapter:
     def inspect(config, request):
         from daecore.operations.recovery_contracts import OperationRecoveryPlan
 
-        payload, directory = _read_request(request.journal_id, executing=True)
-        state = _state(directory)
+        payload, directory = update_journal.read_request(request.journal_id, executing=True)
+        state = update_journal.read_state(directory)
         rollback = state["decision"] == "rollback"
         return OperationRecoveryPlan(
             request=request,
             disposition="roll_back" if rollback else "roll_forward",
             resume_phase="rollback" if rollback else "cutover",
             expected_identity_sha256=request.frozen_identity_sha256 if rollback else None,
-            artifact_sha256=_sha({"request": payload, "decision": state["decision"]}),
+            artifact_sha256=update_protocol.digest({"request": payload, "decision": state["decision"]}),
             reason="finish the pinned normal-update transaction before service reopens",
             verification_mode="preselected" if rollback else "post_commit_reobservation",
         )
 
     @staticmethod
     def apply(config, plan, *, operation_context, recovery_fence):
-        journal = _Journal.open(*_read_request(plan.request.journal_id, executing=True))
+        journal = update_journal.Journal.open(*update_journal.read_request(plan.request.journal_id, executing=True))
         recovery_fence.restart_on_reopen = False
         if not journal.forward:
             _rollback(config, journal, recovery_fence)
@@ -1015,7 +626,7 @@ class _UpdateRecoveryAdapter:
         )
         from daecore.operations.recovery_contracts import OperationRecoveryVerification
 
-        journal = _Journal.open(*_read_request(plan.request.journal_id, executing=True))
+        journal = update_journal.Journal.open(*update_journal.read_request(plan.request.journal_id, executing=True))
         if journal.forward:
             _verify_candidate(config, journal)
         elif not journal.state.get("rolled_back"):
@@ -1032,13 +643,13 @@ class _UpdateRecoveryAdapter:
 
     @staticmethod
     def finalize(config, plan, *, operation_context):
-        _finalize(_Journal.open(*_read_request(plan.request.journal_id, executing=True)))
+        _finalize(update_journal.Journal.open(*update_journal.read_request(plan.request.journal_id, executing=True)))
 
 
 UPDATE_RECOVERY_ADAPTER = _UpdateRecoveryAdapter()
 
 
-def _prepare_execution(journal: _Journal, status):
+def _prepare_execution(journal: update_journal.Journal, status):
     """Resolve configuration and provider support before any new maintenance entry."""
     from daecore.config import resolve_daemon_authority
     from daecore.inference.accelerator import ensure_runtime_provider, runtime_install_plan
@@ -1050,7 +661,7 @@ def _prepare_execution(journal: _Journal, status):
         pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
         configuration_sha256 = authority.content_sha256 if authority.path is not None else None
         if not status.active and not journal.state.get("decided"):
-            _progress_stage("Preparing acceleration support")
+            update_progress.progress_stage("Preparing acceleration support")
             selected, _, _, _ = _select_profile(journal)
             ensure_runtime_provider(
                 runtime_install_plan(selected.mode), python_executable=sys.executable,
@@ -1067,12 +678,12 @@ def _prepare_execution(journal: _Journal, status):
     return config, configuration_sha256
 
 
-def _recover_interrupted(config, journal: _Journal) -> bool:
+def _recover_interrupted(config, journal: update_journal.Journal) -> bool:
     """Resume the existing fence, returning whether an aborted entry needs a fresh attempt."""
     from daecore import term
     from daecore.daemon.recovery import recover_offline_maintenance
 
-    _progress_stage("Recovering the interrupted update")
+    update_progress.progress_stage("Recovering the interrupted update")
     state = journal.state
     if not state.get("decided") and not state.get("preimage_sha256"):
         journal.record(
@@ -1081,13 +692,13 @@ def _recover_interrupted(config, journal: _Journal) -> bool:
         )
     if state.get("decision") == "rollback" and state.get("failure"):
         # The interrupted run's cause, told once on this run's screen.
-        _show_failure(RuntimeError(state["failure"]))
+        update_progress.show_failure(RuntimeError(state["failure"]))
     # Already inside the selected candidate: call the central adoption
     # owner directly; automatic dispatch must never recursively spawn us.
     try:
         recover_offline_maintenance(config, apply=True, restart_daemon=False)
     except Exception as exc:
-        failed = _state(journal.directory)
+        failed = update_journal.read_state(journal.directory)
         if (
             failed.get("decided")
             or failed["decision"] == "rollback"
@@ -1096,11 +707,11 @@ def _recover_interrupted(config, journal: _Journal) -> bool:
         # The first recovery fence has closed without reopening. Record
         # compensation, then obtain a NEW adjudication bound to rollback;
         # never change a disposition inside an already adjudicated plan.
-        _show_failure(exc)
+        update_progress.show_failure(exc)
         failed.update(decision="rollback", failure=term.reason(exc))
-        _write(journal.directory / "state.json", failed)
+        update_protocol.write_record(journal.directory / "state.json", failed)
         recover_offline_maintenance(config, apply=True, restart_daemon=False)
-    if not _state(journal.directory).get("decided"):
+    if not update_journal.read_state(journal.directory).get("decided"):
         # An interrupted entry may be safely aborted by the central owner
         # before a domain transaction existed. Start it normally now.
         journal.record(decision="forward")
@@ -1108,7 +719,7 @@ def _recover_interrupted(config, journal: _Journal) -> bool:
     return False
 
 
-def _run_fenced_update(config, journal: _Journal, configuration_sha256, timings) -> bool:
+def _run_fenced_update(config, journal: update_journal.Journal, configuration_sha256, timings) -> bool:
     """Keep convergence, compensation, decision persistence and reopening under one fence."""
     from daecore import term
     from daecore.config import ConfigError
@@ -1117,7 +728,7 @@ def _run_fenced_update(config, journal: _Journal, configuration_sha256, timings)
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 
-    _progress_stage("Pausing Daecore and waiting for active work to finish")
+    update_progress.progress_stage("Pausing Daecore and waiting for active work to finish")
     with (
         operation_scope(OPERATION, initiator=Initiator.INTERNAL) as operation,
         measure_update_phases('fence_entry', update_id=journal.id, record=timings) as next_phase,
@@ -1131,7 +742,7 @@ def _run_fenced_update(config, journal: _Journal, configuration_sha256, timings)
                 update_read_measurement=update_artifacts.update_read_measurement(paths.home()),
             )
         except Exception as exc:
-            if read_maintenance_status().active or _state(journal.directory) != {
+            if read_maintenance_status().active or update_journal.read_state(journal.directory) != {
                 "schema": PROTOCOL_VERSION, "decision": "forward",
             }:
                 raise
@@ -1149,7 +760,7 @@ def _run_fenced_update(config, journal: _Journal, configuration_sha256, timings)
                     raise ConfigError('configuration changed during update preparation; retry the update')
                 _converge(config, journal, fence, next_phase=next_phase)
             except Exception as exc:  # noqa: BLE001 - any convergence failure rolls the update back
-                _show_failure(exc)
+                update_progress.show_failure(exc)
                 next_phase('rollback')
                 journal.reload()
                 journal.record(decision="rollback", failure=term.reason(exc))
@@ -1159,7 +770,7 @@ def _run_fenced_update(config, journal: _Journal, configuration_sha256, timings)
             # identity without calling the domain adapter again.
             _finalize(journal)
             verify = fence.verify_current_and_reopen if journal.forward else fence.verify_frozen_and_reopen
-            _progress_stage("Verifying that Daecore can reopen safely")
+            update_progress.progress_stage("Verifying that Daecore can reopen safely")
             with measure_update_step('reopen', update_id=journal.id):
                 verify(
                     evidence={"update": journal.id, "decision": journal.state["decision"]},
@@ -1167,111 +778,16 @@ def _run_fenced_update(config, journal: _Journal, configuration_sha256, timings)
     return True
 
 
-@dataclass
-class _Completion:
-    """Post-decision service and cleanup results; the data decision cannot change."""
-
-    restarted: bool = False
-    error: str | None = None
-    order: int | None = None
-
-
-def _complete_service(journal: _Journal, timings, *, restart_service: bool) -> _Completion:
-    """Finish eligible cleanup and restore the selected service, retaining failures."""
-    from daecore import term
-    from daecore.daemon.runtime_switch import (
-        candidate_exe,
-        restart_runtime_daemon,
-        verify_activated_daemon,
-    )
-    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
-
-    completion = _Completion()
-    selected_profile = journal.selected_profile
-    profile_id = selected_profile["active_profile"] if selected_profile else None
-    try:
-        _progress_stage("Finishing recovery records and cleanup")
-        _cleanup_committed(journal)
-    except Exception as exc:  # noqa: BLE001 - data is decided; a cleanup failure is reported, never undone
-        completion.error = f"update data is decided, but cleanup failed: {term.reason(exc)}"
-    if (
-        restart_service
-        and (journal.request["restart_daemon"] or not journal.forward)
-        and journal.state.get("daemon_was_running")
-        and user_disabled_spawn_refusal() is None
-    ):
-        _progress_stage("Restarting Daecore and verifying readiness")
-        exe = candidate_exe(journal.selected_runtime)
-        with measure_update_phases('restart', update_id=journal.id, record=timings):
-            completion.restarted = restart_runtime_daemon(exe) and verify_activated_daemon(exe, profile_id)
-        if not completion.restarted:
-            completion.error = "data update is complete, but Daecore did not start; retry update to restore service"
-    return completion
-
-
-def _complete_order(journal: _Journal, completion: _Completion) -> None:
-    """Keep an older successful receipt from being trusted when ordering fails."""
-    from daecore import term
-
-    completion.order = None
-    if not completion.error:
-        completion.order = update_artifacts.next_completed_order(paths.home(), journal.directory)
-        if completion.order is None:
-            # Without an order this receipt cannot prove it is the newest, so
-            # the record naming an older receipt must go; recovery stays open
-            # until it does.
-            try:
-                (journal.directory.parent / '.last-committed').unlink(missing_ok=True)
-            except OSError as exc:
-                completion.error = (f"data update is complete, but an older update record could not be removed "
-                                 f"({term.reason(exc)}); retry update to finish")
-
-
-def _verified_detail(journal: _Journal) -> str:
-    if journal.request["skip_models"]:
-        return "runtime, stored data, and projection verified; model preparation explicitly skipped"
-    if journal.state.get("models_reused"):
-        return "runtime, stored data, and projection verified; models unchanged since the last verified update"
-    return "runtime, models, stored data, and projection verified"
-
-
-def _terminal_result(journal: _Journal, completion: _Completion, timings) -> dict:
-    """Describe the existing data decision and this attempt's completion truthfully."""
-    state = journal.state
-    if completion.error:
-        status = "committed-incomplete" if journal.forward else "restoration-failed"
-    else:
-        status = "committed" if journal.forward else "failed-restored"
-    result = {
-        "id": journal.id,
-        "request_sha256": _sha(journal.request),
-        "status": status,
-        "detail": completion.error or state.get("failure") or _verified_detail(journal),
-        "daemon_restarted": completion.restarted,
-    }
-    if result['status'] in RESOLVED_RECOVERY:
-        result['completed_order'] = completion.order
-        if completion.order is None:
-            result['detail'] += '; cleanup could not establish the result order, so this receipt is retained'
-        if state.get('cleanup_notes'):
-            result['detail'] += '; cleanup is pending; automatic maintenance or a later update can retry eligible removals'
-    if result['status'] == 'committed':
-        result['phase_durations_ms'] = timings
-        if state.get('model_fingerprint'):
-            result['model_fingerprint'] = state['model_fingerprint']
-    return result
-
-
-def _finish_execution(config, journal: _Journal, timings, *, restart_service: bool) -> None:
+def _finish_execution(config, journal: update_journal.Journal, timings, *, restart_service: bool) -> None:
     """Finish service and evidence after reopening, without replaying historical data work."""
     if journal.forward:
         _verify_candidate(config, journal, check_data=False)
     else:
         _verify_predecessor(journal)
-    completion = _complete_service(journal, timings, restart_service=restart_service)
-    _complete_order(journal, completion)
-    result = _terminal_result(journal, completion, timings)
-    _write(journal.directory / "result.json", result)
+    completion = update_completion.complete_service(journal, timings, restart_service=restart_service)
+    update_completion.complete_order(journal, completion)
+    result = update_completion.terminal_result(journal, completion, timings)
+    update_protocol.write_record(journal.directory / "result.json", result)
     if result['status'] == 'committed':
         from daecore.daemon.labeler import report_labeling
 
@@ -1281,9 +797,9 @@ def _finish_execution(config, journal: _Journal, timings, *, restart_service: bo
         # its models in full; it never revokes this success. A record left
         # naming an older receipt is never trusted: its order is older.
         with contextlib.suppress(OSError, RuntimeError):
-            _write(journal.directory.parent / '.last-committed', journal.id)
+            update_protocol.write_record(journal.directory.parent / '.last-committed', journal.id)
     if not completion.error:
-        active_path().unlink()
+        update_journal.active_path().unlink()
         (paths.home() / "runtime" / "current.rollback").unlink(missing_ok=True)
 
 
@@ -1291,7 +807,7 @@ def _execute(request, directory, *, restart_service: bool = True):
     """Run preparation, fenced work and post-decision completion in their ownership order."""
     from daecore.daemon.maintenance.status import read_maintenance_status
 
-    journal = _Journal.open(request, directory)
+    journal = update_journal.Journal.open(request, directory)
     status = read_maintenance_status()
     timings: dict[str, float] = {}
     prepared = _prepare_execution(journal, status)
@@ -1327,7 +843,7 @@ def main(argv=None) -> int:
     parent = int(pid_text)
     if not update_owner_is_live(parent, start):
         raise RuntimeError("update parent custody is no longer live or does not hold the OS update lock")
-    executor = acquire_held_lock(executor_lock_path())
+    executor = acquire_held_lock(update_journal.executor_lock_path())
     if executor is None:
         raise RuntimeError("the update candidate is already executing")
     with executor:
@@ -1337,12 +853,12 @@ def main(argv=None) -> int:
         # captured output uses the same child rail, so only problems print.
         flow = term.ChildFlow(stream=sys.stderr)
         with contextlib.redirect_stdout(sys.stderr), flow:
-            _progress_stage("Checking the prepared update")
+            update_progress.progress_stage("Checking the prepared update")
             try:
-                request, directory = _read_request(journal_id, executing=True)
+                request, directory = update_journal.read_request(journal_id, executing=True)
                 _execute(request, directory, restart_service=restart_service)
             except Exception as exc:  # noqa: BLE001 - the journal keeps recovery; the screen gets one cause
-                _show_failure(exc)
+                update_progress.show_failure(exc)
                 return 1
     return 0
 

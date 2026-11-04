@@ -395,7 +395,11 @@ def _converge_data_migrations(
         return True, None
     from types import SimpleNamespace
 
-    from daecore.daemon import update_state, update_transaction
+    from daecore.daemon import (
+        update_journal,
+        update_state,
+        update_transaction,
+    )
     from daecore.inference import profile
 
     candidate = Path(new_exe).resolve().parent.parent
@@ -410,7 +414,7 @@ def _converge_data_migrations(
         new_update_state=update_state.update_state_payload(receipt),
     )
     update_transaction.verify_protocol(candidate)
-    journal_id = update_transaction.prepare_request(request, candidate)
+    journal_id = update_journal.prepare_request(request, candidate)
     outcome = update_transaction.dispatch(update_lock=update_lock, journal_id=journal_id)
     return outcome.status == 'committed', None if outcome.status == 'committed' else outcome.detail
 
@@ -665,7 +669,9 @@ def cmd_update(args) -> int:
         if sys.stdout.isatty():
             checking = preflight.enter_context(term.ChildFlow(stream=sys.stdout))
             checking.stage('preflight', 'Checking the installed version and update requirements')
-        from daecore.daemon import update_transaction
+        from daecore.daemon import (
+            update_transaction,
+        )
 
         blocked = update_transaction.unresolved_recovery(update_lock)
         if blocked is not None:

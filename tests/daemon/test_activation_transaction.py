@@ -142,7 +142,10 @@ class TestCandidateStaging:
 
     @pytest.mark.parametrize('reused', [False, True])
     def test_staging_leaves_live_state_to_one_candidate_dispatch(self, monkeypatch, reused):
-        from daecore.daemon import update_transaction
+        from daecore.daemon import (
+            update_journal,
+            update_transaction,
+        )
 
         old = _make_runtime_dir('daecore-1.0.0')
         _write_pointer_for_test(old)
@@ -160,7 +163,7 @@ class TestCandidateStaging:
             assert journal_id == 'a' * 32
             calls.append('dispatch')
             return runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=_runtime_root() / 'daecore-9.9.9')
-        monkeypatch.setattr(update_transaction, 'prepare_request', prepare)
+        monkeypatch.setattr(update_journal, 'prepare_request', prepare)
         monkeypatch.setattr(update_transaction, 'dispatch', dispatch)
         if reused:
             _make_runtime_dir('daecore-9.9.9')
@@ -172,7 +175,10 @@ class TestCandidateStaging:
 
     @pytest.mark.parametrize('defect', ['version', 'provenance', 'protocol'])
     def test_invalid_candidate_cannot_publish_a_request(self, monkeypatch, defect):
-        from daecore.daemon import update_transaction
+        from daecore.daemon import (
+            update_journal,
+            update_transaction,
+        )
 
         old = _make_runtime_dir('daecore-1.0.0')
         _write_pointer_for_test(old)
@@ -187,11 +193,11 @@ class TestCandidateStaging:
             if defect == 'protocol':
                 raise RuntimeError('candidate protocol is unsupported')
         monkeypatch.setattr(update_transaction, 'verify_protocol', protocol)
-        monkeypatch.setattr(update_transaction, 'prepare_request', lambda *a, **kw: pytest.fail('invalid candidate was authorized'))
+        monkeypatch.setattr(update_journal, 'prepare_request', lambda *a, **kw: pytest.fail('invalid candidate was authorized'))
         result = activation.run_update_transition(request, seams=seam)
         assert result.status == 'failed'
         assert runtime.current_target() == old
-        assert not update_transaction.active_path().exists()
+        assert not update_journal.active_path().exists()
 
     def test_real_update_lock_refuses_competing_owner(self):
         held = update_ownership.acquire_update_lock(update_ownership.update_lock_path())
@@ -238,7 +244,10 @@ def _write_pointer_for_test(target: Path) -> None:
 @pytest.mark.parametrize('kind', ['text', 'symlink'])
 @pytest.mark.parametrize('state', ['current', 'missing', 'self', 'foreign'])
 def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_path, monkeypatch):
-    from daecore.daemon import update_transaction
+    from daecore.daemon import (
+        update_journal,
+        update_transaction,
+    )
 
     root = _runtime_root()
     pointer = root / 'current'
@@ -256,7 +265,7 @@ def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_p
                 pytest.skip('this Windows account lacks symbolic-link permission; macOS runs this case')
             raise
     monkeypatch.setattr(update_transaction, 'verify_protocol', lambda candidate: None)
-    monkeypatch.setattr(update_transaction, 'prepare_request', lambda *a, **k: 'a' * 32)
+    monkeypatch.setattr(update_journal, 'prepare_request', lambda *a, **k: 'a' * 32)
     monkeypatch.setattr(update_transaction, 'dispatch', lambda **k:
                         runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
     seams = _Seams()
@@ -271,7 +280,10 @@ def test_runtime_pointer_classification_preserves_valid_links(kind, state, tmp_p
 
 @pytest.mark.skipif(os.name != 'nt', reason='extended-length spellings exist only on Windows')
 def test_an_extended_length_spelling_of_the_current_runtime_is_not_foreign(monkeypatch):
-    from daecore.daemon import update_transaction
+    from daecore.daemon import (
+        update_journal,
+        update_transaction,
+    )
 
     root = _runtime_root()
     target = root / 'daecore-1.0.0'
@@ -279,7 +291,7 @@ def test_an_extended_length_spelling_of_the_current_runtime_is_not_foreign(monke
     # A Windows symbolic link reads back in this spelling.
     (root / 'current').write_text('\\\\?\\' + str(target.resolve()), encoding='utf-8')
     monkeypatch.setattr(update_transaction, 'verify_protocol', lambda candidate: None)
-    monkeypatch.setattr(update_transaction, 'prepare_request', lambda *a, **k: 'a' * 32)
+    monkeypatch.setattr(update_journal, 'prepare_request', lambda *a, **k: 'a' * 32)
     monkeypatch.setattr(update_transaction, 'dispatch', lambda **k:
                         runtime_switch.ActivationOutcome('committed', 'candidate proof', target_dir=root / 'daecore-9.9.9'))
     seams = _Seams()

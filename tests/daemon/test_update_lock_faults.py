@@ -8,6 +8,9 @@ import pytest
 
 from daecore._exclusive_lock import ExecutionQueueLockError, OperationAdmissionLockError
 from daecore.daemon import fence as fence_module
+from daecore.daemon import (
+    update_journal,
+)
 from daecore.daemon import update_transaction as transaction
 from daecore.daemon.maintenance.status import read_maintenance_status
 from tests.daemon.test_update_transaction import installation as _installation_fixture
@@ -38,7 +41,7 @@ def test_a_failed_lock_before_maintenance_names_the_operators_repair(installatio
     # Every screen that shows the detail shows the repair, and no default repair claims to cure a failed lock.
     assert result['detail'].endswith(f'{fault.action}.') and 'repair' not in result
     assert not read_maintenance_status().active
-    assert not transaction.active_path().exists()
+    assert not update_journal.active_path().exists()
 
 
 def test_a_lock_fault_during_the_update_shows_its_repair_and_writes_no_crash_log(installation, monkeypatch, capsys):

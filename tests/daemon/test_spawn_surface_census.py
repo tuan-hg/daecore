@@ -202,9 +202,9 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     assert 'fence.restart_on_reopen = False' in fenced
     assert transaction.index('_run_fenced_update(') < transaction.index('_finish_execution(')
     service = _function_source(
-        'src/daecore/daemon/update_transaction.py', '_complete_service',
+        'src/daecore/daemon/update_completion.py', 'complete_service',
     )
-    assert '_complete_service(' in completion
+    assert 'complete_service(' in completion
     assert 'restart_runtime_daemon(exe)' in service
 
 

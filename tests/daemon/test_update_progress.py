@@ -19,12 +19,12 @@ def test_consoleless_nul_dispatch_cannot_allocate_a_console(tmp_path, monkeypatc
     from unittest.mock import Mock
 
     from daecore import term
-    from daecore.daemon import runtime_switch, update_ownership
+    from daecore.daemon import runtime_switch, update_journal, update_ownership
     from daecore.daemon import update_transaction as tx
     from daecore.operations import runtime
 
     request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
-    monkeypatch.setattr(tx, '_read_request', lambda _: (request, tmp_path))
+    monkeypatch.setattr(update_journal, 'read_request', lambda _: (request, tmp_path))
     monkeypatch.setattr(update_ownership, 'update_lock_path', lambda: tmp_path / 'update.lock')
     monkeypatch.setattr(runtime_switch, 'candidate_exe', lambda *args: sys.executable)
     monkeypatch.setattr(runtime, 'yield_operation_admission', contextlib.nullcontext)
@@ -69,14 +69,15 @@ import contextlib, json, subprocess, sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from daecore.daemon import update_journal, update_protocol
 from daecore.daemon import update_transaction as tx
 directory = Path(sys.argv[1])
 request = {'id': 'test', 'candidate': str(directory), 'home': str(directory)}
 run = subprocess.run
 def worker(command, **kwargs):
     assert '-u' in command
-    return run([sys.executable, '-u', '-c', sys.argv[2], str(directory), tx._sha(request)], **kwargs)
-with patch.object(tx, '_read_request', return_value=(request, directory)), \
+    return run([sys.executable, '-u', '-c', sys.argv[2], str(directory), update_protocol.digest(request)], **kwargs)
+with patch.object(update_journal, 'read_request', return_value=(request, directory)), \
      patch('daecore.daemon.update_ownership.update_lock_path', return_value=directory/'update.lock'), \
      patch('daecore.daemon.runtime_switch.candidate_exe', return_value=sys.executable), \
      patch('daecore.operations.runtime.yield_operation_admission', contextlib.nullcontext), \
@@ -115,9 +116,9 @@ print('parent-receipt-verified', flush=True)
 
 
 def test_update_stage_is_visible_without_terminal_controls(capsys):
-    from daecore.daemon.update_transaction import _progress_stage
+    from daecore.daemon.update_progress import progress_stage
 
-    _progress_stage('Backing up memories and settings')
+    progress_stage('Backing up memories and settings')
     out = capsys.readouterr().out
     assert 'Backing up memories and settings' in out
     assert '\x1b' not in out and '\r' not in out
@@ -125,7 +126,7 @@ def test_update_stage_is_visible_without_terminal_controls(capsys):
 
 def test_child_stages_stay_visible_when_the_animation_cannot_start(monkeypatch):
     from daecore import term
-    from daecore.daemon.update_transaction import _progress_stage
+    from daecore.daemon.update_progress import progress_stage
     from tests.term.streams import ColorTTY
 
     lifecycle_module = sys.modules['daecore.term.lifecycle']
@@ -138,9 +139,9 @@ def test_child_stages_stay_visible_when_the_animation_cannot_start(monkeypatch):
 
     monkeypatch.setattr(lifecycle_module, '_start_state_line', broken)
     with term.ChildFlow(stream=output):
-        _progress_stage('Preparing acceleration support')
+        progress_stage('Preparing acceleration support')
         assert 'Preparing acceleration support' in output.getvalue()
-        _progress_stage('Backing up memories and settings')
+        progress_stage('Backing up memories and settings')
         assert 'Backing up memories and settings' in output.getvalue()
 
 
@@ -153,12 +154,12 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
     from unittest.mock import Mock
 
     from daecore import term
-    from daecore.daemon import runtime_switch, update_ownership
+    from daecore.daemon import runtime_switch, update_journal, update_ownership
     from daecore.daemon import update_transaction as tx
     from daecore.operations import runtime
 
     request = {'id': 'test', 'candidate': str(tmp_path), 'home': str(tmp_path)}
-    monkeypatch.setattr(tx, '_read_request', lambda _: (request, tmp_path))
+    monkeypatch.setattr(update_journal, 'read_request', lambda _: (request, tmp_path))
     monkeypatch.setattr(update_ownership, 'update_lock_path', lambda: tmp_path/'update.lock')
     monkeypatch.setattr(runtime_switch, 'candidate_exe', lambda *args: sys.executable)
     monkeypatch.setattr(runtime, 'yield_operation_admission', contextlib.nullcontext)
@@ -188,3 +189,35 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
             else:
                 assert 'creationflags' not in calls[0]
             assert calls[0]['stdout'] is output and calls[0]['stderr'] is output
+
+
+def test_a_failure_during_recovery_is_told_once_on_the_stage_it_stopped(monkeypatch):
+    """`python -m` runs the transaction file as a second module beside the copy recovery imports,
+    and a failure raised in that copy reaches the worker's handler. Progress state kept in the file
+    would exist twice: the failure would name the wrong stage and be told again with a crash log."""
+    import importlib.util
+
+    from daecore import term
+    from daecore.daemon import update_transaction as recovery
+
+    spec = importlib.util.spec_from_file_location('update_worker', recovery.__file__)
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    told, crashes = [], []
+    monkeypatch.setattr(term, 'step', lambda level, label, **_detail: told.append((level, label)))
+    monkeypatch.setattr('daecore.observability.crash_log.write_crash_log', lambda exc, _argv: crashes.append(exc))
+
+    def raised(error):
+        try:
+            raise error
+        except Exception as exc:  # noqa: BLE001 - the handler needs what a real raise leaves behind
+            return exc
+
+    worker.update_progress.progress_stage('Recovering the interrupted update')
+    recovery.update_progress.progress_stage('Restoring the previous version and data')
+    worker.update_progress.show_failure(raised(recovery.update_progress.ShownFailure('shown where it happened')))
+    assert 'fail' not in [level for level, _label in told] and crashes == []
+
+    failure = raised(RuntimeError('restore failed'))
+    worker.update_progress.show_failure(failure)
+    assert told[-1] == ('fail', 'Restoring the previous version and data') and crashes == [failure]

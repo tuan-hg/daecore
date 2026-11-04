@@ -303,6 +303,7 @@ def run_update_transition(
 ) -> runtime_switch.ActivationOutcome:
     """Stage only, then let the exact candidate own fenced activation and data."""
     from daecore.daemon import (
+        update_journal,
         update_ownership,
         update_state,
         update_transaction,
@@ -318,7 +319,7 @@ def run_update_transition(
     try:
         if not lock.is_held or not _paths_match(str(lock.path), update_ownership.update_lock_path()):
             return runtime_switch.ActivationOutcome('refused-state', 'the supplied update lock is not held')
-        if file_probe.path_exists(update_transaction.active_path()):
+        if file_probe.path_exists(update_journal.active_path()):
             return update_transaction.recover_pending(update_lock=lock)
         with _transition_authority():
             from daecore.inference.profile import load_state_strict
@@ -353,7 +354,7 @@ def run_update_transition(
             )
             if staged.status == 'error' or staged.target_dir is None:
                 return runtime_switch.ActivationOutcome('failed', staged.detail)
-            journal_id = update_transaction.prepare_request(
+            journal_id = update_journal.prepare_request(
                 request, staged.target_dir, explicit_accelerator=request.explicit_accelerator,
             )
         notify('stage', 'Starting the update', 'progress follows below')
@@ -363,7 +364,7 @@ def run_update_transition(
         from daecore.term import reason
 
         return runtime_switch.ActivationOutcome(
-            'restoration-failed' if file_probe.path_exists(update_transaction.active_path()) else 'failed',
+            'restoration-failed' if file_probe.path_exists(update_journal.active_path()) else 'failed',
             reason(exc),
         )
     finally:
