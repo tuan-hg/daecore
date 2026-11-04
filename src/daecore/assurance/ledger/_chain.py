@@ -10,6 +10,7 @@ from daecore.assurance.events import (
     AssuranceEventType,
     AssuranceLedgerEvent,
 )
+from daecore.digests import is_sha256
 
 from . import _projections
 from ._records import (
@@ -23,7 +24,6 @@ from ._records import (
     canonical_json,
     event_from_row,
     hash_event,
-    is_sha256,
 )
 
 _HEAD = HeadFields(_HEAD_SEQUENCE_KEY, _HEAD_HASH_KEY, "assurance ledger")

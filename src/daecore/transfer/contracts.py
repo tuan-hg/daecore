@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from daecore.digests import is_sha256
 
 RECEIVE_REQUEST_FORMAT = 'daecore.transfer.receive-request'
 RECEIVE_REQUEST_VERSION = 1
@@ -53,7 +54,6 @@ MAX_VALIDATION_FACTS = 1_000_000
 SEND_WINDOW = 4
 DISK_SAFETY_MARGIN_BYTES = 256 * 1024 * 1024
 
-_HEX64 = re.compile(r'^[0-9a-f]{64}$')
 
 
 class TransferRefusal(Exception):
@@ -172,13 +172,9 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def is_hex64(value: object) -> bool:
-    return isinstance(value, str) and _HEX64.fullmatch(value) is not None
-
-
 def render_fingerprint(digest_hex: str) -> str:
     """Render a 64-hex digest as sixteen groups of four for side-by-side comparison."""
-    if not is_hex64(digest_hex):
+    if not is_sha256(digest_hex):
         raise ValueError('fingerprint must be a 64-character lowercase hex digest')
     return ' '.join(digest_hex[index:index + 4] for index in range(0, 64, 4))
 
@@ -374,9 +370,9 @@ class TransferManifest:
         }
         if set(value) != expected_keys:
             raise TransferRefusal('manifest_invalid', 'manifest fields do not match the contract')
-        if not is_hex64(value['request_id']) or not is_hex64(value['recipient_fingerprint']):
+        if not is_sha256(value['request_id']) or not is_sha256(value['recipient_fingerprint']):
             raise TransferRefusal('manifest_invalid', 'manifest identities are malformed')
-        if not is_hex64(value['payload_sha256']):
+        if not is_sha256(value['payload_sha256']):
             raise TransferRefusal('manifest_invalid', 'manifest payload digest is malformed')
         for key in ('memory_schema_version', 'encrypted_schema_version', 'chunk_count', 'total_bytes'):
             if type(value[key]) is not int or value[key] < 0:
@@ -413,7 +409,7 @@ class TransferManifest:
                 or raw['index'] != position
                 or type(raw['bytes']) is not int
                 or raw['bytes'] < 1
-                or not is_hex64(raw['sha256'])
+                or not is_sha256(raw['sha256'])
             ):
                 raise TransferRefusal('manifest_invalid', f'manifest chunk {position} is invalid')
             if raw['bytes'] > MAX_CHUNK_BYTES:
@@ -531,7 +527,6 @@ __all__ = [
     'canonical_json',
     'converted_creation_event_id',
     'format_utc',
-    'is_hex64',
     'parse_utc',
     'render_fingerprint',
     'require_manifest_counts',

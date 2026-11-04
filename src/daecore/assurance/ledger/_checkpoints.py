@@ -10,8 +10,9 @@ from daecore.assurance.events import (
     event_family,
     validate_opaque_ref,
 )
+from daecore.digests import is_sha256
 
-from ._records import CheckpointStatus, LedgerIntegrityError, event_from_row, is_sha256
+from ._records import CheckpointStatus, LedgerIntegrityError, event_from_row
 
 _KINDS = tuple(
     kind.value

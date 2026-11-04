@@ -9,16 +9,12 @@ from typing import Any
 
 from daecore.daemon.maintenance.identity import capture_installation_identity
 from daecore.daemon.maintenance.records import InstallationIdentity
+from daecore.digests import is_sha256
 from daecore.relay_support.protocol import canonical_json_bytes as _canonical_bytes
-from daecore.relay_support.protocol import is_lower_hex as _is_lower_hex
 
 
 class MaintenanceVerificationError(RuntimeError):
     """The selected installation state is not safe to reopen."""
-
-
-def _is_sha256(value: object) -> bool:
-    return _is_lower_hex(value, 64)
 
 
 def installation_identity_sha256(identity: InstallationIdentity) -> str:
@@ -72,11 +68,11 @@ def verify_reopen_state(
             raise MaintenanceVerificationError(
                 "a captured identity is selected, so no expected identity may be given"
             )
-    elif not _is_sha256(expected_identity_sha256):
+    elif not is_sha256(expected_identity_sha256):
         raise MaintenanceVerificationError(
             "expected installation identity must be an exact SHA-256 digest"
         )
-    if not _is_sha256(operation_verification_sha256):
+    if not is_sha256(operation_verification_sha256):
         raise MaintenanceVerificationError("operation verification must be an exact SHA-256 digest")
     selected = capture_installation_identity(config)
     selected_sha256 = installation_identity_sha256(selected)

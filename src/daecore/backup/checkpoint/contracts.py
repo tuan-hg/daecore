@@ -11,6 +11,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from daecore.digests import is_sha256
+
 CHECKPOINT_KIND = "daecore_canonical_checkpoint"
 CHECKPOINT_SCHEMA_VERSION = 2
 MANIFEST_NAME = "manifest.json"
@@ -25,7 +27,6 @@ MANAGED_MIN_INTERVAL = timedelta(hours=6)
 RECOVERY_PASS_AGE = timedelta(days=30)
 RECOVERY_GRACE_AGE = timedelta(days=37)
 
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _CHECKPOINT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
@@ -185,7 +186,7 @@ def validate_checkpoint_id(value: str) -> str:
 
 
 def require_digest(value: Any, *, field: str) -> str:
-    if not isinstance(value, str) or _DIGEST.fullmatch(value) is None:
+    if not is_sha256(value):
         raise CheckpointError(f"checkpoint {field} is not a SHA-256 digest")
     return value
 

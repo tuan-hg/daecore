@@ -9,6 +9,7 @@ from enum import Enum
 
 from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.providers import ObservationVerdict, normalize_counts, normalize_details
+from daecore.digests import is_sha256
 
 DOCTOR_JSON_SCHEMA_VERSION = 10
 # The instants ``doctor --json`` shows in local time; observation records and scan digests keep UTC.
@@ -122,14 +123,13 @@ class CheckSummary:
     areas: tuple[AreaResult, ...]
 
 
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")
 
 
 def _require_digest(value: str | None, field: str, *, optional: bool = False) -> None:
     if value is None and optional:
         return
-    if not isinstance(value, str) or _DIGEST.fullmatch(value) is None:
+    if not is_sha256(value):
         raise ValueError(f"{field} must be a lowercase SHA-256 digest")
 
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.memory.records.schema import format_time
 from daecore.memory.records.succession import (
@@ -66,7 +67,7 @@ class ErasureTarget:
             EvidenceKind.MEMORY,
             operation='permanent erasure target',
         )
-        if re.fullmatch(r'[0-9a-f]{64}', self.incarnation_id) is None:
+        if not is_sha256(self.incarnation_id):
             raise ValueError(
                 'erasure target incarnation must be 64 lowercase hex characters'
             )

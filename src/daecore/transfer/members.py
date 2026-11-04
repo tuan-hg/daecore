@@ -20,6 +20,7 @@ from collections.abc import Iterable, Iterator
 from datetime import datetime
 from typing import Any
 
+from daecore.digests import is_sha256
 from daecore.memory.canonical.reference_cleanup import (
     map_citation_references,
     map_event_metadata_references,
@@ -455,7 +456,7 @@ class MemberValidator:
                 if set(data) != {'family_id', 'comparison_key'}:
                     raise ValueError('invalid exclusion family fields')
                 encoded = data['comparison_key']
-                if not isinstance(encoded, str) or re.fullmatch('[0-9a-f]{64}', encoded) is None:
+                if not is_sha256(encoded):
                     raise ValueError('invalid comparison key')
                 key = bytes.fromhex(encoded)
                 family = comparison_family_id(key)

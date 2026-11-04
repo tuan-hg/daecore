@@ -8,12 +8,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from daecore.digests import is_sha256
 from daecore.transfer.contracts import (
     PUBLICATION_COUNT_KEYS,
     PUBLICATION_RECEIPT_SCHEMA_VERSION,
     TransferRefusal,
     canonical_json,
-    is_hex64,
 )
 
 _IDENTITY_FIELDS = frozenset({
@@ -104,7 +104,7 @@ def validate_publication_identity(value: object) -> dict[str, Any]:
         'event_payloads_sha256',
         'index_memory_ids_sha256',
     )
-    if any(not is_hex64(value.get(field)) for field in digest_fields):
+    if any(not is_sha256(value.get(field)) for field in digest_fields):
         raise TransferRefusal('receipt_invalid', 'publication digest is malformed')
     if value['index_memory_ids_sha256'] != value['current_ids_sha256']:
         raise TransferRefusal('receipt_invalid', 'served index identities differ from current memory')
@@ -112,7 +112,7 @@ def validate_publication_identity(value: object) -> dict[str, Any]:
         inventory = value[key]
         if (not isinstance(inventory, dict) or set(inventory) != {'families', 'markers', 'cancellations', 'sha256'}
                 or any(type(inventory[field]) is not int or inventory[field] < 0 for field in ('families', 'markers', 'cancellations'))
-                or inventory['families'] > inventory['markers'] or not is_hex64(inventory['sha256'])):
+                or inventory['families'] > inventory['markers'] or not is_sha256(inventory['sha256'])):
             raise TransferRefusal('receipt_invalid', 'publication exclusion inventory is invalid')
     if any(value['accepted_exclusions'][field] > value['exclusion_authority'][field]
            for field in ('families', 'markers', 'cancellations')):
@@ -120,7 +120,7 @@ def validate_publication_identity(value: object) -> dict[str, Any]:
     recovered = value['cancellation_recovery']
     if (not isinstance(recovered, dict) or set(recovered) != {'events', 'event_ids_sha256'}
             or type(recovered['events']) is not int or not 0 <= recovered['events'] <= counts['events']
-            or not is_hex64(recovered['event_ids_sha256'])
+            or not is_sha256(recovered['event_ids_sha256'])
             or recovered['events'] == 0 and recovered['event_ids_sha256'] != identity_sha256(())
             or recovered['events'] > 0 and value['exclusion_authority']['cancellations'] == 0):
         raise TransferRefusal('receipt_invalid', 'publication cancellation recovery accounting is invalid')

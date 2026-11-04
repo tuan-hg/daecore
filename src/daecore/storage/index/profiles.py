@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import file_probe
+from daecore.digests import is_sha256
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 from daecore.storage.index.metadata import get_meta
 from daecore.storage.index.model_policy import EMBED_DIM
@@ -41,11 +42,7 @@ def _geometry_contract_faults(conn: sqlite3.Connection) -> list[str]:
         if get_meta(conn, key) != value
     ]
     counter_sha = get_meta(conn, "passage_counter_sha256")
-    if (
-        counter_sha is None
-        or len(counter_sha) != 64
-        or any(char not in "0123456789abcdef" for char in counter_sha)
-    ):
+    if not is_sha256(counter_sha):
         faults.append(f"passage_counter_sha256={counter_sha!r} (expected SHA-256)")
     total_tokens = get_meta(conn, "passage_total_tokens")
     try:

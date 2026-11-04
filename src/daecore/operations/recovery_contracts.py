@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from daecore.digests import is_sha256
 from daecore.operations.context import OperationContext
 
 
@@ -36,11 +37,7 @@ class OperationRecoveryRequest:
                 raise OperationRecoveryError(f"operation recovery {name} is invalid")
         for name in ("manifest_hash", "frozen_identity_sha256"):
             value = getattr(self, name)
-            if (
-                not isinstance(value, str)
-                or len(value) != 64
-                or any(ch not in "0123456789abcdef" for ch in value)
-            ):
+            if not is_sha256(value):
                 raise OperationRecoveryError(f"operation recovery {name} is invalid")
 
     def as_dict(self) -> dict[str, str]:
@@ -109,17 +106,10 @@ class OperationRecoveryPlan:
             )
         for name in ("artifact_sha256",):
             value = getattr(self, name)
-            if (
-                not isinstance(value, str)
-                or len(value) != 64
-                or any(ch not in "0123456789abcdef" for ch in value)
-            ):
+            if not is_sha256(value):
                 raise OperationRecoveryError(f"operation recovery {name} is invalid")
         if self.expected_identity_sha256 is not None:
-            value = self.expected_identity_sha256
-            if len(value) != 64 or any(
-                ch not in "0123456789abcdef" for ch in value
-            ):
+            if not is_sha256(self.expected_identity_sha256):
                 raise OperationRecoveryError(
                     "operation recovery expected_identity_sha256 is invalid"
                 )
@@ -174,10 +164,7 @@ class OperationRecoveryVerification:
             "expected_identity_sha256",
             "operation_verification_sha256",
         ):
-            value = getattr(self, name)
-            if not isinstance(value, str) or len(value) != 64 or any(
-                ch not in "0123456789abcdef" for ch in value
-            ):
+            if not is_sha256(getattr(self, name)):
                 raise OperationRecoveryError(
                     f"operation recovery {name} is invalid"
                 )

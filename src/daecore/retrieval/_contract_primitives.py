@@ -83,10 +83,6 @@ def integer(value: object, *, field: str, minimum: int = 0) -> int:
     return value
 
 
-def is_sha256(value: object) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
-
-
 def require_object(value: object, *, field: str) -> None:
     if not isinstance(value, dict):
         raise RetrievalContractError(f'{field} must be an object')

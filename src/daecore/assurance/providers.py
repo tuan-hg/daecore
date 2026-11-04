@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,8 +17,7 @@ from daecore.assurance.events import (
     validate_opaque_ref,
     validate_scope_ref,
 )
-
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+from daecore.digests import is_sha256
 
 
 def normalize_counts(
@@ -114,7 +112,7 @@ class ProviderResult:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "details", normalize_details(self.details))
-        if not _SHA256.fullmatch(self.evidence_digest):
+        if not is_sha256(self.evidence_digest):
             raise ValueError("provider evidence_digest must be a lowercase SHA-256 digest")
         if self.reason_code is not None:
             validate_opaque_ref(self.reason_code, field="reason_code")

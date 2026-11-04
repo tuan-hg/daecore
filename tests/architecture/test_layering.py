@@ -47,7 +47,7 @@ ROOT_LEAVES = _census.ROOT_LEAVES
 # Leaves other leaves may import at module level. The only foundation edges
 # among these leaves are named below; the import-loop guard also checks them.
 LEAF_IMPORTABLE_LEAVES = {
-    "_exclusive_lock", "disk_capacity", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_probe", "file_read", "input_budget",
+    "_exclusive_lock", "digests", "disk_capacity", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_probe", "file_read", "input_budget",
     "live_output", "named_references", "private_files", "relay_support", "runtime_use", "sqlite_identity", "sqlite_space",
 }
 

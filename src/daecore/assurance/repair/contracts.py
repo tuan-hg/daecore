@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 
+from daecore.digests import is_sha256
 from daecore.operations.contract import Authority, AuthorityClaim, Effect
 
 _STABLE_ID = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$")
@@ -35,7 +36,7 @@ class VerificationResult:
     reason_code: str
 
     def __post_init__(self) -> None:
-        if not re.fullmatch(r"[0-9a-f]{64}", self.evidence_digest):
+        if not is_sha256(self.evidence_digest):
             raise ValueError("verification evidence must be a lowercase SHA-256 digest")
         _stable_id(self.reason_code, field="verification reason_code")
 

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
+from daecore.digests import is_sha256
 from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
 from daecore.documents.identity import document_id
 from daecore.documents.outline import DocumentOutline, outline_document
@@ -40,7 +41,6 @@ from daecore.storage.index.document_writers import (
 )
 
 _DIGEST_PREFIX = 'sha256:'
-_HEX = frozenset('0123456789abcdef')
 MAX_CACHED_FILES = 8
 # Source-file resource cap: the most one host note file may hold for Daecore to
 # read it whole. A file is mirrored as passages, each bounded separately by the
@@ -90,7 +90,7 @@ def mirrored_digest(record: Any) -> str | None:
     if not isinstance(value, str) or not value.startswith(_DIGEST_PREFIX):
         return None
     digest = value[len(_DIGEST_PREFIX):]
-    return digest if len(digest) == 64 and set(digest) <= _HEX else None
+    return digest if is_sha256(digest) else None
 
 
 def _host_bytes(record: Any) -> bytes | None:

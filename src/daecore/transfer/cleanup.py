@@ -8,8 +8,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from daecore import exception_text, file_probe
+from daecore.digests import is_sha256
 from daecore.operation_files import WorkArea, WorkResult
-from daecore.transfer.contracts import TransferRefusal, is_hex64
+from daecore.transfer.contracts import TransferRefusal
 from daecore.transfer.request import (
     PHASE_BOUND,
     PHASE_LISTENING,
@@ -48,7 +49,7 @@ def temporary_tls_files(home: Path, request_id: str, certificate: bytes, private
     ready lifetime, never the request's longer resumable lifetime. A failed
     removal refuses listener startup.
     """
-    if not is_hex64(request_id):
+    if not is_sha256(request_id):
         raise ValueError('transfer request id is invalid')
     group = None
     try:
@@ -138,7 +139,7 @@ def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[Wor
                         or getattr(info, 'st_file_attributes', 0) & 0x400):
                     raise OSError('transfer cleanup cursor was linked or replaced')
                 after = cursor.read_text(encoding='ascii').strip()
-                if not is_hex64(after):
+                if not is_sha256(after):
                     after = ''
             except FileNotFoundError:
                 pass

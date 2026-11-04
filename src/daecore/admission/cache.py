@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
+from daecore.digests import is_sha256
 from daecore.disk_capacity import free_bytes, logical_file_bytes
 from daecore.paths import home
 from daecore.sqlite_space import database_family_paths, observe_pages, reclaim_pages
@@ -617,11 +618,7 @@ def _cache_key(input_sha256: str, policy_fingerprint: str) -> str:
 
 
 def _validate_sha256(value: object, label: str) -> None:
-    if (
-        not isinstance(value, str)
-        or len(value) != 64
-        or any(character not in "0123456789abcdef" for character in value)
-    ):
+    if not is_sha256(value):
         raise ValueError(f"{label} SHA-256 is malformed")
 
 

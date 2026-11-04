@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from daecore.digests import is_sha256
 from daecore.time_utils import format_time, parse_time
 
 EVENT_SCHEMA_VERSION = 1
@@ -156,7 +157,6 @@ _SENSITIVE_SUFFIXES = (
 _PRIVATE_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/(?:home|Users|var|tmp)/|~[\\/])")
 _SCOPE_REF = re.compile(r"^[a-z0-9][a-z0-9:._-]{0,127}$")
 _OPAQUE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 _REQUIRED_FIELDS = {
     AssuranceEventFamily.DECISION: frozenset({"decision_kind", "outcome"}),
@@ -360,7 +360,7 @@ def _validate_heartbeat_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
             + ", ".join(unexpected)
         )
     root = normalized["heartbeat_root"]
-    if not isinstance(root, str) or not _DIGEST.fullmatch(root):
+    if not is_sha256(root):
         raise EvidencePrivacyError(
             "heartbeat_root must be a lowercase SHA-256 digest"
         )
@@ -456,7 +456,7 @@ def validate_event_payload(
         if key in _REFERENCE_FIELDS:
             validate_opaque_ref(value, field=key)
         elif key in _DIGEST_FIELDS:
-            if not isinstance(value, str) or not _DIGEST.fullmatch(value):
+            if not is_sha256(value):
                 raise EvidencePrivacyError(f"{key} must be a lowercase SHA-256 digest")
         elif key in _TIMESTAMP_FIELDS:
             parsed = parse_time(value)

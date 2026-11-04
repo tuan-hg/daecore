@@ -14,9 +14,9 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import ProviderResult
+from daecore.digests import is_sha256
 from daecore.file_hash import sha256_file
 
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$")
 _PRIVATE_PATH = re.compile(
     r"(?:^|\s)(?:[A-Za-z]:[\\/]|\\\\|/(?:home|Users|var|tmp)(?:[\\/]|$)|~[\\/])"
@@ -126,7 +126,7 @@ class CampaignEstimate:
     scratch_bytes: int = 0
 
     def __post_init__(self) -> None:
-        if _DIGEST.fullmatch(self.identity_digest) is None:
+        if not is_sha256(self.identity_digest):
             raise ValueError("Doctor estimate identity must be a lowercase SHA-256 digest")
         if isinstance(self.work_units, bool) or self.work_units <= 0:
             raise ValueError("Doctor provider work must be a positive integer")

@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from itertools import chain, islice
 from typing import Any, Literal
 
+from daecore.digests import is_sha256
 from daecore.documents.outline import DocumentOutline, HeadingLocator, OutlineEntry, match_heading
 from daecore.documents.text import TextPositions
 
@@ -116,11 +117,10 @@ LOCATOR_FIELDS = frozenset({
 _HEADING_FIELDS = frozenset({
     'path', 'duplicate', 'slug', 'own_fingerprint', 'body_fingerprint', 'ordinal', 'heading_count',
 })
-_DIGEST = re.compile(r'[0-9a-f]{64}\Z')
 
 
 def _digest(value: Any, name: str) -> bytes:
-    if not isinstance(value, str) or _DIGEST.match(value) is None:
+    if not is_sha256(value):
         raise ValueError(f'locator {name} must be a 64-character hexadecimal digest')
     return bytes.fromhex(value)
 

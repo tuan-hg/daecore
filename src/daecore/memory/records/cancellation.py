@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import secrets
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 
+from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, derive, require_canonical_kind
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_occurrences import (
@@ -33,7 +33,6 @@ from daecore.memory.records.succession import (
 from daecore.time_utils import format_time, parse_time
 
 CANCELLATION_SCHEMA_VERSION = 1
-_HEX = re.compile(r'[0-9a-f]{64}')
 
 
 def _digest(value):
@@ -42,7 +41,7 @@ def _digest(value):
 
 
 def _hex(value):
-    if not isinstance(value, str) or _HEX.fullmatch(value) is None:
+    if not is_sha256(value):
         raise ValueError('a cancellation commitment must be 64 lowercase hex characters')
     return value
 

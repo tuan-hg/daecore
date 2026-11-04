@@ -23,6 +23,7 @@ from typing import Any
 
 from daecore import file_probe
 from daecore._exclusive_lock import LockHeldError
+from daecore.digests import is_sha256
 from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.paths import TRANSFER_WORK_KIND, transfer_request_directory, transfer_state_paths
 from daecore.relay_support.protocol import is_lower_hex
@@ -39,7 +40,6 @@ from daecore.transfer.contracts import (
     bounded_json_loads,
     canonical_json,
     format_utc,
-    is_hex64,
     parse_utc,
     sha256_hex,
 )
@@ -62,7 +62,7 @@ def transfer_root(home: Path) -> Path:
 
 
 def request_dir(home: Path, request_id: str) -> Path:
-    if not is_hex64(request_id):
+    if not is_sha256(request_id):
         raise TransferError('transfer request id is invalid')
     try:
         return transfer_request_directory(home, request_id)
@@ -75,7 +75,7 @@ def state_path(home: Path, request_id: str) -> Path:
 
 
 def receipt_path(home: Path, request_id: str) -> Path:
-    if not is_hex64(request_id):
+    if not is_sha256(request_id):
         raise TransferError('transfer request id is invalid')
     return transfer_root(home) / RECEIPT_DIRNAME / f'{request_id}.json'
 
@@ -264,7 +264,7 @@ def parse_receive_request(raw: bytes) -> ReceiveRequest:
             f'receive-request version {payload["version"]!r} is not supported by this Daecore',
         )
     request_id = payload['request_id']
-    if not is_hex64(request_id):
+    if not is_sha256(request_id):
         raise TransferRefusal('receive_file_invalid', 'request id is malformed')
     expires_at = parse_utc(payload['expires_at'])
     if expires_at is None:
@@ -297,7 +297,7 @@ def parse_receive_request(raw: bytes) -> ReceiveRequest:
         certificate_der = base64.b64decode(payload['certificate'], validate=True)
     except (TypeError, ValueError) as exc:
         raise TransferRefusal('receive_file_invalid', 'certificate is malformed') from exc
-    if not is_hex64(payload['certificate_sha256']) or not is_hex64(payload['recipient_fingerprint']):
+    if not is_sha256(payload['certificate_sha256']) or not is_sha256(payload['recipient_fingerprint']):
         raise TransferRefusal('receive_file_invalid', 'fingerprints are malformed')
     if sha256_hex(certificate_der) != payload['certificate_sha256']:
         raise TransferRefusal('receive_file_modified', 'certificate does not match its digest')
@@ -365,7 +365,7 @@ def _checked_authority_admission(value, manifest_digest):
                                   'authority_existed', 'authority_generation', 'checked_sources_sha256'}
                 or manifest_digest is None or value['manifest_digest'] != manifest_digest
                 or not is_lower_hex(value['operation_id'], 32) or not is_lower_hex(value['journal_id'], 32)
-                or not is_hex64(value['checked_sources_sha256'])
+                or not is_sha256(value['checked_sources_sha256'])
                 or not isinstance(value['arrival_at'], str)
                 or type(value['authority_existed']) is not bool
                 or type(value['authority_generation']) is not int or value['authority_generation'] < 0
@@ -469,7 +469,7 @@ class ReceiveRequestState:
     @classmethod
     def open(cls, home: Path, key: bytes, request_id: str, *, read_only: bool = False,
              timeout: float = 10.0) -> ReceiveRequestState:
-        if not is_hex64(request_id):
+        if not is_sha256(request_id):
             raise TransferError('transfer request id is invalid')
         area = WorkArea(home)
         target = state_path(area.home, request_id)
@@ -795,7 +795,7 @@ class RequestCleanupPending(OSError):
 
 def remove_request_state(home: Path, request_id: str, *, timeout: float = 10.0) -> WorkResult:
     """Release the final dependency; failed deletion remains scheduled work."""
-    if not is_hex64(request_id):
+    if not is_sha256(request_id):
         raise TransferError('transfer request id is invalid')
     area = WorkArea(home)
     try:

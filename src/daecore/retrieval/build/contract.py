@@ -11,16 +11,9 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
 from daecore.chunk_identity import canonical_json, sha256_text
+from daecore.digests import is_sha256
 
 BUILD_STATE_VERSION = 8
-
-
-def _is_sha256(value: str) -> bool:
-    return (
-        len(value) == 64
-        and value == value.lower()
-        and all(ch in "0123456789abcdef" for ch in value)
-    )
 
 
 def embedding_semantic_sha256(
@@ -72,7 +65,7 @@ class ArtifactDigest:
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
             raise ValueError("artifact name must not be empty")
-        if not _is_sha256(self.sha256):
+        if not is_sha256(self.sha256):
             raise ValueError("artifact sha256 must be 64 lowercase hexadecimal characters")
 
 
@@ -135,9 +128,9 @@ class BuildSemanticContract:
             < 1
         ):
             raise ValueError("embedder geometry must be positive")
-        if not _is_sha256(self.resolved_config_sha256):
+        if not is_sha256(self.resolved_config_sha256):
             raise ValueError("resolved config sha256 must be 64 lowercase hexadecimal characters")
-        if not _is_sha256(self.passage_counter_sha256):
+        if not is_sha256(self.passage_counter_sha256):
             raise ValueError("passage counter sha256 must be a SHA-256 digest")
         if not self.index_schema_version or not self.embedder_model or not self.precision:
             raise ValueError("schema, embedder model, and precision must not be empty")
@@ -210,7 +203,7 @@ class SourceSnapshotItem:
     def __post_init__(self) -> None:
         if not self.workspace_id or not self.source_name or not self.normalized_path:
             raise ValueError("source identity fields must not be empty")
-        if not _is_sha256(self.content_sha256):
+        if not is_sha256(self.content_sha256):
             raise ValueError(
                 "source content sha256 must be 64 lowercase hexadecimal characters"
             )

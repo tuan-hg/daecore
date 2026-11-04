@@ -23,6 +23,7 @@ from daecore.assurance.repair.registry import (
     RepairInvocation,
     RepairRegistry,
 )
+from daecore.digests import is_sha256
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -79,14 +80,6 @@ class RepairWork:
 def _identity(prefix: str, *parts: str) -> str:
     material = "\x00".join(parts).encode("utf-8")
     return f"{prefix}-{hashlib.sha256(material).hexdigest()[:40]}"
-
-
-def _is_digest(value: object) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) == 64
-        and all(character in "0123456789abcdef" for character in value)
-    )
 
 
 class RepairEngine:
@@ -207,7 +200,7 @@ class RepairEngine:
             precondition = binding.precondition.fingerprint(invocation)
         except Exception:  # noqa: BLE001 - an unavailable precondition refuses the repair
             self._refuse(occurrence_id, "precondition_unavailable")
-        if not _is_digest(precondition):
+        if not is_sha256(precondition):
             self._refuse(occurrence_id, "precondition_invalid")
         assert isinstance(precondition, str)
 

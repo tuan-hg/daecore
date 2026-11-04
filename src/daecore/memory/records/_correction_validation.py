@@ -1,9 +1,9 @@
 """Validate correction snapshots, participant events and readoption history."""
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
+from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.memory.records.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
 from daecore.memory.records.contracts import (
@@ -37,7 +37,7 @@ _OCCURRENCE_BINDING_FIELDS = frozenset({
 
 
 def _instance(value: object) -> None:
-    if not isinstance(value, str) or re.fullmatch(r'[0-9a-f]{64}', value) is None:
+    if not is_sha256(value):
         raise CorrectionHistoryError('a correction participant needs its exact saved instance')
 
 

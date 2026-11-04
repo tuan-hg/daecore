@@ -21,6 +21,7 @@ from typing import Any
 
 from daecore import disk_capacity, exception_text, file_probe, term
 from daecore._exclusive_lock import lock_fault
+from daecore.digests import is_sha256
 from daecore.memory.canonical.access_lock import shown_message
 from daecore.time_utils import format_time
 from daecore.transfer.cleanup import receive_lock
@@ -33,7 +34,6 @@ from daecore.transfer.contracts import (
     TransferOutcome,
     TransferRecoveryRequired,
     TransferRefusal,
-    is_hex64,
     transfer_fingerprint,
 )
 from daecore.transfer.members import REPAIR_DOCTOR
@@ -638,7 +638,7 @@ def _exchange(session: _Session, tls: ssl.SSLSocket) -> None:
 
     hello = _read(tls, request, {'hello'})
     session_tag = hello.get('session_tag')
-    if not is_hex64(session_tag):
+    if not is_sha256(session_tag):
         raise TransferRefusal('frame_invalid', 'hello frame is invalid')
     if hello.get('recipient_fingerprint') != request.recipient_fingerprint:
         raise TransferRefusal('request_mismatch', 'the sender holds a different receive request')

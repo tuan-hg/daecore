@@ -12,6 +12,7 @@ from daecore.chunk_identity import (
     sha256_text,
     stable_qrel_target_id,
 )
+from daecore.digests import is_sha256
 from daecore.documents.identity import normalize_path
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
 from daecore.schema_versions import INDEX_SCHEMA_VERSION as SCHEMA_VERSION
@@ -71,12 +72,11 @@ def drop_digest_storage(row: dict) -> dict:
     return row
 
 
-_DIGEST_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 def digest_bytes(name: str, value: object) -> bytes:
     """The 32 bytes of one lowercase hex SHA-256 identity, refused otherwise."""
-    if not isinstance(value, str) or _DIGEST_HEX.fullmatch(value) is None:
+    if not is_sha256(value):
         raise ValueError(f"{name} must be a lowercase SHA-256 hex digest")
     return bytes.fromhex(value)
 
@@ -439,7 +439,7 @@ def memory_projection_identity(
 
     if not str(memory_id).strip():
         raise ValueError("memory_id must not be empty")
-    if re.fullmatch(r"[0-9a-f]{64}", correction_revision_identity) is None:
+    if not is_sha256(correction_revision_identity):
         raise ValueError("correction_revision_identity must be a SHA-256 digest")
     normalized = normalize_content(content)
     source_uid = sha256_text(f"memory_source_uid.v1\n{memory_id}")

@@ -9,12 +9,12 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from itertools import chain
 
+from daecore.digests import is_sha256
 from daecore.retrieval.build.contract import (
     BUILD_STATE_VERSION,
     BuildSemanticContract,
     SourceRevision,
     SourceSnapshotItem,
-    _is_sha256,
 )
 from daecore.storage.index.document_reads import document_membership, document_payload_membership
 from daecore.storage.index.document_schema import document_integrity_faults
@@ -292,9 +292,9 @@ def read_build_manifest(conn: sqlite3.Connection) -> BuildManifest:
     )
     if not manifest.build_id or not manifest.phase or not manifest.started_at:
         raise BuildStateIntegrityError("candidate build manifest has empty identity fields")
-    if not _is_sha256(manifest.semantic_contract_sha256):
+    if not is_sha256(manifest.semantic_contract_sha256):
         raise BuildStateIntegrityError("candidate semantic contract hash is malformed")
-    if not _is_sha256(manifest.source_revision_sha256):
+    if not is_sha256(manifest.source_revision_sha256):
         raise BuildStateIntegrityError("candidate source revision hash is malformed")
     observed_contract_hash = hashlib.sha256(
         manifest.semantic_contract_json.encode("utf-8")
@@ -428,7 +428,7 @@ def read_stage(conn: sqlite3.Connection, stage: str) -> BuildStage | None:
         not result.stage
         or not result.completed_at
         or result.item_count < 0
-        or not _is_sha256(result.membership_sha256)
+        or not is_sha256(result.membership_sha256)
     ):
         raise BuildStateIntegrityError(f"completed stage {stage!r} is malformed")
     return result
@@ -522,7 +522,7 @@ def record_publication_phase(
         raise ValueError("publication phase must not be empty")
     if source_basis is not None and source_basis not in {'live', 'captured'}:
         raise ValueError('publication source basis must be live or captured')
-    if inventory_sha256 is not None and not _is_sha256(inventory_sha256):
+    if inventory_sha256 is not None and not is_sha256(inventory_sha256):
         raise ValueError(
             "publication inventory_sha256 must be 64 lowercase hexadecimal characters"
         )
@@ -673,7 +673,7 @@ def _parse_finalized_build_receipt(raw: str) -> FinalizedBuildReceipt:
         receipt.rows_sha256,
         receipt.vectors_sha256,
     ):
-        if not _is_sha256(value):
+        if not is_sha256(value):
             raise BuildStateIntegrityError("finalized build receipt has a malformed hash")
     return receipt
 

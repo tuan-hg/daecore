@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from types import MappingProxyType
 
+from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.memory.records.cancellation import Cancellation, ordered_cancellations
 from daecore.memory.records.exclusion_identity import (
@@ -24,12 +25,11 @@ from daecore.memory.records.succession import (
 )
 from daecore.time_utils import format_time, parse_time
 
-_HEX = re.compile(r'[0-9a-f]{64}')
 _REQUEST = re.compile(r'fg_[0-9a-f]{32}')
 
 
 def _hex(value: object) -> str:
-    if not isinstance(value, str) or _HEX.fullmatch(value) is None:
+    if not is_sha256(value):
         raise ValueError('exclusion identity must be 64 lowercase hex characters')
     return value
 

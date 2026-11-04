@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import hmac
 import json
-import re
 import secrets
 from collections.abc import Iterable
 from datetime import datetime
 
+from daecore.digests import is_sha256
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.memory.records.revisions import (
@@ -19,12 +19,11 @@ from daecore.memory.records.revisions import (
 from daecore.memory.records.schema import parse_time
 
 PUBLICATION_EPOCH_KEY = 'memory_publication_epoch'
-_EPOCH = re.compile(r'[0-9a-f]{64}\Z')
 _MAX_REVISION = (1 << 63) - 1
 
 
 def checked_epoch(value) -> str:
-    if not isinstance(value, str) or _EPOCH.fullmatch(value) is None:
+    if not is_sha256(value):
         raise MemoryStoreIntegrityError('the memory publication epoch is missing or malformed')
     return value
 

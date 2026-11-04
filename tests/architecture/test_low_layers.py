@@ -43,6 +43,7 @@ MODULE_LEVEL = {
         # Citation locators use the document locator grammar.
         'daecore.documents.locators',
         'daecore.documents.outline',
+        'daecore.digests',  # One spelling of a stored digest; it loads nothing else.
         'daecore.evidence_identity',
         'daecore.evidence_dates',  # Shared date shape; it loads no memory or storage owner.
         'daecore.schema_versions',

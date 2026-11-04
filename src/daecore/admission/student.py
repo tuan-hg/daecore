@@ -18,6 +18,8 @@ from functools import cache
 from importlib import resources
 from typing import Literal
 
+from daecore.digests import is_sha256
+
 StudentBand = Literal["admit", "abstain"]
 # Historical wording is bound into the packaged student's eligible-reason
 # vocabulary. It names ordinary prose routing; directory shortcuts are retired.
@@ -190,7 +192,7 @@ class StudentModel:
         if not isinstance(receipt, Mapping):
             raise ValueError("admission student training receipt is missing")
         for key in ("train_identity_sha256", "calibration_identity_sha256"):
-            if not _is_sha256(receipt.get(key)):
+            if not is_sha256(receipt.get(key)):
                 raise ValueError(f"admission student {key} is malformed")
 
         return cls(
@@ -360,14 +362,6 @@ def _canonical_sha256(payload: Mapping[str, object]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _is_sha256(value: object) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) == 64
-        and all(character in "0123456789abcdef" for character in value)
-    )
-
-
 def _verify_student_provenance(
     artifact_bytes: bytes,
     model: StudentModel,
@@ -378,7 +372,7 @@ def _verify_student_provenance(
     if provenance.get("schema") != _PROVENANCE_SCHEMA:
         return False
     claimed = provenance.get("payload_sha256")
-    if not _is_sha256(claimed):
+    if not is_sha256(claimed):
         return False
     material = dict(provenance)
     material.pop("payload_sha256", None)
@@ -499,7 +493,7 @@ def _verify_student_provenance(
             "stage2_runtime_qualification",
             "stage3_support_qualification",
         }
-        and all(_is_sha256(value) for value in reports.values())
+        and all(is_sha256(value) for value in reports.values())
     )
 
 

@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import re
 
+from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 
 _LEGACY_INSTANCE_DOMAIN = b'daecore-owned-erasure-incarnation-v1:'
@@ -18,7 +18,7 @@ def _reference(record_id: str) -> bytes:
 
 
 def _instance(incarnation_id: str) -> bytes:
-    if not isinstance(incarnation_id, str) or re.fullmatch(r'[0-9a-f]{64}', incarnation_id) is None:
+    if not is_sha256(incarnation_id):
         raise ValueError('erasure marker incarnation must be 64 lowercase hex characters')
     return bytes.fromhex(incarnation_id)
 

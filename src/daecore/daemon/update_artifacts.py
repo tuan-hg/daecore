@@ -21,6 +21,7 @@ from daecore.daemon.update_protocol import PROTOCOL_VERSION
 from daecore.daemon.update_protocol import REQUEST_KEYS as _REQUEST_KEYS
 from daecore.daemon.update_protocol import digest as _sha
 from daecore.daemon.update_protocol import write_record as _write
+from daecore.digests import is_sha256
 
 _COMPLETED_RESULTS_KEPT = 5
 
@@ -121,7 +122,7 @@ class _Receipt:
                 or 'repair' in result and not isinstance(result['repair'], str)
                 or not isinstance(durations, dict)
                 or any(not isinstance(phase, str) or type(ms) not in (int, float) for phase, ms in durations.items())
-                or not re.fullmatch('[0-9a-f]{64}', str(result.get('model_fingerprint', '0' * 64)))):
+                or not is_sha256(str(result.get('model_fingerprint', '0' * 64)))):
             raise RuntimeError('update result has an invalid terminal format')
 
     def child_succeeded(self, child_exit) -> bool:

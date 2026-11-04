@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from daecore.digests import is_sha256
+
 from ._contract_primitives import (
     CHANNEL_KEYS,
     CHANNEL_STATE_KEYS,
@@ -14,7 +16,6 @@ from ._contract_primitives import (
     closed_keys,
     exact_keys,
     integer,
-    is_sha256,
     nullable_object,
     nullable_string,
     require_object,
@@ -80,9 +81,7 @@ def validate_ranking(ranking: dict[str, Any]) -> None:
     if generation is not None:
         integer(generation, field='ranking generation')
     identity = ranking.get('identity')
-    if not isinstance(identity, str) or len(identity) != 64 or any(
-        char not in '0123456789abcdef' for char in identity
-    ):
+    if not is_sha256(identity):
         raise RetrievalContractError('ranking identity must be a full lowercase SHA-256')
 
 

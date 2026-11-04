@@ -15,6 +15,7 @@ from daecore.assurance.events import (
     validate_opaque_ref,
     validate_scope_ref,
 )
+from daecore.digests import is_sha256
 from daecore.time_utils import format_time, parse_time
 
 GENESIS_HASH = "0" * 64
@@ -101,14 +102,6 @@ class CheckpointStatus:
 
 def canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def is_sha256(value: object) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) == 64
-        and all(character in "0123456789abcdef" for character in value)
-    )
 
 
 def hash_event(

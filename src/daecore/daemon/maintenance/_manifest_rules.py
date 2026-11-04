@@ -4,8 +4,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Final
 
+from daecore.digests import is_sha256
 from daecore.operations.contract import OperationPolicyBinding, Posture
-from daecore.relay_support.protocol import is_lower_hex as _is_lower_hex
 from daecore.time_utils import format_time, utc_now
 
 from ._manifest_errors import MaintenanceManifestConflictError
@@ -192,7 +192,7 @@ def _require_adoption_target(manifest, lease, decision) -> None:
         raise MaintenanceManifestConflictError(
             "recovery disposition does not authorize the requested resume phase"
         )
-    if not _is_lower_hex(evidence_sha256, 64):
+    if not is_sha256(evidence_sha256):
         raise MaintenanceManifestConflictError("recovery evidence hash is invalid")
     if disposition is RecoveryDisposition.ROLL_FORWARD and manifest.frozen_identity is None:
         raise MaintenanceManifestConflictError("roll-forward recovery requires a frozen identity")
@@ -312,7 +312,7 @@ def _transition_verification(
     verification_sha256: str | None,
 ) -> str | None:
     if target_phase is MaintenancePhase.REOPENING:
-        if not _is_lower_hex(verification_sha256, 64):
+        if not is_sha256(verification_sha256):
             raise MaintenanceManifestConflictError("reopening requires exact verification evidence")
         return verification_sha256
     if verification_sha256 is not None:

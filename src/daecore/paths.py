@@ -13,6 +13,7 @@ import stat
 from pathlib import Path
 
 from daecore import exception_text, file_probe
+from daecore.digests import is_sha256
 from daecore.relay_support.identity import daecore_home
 
 
@@ -181,7 +182,7 @@ def _transfer_directory(path: Path) -> bool:
 
 def transfer_request_directory(home: Path, request_id: str) -> Path:
     """Resolve a receive request's payload inside its work group."""
-    if len(request_id) != 64 or any(c not in '0123456789abcdef' for c in request_id):
+    if not is_sha256(request_id):
         raise ValueError('transfer request id is invalid')
     root = Path(home).resolve() / 'work'
     group = root / f'{TRANSFER_WORK_KIND}-{request_id}'
@@ -215,7 +216,7 @@ def transfer_state_paths(home: Path, *, on_error=None) -> list[Path]:
                 if not child.name.startswith(prefix):
                     continue
                 request_id = child.name.removeprefix(prefix)
-                if len(request_id) != 64 or any(c not in '0123456789abcdef' for c in request_id):
+                if not is_sha256(request_id):
                     continue
                 # Unrelated work and fixed coordination do not use this cap.
                 if count >= 4096:

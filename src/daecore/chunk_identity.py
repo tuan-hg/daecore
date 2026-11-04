@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 
+from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, derive
 
 
@@ -94,7 +94,7 @@ def stable_qrel_target_id(
         ("atom_identity", atom_identity),
         ("passage_hash", passage_hash),
     ):
-        if re.fullmatch(r"[0-9a-f]{64}", str(value or "")) is None:
+        if not is_sha256(str(value or "")):
             raise ValueError(f"{label} must be a SHA-256 hex digest")
     if memory_id is None:
         if correction_revision_identity is not None:

@@ -14,6 +14,7 @@ from daecore.assurance.events import (
     validate_opaque_ref,
     validate_scope_ref,
 )
+from daecore.digests import is_sha256
 from daecore.time_utils import format_time, parse_time
 
 from . import _chain, _projections
@@ -27,7 +28,6 @@ from ._records import (
     LedgerIntegrityError,
     canonical_json,
     hash_heartbeat,
-    is_sha256,
 )
 
 _HEAD = HeadFields(_HEARTBEAT_HEAD_SEQUENCE_KEY, _HEARTBEAT_HEAD_HASH_KEY, "assurance heartbeat")

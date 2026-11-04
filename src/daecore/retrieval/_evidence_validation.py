@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from daecore.digests import is_sha256
 from daecore.evidence_dates import MEMORY_TIME_BASES, TIME_BASES
 
 from ._contract_primitives import (
@@ -13,7 +14,6 @@ from ._contract_primitives import (
     closed_keys,
     exact_keys,
     integer,
-    is_sha256,
     nullable_object,
     nullable_string,
     require_object,

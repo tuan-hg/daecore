@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from daecore.digests import is_sha256
+
 _VERDICTS = frozenset({"admit", "reject", "unsure"})
 _STAGES = frozenset({"stage1", "stage2", "stage3", "fail-open", "extraction"})
 
@@ -27,7 +29,7 @@ def _sha256(value: object, name: str, *, optional: bool = False) -> str | None:
     if optional and value is None:
         return None
     text = _required_text(value, name)
-    if len(text) != 64 or any(ch not in "0123456789abcdef" for ch in text):
+    if not is_sha256(text):
         raise ValueError(f"admission receipt {name} must be a lowercase SHA-256")
     return text
 

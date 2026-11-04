@@ -6,12 +6,12 @@ end, or explicitly says that the route cannot be established.
 """
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from daecore.digests import is_sha256
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 
 ERASURE_SUCCESSION_KEY = 'erasure_succession'
@@ -29,8 +29,7 @@ class SuccessionEndpoint:
             raise ValueError('unknown surviving succession state')
         if self.state == 'successor' or self.state == 'unavailable' and self.target_id is not None:
             require_canonical_kind(self.target_id, EvidenceKind.MEMORY, operation='surviving successor')
-            if (not isinstance(self.target_incarnation_id, str)
-                    or re.fullmatch(r'[0-9a-f]{64}', self.target_incarnation_id) is None):
+            if not is_sha256(self.target_incarnation_id):
                 raise ValueError('a surviving successor needs its exact saved instance')
         elif self.target_id is not None or self.target_incarnation_id is not None:
             raise ValueError('a non-successor endpoint cannot retain a target')

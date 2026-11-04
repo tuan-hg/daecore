@@ -14,6 +14,7 @@ from functools import lru_cache
 from importlib.resources import files
 
 from daecore import read_posture
+from daecore.digests import is_sha256
 
 MAX_SELECTED = 20
 FALLBACK_RESULTS = 3
@@ -44,10 +45,6 @@ def _finite(value: object) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def _digest(value: object) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(c in '0123456789abcdef' for c in value)
-
-
 def calibrated_probability(score: float, *, coefficients: tuple[float, float]) -> float:
     """The same monotonic logistic mapping used in evaluation and serving."""
     if not _finite(score):
@@ -67,7 +64,7 @@ class CalibrationBinding:
     pipeline_sha256: str
 
     def __post_init__(self) -> None:
-        if not all(_digest(value) for value in asdict(self).values()):
+        if not all(is_sha256(value) for value in asdict(self).values()):
             raise ValueError('calibration requires exact model, runtime and pipeline digests')
 
 
@@ -81,7 +78,7 @@ class Calibration:
     policy_sha256: str = field(default_factory=selector_policy_sha256)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.binding, CalibrationBinding) or not _digest(self.data_sha256):
+        if not isinstance(self.binding, CalibrationBinding) or not is_sha256(self.data_sha256):
             raise ValueError('calibration identity is incomplete')
         if self.policy_sha256 != selector_policy_sha256():
             raise ValueError('calibration belongs to a different selector policy')

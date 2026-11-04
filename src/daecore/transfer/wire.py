@@ -18,6 +18,7 @@ from typing import Any
 
 from daecore import exception_text
 from daecore._exclusive_lock import LockHeldError
+from daecore.digests import is_sha256
 from daecore.operation_files import WorkError
 from daecore.transfer.contracts import (
     MAX_CHUNK_BYTES,
@@ -26,7 +27,6 @@ from daecore.transfer.contracts import (
     TransferRefusal,
     bounded_json_loads,
     canonical_json,
-    is_hex64,
     sha256_hex,
 )
 
@@ -225,7 +225,7 @@ def read_chunk_body(sock: socket.socket, frame: dict[str, Any], *, deadline: flo
         raise TransferRefusal('frame_invalid', 'chunk index is invalid')
     if type(length) is not int or not 0 < length <= MAX_CHUNK_BYTES:
         raise TransferRefusal('frame_oversized', 'chunk length is outside the contract')
-    if not is_hex64(digest):
+    if not is_sha256(digest):
         raise TransferRefusal('frame_invalid', 'chunk digest is malformed')
     body = read_exact(sock, length, deadline=deadline)
     if sha256_hex(body) != digest:

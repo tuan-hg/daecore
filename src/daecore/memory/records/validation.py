@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
+from daecore.digests import is_sha256
 from daecore.evidence_identity import (
     EvidenceIdentityError,
     EvidenceKind,
@@ -54,7 +54,7 @@ class RecordIdentityMismatchError(RecordValidationError):
 def validate_record(record: MemoryRecord) -> None:
     """Validate one current record without coercion or legacy fallbacks."""
 
-    if re.fullmatch(r'[0-9a-f]{64}', str(record.incarnation_id)) is None:
+    if not is_sha256(str(record.incarnation_id)):
         raise RecordValidationError(
             'incarnation_id must be a 256-bit lowercase hexadecimal token'
         )
@@ -97,7 +97,7 @@ def validate_record(record: MemoryRecord) -> None:
                 or record.pending_winner_for is not None or route.target_id != record.superseded_by
                 or route.target_id == record.id):
             raise RecordValidationError('the surviving succession disagrees with the retained retirement')
-    if re.fullmatch(r'[0-9a-f]{64}', str(record.correction_revision_identity or '')) is None:
+    if not is_sha256(str(record.correction_revision_identity or '')):
         raise RecordValidationError(
             'correction_revision_identity must be a SHA-256 hex digest'
         )
