@@ -658,13 +658,79 @@ def test_a_call_past_its_deadline_records_the_step_it_is_stuck_on(monkeypatch, t
     _await_released_slots()
 
 
-def test_a_stalled_timeout_record_never_delays_containment(monkeypatch, tmp_path):
+def test_a_stack_that_cannot_be_read_costs_only_the_step_in_the_record(monkeypatch, tmp_path):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1)
+    monkeypatch.setattr(os, '_exit', lambda code: pytest.fail('a call this short never reaches the exit'))
+    release = threading.Event()
+
+    def refused():
+        raise RuntimeError('an audit hook refused this')
+
+    monkeypatch.setattr(sys, '_current_frames', refused)
+
+    with pytest.raises(MCPError) as timed_out_call:
+        tool_runtime.run_mcp_tool('browse', None, lambda: release.wait(5.0))
+    assert timed_out_call.value.error.code == MCP_TOOL_TIMEOUT_ERROR_CODE
+    assert tool_runtime._active_worker_count() == 1
+    release.set()
+
+    timed_out = next(ev for ev in _events(tmp_path) if ev['kind'] == 'mcp_tool_timed_out')
+    assert 'stuck_at' not in timed_out
+    _await_released_slots()
+
+
+def test_a_call_that_ended_before_its_stack_was_read_names_no_step(monkeypatch, tmp_path):
+    """The wait can report unfinished work just as the worker ends; idle executor code is no stuck step."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1)
+    monkeypatch.setattr(os, '_exit', lambda code: pytest.fail('a finished call never reaches the exit'))
+    pools = []
+
+    class SharedPool(ThreadPoolExecutor):
+        """Keeps its idle worker after the call, as the pool behind frozen reads does."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            pools.append(self)
+
+        def shutdown(self, *_args, **_kwargs):
+            pass
+
+    def wait_outlasted_by_the_worker(futures, **_kwargs):
+        time.sleep(.2)
+        for future in futures:
+            future.result()
+        return SimpleNamespace(done=())
+
+    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', SharedPool)
+    monkeypatch.setattr(tool_runtime, 'wait', wait_outlasted_by_the_worker)
+
+    try:
+        with pytest.raises(MCPError):
+            tool_runtime.run_mcp_tool('browse', None, lambda: 'done')
+    finally:
+        for pool in pools:
+            ThreadPoolExecutor.shutdown(pool)
+
+    timed_out = next(ev for ev in _events(tmp_path) if ev['kind'] == 'mcp_tool_timed_out')
+    assert 'stuck_at' not in timed_out
+    _await_released_slots()
+
+
+@pytest.mark.parametrize('stalled', ['the record', 'reading the stack'])
+def test_a_stalled_timeout_record_never_delays_containment(stalled, monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 1.0)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '0.03')
     exits, errors, release = [], [], threading.Event()
     monkeypatch.setattr(os, '_exit', exits.append)
-    monkeypatch.setattr(tool_audit, 'emit_timeout', lambda *_args, **_kwargs: release.wait(10))
+    if stalled == 'the record':
+        monkeypatch.setattr(tool_audit, 'emit_timeout', lambda *_args, **_kwargs: release.wait(10))
+    else:
+        monkeypatch.setattr(sys, '_current_frames', lambda: release.wait(10) and {})
 
     @tool_runtime.mcp_tool_guard('recall')
     def stuck(ctx=None):

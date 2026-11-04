@@ -330,13 +330,21 @@ class _TimedExecution(RequestDeadline):
                              stuck_at=stuck_at)
 
     def stuck_at(self) -> str | None:
-        """The code a running worker has reached, innermost first; names and lines only, never values."""
-        frame = sys._current_frames().get(self.worker)  # noqa: SLF001 - the one view of another thread's stack
-        steps = []
-        while frame is not None and len(steps) < _STUCK_FRAMES:
-            steps.append(f'{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno} {frame.f_code.co_qualname}')
-            frame = frame.f_back
-        return ' < '.join(steps) or None
+        """The code a running worker has reached, innermost first; names and lines only, never values.
+
+        Only a timeout record uses this, so a stack that cannot be read costs that detail and nothing else.
+        """
+        if self.future.done():
+            return None
+        try:
+            frame = sys._current_frames().get(self.worker)  # noqa: SLF001 - the one view of another thread's stack
+            steps = []
+            while frame is not None and len(steps) < _STUCK_FRAMES:
+                steps.append(f'{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno} {frame.f_code.co_qualname}')
+                frame = frame.f_back
+            return ' < '.join(steps) or None
+        except Exception:  # noqa: BLE001 - a diagnostic must never replace the timeout it describes
+            return None
 
     def check_complete(self) -> None:
         # Called before a finished body's reply is prepared, so a late read is
@@ -435,7 +443,6 @@ class _TimedExecution(RequestDeadline):
                 self.execution_prevented = True
         cancelled = self.future.cancel()
         grace = None if cancelled else self.grace
-        stuck_at = None if cancelled else self.stuck_at()
         active = _active_worker_count()
         self.shutdown()
         # Contain before recording: a record that stalls must never leave a running body unbounded.
@@ -443,7 +450,7 @@ class _TimedExecution(RequestDeadline):
             _release_worker_slot()
         else:
             _contain_running_body(self.future, self.name, self.client_id, self.execution_started_at, grace)
-        self.observe_timeout(error, grace, active=active, stuck_at=stuck_at)
+        self.observe_timeout(error, grace, active=active, stuck_at=None if cancelled else self.stuck_at())
         return error
 
     def result(self):
