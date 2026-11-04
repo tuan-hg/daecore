@@ -14,7 +14,7 @@ from daecore import lifecycle_gate
 from daecore.daemon import process_control
 from daecore.lifecycle_gate import lifecycle_control_dir
 from daecore.paths import relay_script_path
-from daecore.relay_support import identity
+from daecore.relay_support import processes
 from daecore.status.process_memory import measure_process_memory
 from daecore.subprocesses import no_window_kwargs
 from tests._helpers.processes import correct_wall_clock, publish_service
@@ -57,7 +57,7 @@ def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start
         if os.name == 'nt' or sys.platform.startswith('linux'):
             assert service['peak_bytes'] >= service['private_bytes']
         assert (running['committed_bytes'] is not None) is (os.name == 'nt')
-        start = identity.process_start_token(os.getpid())
+        start = processes.process_start_token(os.getpid())
         publish_service(process_start_token=start[:-1] + str((int(start[-1]) + 1) % 10))
         assert measure_process_memory(os.getpid(), tmp_path)['service']['processes'] == 0  # a recycled PID
     finally:
@@ -110,7 +110,7 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     monkeypatch.setattr(budget, 'private_resident_bytes', lambda pid: pid << 20)
     monkeypatch.setattr(lifecycle_gate, 'process_start_mark', lambda process: process.create_time())
     monkeypatch.setattr(process_control, 'published_start_token', lambda pid: 'a start')
-    monkeypatch.setattr(identity, 'process_start_token', lambda pid: 'a start')
+    monkeypatch.setattr(processes, 'process_start_token', lambda pid: 'a start')
     recorded = budget.recorded_gpu_use
     asked = []
     monkeypatch.setattr(budget, 'recorded_gpu_use',
@@ -131,5 +131,5 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     assert memory['service']['processes'] == 1
     # A service that published no start proves nothing, even where no start can be read.
     monkeypatch.setattr(process_control, 'published_start_token', lambda pid: None)
-    monkeypatch.setattr(identity, 'process_start_token', lambda pid: None)
+    monkeypatch.setattr(processes, 'process_start_token', lambda pid: None)
     assert measure_process_memory(1, tmp_path)['service']['processes'] == 0

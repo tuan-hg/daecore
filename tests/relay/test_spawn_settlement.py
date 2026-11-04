@@ -233,7 +233,7 @@ def test_unsettled_child_blocks_both_elections_until_identity_is_settled(isolate
 @pytest.mark.parametrize('observed', ['another-start', None])
 def test_pid_reuse_or_unverifiable_identity_never_authorizes_a_signal(monkeypatch, observed, tmp_path):
     monkeypatch.setattr(relay, 'process_start_token', lambda _pid: observed)
-    monkeypatch.setattr(relay, '_spawn_process_handle', lambda *_a: pytest.fail('unverified PID was signalled'))
+    monkeypatch.setattr(relay, 'pinned_windows_process', lambda *_a: pytest.fail('unverified PID was signalled'))
     assert relay._stop_spawn_process({'pid': 123456, 'start': 'original-start'}, home=tmp_path) is (observed is not None)
 
 
@@ -242,7 +242,7 @@ def test_access_denied_is_not_evidence_that_a_child_exited(monkeypatch, tmp_path
     def denied(_pid, **_kwargs):
         raise PermissionError('query denied')
 
-    monkeypatch.setattr(relay, '_spawn_process_handle', denied)
+    monkeypatch.setattr(relay, 'pinned_windows_process', denied)
     monkeypatch.setattr(relay, 'pid_is_alive', lambda _pid: False)
     assert relay.process_start_token(123456) is None
     assert not relay._stop_spawn_process({'pid': 123456, 'start': 'recorded-start'}, home=tmp_path)
@@ -271,7 +271,7 @@ def test_unverifiable_owner_blocks_before_the_recovery_bound(isolated_home, monk
 def test_a_process_already_exiting_when_settlement_reaches_it_counts_as_stopped(isolated_home, monkeypatch):
     require_breakaway()
     attempt = _sleeping_attempt()
-    handle_for = relay._spawn_process_handle
+    handle_for = relay.pinned_windows_process
 
     class Exiting:
         """Windows refuses to terminate a process that is already exiting."""
@@ -291,13 +291,13 @@ def test_a_process_already_exiting_when_settlement_reaches_it_counts_as_stopped(
         with handle_for(pid, **kwargs) as (kernel, handle, start):
             yield Exiting(kernel), handle, start
 
-    monkeypatch.setattr(relay, '_spawn_process_handle', exiting)
+    monkeypatch.setattr(relay, 'pinned_windows_process', exiting)
     try:
         settled, account = traced_settlement(relay, attempt, attempt.finish)
         assert settled, account
         assert attempt.process.poll() is not None and not attempt.pending_path.exists()
     finally:
-        monkeypatch.setattr(relay, '_spawn_process_handle', handle_for)
+        monkeypatch.setattr(relay, 'pinned_windows_process', handle_for)
         _cleanup(attempt)
 
 

@@ -14,6 +14,7 @@ from daecore.relay_support import (
     diagnostics,
     environment,
     identity,
+    processes,
     spawn_records,
     spawn_tracking,
     startup_files,
@@ -278,7 +279,7 @@ def _wait_spawn_broker_result(request):
         if not result["accepted"]:
             return False, None
         pid = result.get("pid")
-        if type(pid) is not int or not 0 < pid <= identity._PID_MAX:
+        if type(pid) is not int or not 0 < pid <= processes.PID_MAX:
             return True, None
         return True, _WindowsPidProcess(pid)
     # WMI accepted the broker but its child result is unknown. Treat that

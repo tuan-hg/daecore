@@ -7,7 +7,7 @@ import os
 import time
 from pathlib import Path
 
-from daecore.relay_support import identity, protocol
+from daecore.relay_support import identity, processes, protocol
 
 
 def _spawn_descendants(record: dict, *, stopped_root: bool = False) -> list[dict]:
@@ -51,13 +51,13 @@ def _spawn_descendants(record: dict, *, stopped_root: bool = False) -> list[dict
     seen = {record['pid']}
     while pending:
         parent = pending.pop()
-        if not (stopped_root and parent is record) and identity.process_start_token(parent['pid']) != parent['start']:
+        if not (stopped_root and parent is record) and processes.process_start_token(parent['pid']) != parent['start']:
             continue
         for pid in parents.get(parent['pid'], []):
             if pid in seen:
                 continue
             seen.add(pid)
-            start = identity.process_start_token(pid)
+            start = processes.process_start_token(pid)
             if start is None:
                 raise OSError('daemon child identity could not be verified')
             if start and int(start) >= int(parent['start']):
@@ -91,7 +91,7 @@ class _SpawnTermination:
 
     def windows(self, record):
         pid, expected = record['pid'], record['start']
-        with identity._spawn_process_handle(pid) as (kernel, handle, start):
+        with processes.pinned_windows_process(pid) as (kernel, handle, start):
             if start != expected or kernel.WaitForSingleObject(handle, 0) == 0:
                 return True
             # Windows refuses to terminate a process that is already exiting,
@@ -121,7 +121,7 @@ def _stop_spawn_pidfd(pid, expected):
 
     fd = os.pidfd_open(pid)
     try:
-        pinned_start = identity.process_start_token(pid)
+        pinned_start = processes.process_start_token(pid)
         if pinned_start is None:
             return False
         if pinned_start != expected:
@@ -144,7 +144,7 @@ def _stop_spawn_process(record: dict, owned=None, remember_children=None, *, hom
         if owned is not None and getattr(owned, 'pid', None) == pid:
             if owned.poll() is not None:
                 return True
-        observed = identity.process_start_token(pid)
+        observed = processes.process_start_token(pid)
         if observed == '' or (expected and observed and observed != expected):
             return True
         # The publication lock is held through the complete tree walk. A late
@@ -172,12 +172,12 @@ def _stop_spawn_process(record: dict, owned=None, remember_children=None, *, hom
 
 
 def _spawn_record_status(record) -> str:
-    if not isinstance(record, dict) or type(record.get('pid')) is not int or not 0 < record['pid'] <= identity._PID_MAX:
+    if not isinstance(record, dict) or type(record.get('pid')) is not int or not 0 < record['pid'] <= processes.PID_MAX:
         return 'unknown'
     expected = record.get('start')
     if expected is not None and not isinstance(expected, str):
         return 'unknown'
-    observed = identity.process_start_token(record['pid'])
+    observed = processes.process_start_token(record['pid'])
     if observed == '' or (expected and observed and expected != observed):
         return 'gone'
     return 'live' if expected and observed == expected else 'unknown'
@@ -209,7 +209,7 @@ def _spawn_children_protection(home: Path, children: list[dict]) -> bool | None:
         if status != 'live':
             return None
         published = record['fields'].get('process_start_token')
-        if not identity.valid_process_start_token(published):
+        if not processes.valid_process_start_token(published):
             return None
         # The OS token is stable across clock steps. Missing or malformed
         # tokens retain custody, including records from retained runtimes.

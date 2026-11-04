@@ -5,7 +5,7 @@ import os
 
 from daecore import held_lock
 from daecore.daemon import update
-from daecore.relay_support import identity
+from daecore.relay_support import identity, processes
 
 
 def test_acquire_then_contention_then_reacquire(tmp_path):
@@ -36,7 +36,7 @@ def test_pid_probe_treats_unclassified_oserror_as_not_alive(monkeypatch):
         raise OSError('process table unavailable')
 
     monkeypatch.setattr(identity.os, 'kill', _unavailable)
-    assert identity.pid_is_alive(4242) is False
+    assert processes.pid_is_alive(4242) is False
 
 
 def test_update_lock_reuses_the_shared_held_handle_primitive(tmp_path):

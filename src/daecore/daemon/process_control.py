@@ -33,6 +33,7 @@ from daecore import envconf, exception_text
 from daecore.paths import home, paths_equal
 from daecore.relay_support import (
     identity,
+    processes,
     protocol,
     runtime_selection,
     spawn_tracking,
@@ -641,7 +642,7 @@ def published_start_token(pid: int) -> str | None:
     if record is None or record.kind not in {'current', 'unsupported'}:
         return None
     raw_pid, token = record.fields.get('pid'), record.fields.get('process_start_token')
-    if isinstance(raw_pid, bool) or raw_pid != pid or not identity.valid_process_start_token(token):
+    if isinstance(raw_pid, bool) or raw_pid != pid or not processes.valid_process_start_token(token):
         return None
     return token
 
@@ -659,7 +660,7 @@ def owned_daemon_start() -> tuple[int, str] | None:
     if not _pidfile_claims_daemon(fields['host'], fields['port'], adopt_compatible=True, record=record):
         return None
     token = fields.get('process_start_token')
-    if not identity.valid_process_start_token(token) or identity.process_start_token(record.pid) != token:
+    if not processes.valid_process_start_token(token) or processes.process_start_token(record.pid) != token:
         return None
     return record.pid, token
 
@@ -827,9 +828,9 @@ def terminate(pid: int, start: str | None) -> bool:
     PID that now names another process means the daemon has already exited.
     Without a token the PID cannot be pinned, so its exit is only awaited.
     """
-    if not identity.valid_process_start_token(start):
+    if not processes.valid_process_start_token(start):
         return wait_for_process_exit(pid)
-    return identity.stop_process(pid, start, timeout=3.0)
+    return processes.stop_process(pid, start, timeout=3.0)
 
 
 def wait_for_endpoint_down(host: str, port: int, timeout_sec: float = 10.0) -> bool:

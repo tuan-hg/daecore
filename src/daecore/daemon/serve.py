@@ -679,7 +679,7 @@ class _DaemonStartup:
         _config_path = _effective_config_identity()
         _runtime_python = _os.environ.get('__PYVENV_LAUNCHER__') or sys.executable
         from daecore.daemon.pidfile import running_record
-        from daecore.relay_support.identity import process_start_token
+        from daecore.relay_support.processes import process_start_token
         self.pidfile_data = running_record(
             pid=_os.getpid(),
             host=self.host,

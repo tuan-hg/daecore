@@ -37,7 +37,7 @@ def publish_service(**changes) -> None:
     """Publish this test process as the installation's running service."""
     from daecore.daemon.pidfile import running_record, write_pidfile
     from daecore.paths import home
-    from daecore.relay_support.identity import process_start_token
+    from daecore.relay_support.processes import process_start_token
     from tests._helpers.daemon_tls import fixture_certificate
 
     record = running_record(pid=os.getpid(), host='127.0.0.1', port=7424, started_at=1., version='0.1.0',

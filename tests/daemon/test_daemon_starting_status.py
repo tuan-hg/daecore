@@ -8,7 +8,7 @@ import pytest
 
 from daecore import lifecycle_gate
 from daecore.daemon.status import build_snapshot
-from daecore.relay_support import identity, spawn_tracking, startup_files
+from daecore.relay_support import processes, spawn_tracking, startup_files
 
 
 @pytest.fixture
@@ -55,12 +55,12 @@ def test_pending_start_requires_a_live_process_incarnation_and_never_adopts_it(h
     attempt.reserve()
     paths = [attempt.path, attempt.state_path, attempt.pending_path]
     before = {path: path.read_bytes() for path in paths}
-    real_identity = identity.process_start_token(os.getpid())
+    real_identity = processes.process_start_token(os.getpid())
     assert real_identity
     token = {'same': real_identity, 'reused': 'another-incarnation', 'unobservable': None, 'gone': ''}[observed]
     try:
         with monkeypatch.context() as patch:
-            patch.setattr(identity, 'process_start_token', lambda _pid: token)
+            patch.setattr(processes, 'process_start_token', lambda _pid: token)
             snapshot = build_snapshot(daecore_home=home)
         assert snapshot.get('starting', False) is (observed == 'same')
         assert snapshot['alive'] is False
@@ -95,7 +95,7 @@ def test_a_live_pending_child_is_observed_after_its_spawner_exits(home):
         attempt.pending_path.write_text(json.dumps(pending), encoding='utf-8')
         state = json.loads(state_bytes)
         state['owner'] = pending['owner']
-        state['children'] = [{'pid': os.getpid(), 'start': identity.process_start_token(os.getpid())}]
+        state['children'] = [{'pid': os.getpid(), 'start': processes.process_start_token(os.getpid())}]
         attempt.state_path.write_text(json.dumps(state), encoding='utf-8')
         snapshot = build_snapshot(daecore_home=home)
         assert snapshot.get('starting', False) is True

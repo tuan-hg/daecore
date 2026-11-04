@@ -13,7 +13,7 @@ import pytest
 
 from daecore.daemon import process_control as control
 from daecore.daemon import spawn_guard
-from daecore.relay_support import identity, protocol, runtime_selection, startup
+from daecore.relay_support import identity, processes, protocol, runtime_selection, startup
 from tests._helpers.processes import require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
 
@@ -183,7 +183,7 @@ def test_verified_ready_child_is_preserved(isolated_home, monkeypatch):
     try:
         (isolated_home / 'daemon.pid').write_text(json.dumps({
             'schema': protocol.PIDFILE_SCHEMA, 'pid': attempt.pid,
-            'process_start_token': identity.process_start_token(attempt.pid),
+            'process_start_token': processes.process_start_token(attempt.pid),
         }))
         assert attempt.finish()
         assert attempt.process.poll() is None
@@ -205,7 +205,7 @@ def test_retrying_ready_cleanup_preserves_the_adopted_daemon(isolated_home, monk
     try:
         (isolated_home / 'daemon.pid').write_text(json.dumps({
             'schema': protocol.PIDFILE_SCHEMA, 'pid': attempt.pid,
-            'process_start_token': identity.process_start_token(attempt.pid),
+            'process_start_token': processes.process_start_token(attempt.pid),
         }))
         monkeypatch.setattr(Path, 'unlink', fail_pending_removal)
         assert not attempt.finish()
@@ -270,10 +270,10 @@ capture_handoffs()
 import json, sys
 from pathlib import Path
 from daecore.daemon import spawn_guard
-from daecore.relay_support import identity
+from daecore.relay_support import identity, processes
 def observe(process, *_args):
     Path(sys.argv[2]).write_text(json.dumps({
-        'pid': process.pid, 'start': identity.process_start_token(process.pid),
+        'pid': process.pid, 'start': processes.process_start_token(process.pid),
     }))
     return False
 spawn_guard._wait_for_successor_bind = observe
@@ -290,10 +290,10 @@ assert not spawn_guard.hand_off_serve_to_current(divergence, host='127.0.0.1', p
         assert attempt.process.wait(timeout=15) == 0
         record = json.loads(evidence.read_bytes())
         successor = psutil.Process(record['pid'])
-        assert identity.process_start_token(record['pid']) == record['start']
+        assert processes.process_start_token(record['pid']) == record['start']
         assert record in json.loads(attempt.state_path.read_bytes())['children']
         assert attempt.finish()
-        assert identity.process_start_token(record['pid']) == ''
+        assert processes.process_start_token(record['pid']) == ''
     finally:
         if successor is None and evidence.exists():
             with contextlib.suppress(psutil.NoSuchProcess):

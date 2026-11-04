@@ -177,9 +177,9 @@ def test_macos_spawn_identity_uses_native_start_time(monkeypatch, response, owne
     import errno
     import struct
 
-    from daecore.relay_support import identity
+    from daecore.relay_support import processes
 
-    relay = identity if owner == 'source' else load_relay()
+    relay = processes if owner == 'source' else load_relay()
     pid = os.getpid()
     fields = [0, 5 if response == 'zombie' else 2, 0, pid + (response == 'wrong-pid'), 1, *([0] * 7)]
     payload = struct.pack('=12I48s6I2Q', *fields, b'', *([0] * 6), 42, 123)
@@ -207,9 +207,9 @@ def test_macos_spawn_identity_uses_native_start_time(monkeypatch, response, owne
 def test_identity_can_be_read_when_termination_access_is_denied(monkeypatch, owner, exited):
     import ctypes
 
-    from daecore.relay_support import identity
+    from daecore.relay_support import processes
 
-    reader = identity if owner == 'source' else load_relay()
+    reader = processes if owner == 'source' else load_relay()
     with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE) as child:
         expected = reader.process_start_token(child.pid)
         assert expected
@@ -294,10 +294,10 @@ def test_capture_transfer_drains_its_source_and_removes_case_variants():
 
 @pytest.mark.parametrize('bundled', [False, True])
 def test_redirector_publisher_remains_recorded_after_it_exits(monkeypatch, bundled):
-    from daecore.relay_support import identity, spawn_process
+    from daecore.relay_support import processes, spawn_process
 
     owner = load_relay() if bundled else spawn_tracking
-    evidence = owner if bundled else identity
+    evidence = owner if bundled else processes
     capture = owner if bundled else environment
     env = {}
     attempt = owner.DaemonSpawnAttempt(env)

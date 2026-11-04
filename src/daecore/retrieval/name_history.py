@@ -136,7 +136,7 @@ def observation_epoch(pid: int, start_token: str | None) -> str | None:
 
 
 def current_observation_epoch() -> str | None:
-    from daecore.relay_support.identity import process_start_token
+    from daecore.relay_support.processes import process_start_token
 
     pid = os.getpid()
     return observation_epoch(pid, process_start_token(pid))

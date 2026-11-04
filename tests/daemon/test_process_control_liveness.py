@@ -17,7 +17,7 @@ import time
 import pytest
 
 from daecore.daemon import process_control as control
-from daecore.relay_support import identity
+from daecore.relay_support import processes
 
 
 def _sleeping_child() -> subprocess.Popen:
@@ -67,7 +67,7 @@ def test_nonpositive_pids_are_never_alive():
 def test_terminate_stops_a_proven_child_and_reports_its_exit():
     child = _sleeping_child()
     try:
-        assert control.terminate(child.pid, identity.process_start_token(child.pid)) is True
+        assert control.terminate(child.pid, processes.process_start_token(child.pid)) is True
         assert control.process_alive(child.pid) is False
     finally:
         child.kill()
@@ -78,7 +78,7 @@ def test_terminate_never_signals_a_process_that_now_holds_the_pid():
     """Another start token on the PID means the proven daemon already exited."""
     child = _sleeping_child()
     try:
-        assert control.terminate(child.pid, identity.process_start_token(os.getpid())) is True
+        assert control.terminate(child.pid, processes.process_start_token(os.getpid())) is True
         assert control.process_alive(child.pid) is True
     finally:
         child.kill()
@@ -99,7 +99,7 @@ def test_terminate_without_a_published_token_only_waits(monkeypatch, start):
 
 def test_terminate_reports_a_reaped_daemon_as_stopped():
     child = _sleeping_child()
-    start = identity.process_start_token(child.pid)
+    start = processes.process_start_token(child.pid)
     child.kill()
     child.wait(timeout=60)
     assert control.terminate(child.pid, start) is True
@@ -112,9 +112,9 @@ def test_a_process_nothing_can_pin_is_never_signalled(monkeypatch, exits):
 
     tokens = iter(["42000123", ""] if exits else [])
     # No pidfd_open, so nothing pins the process, and no kill: a signal would raise.
-    monkeypatch.setattr(identity, "os", SimpleNamespace(name="posix"))
-    monkeypatch.setattr(identity, "process_start_token", lambda _pid: next(tokens, "42000123"))
-    assert identity.stop_process(4321, "42000123", timeout=0.3) is exits
+    monkeypatch.setattr(processes, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(processes, "process_start_token", lambda _pid: next(tokens, "42000123"))
+    assert processes.stop_process(4321, "42000123", timeout=0.3) is exits
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows process-object semantics")

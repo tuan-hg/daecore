@@ -145,7 +145,7 @@ def process_start_mark(process):
         return process.create_time()
     import psutil
 
-    from daecore.relay_support.identity import process_start_token
+    from daecore.relay_support.processes import process_start_token
 
     token = process_start_token(process.pid)
     if token is None:

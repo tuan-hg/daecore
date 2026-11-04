@@ -14,6 +14,7 @@ from daecore.relay_support import (
     diagnostics,
     environment,
     identity,
+    processes,
     protocol,
     spawn_process,
     spawn_records,
@@ -238,7 +239,7 @@ class DaemonSpawnAttempt:
                            **({'pid': os.getpid()} if handoff else {})}, stream)
             self._write({
                 'schema': spawn_records.SPAWN_OUTCOME_SCHEMA_VERSION, 'attempt': self.identity,
-                'owner': {'pid': os.getpid(), 'start': identity.process_start_token(os.getpid())},
+                'owner': {'pid': os.getpid(), 'start': processes.process_start_token(os.getpid())},
                 'children': [],
             })
         env[SPAWN_OUTCOME_ENV] = str(self.path)
@@ -456,7 +457,7 @@ def _live_spawn_state(attempt, *, reservation_path=None, receiver=False):
                 or pending.get('owner') != state['owner'] or pending.get('cancelled')):
             raise ValueError('daemon spawn reservation was released')
     if receiver:
-        current = {'pid': os.getpid(), 'start': identity.process_start_token(os.getpid())}
+        current = {'pid': os.getpid(), 'start': processes.process_start_token(os.getpid())}
         if not current['start'] or current not in spawn_process._spawn_child_tree(state['children']):
             raise ValueError('process is not a child of this daemon spawn')
     return state
@@ -540,7 +541,7 @@ def tracked_daemon_popen(cmd, *, reservation_path: Path | None = None, **kwargs)
             raise
         pid = getattr(process, 'pid', None)
         if type(pid) is int:
-            state.setdefault('children', []).append({'pid': pid, 'start': identity.process_start_token(pid)})
+            state.setdefault('children', []).append({'pid': pid, 'start': processes.process_start_token(pid)})
         state['launching'] = False
         try:
             attempt._write(state)
@@ -577,7 +578,7 @@ def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> Non
             if not spawn_records.valid_spawn_publication(reservation, path, only_if_pending=only_if_pending):
                 return
             if outcome == 'handed-off':
-                publisher = {'pid': os.getpid(), 'start': identity.process_start_token(os.getpid())}
+                publisher = {'pid': os.getpid(), 'start': processes.process_start_token(os.getpid())}
                 if publisher not in state['children']:
                     state['children'].append(publisher)
                     attempt._write(state)

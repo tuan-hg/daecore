@@ -18,7 +18,7 @@ import pytest
 from daecore import paths
 from daecore.daemon import activation, switching, update_state
 from daecore.daemon.pidfile import PIDFILE_SCHEMA
-from daecore.relay_support import identity
+from daecore.relay_support import processes
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
@@ -71,7 +71,7 @@ _CURRENT = {
 def test_matching_pidfile_and_daecore_health_pid_is_terminated(
     tmp_path, monkeypatch,
 ):
-    start = identity.process_start_token(os.getpid())
+    start = processes.process_start_token(os.getpid())
     probe = _stop_with_pidfile(
         tmp_path, monkeypatch, json.dumps({**_CURRENT, 'process_start_token': start}),
     )

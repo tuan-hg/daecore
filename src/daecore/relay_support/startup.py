@@ -19,6 +19,7 @@ from daecore.relay_support import (
     diagnostics,
     environment,
     identity,
+    processes,
     protocol,
     runtime_selection,
     spawn_broker,
@@ -80,7 +81,7 @@ def update_in_progress(home: Path) -> bool:
         pid = int(raw_pid)
     except (TypeError, ValueError, OverflowError):
         return False
-    return identity.pid_is_alive(pid)
+    return processes.pid_is_alive(pid)
 
 
 def _update_in_progress() -> bool:

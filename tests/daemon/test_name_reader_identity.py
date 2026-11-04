@@ -8,7 +8,7 @@ from daecore.config import authority_config_path
 from daecore.daemon.pidfile import running_record, write_pidfile
 from daecore.daemon.process_control import owned_daemon_start
 from daecore.paths import home
-from daecore.relay_support.identity import process_start_token
+from daecore.relay_support.processes import process_start_token
 from tests._helpers.daemon_tls import fixture_certificate
 
 
@@ -43,5 +43,5 @@ def test_wrong_or_unproved_daemon_cannot_make_retained_scans_current(changed):
 
 def test_unavailable_native_identity_cannot_confirm_the_pidfile(monkeypatch):
     publish()
-    monkeypatch.setattr('daecore.relay_support.identity.process_start_token', lambda _pid: None)
+    monkeypatch.setattr('daecore.relay_support.processes.process_start_token', lambda _pid: None)
     assert owned_daemon_start() is None

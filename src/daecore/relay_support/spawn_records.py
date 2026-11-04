@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from daecore.relay_support import identity, protocol, startup_files
+from daecore.relay_support import processes, protocol, startup_files
 
 SPAWN_OUTCOME_SCHEMA_VERSION = 1
 
@@ -69,7 +69,7 @@ def _valid_spawn_children(children) -> bool:
 
 def _valid_spawn_child(child) -> bool:
     return (isinstance(child, dict) and set(child) == {'pid', 'start'}
-            and type(child['pid']) is int and 0 < child['pid'] <= identity._PID_MAX
+            and type(child['pid']) is int and 0 < child['pid'] <= processes.PID_MAX
             and (child['start'] is None or isinstance(child['start'], str)))
 
 

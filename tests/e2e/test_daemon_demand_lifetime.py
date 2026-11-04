@@ -146,7 +146,7 @@ try:
     out["pidfile_state"] = record.get("state")
     out['tls_certificate_present'] = bool(record.get('tls_certificate'))
     if os.name == 'nt' or sys.platform.startswith('linux'):
-        from daecore.relay_support.identity import process_start_token
+        from daecore.relay_support.processes import process_start_token
         assert record.get('process_start_token') == process_start_token(record['pid'])
         assert record['process_start_token'], 'daemon published no native process identity'
     token = record.get("attach_token")

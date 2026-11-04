@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from daecore.daemon import process_control as control
-from daecore.relay_support import identity
+from daecore.relay_support import identity, processes
 from tests._helpers.daemon_tls import fixture_certificate
 
 HOST, PORT = "127.0.0.1", 7424
@@ -120,7 +120,7 @@ class RecoverUntrustedDaemonTests:
 
     def test_terminates_only_the_process_its_pidfile_named_before_the_drain(self, home, monkeypatch):
         """A draining daemon deletes its pidfile while it can still run."""
-        start = identity.process_start_token(os.getpid())
+        start = processes.process_start_token(os.getpid())
         pidfile = _recoverable_daemon(home, monkeypatch, start=start)
         stopped = []
         monkeypatch.setattr(control, "serving_version", lambda: "0.2.0")
