@@ -244,3 +244,164 @@ def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) ->
         assert len({row["event_id"] for row in rows}) == 3
     finally:
         database.close()
+
+
+def _hold_from_a_prior_runtime(conn, record_id: str, *, held_hash: str | None = None) -> None:
+    """Hold one row as an earlier runtime would have, so the next open rechecks it."""
+    raw = conn.execute('SELECT payload FROM records WHERE id=?', (record_id,)).fetchone()[0]
+    conn.execute(
+        "INSERT INTO record_holds (record_id, payload_sha256, hold_type, reason_code, runtime_identity, "
+        "record_schema_version, created_at, last_checked_at) "
+        "VALUES (?, ?, 'quarantined', 'prior_validator', 'prior-runtime', 5, "
+        "'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        (record_id, held_hash or payload_sha256(raw)),
+    )
+
+
+def _failed_reasons(database) -> list[str]:
+    return [event.reason for event in database.list_events() if event.event_type.value == 'hold_revalidation_failed']
+
+
+def test_a_held_row_whose_bytes_changed_stays_held(tmp_path) -> None:
+    """Only the exact bytes that were held may come back into use."""
+    key = hashlib.sha256(b"record-hold-changed-key").digest()
+    record = _record()
+    database = CanonicalDatabase(tmp_path, key)
+    with _scope():
+        database.commit_remember(record, make_created_event(record.id, at=record.created_at))
+        conn = database._connection()
+        _hold_from_a_prior_runtime(conn, record.id, held_hash='0' * 64)
+        conn.commit()
+        database.close()
+        reopened = CanonicalDatabase(tmp_path, key)
+        try:
+            assert reopened.get_record(record.id) is None
+            assert _failed_reasons(reopened) == ['held_payload_hash_changed']
+            assert reopened._connection().execute('SELECT COUNT(*) FROM record_holds').fetchone()[0] == 1
+        finally:
+            reopened.close()
+
+
+def test_a_failed_recheck_records_the_version_the_held_bytes_carry(tmp_path) -> None:
+    key = hashlib.sha256(b"record-hold-version-key").digest()
+    record = _record()
+    database = CanonicalDatabase(tmp_path, key)
+    with _scope():
+        database.commit_remember(record, make_created_event(record.id, at=record.created_at))
+        conn = database._connection()
+        raw = json.loads(conn.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0])
+        raw['tier_mode'] = 'unknown-mode'
+        raw['schema_version'] = 9
+        conn.execute('UPDATE records SET payload=? WHERE id=?', (json.dumps(raw), record.id))
+        _hold_from_a_prior_runtime(conn, record.id)
+        conn.commit()
+        database.close()
+        reopened = CanonicalDatabase(tmp_path, key)
+        try:
+            assert _failed_reasons(reopened) == ['payload_schema_invalid']
+            held = reopened._connection().execute('SELECT record_schema_version FROM record_holds').fetchone()[0]
+            assert held == 9
+        finally:
+            reopened.close()
+
+
+def test_a_released_hold_restores_the_rows_derived_from_its_record(tmp_path) -> None:
+    """A release is the record's return to service: its query row and citations come back with it."""
+    from daecore.memory.records.citations import CitationInput
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.memory_store import store_config
+
+    with _scope():
+        store = MemoryStore(store_config(tmp_path))
+        target = store.remember('Evidence for the claim.').record
+        record = store.remember('A claim resting on the evidence.', citations=(CitationInput(target.id),)).record
+        conn = store.database._connection()
+        with store._locked():
+            _hold_from_a_prior_runtime(conn, record.id)
+            conn.execute('DELETE FROM record_queries WHERE id=?', (record.id,))
+            conn.execute("DELETE FROM canonical_citations WHERE owner_kind='record' AND owner_id=?", (record.id,))
+            conn.commit()
+        store.close()
+        reopened = MemoryStore(store_config(tmp_path))
+        try:
+            conn = reopened.database._connection()
+            assert conn.execute('SELECT COUNT(*) FROM record_queries WHERE id=?', (record.id,)).fetchone()[0] == 1
+            assert [row[0] for row in conn.execute(
+                "SELECT target_id FROM canonical_citations WHERE owner_kind='record' AND owner_id=?", (record.id,),
+            )] == [target.id]
+        finally:
+            reopened.close()
+
+
+def test_a_released_retired_record_is_not_projected_as_current(tmp_path) -> None:
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.memory_revisions import reviewed_revisions
+    from tests._helpers.memory_store import store_config
+
+    with _scope():
+        store = MemoryStore(store_config(tmp_path))
+        record = store.remember('A claim later retired.').record
+        supersede_record(store, record.id, reason='It no longer holds.',
+                         expected_revisions=reviewed_revisions(store, record.id))
+        conn = store.database._connection()
+        with store._locked():
+            _hold_from_a_prior_runtime(conn, record.id)
+            conn.execute('DELETE FROM projection_outbox WHERE record_id=?', (record.id,))
+            conn.commit()
+        store.close()
+        reopened = MemoryStore(store_config(tmp_path))
+        try:
+            conn = reopened.database._connection()
+            assert conn.execute('SELECT op FROM projection_outbox WHERE record_id=?', (record.id,)).fetchone()[0] == 'delete'
+        finally:
+            reopened.close()
+
+
+class _WatchedConnection:
+    """A connection that records its statements and can refuse the write transaction."""
+
+    def __init__(self, conn, *, refuses_write=None):
+        self._conn, self._refuses_write = conn, refuses_write
+        self.statements = []
+
+    def execute(self, sql, *parameters):
+        self.statements.append(sql)
+        if sql == 'BEGIN IMMEDIATE' and self._refuses_write is not None:
+            raise self._refuses_write
+        return self._conn.execute(sql, *parameters)
+
+
+def test_a_busy_store_leaves_stale_holds_for_the_next_open(tmp_path) -> None:
+    """Rechecking is opportunistic: a concurrent writer must not fail this open."""
+    from daecore.memory.canonical.record_holds import revalidate_stale_holds
+
+    key = hashlib.sha256(b"record-hold-busy-key").digest()
+    record = _record()
+    database = CanonicalDatabase(tmp_path, key)
+    try:
+        with _scope():
+            database.commit_remember(record, make_created_event(record.id, at=record.created_at))
+            conn = database._connection()
+            _hold_from_a_prior_runtime(conn, record.id)
+            conn.commit()
+            revalidate_stale_holds(_WatchedConnection(conn, refuses_write=RuntimeError('database is locked')))
+            assert conn.execute('SELECT runtime_identity FROM record_holds').fetchone()[0] == 'prior-runtime'
+            with pytest.raises(RuntimeError, match='disk'):
+                revalidate_stale_holds(_WatchedConnection(conn, refuses_write=RuntimeError('disk I/O error')))
+    finally:
+        database.close()
+
+
+def test_an_open_with_nothing_stale_starts_no_write(tmp_path) -> None:
+    """Reads must not queue for the writer just to learn that no hold needs a recheck."""
+    from daecore.memory.canonical.record_holds import revalidate_stale_holds
+
+    database = CanonicalDatabase(tmp_path, hashlib.sha256(b"record-hold-quiet-key").digest())
+    try:
+        with _scope():
+            watched = _WatchedConnection(database._connection())
+            revalidate_stale_holds(watched)
+            assert 'BEGIN IMMEDIATE' not in watched.statements
+    finally:
+        database.close()

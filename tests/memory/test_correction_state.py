@@ -113,3 +113,18 @@ def test_successor_read_failure_is_not_reported_as_missing_history():
 
     with pytest.raises(OSError, match='canonical store unavailable'):
         resolve_successor(original, unreadable)
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_the_state_of_a_retired_memory_names_the_correction_that_retired_it(store):
+    """A changed retry or a retired re-save reads this: the author entry is what ties the two."""
+    from daecore.memory.correction import supersede_record
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    record = store.remember('A claim that later changed.').record
+    correction = supersede_record(store, record.id, reason='The evidence moved.',
+                                  expected_revisions=reviewed_revisions(store, record.id))
+    state = current_memory_state(store.database, store.observe(record.id))
+    assert (state['correction_id'], state['reason'], state['correction_action']) == (
+        correction['correction_id'], 'The evidence moved.', 'applied',
+    )

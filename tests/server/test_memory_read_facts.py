@@ -228,3 +228,22 @@ def test_inspection_never_mixes_facts_from_concurrent_memory_states(served, monk
     fresh = rendered(tools['inspect'](id=identity))
     assert fresh['outcome'] == 'served'
     assert fresh['memory_revision'] != before
+
+
+def test_recall_shows_a_replacement_first_date_in_the_request_calendar(served, monkeypatch):
+    """Only the composed card shows this date, so the request calendar has to reach it."""
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    tools, base, store = served
+    original = store.remember('The installer runs once.', now=datetime(2026, 9, 5, 3, tzinfo=UTC)).record
+    winner_id = _remember(store, base, 'The installer runs twice.')
+    supersede_record(store, original.id, winner=store.get(winner_id), reason='The retry requirement changed.',
+                     expected_revisions=reviewed_revisions(store, original.id, winner=store.get(winner_id)))
+    reply = rendered(tools['recall'](query='installer'))
+    item = next(item for item in reply['items'] if item['id'] == shown(winner_id))
+    assert item['first_recorded_at'] == '2026-09-04T22:00:00-05:00'

@@ -231,3 +231,20 @@ def test_concurrent_exact_winner_ignores_the_unused_suggested_candidate_clock(st
     assert result.record.content == 'The concurrently saved exact body.'
     assert result.record.created_at == EARLY
     assert store.get(candidate.id).to_dict() == candidate.to_dict()
+
+
+def test_a_receipt_starts_a_new_clock_for_everything_dated_before_it(store):
+    """A source machine's dates, ahead of this one, stay provenance and cannot block a change here."""
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.memory_state import append_historical_events
+
+    received = EARLY + timedelta(days=1)
+    record = store.remember('Received from a machine whose clock ran ahead.', now=received + timedelta(days=1)).record
+    append_historical_events(store, [MemoryEvent(
+        record_id=record.id, event_type=MemoryEventType.ARRIVED, created_at=received,
+        metadata={'lifecycle_credit': True, 'current': True, 'tier_mode': 'auto', 'carried_notes': []},
+    )])
+    note = annotate_record(store, record.id, content='Written here.', now=received + timedelta(minutes=1),
+                           expected_revisions=reviewed_revisions(store, record.id))
+    assert note['outcome'] == 'annotated'
