@@ -32,6 +32,7 @@ from unittest import mock
 
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.processes import kill_process_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
@@ -1147,6 +1148,15 @@ class TransferHomes:
             stderr=subprocess.PIPE,
             cwd=str(ROOT),
         )
+
+    def kill_receiver(self, receiver: subprocess.Popen) -> None:
+        """End a receiver abruptly and return once its real process is gone.
+
+        On Windows ``receiver`` is a virtual-environment launcher, and its
+        pipes close while the interpreter behind it is still exiting.
+        """
+        kill_process_tree(receiver)
+        receiver.communicate(timeout=60)
 
     def wait_for_receive_file(self, *, timeout: float = 60.0) -> None:
         deadline = time.monotonic() + timeout

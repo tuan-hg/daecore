@@ -100,8 +100,7 @@ def test_missing_public_receive_file_is_rebuilt_from_private_state(homes) -> Non
     receiver = homes.start_receiver_process()
     homes.wait_for_receive_file()
     homes.wait_for_listening()
-    receiver.terminate()
-    receiver.communicate(timeout=60)
+    homes.kill_receiver(receiver)
     homes.receive_file.unlink()
     resumed: list[bool] = []
 
@@ -123,8 +122,7 @@ def test_a_listening_request_requires_the_same_listen_address_to_resume(homes) -
     homes.wait_for_receive_file()
     homes.wait_for_listening()
     # The destination dies while still listening: nothing has been received.
-    receiver.terminate()
-    receiver.communicate(timeout=60)
+    homes.kill_receiver(receiver)
     assert len(homes.pending_requests()) == 1
 
     mismatched, _unused = homes.receive(start_sender=False, listen_host='127.0.0.2')
@@ -169,8 +167,7 @@ def test_unknown_request_state_version_is_preserved_and_named(homes) -> None:
     receiver = homes.start_receiver_process()
     homes.wait_for_receive_file()
     request_id = homes.wait_for_listening()
-    receiver.terminate()
-    receiver.communicate(timeout=60)
+    homes.kill_receiver(receiver)
     assert homes.pending_requests() == [request_id]
     key = derive_transfer_key(homes.destination_master())
     state = ReceiveRequestState.open(homes.destination, key, request_id)
@@ -208,8 +205,7 @@ def test_interrupted_unstamped_request_state_is_removed_as_incomplete(homes) -> 
     receiver = homes.start_receiver_process()
     homes.wait_for_receive_file()
     request_id = homes.wait_for_listening()
-    receiver.terminate()
-    receiver.communicate(timeout=60)
+    homes.kill_receiver(receiver)
 
     key = derive_transfer_key(homes.destination_master())
     state = ReceiveRequestState.open(homes.destination, key, request_id)

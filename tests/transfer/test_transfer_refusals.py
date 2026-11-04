@@ -395,8 +395,7 @@ def test_only_one_receiver_can_own_an_installation(homes) -> None:
     assert len(homes.pending_requests()) == 1
     assert first.poll() is None
 
-    first.terminate()
-    first.communicate(timeout=60)
+    homes.kill_receiver(first)
     resumed, sent = homes.receive()
     assert resumed.ok is True, resumed.to_dict()
     assert sent['ok'] is True, sent
