@@ -9,7 +9,7 @@ from daecore.memory.index_projection import link_revisions, memory_link_owners
 from daecore.memory.policy import canonical_selection_sql, indexed_memory_selection
 from daecore.memory.records.citations import cites_document, record_citations
 from daecore.storage.index.citation_reading import IndexCitationView
-from daecore.storage.index.document_state import IndexLinkView
+from daecore.storage.index.link_view import IndexLinkView
 
 SUMMARY_ITEMS = 5
 SUMMARY_EXAMINED = 128

@@ -21,9 +21,9 @@ from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.storage.index import connections, model_policy
-from daecore.storage.index.document_state import IndexLinkView
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from daecore.storage.index.link_revisions import links_revision
+from daecore.storage.index.link_view import IndexLinkView
 from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
 from tests._helpers.document_targets import document_target
 from tests._helpers.memory_links import current_memory_links

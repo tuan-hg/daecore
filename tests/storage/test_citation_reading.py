@@ -11,8 +11,8 @@ from daecore.documents.locators import locate_citation, locate_records_file
 from daecore.documents.outline import outline_document
 from daecore.storage.index import connections
 from daecore.storage.index.citation_reading import NOT_AVAILABLE, IndexCitationView
-from daecore.storage.index.document_state import IndexLinkView
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
+from daecore.storage.index.link_view import IndexLinkView
 from tests._helpers.serving_index import create_index
 
 NOTES = '# Deploys\n\nRebuild the index before every deploy.\n'

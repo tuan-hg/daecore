@@ -251,7 +251,8 @@ def written_link_counts(
     from daecore.documents.identity import document_id
     from daecore.documents.resolution import LinkSource, resolve_link
     from daecore.memory.policy import indexed_memory_selection
-    from daecore.storage.index.document_state import IndexLinkView, document_links_of
+    from daecore.storage.index.document_state import document_links_of
+    from daecore.storage.index.link_view import IndexLinkView
 
     view = IndexLinkView(index_conn, selected, roots=roots, imports=imports,
                          memory_selection=indexed_memory_selection(dict(consent or {}), current=True))

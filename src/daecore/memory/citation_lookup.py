@@ -16,7 +16,7 @@ from daecore.evidence_identity import EvidenceKind, parse_lookup
 from daecore.memory.policy import record_is_consented
 from daecore.memory.records.citations import record_citations
 from daecore.storage.index.citation_reading import CitationReading, IndexCitationView
-from daecore.storage.index.document_state import IndexLinkView
+from daecore.storage.index.link_view import IndexLinkView
 
 Resume = tuple[str, str]
 """Resume after one citation, ordered by its holder and edge identity."""

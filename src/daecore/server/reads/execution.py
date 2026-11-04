@@ -615,7 +615,7 @@ def _inspection_document_scope(conn, config):
 
 def _visible_documents(conn, config) -> tuple[str, tuple]:
     """Exact document handles follow passage access and imported-source consent."""
-    from daecore.storage.index.document_state import IndexLinkView
+    from daecore.storage.index.link_view import IndexLinkView
 
     enabled, roots, imports = _inspection_document_scope(conn, config)
     return IndexLinkView(conn, enabled, roots=roots, imports=imports).document_selection()

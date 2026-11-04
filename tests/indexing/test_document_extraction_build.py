@@ -15,8 +15,8 @@ from daecore.retrieval import delta
 from daecore.server.packets import inspection_result
 from daecore.server.rendering import ReplyView, render
 from daecore.storage.index import connections, document_writers, model_policy
-from daecore.storage.index.document_state import IndexLinkView
 from daecore.storage.index.ingestion_reports import read_ingestion_report_anomalies
+from daecore.storage.index.link_view import IndexLinkView
 from daecore.storage.index.pointer import read_pointer
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 from tests._helpers import extracted_documents as fixtures

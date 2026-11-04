@@ -12,9 +12,9 @@ from daecore.memory.records.citations import CitationTarget, DocumentTarget, bui
 from daecore.memory.records.coordinates import Origin
 from daecore.source_identity import is_native_source_id
 from daecore.storage.index import model_policy
-from daecore.storage.index.document_state import IndexLinkView
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from daecore.storage.index.link_revisions import links_revision
+from daecore.storage.index.link_view import IndexLinkView
 from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.records import make_record

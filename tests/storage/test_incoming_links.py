@@ -17,6 +17,7 @@ from daecore.storage.index import (
     connections,
     document_schema,
     document_writers,
+    link_view,
     model_policy,
 )
 from daecore.storage.index import document_state as documents
@@ -129,7 +130,7 @@ def _incoming(view, corpus):
 
 
 def _agrees(conn, records, corpus, selected, fold_case):
-    view = documents.IndexLinkView(conn, selected, roots=ROOTS, fold_case=fold_case)
+    view = link_view.IndexLinkView(conn, selected, roots=ROOTS, fold_case=fold_case)
     outgoing = _outgoing(conn, view, records, corpus)
     incoming = _incoming(view, corpus)
     for doc_id, found in incoming.items():
@@ -188,7 +189,7 @@ def test_hidden_document_sources_do_not_spend_the_incoming_page(tmp_path, fold_c
     with closing(_build(tmp_path / 'index.db', corpus, [])) as conn:
         if hidden == 'origin':
             conn.execute("UPDATE documents SET origin='imported' WHERE source_path=?", (path,))
-        view = documents.IndexLinkView(conn, ['ws-a'], roots=ROOTS, fold_case=fold_case)
+        view = link_view.IndexLinkView(conn, ['ws-a'], roots=ROOTS, fold_case=fold_case)
         target = view.document('ws-a', 'README.md')
         assert view.document('ws-a', path) is None
         assert view.incoming(target, examine=1) == ((), None, 0)
@@ -197,7 +198,7 @@ def test_hidden_document_sources_do_not_spend_the_incoming_page(tmp_path, fold_c
 def test_case_sensitive_workspace_roots_keep_incoming_and_outgoing_links_equal(tmp_path):
     corpus = {('upper', 'source.md'): '[target](../a/target.md)', ('lower', 'target.md'): '# Target\n'}
     with closing(_build(tmp_path / 'index.db', corpus, [])) as conn:
-        view = documents.IndexLinkView(conn, ['upper', 'lower'],
+        view = link_view.IndexLinkView(conn, ['upper', 'lower'],
                                        roots={'upper': '/work/A', 'lower': '/work/a'}, fold_case=False)
         target = view.document('lower', 'target.md')
         assert _outgoing(conn, view, [], corpus)[target.id]
@@ -212,7 +213,7 @@ def test_an_incoming_page_does_not_sort_every_link_to_a_busy_file(tmp_path):
     for count in (10, 1_000):
         linked = {**corpus, **{('ws-a', f'links/{n}.md'): '[root](/README.md)' for n in range(count)}}
         with closing(_build(tmp_path / f'{count}.db', linked, [])) as conn:
-            view = documents.IndexLinkView(conn, ['ws-a'], roots=ROOTS)
+            view = link_view.IndexLinkView(conn, ['ws-a'], roots=ROOTS)
             target = view.document('ws-a', 'README.md')
             steps = 0
 

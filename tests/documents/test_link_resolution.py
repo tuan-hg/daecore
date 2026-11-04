@@ -12,7 +12,7 @@ import pytest
 from daecore.documents.links import written_links
 from daecore.documents.outline import outline_document
 from daecore.documents.resolution import LinkSource, resolve_link
-from daecore.storage.index import chunk_projection, connections, document_writers
+from daecore.storage.index import chunk_projection, connections, document_writers, link_view
 from daecore.storage.index import document_state as documents
 
 ROOTS = {
@@ -85,7 +85,7 @@ def index(tmp_path_factory):
 def _view(index, selected=('ws-a', 'ws-b'), **options):
     options.setdefault('roots', ROOTS)
     options.setdefault('fold_case', True)
-    return documents.IndexLinkView(index, selected, **options)
+    return link_view.IndexLinkView(index, selected, **options)
 
 
 def _resolve(index, written: str, source: LinkSource, *, view=None, **options):

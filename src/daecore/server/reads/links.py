@@ -505,7 +505,7 @@ def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], 
     from daecore.documents.resolution import LinkSource, resolve_link
     from daecore.memory.index_projection import memory_link_owners
     from daecore.server.scoping import load_registry_or_none
-    from daecore.storage.index.document_state import IndexLinkView
+    from daecore.storage.index.link_view import IndexLinkView
 
     if record.citations:
         return False

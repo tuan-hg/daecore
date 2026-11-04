@@ -37,9 +37,10 @@ from daecore.documents.locators import (
     read_locator,
 )
 from daecore.source_identity import is_native_source_id
-from daecore.storage.index.document_state import IndexLinkView, StoredDocument, read_document_by_id
+from daecore.storage.index.document_state import StoredDocument, read_document_by_id
 from daecore.storage.index.document_visibility import DocumentVisibility
 from daecore.storage.index.link_revisions import LINKS_MEMORY, links_changed, links_key
+from daecore.storage.index.link_view import IndexLinkView
 
 
 @dataclass(frozen=True, slots=True)
