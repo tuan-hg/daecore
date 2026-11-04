@@ -57,6 +57,19 @@ def test_new_backup_survives_an_unusable_historical_neighbor(history, fault):
     assert all(path.read_bytes() == body for path, body in before.items())
 
 
+def test_an_open_breach_takes_no_new_checkpoint(history):
+    from daecore.assurance.integrity.breach import BreachWatcher
+
+    engine, clock = history
+    clean = engine.maybe_create_managed(idle=True)
+    assert clean is not None
+    BreachWatcher(engine.home).record_page_integrity_failure('storage_breach_detected')
+    clock[0] += timedelta(days=30)
+
+    assert engine.maybe_create_managed(idle=True) is None
+    assert [path.name for path in engine.managed_root.iterdir()] == [clean.path.name]
+
+
 @pytest.mark.parametrize(('field', 'value'), [
     ('trigger', []), ('trigger', {}),
     ('created_at', '0001-01-01T00:00:00+14:00'),

@@ -210,6 +210,32 @@ def test_managed_cleanup_refuses_a_linked_recovery_parent(tmp_path):
 
 
 @pytest.mark.usefixtures('artifact_prune_authority')
+def test_an_open_breach_keeps_every_checkpoint_until_it_ends(tmp_path):
+    from daecore.assurance.integrity.breach import BreachWatcher
+    from daecore.backup.checkpoint import engine as checkpoint_engine
+    from daecore.security.key_material import resolve_master
+
+    owner = tmp_path / 'home'
+    engine = checkpoint_engine.CanonicalCheckpointEngine(owner, resolve_master(home=owner).key)
+    now = datetime(2026, 10, 28, tzinfo=UTC)
+    for index in range(8):
+        write_empty_managed_checkpoint(engine.managed_root / f'cp-{index}', f'cp-{index}',
+                                       now - timedelta(hours=index), f'{index + 1:064x}', master_key=engine.master_key)
+    watcher = BreachWatcher(owner)
+    watcher.record_page_integrity_failure('storage_breach_detected')
+
+    # Only a checkpoint older than the breach can clear it, and retention cannot tell them apart.
+    results = checkpoint_engine.collect_checkpoint_artifacts(owner)
+    assert not any(item.status == 'removed' for item in results)
+    assert len(list(engine.managed_root.glob('cp-*'))) == 8
+
+    watcher.clear_verified_recovery()
+    results = checkpoint_engine.collect_checkpoint_artifacts(owner)
+    assert any(item.status == 'removed' for item in results)
+    assert len(list(engine.managed_root.glob('cp-*'))) < 8
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
 def test_incomplete_inventory_keeps_known_and_unseen_recovery_choices(tmp_path, monkeypatch):
     from daecore.backup.checkpoint import engine as checkpoint_engine
     from daecore.security.key_material import resolve_master

@@ -704,6 +704,12 @@ class CanonicalCheckpointEngine:
         census.require_complete_scope()
         return census.entries
 
+    def _breach_open(self) -> bool:
+        """Whether the home holds a breach, which may need an earlier checkpoint to clear."""
+        from daecore.assurance.integrity.breach import BreachWatcher
+
+        return BreachWatcher(self.home).current_state().active
+
     def _prune_managed(self, *, now: datetime) -> tuple[WorkResult, ...]:
         """Release eligible artifacts; interrupted deletion stays retryable work."""
         # The handoff precedes checkpoint creation and outlives recovery. Keep
@@ -715,6 +721,8 @@ class CanonicalCheckpointEngine:
         blockers = checkpoint_retention_blockers(self.home)
         if blockers:
             return blockers
+        if self._breach_open():
+            return (WorkResult(self.managed_root, 'retained', 'an older checkpoint may be needed to clear a breach'),)
         try:
             boundary = self._managed_boundary()
         except (OSError, CheckpointError) as exc:
@@ -820,7 +828,7 @@ class CanonicalCheckpointEngine:
             effect=Effect.MUTATE,
         ):
             applicable = self.refresh_applicability()
-            if not applicable or not idle:
+            if not applicable or not idle or self._breach_open():
                 return None
             with self._home_lease():
                 now = self._now()
