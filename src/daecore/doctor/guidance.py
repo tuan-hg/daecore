@@ -34,8 +34,9 @@ _REASON_ACTIONS = {
         "checkpoint with `daecore memory restore`."
     ),
     "breach_active": (
-        "Preserve the affected state and restore a "
-        "trusted checkpoint with `daecore memory restore`."
+        "Wait a few minutes: Daecore checks again and lifts a page breach once every store "
+        "reads without damage. If this stays, preserve the affected state and restore a "
+        "trusted checkpoint from before it opened with `daecore memory restore`."
     ),
     "checkpoint_scratch_unavailable": (
         "Free disk space, wait for the other verification to finish, or make sure the verification "
@@ -136,8 +137,9 @@ _REASON_ACTIONS = {
     "service_runtime_stale": "Run `daecore restart`.",
     "service_unresponsive": "Run `daecore restart`.",
     "storage_breach_detected": (
-        "Preserve the affected state and restore a "
-        "trusted checkpoint with `daecore memory restore`."
+        "Wait a few minutes: Daecore checks again and lifts a page breach once every store "
+        "reads without damage. If this stays, preserve the affected state and restore a "
+        "trusted checkpoint from before it opened with `daecore memory restore`."
     ),
     "storage_integrity_failed": (
         "Preserve the affected state and restore a "

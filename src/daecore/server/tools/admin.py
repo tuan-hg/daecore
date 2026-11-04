@@ -116,6 +116,17 @@ def _shown(result: PendingToolResult, telemetry: bool) -> PendingToolResult:
     return result
 
 
+def _breach_notice() -> dict | None:
+    """Name a breach here, because every read refuses and agents are sent to this report."""
+    from daecore.assurance.integrity.breach import BreachWatcher
+    from daecore.paths import home
+
+    if not BreachWatcher(home()).current_state().active:
+        return None
+    return {'code': 'breach_active', 'message': 'An integrity check is refusing reads of memory and documents.',
+            'action': 'Run daecore doctor.'}
+
+
 @mcp_tool_guard('health')
 def health(
     telemetry: Annotated[bool, Field(description=(
@@ -321,6 +332,9 @@ def health(
         if capacity.state == 'capacity_blocked':
             notices.append({'code': 'capacity_blocked', 'message': capacity.notice,
                             'action': 'Reduce the served population or increase the search cache budget.'})
+    reads_refused = _breach_notice()
+    if reads_refused is not None:
+        notices.append(reads_refused)
     live_rerank = get_context().rerank_degradation()
     if live_rerank is not None and packet['models'].get('reranker'):
         packet['models']['reranker']['state'] = 'degraded'
@@ -336,7 +350,7 @@ def health(
     index_expected = index_state == 'ready' or memory_only and index_state == 'missing'
     if memory_only and index_state == 'missing':
         packet['content']['corpus_chunks'] = 0  # No workspace, so no passage recall can return.
-    packet['outcome'] = ('unavailable' if memory_state != 'ready' and index_state != 'ready' else
+    packet['outcome'] = ('unavailable' if reads_refused or memory_state != 'ready' and index_state != 'ready' else
                          'degraded' if notices or not index_expected or memory_state != 'ready' else 'healthy')
     readiness = HealthReadiness(memory=memory_state, index=index_state,
                                 chunk_count=profile.chunk_count if index_state in {'ready', 'building'} and profile is not None else 0)

@@ -110,6 +110,20 @@ def test_the_operator_figures_appear_only_on_request_while_their_notices_always_
     assert 'rerank_degradation_objective_breached' in {notice['code'] for notice in default['notices']}
 
 
+def test_health_names_a_breach_that_is_refusing_reads(indexed):
+    from daecore.assurance.integrity.breach import BreachWatcher
+    from daecore.paths import home
+
+    healthy, _ = surfaces()
+    assert 'breach_active' not in {notice['code'] for notice in healthy.get('notices', ())}
+
+    BreachWatcher(home()).record_page_integrity_failure('storage_breach_detected')
+    refused, _ = surfaces()
+
+    assert refused['outcome'] == 'unavailable'
+    assert 'breach_active' in {notice['code'] for notice in refused['notices']}
+
+
 def test_health_measures_the_resolved_index_volume(indexed, tmp_path, monkeypatch):
     current = replace(profiles.read_index_profile(indexed.index_path), resolved_index_path=tmp_path / 'mounted-volume' / 'generation.enc')
     monkeypatch.setattr(profiles, 'read_index_profile', lambda _path: current)
