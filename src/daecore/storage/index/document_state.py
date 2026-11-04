@@ -36,7 +36,7 @@ from itertools import groupby, islice
 from typing import Literal
 
 from daecore.documents.identity import document_id
-from daecore.documents.links import PROSE_PATHS_QUALIFIED, WrittenLink
+from daecore.documents.links import WrittenLink
 from daecore.documents.outline import DocumentOutline, OutlineAnchor, OutlineEntry
 from daecore.documents.resolution import (
     LinkSource,
@@ -45,7 +45,6 @@ from daecore.documents.resolution import (
     fold_path,
     id_keys,
     incoming_keys,
-    link_keys,
     resolve_link,
 )
 from daecore.evidence_identity import (
@@ -57,7 +56,6 @@ from daecore.evidence_identity import (
     resolve,
 )
 from daecore.storage.index.document_visibility import DocumentVisibility
-from daecore.storage.index.link_revisions import links_changed, links_key
 
 StoredFormat = Literal['markdown', 'text', 'records']
 DocumentOrigin = Literal['corpus', 'imported']
@@ -139,14 +137,14 @@ def _entry_from_row(row) -> OutlineEntry:
     )
 
 
-_LINK_COLUMNS = (
+LINK_COLUMNS = (
     'ordinal, entry, start_byte, end_byte, form, kind, written, target_kind, target, '
     'fragment, section'
 )
 
 
 def link_from_row(row) -> WrittenLink:
-    """Build a link from a positional row whose columns follow ``_LINK_COLUMNS``."""
+    """Build a link from a positional row whose columns follow ``LINK_COLUMNS``."""
     return WrittenLink(
         ordinal=int(row[0]),
         entry=int(row[1]),
@@ -169,7 +167,7 @@ def read_document_links(
     if limit < 1:
         raise ValueError('a link page needs a positive limit')
     rows = conn.execute(
-        f'SELECT {_LINK_COLUMNS} FROM document_links WHERE document_id = ? AND start_byte >= ? '
+        f'SELECT {LINK_COLUMNS} FROM document_links WHERE document_id = ? AND start_byte >= ? '
         + ('AND start_byte < ? ' if last is not None else '')
         + ('AND (start_byte, ordinal) > (?, ?) ' if after is not None else '')
         + 'ORDER BY start_byte, ordinal LIMIT ?',
@@ -216,7 +214,7 @@ def read_document_by_id(
         links = tuple(
             link_from_row(link)
             for link in conn.execute(
-                f'SELECT {_LINK_COLUMNS} FROM document_links WHERE document_id = ? ORDER BY ordinal',
+                f'SELECT {LINK_COLUMNS} FROM document_links WHERE document_id = ? ORDER BY ordinal',
                 (doc_id,),
             ).fetchall()
         ) if include_navigation else ()
@@ -351,7 +349,7 @@ def document_payload_membership(conn):
         links = [
             list(link)
             for link in conn.execute(
-                f'SELECT {_LINK_COLUMNS} FROM document_links WHERE document_id = ? ORDER BY ordinal',
+                f'SELECT {LINK_COLUMNS} FROM document_links WHERE document_id = ? ORDER BY ordinal',
                 (doc_id,),
             )
         ]
@@ -374,133 +372,16 @@ def document_input_digest(conn, doc_id: str) -> str | None:
     return bytes(row[0]).hex() if row is not None else None
 
 
-def write_memory_links(
-    conn, memory_id: str, owners: Sequence[tuple[str, str, Sequence[WrittenLink]]],
-    *, citing_scope: str | None = None, fresh: bool = False,
-) -> None:
-    """Make one memory's local link owners exactly ``owners``: each its owner
-    (``body`` or a note's event id), the revision its links were found in, and
-    those links. Links follow their revision, so owners already stored at the
-    same revisions are left as they are. Inside the caller's transaction.
-    ``fresh`` is for a full projection that already cleared the link tables
-    and advanced their revisions in this transaction; insert without rereading
-    those empty rows or advancing the revision for each record again."""
-    stored = set() if fresh else {(owner, revision, scope) for owner, revision, scope in conn.execute(
-        'SELECT owner, revision, citing_scope FROM memory_link_owners WHERE memory_id = ?', (memory_id,),
-    )}
-    if stored == {(owner, revision, citing_scope) for owner, revision, _links in owners}:
-        return
-    if not fresh:
-        delete_memory_links(conn, memory_id)
-        links_changed(conn, links_key(citing_scope))
-    conn.executemany(
-        'INSERT INTO memory_link_owners(memory_id, owner, revision, citing_scope) VALUES (?, ?, ?, ?)',
-        [(memory_id, owner, revision, citing_scope) for owner, revision, _links in owners],
-    )
-    conn.executemany(
-        'INSERT INTO memory_links(memory_id, owner, ordinal, start_byte, end_byte, form, kind, '
-        'written, target_kind, target, fragment, section) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [
-            (
-                memory_id, owner, link.ordinal, link.start, link.end, link.form, link.kind,
-                link.written, link.target_kind, link.target, link.fragment, link.section,
-            )
-            for owner, _revision, links in owners
-            for link in links
-        ],
-    )
-    conn.executemany(
-        'INSERT INTO link_keys(key, source_id, owner, ordinal) VALUES (?, ?, ?, ?)',
-        [
-            (key, memory_id, owner, link.ordinal)
-            for owner, _revision, links in owners
-            for link in links
-            for key in link_keys(link, LinkSource())
-        ],
-    )
-
-
-def delete_memory_links(conn, memory_id: str) -> None:
-    scopes = conn.execute(
-        'SELECT DISTINCT citing_scope FROM memory_link_owners WHERE memory_id = ?', (memory_id,),
-    ).fetchall()
-    conn.execute('DELETE FROM link_keys WHERE source_id = ?', (memory_id,))
-    conn.execute('DELETE FROM memory_links WHERE memory_id = ?', (memory_id,))
-    conn.execute('DELETE FROM memory_link_owners WHERE memory_id = ?', (memory_id,))
-    for (scope,) in scopes:
-        links_changed(conn, links_key(scope))
-
-
-def clear_memory_links(conn) -> None:
-    """Remove every memory's links, as a whole memory projection does first."""
-    scopes = conn.execute('SELECT DISTINCT citing_scope FROM memory_link_owners').fetchall()
-    conn.execute("DELETE FROM link_keys WHERE source_id GLOB 'mem_*' OR source_id GLOB 'imp_*'")
-    conn.execute('DELETE FROM memory_links')
-    conn.execute('DELETE FROM memory_link_owners')
-    for (scope,) in scopes:
-        links_changed(conn, links_key(scope))
-
-
-def matching_memory_link_owners(conn, memory_id: str, revisions: Mapping[str, str]) -> set[str]:
-    """Which requested owners have been projected at their current revision."""
-    if not revisions:
-        return set()
-    return {str(row[0]) for row in conn.execute(
-        'SELECT o.owner FROM json_each(?) wanted JOIN memory_link_owners o '
-        'ON o.memory_id = ? AND o.owner = wanted.key AND o.revision = wanted.value',
-        (json.dumps(revisions), memory_id),
-    )}
-
-
-def read_memory_links(conn, memory_id: str, owner: str, *, after: int, limit: int) -> tuple[WrittenLink, ...]:
-    """One indexed owner's link page, after its revision was checked."""
-    if limit < 1:
-        raise ValueError('a memory link page needs a positive limit')
-    rows = conn.execute(
-        'SELECT ordinal, 0, start_byte, end_byte, form, kind, written, target_kind, target, fragment, section '
-        'FROM memory_links WHERE memory_id = ? AND owner = ? AND ordinal > ? ORDER BY ordinal LIMIT ?',
-        (memory_id, owner, after, limit),
-    ).fetchall()
-    return tuple(link_from_row(row) for row in rows)
-
-
-def memories_writing_links(conn, owners: Sequence[tuple[str, str, str]]) -> set[str]:
-    """The memories among ``owners`` whose current owner revisions write a link
-    to a path, heading or name, in one read. A web address is not a link a walk
-    follows, and prose paths count only once they qualify."""
-    if not owners:
-        return set()
-    prose = '' if PROSE_PATHS_QUALIFIED else " AND l.kind <> 'prose'"
-    return {str(row[0]) for row in conn.execute(
-        'SELECT DISTINCT o.memory_id FROM json_each(?) wanted JOIN memory_link_owners o '
-        "ON o.memory_id = json_extract(wanted.value, '$[0]') AND o.owner = json_extract(wanted.value, '$[1]') "
-        "AND o.revision = json_extract(wanted.value, '$[2]') "
-        'WHERE EXISTS (SELECT 1 FROM memory_links l WHERE l.memory_id = o.memory_id AND l.owner = o.owner '
-        f"AND l.target_kind <> 'address'{prose})",
-        (json.dumps(owners),),
-    )}
-
-
 def document_links_of(conn, doc_ids: Sequence[str]) -> Iterator[tuple[str, WrittenLink]]:
     """The links written in each of ``doc_ids``, each with its document, in
     document and text order."""
     with closing(conn.execute(
-        f'SELECT document_id, {_LINK_COLUMNS} FROM document_links '
+        f'SELECT document_id, {LINK_COLUMNS} FROM document_links '
         'WHERE document_id IN (SELECT value FROM json_each(?)) ORDER BY document_id, ordinal',
         (json.dumps(list(doc_ids)),),
     )) as rows:
         for row in rows:
             yield str(row[0]), link_from_row(tuple(row)[1:])
-
-
-def read_memory_link_revisions(conn) -> dict[str, dict[str, str]]:
-    """Every projected memory's link owners and their revisions."""
-    revisions: dict[str, dict[str, str]] = {}
-    for memory_id, owner, revision in conn.execute(
-        'SELECT memory_id, owner, revision FROM memory_link_owners',
-    ):
-        revisions.setdefault(str(memory_id), {})[str(owner)] = str(revision)
-    return revisions
 
 
 # Roots compare the way the platform's default filesystem does: Windows and
@@ -511,43 +392,6 @@ _VISIBLE_COLUMNS = 'id, workspace_id, source_path, format, declared_name'
 
 def _absolute_form(path: str) -> str:
     return posixpath.normpath(path.replace('\\', '/'))
-
-
-def current_link_owner_sql(record_alias: str = 'rec') -> str:
-    """The projected owner ``o`` still describes this canonical record payload."""
-    if not record_alias.isidentifier():
-        raise ValueError('invalid record alias')
-    payload = f'{record_alias}.payload'
-    return (
-        f"((o.owner = 'body' AND o.revision = json_extract({payload}, '$.correction_revision_identity')) OR "
-        f"EXISTS (SELECT 1 FROM json_each({payload}, '$.metadata.annotations') n "
-        "WHERE json_extract(n.value, '$.note_id') = o.owner "
-        "AND json_extract(n.value, '$.revision') = o.revision))"
-    )
-
-
-def incoming_memory_mentions_sql(selection: tuple[str, tuple]) -> tuple[str, tuple]:
-    """A visible, uniquely named memory ``rec.id`` with a current referring owner.
-
-    The same predicate serves population filters and batched recall hints.
-    Candidate buckets narrow the lookup; full spelling, ambiguity, canonical
-    eligibility and owner revision are checked before it can match.
-    """
-    selected, parameters = selection
-    query = (
-        'EXISTS (SELECT 1 FROM link_keys k JOIN memory_links l '
-        'ON l.memory_id=k.source_id AND l.owner=k.owner AND l.ordinal=k.ordinal '
-        'JOIN memory_link_owners o ON o.memory_id=l.memory_id AND o.owner=l.owner '
-        'JOIN canonical_memory.records written ON written.id=l.memory_id '
-        f"WHERE k.key='id' || char(9) || substr(rec.id,1,instr(rec.id,'_')+{MINIMUM_LOOKUP_LENGTH}) "
-        "AND l.target_kind='id' AND substr(rec.id,1,length(l.target))=l.target "
-        f'AND {current_link_owner_sql("written")} '
-        f'AND EXISTS (SELECT 1 FROM ({selected}) source WHERE source.id=l.memory_id) '
-        f'AND EXISTS (SELECT 1 FROM ({selected}) target WHERE target.id=rec.id) '
-        f'AND NOT EXISTS (SELECT 1 FROM ({selected}) candidate WHERE candidate.id<>rec.id '
-        "AND candidate.id>=l.target AND candidate.id<l.target || 'g'))"
-    )
-    return query, parameters * 3
 
 
 class IndexLinkView:
@@ -933,7 +777,7 @@ class IndexLinkView:
             if visible is None or visible.id != source_id:
                 return None
             stored = self._conn.execute(
-                f'SELECT {_LINK_COLUMNS} FROM document_links WHERE document_id = ? AND ordinal = ?',
+                f'SELECT {LINK_COLUMNS} FROM document_links WHERE document_id = ? AND ordinal = ?',
                 (source_id, ordinal),
             ).fetchone()
             source, revision = LinkSource(visible.workspace_id, visible.path), None
@@ -983,19 +827,10 @@ __all__ = [
     'LinkPosition',
     'StoredDocument',
     'StoredFormat',
-    'clear_memory_links',
-    'delete_memory_links',
     'document_input_digest',
     'document_links_of',
     'document_membership',
     'document_payload_membership',
-    'current_link_owner_sql',
-    'incoming_memory_mentions_sql',
     'read_document',
     'read_document_by_id',
-    'read_memory_link_revisions',
-    'read_memory_links',
-    'matching_memory_link_owners',
-    'memories_writing_links',
-    'write_memory_links',
 ]

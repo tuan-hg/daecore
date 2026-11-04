@@ -376,7 +376,7 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
     )
     from daecore.memory.store import MemoryStore
     from daecore.storage.index import chunk_projection, connections, model_policy
-    from daecore.storage.index.document_state import delete_memory_links
+    from daecore.storage.index.memory_links import delete_memory_links
     from daecore.time_utils import utc_now
     from tests._authority_fixtures import write_authority
     from tests._helpers.memory_state import set_exact_record_state

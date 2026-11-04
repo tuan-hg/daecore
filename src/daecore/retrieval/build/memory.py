@@ -14,8 +14,8 @@ from daecore.memory.mirrored_documents import MirroredDocumentPass
 from daecore.memory.records.coordinates import Origin
 from daecore.storage.index import chunk_projection, connections, errors, vector_encoding
 from daecore.storage.index.citation_reading import clear_citation_statuses, write_citation_statuses
-from daecore.storage.index.document_state import clear_memory_links, write_memory_links
 from daecore.storage.index.document_writers import clear_mirrored_documents
+from daecore.storage.index.memory_links import clear_memory_links, write_memory_links
 from daecore.storage.index.search_atoms import chunk_vector_relation, exact_text_digest
 
 

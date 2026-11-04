@@ -282,6 +282,7 @@ PUBLIC_MODULES = {
         'daecore.storage.index.key',
         'daecore.storage.index.lexical',
         'daecore.storage.index.link_revisions',
+        'daecore.storage.index.memory_links',
         'daecore.storage.index.metadata',
         'daecore.storage.index.model_policy',
         'daecore.storage.index.name_inventory',

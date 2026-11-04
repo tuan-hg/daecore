@@ -125,7 +125,7 @@ def test_convergence_accounts_for_derived_rows_left_without_a_memory(tmp_path, s
         # Each family must be accounted for even when every other family is gone.
         chunk_projection.delete_memory_chunk(conn, record.id)
         if derived == 'statuses':
-            from daecore.storage.index.document_state import delete_memory_links
+            from daecore.storage.index.memory_links import delete_memory_links
 
             delete_memory_links(conn, record.id)
             assert conn.execute('SELECT COUNT(*) FROM citation_statuses').fetchone()[0] == 1

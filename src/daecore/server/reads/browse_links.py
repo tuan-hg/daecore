@@ -21,10 +21,7 @@ from typing import Any
 
 from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.filtering import CITATION_STATUSES
-from daecore.storage.index.document_state import (
-    current_link_owner_sql,
-    incoming_memory_mentions_sql,
-)
+from daecore.storage.index.memory_links import current_link_owner_sql, incoming_memory_mentions_sql
 
 _CHUNK = 500
 _DEADLINE_EVERY = 256

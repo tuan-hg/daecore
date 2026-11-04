@@ -159,7 +159,7 @@ def document_citations(record: MemoryRecord) -> tuple[tuple[str, dict[str, Any]]
 
 def current_memory_link_owners(conn, record: MemoryRecord) -> dict[str, bool]:
     """Current body and note order, with whether each revision is projected."""
-    from daecore.storage.index.document_state import matching_memory_link_owners
+    from daecore.storage.index.memory_links import matching_memory_link_owners
 
     revisions = link_revisions(record)
     ready = matching_memory_link_owners(conn, record.id, revisions)
@@ -173,7 +173,7 @@ def current_memory_link_page(conn, record: MemoryRecord, *, after: tuple[int, in
     consume a link allowance. At most limit + 1 link rows are hydrated across
     all owners, and a missing revision contributes one pending entry.
     """
-    from daecore.storage.index.document_state import read_memory_links
+    from daecore.storage.index.memory_links import read_memory_links
 
     if limit < 1:
         raise ValueError('a memory link page needs a positive limit')
@@ -199,7 +199,7 @@ def current_memory_linkers(conn, records) -> set[str]:
 
     This establishes the link's presence, without resolving its target.
     """
-    from daecore.storage.index.document_state import memories_writing_links
+    from daecore.storage.index.memory_links import memories_writing_links
 
     return memories_writing_links(conn, [(record.id, owner, revision) for record in records
                                          for owner, revision in link_revisions(record).items()])
@@ -276,7 +276,7 @@ def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) ->
 def _project_links(conn, record: MemoryRecord) -> None:
     """Local written links and cited document statuses beside the index row."""
     from daecore.storage.index.citation_reading import write_citation_statuses
-    from daecore.storage.index.document_state import write_memory_links
+    from daecore.storage.index.memory_links import write_memory_links
     from daecore.workspace.registry import load_registry_cached
 
     write_memory_links(conn, record.id, memory_link_owners(record), citing_scope=citing_scope(record))
@@ -292,7 +292,7 @@ def remove_record(conn, memory_id: str) -> bool:
     links, its cited documents' statuses, and a mirrored record's place in its
     file's document."""
     from daecore.storage.index.citation_reading import delete_citation_statuses
-    from daecore.storage.index.document_state import delete_memory_links
+    from daecore.storage.index.memory_links import delete_memory_links
 
     removed = chunk_projection.delete_memory_chunk(conn, memory_id)
     delete_memory_links(conn, memory_id)
@@ -396,7 +396,7 @@ def converge_projection(
                 for row in rows:
                     row.pop('_embedding_ref')
                 from daecore.storage.index.citation_reading import read_citation_status_keys
-                from daecore.storage.index.document_state import read_memory_link_revisions
+                from daecore.storage.index.memory_links import read_memory_link_revisions
 
                 links = read_memory_link_revisions(conn)
                 statuses = read_citation_status_keys(conn)

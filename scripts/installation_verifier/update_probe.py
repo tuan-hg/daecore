@@ -76,7 +76,6 @@ def _snapshot(*, probe_models, verify_vectors):
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.storage.index import connections, metadata, model_policy
     from daecore.storage.index.citation_reading import read_citation_status_keys
-    from daecore.storage.index.document_state import read_memory_link_revisions
     from daecore.storage.index.generations import index_exists
     from daecore.storage.index.pointer import read_pointer
     from daecore.workspace.registry import load_registry_cached
@@ -196,7 +195,12 @@ def _snapshot(*, probe_models, verify_vectors):
                     [row["source_uid"], _digest(row["content"])] for row in parent_rows
                 )
                 corpus_parent_rows = sorted(_row_digest(row) for row in parent_rows)
-                memory_links = read_memory_link_revisions(conn)
+                # From the table, not a module: this probe also runs under the predecessor,
+                # whose modules are laid out as that release left them.
+                for memory_id, owner, revision in conn.execute(
+                    "SELECT memory_id, owner, revision FROM memory_link_owners"
+                ):
+                    memory_links.setdefault(str(memory_id), {})[str(owner)] = str(revision)
                 memory_statuses = read_citation_status_keys(conn)
             finally:
                 conn.close()

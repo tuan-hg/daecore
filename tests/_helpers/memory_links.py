@@ -1,6 +1,6 @@
 """Whole-fixture link snapshots assembled through the production page readers."""
 from daecore.memory.index_projection import current_memory_link_owners, current_memory_link_page
-from daecore.storage.index.document_state import read_memory_links
+from daecore.storage.index.memory_links import read_memory_links
 
 
 def current_memory_links(conn, record):
