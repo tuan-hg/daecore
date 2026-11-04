@@ -119,9 +119,9 @@ def test_remember_reports_creation_reaffirmation_and_optional_hint(tmp_path: Pat
     assert reinforced.disposition is RememberDisposition.REAFFIRMED
     assert reinforced.record.id == created.record.id
 
-    store._engine._similar_memory_enabled = True
-    store._engine._similar_memory_threshold = 0.94
-    store._engine._similar_memory_probe = lambda _content: [(created.record.id, 0.97)]
+    store._writer._similar_memory_enabled = True
+    store._writer._similar_memory_threshold = 0.94
+    store._writer._similar_memory_probe = lambda _content: [(created.record.id, 0.97)]
     near = _prepared(
         prepare_memory_action(
             MemoryActionIntent.REMEMBER,
@@ -138,8 +138,8 @@ def test_remember_reports_creation_reaffirmation_and_optional_hint(tmp_path: Pat
 
 def test_similarity_probe_failure_saves_with_a_warning(tmp_path: Path) -> None:
     store = MemoryStore(store_config(tmp_path))
-    store._engine._similar_memory_enabled = True
-    store._engine._similar_memory_probe = lambda _content: (_ for _ in ()).throw(
+    store._writer._similar_memory_enabled = True
+    store._writer._similar_memory_probe = lambda _content: (_ for _ in ()).throw(
         RuntimeError("probe unavailable")
     )
     prepared = _prepared(

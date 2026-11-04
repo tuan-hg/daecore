@@ -65,11 +65,11 @@ AUTO_PROMOTION_DISTINCT_DATES = 2
 # credit; lower ranks remain query-history evidence without credit.
 LIFECYCLE_CREDIT_RANK_MAX = 10
 # The `RETURNED` event metadata key carrying that rank. Named once because
-# the writer lives in the engine and the reader lives in this derivation: a
+# the writer lives in ``memory/writes.py`` and the reader lives in this derivation: a
 # silent disagreement between them does not fail, it just makes every delivery
 # non-qualifying, so credit quietly stops existing.
 RETURN_RANK_METADATA_KEY = 'rank'
-# The database produces these outcomes; the engine and transport recorder
+# The database produces these outcomes; the writer and transport recorder
 # use the same vocabulary for atomic commit and duplicate detection.
 OUTCOME_COMMITTED = 'committed'
 OUTCOME_DUPLICATE = 'duplicate'

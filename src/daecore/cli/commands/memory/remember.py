@@ -188,7 +188,7 @@ def cmd_remember(args) -> int:
             with term.loading('Writing to the encrypted store', flow=flow):
                 result = _write()
             if not isinstance(result, RememberWriteResult):
-                raise RuntimeError("remember engine did not return a typed result")
+                raise RuntimeError("the memory writer did not return a typed result")
         except KeyboardInterrupt:
             if json_mode:
                 machine.emit_error(

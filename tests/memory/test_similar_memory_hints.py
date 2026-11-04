@@ -79,13 +79,13 @@ def test_absent_or_invalid_probe_never_blocks_or_redirects_a_write(store, hit, w
 @pytest.mark.parametrize('probe', [None, lambda text: (_ for _ in ()).throw(RuntimeError('offline'))])
 def test_unavailable_probe_discloses_missing_hint_after_saving(store, probe, caplog):
     store.configure_similar_memory_probe(threshold=0.94, probe=probe)
-    with caplog.at_level('WARNING', logger='daecore.memory.engine'):
+    with caplog.at_level('WARNING', logger='daecore.memory.writes'):
         result = store.remember('Save even when the hint is unavailable.')
     assert result.record.id == memory_id(result.record.content)
     assert result.warnings == ('similar_memory_probe_unavailable',)
     assert result.similar_memory_id is None
     # A failed probe logs its exception's class and message as the cause.
-    logged = [record.getMessage() for record in caplog.records if record.name == 'daecore.memory.engine']
+    logged = [record.getMessage() for record in caplog.records if record.name == 'daecore.memory.writes']
     assert logged == ([] if probe is None else ['similar-memory hint skipped (RuntimeError: offline)'])
 
 
@@ -187,7 +187,7 @@ def test_probe_stays_outside_writer_lock_and_uses_indexed_record_reads(store, mo
 def test_concurrent_exact_write_is_reaffirmed_and_keeps_probe_warning(store):
     def probe(content):
         # The competing exact write does not recurse into this observer.
-        store._engine._similar_memory_probe = None
+        store._writer._similar_memory_probe = None
         store.remember(content)
         raise RuntimeError('probe failed after the other write')
 

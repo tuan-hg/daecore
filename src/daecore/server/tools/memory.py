@@ -205,9 +205,9 @@ def remember(
         return _remember_failed('write_not_persisted', f"ERROR: memory write was not persisted: {e}")
     except (TypeError, ValueError) as e:
         return _remember_failed('invalid_request', f"REFUSED [invalid_request]: {e}")
-    # An engine that breaks its own contract is Daecore's failure, never the request's.
+    # A writer that breaks its own contract is Daecore's failure, never the request's.
     if not isinstance(outcome, RememberWriteResult):
-        raise TypeError("remember engine did not return a typed result")
+        raise TypeError("the memory writer did not return a typed result")
 
     return _remember_result(outcome, calendar=calendar, notices=_uncited_files_notices(outcome))
 

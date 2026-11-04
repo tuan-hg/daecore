@@ -18,8 +18,8 @@ import re
 from pathlib import Path
 
 from daecore.memory.canonical.database import CanonicalDatabase
-from daecore.memory.engine import Engine
 from daecore.memory.store import MemoryStore
+from daecore.memory.writes import MemoryWriter
 from tests.architecture import _census
 
 # Names retired by the atomic-restamp pass. Each was a whole-table writer, a
@@ -88,24 +88,24 @@ def test_no_general_record_write_bypass_in_tests() -> None:
 def test_the_retired_write_surface_is_absent_from_the_live_classes() -> None:
     """Text is a proxy; attribute absence is the fact the text stands in for."""
     for name in RETIRED_WRITE_SURFACE:
-        for owner in (CanonicalDatabase, Engine, MemoryStore):
+        for owner in (CanonicalDatabase, MemoryWriter, MemoryStore):
             assert not hasattr(owner, name), (
                 f'{owner.__name__}.{name} is back — the general write bypass '
                 'it provided is exactly what the atomic commit replaced'
             )
 
 
-def test_the_engine_never_reflects_over_database_commit_methods() -> None:
+def test_the_writer_never_reflects_over_database_commit_methods() -> None:
     """No `getattr(database, "commit_...", None)` compatibility branches.
 
     There is one persistence adapter. A reflective lookup with a fallback arm
     is how the retired plaintext database's dual-write path survived its own
     removal, and the fallback arm was the non-atomic one.
     """
-    text = (_census.SRC / 'memory' / 'engine.py').read_text(encoding='utf-8')
+    text = (_census.SRC / 'memory' / 'writes.py').read_text(encoding='utf-8')
     reflected = re.findall(r"getattr\([^)]*['\"]commit_\w+['\"]", text)
     assert not reflected, (
-        'the lifecycle engine reflects over a database commit method again: '
+        'the memory writer reflects over a database commit method again: '
         f'{reflected}. Call the transaction directly so a missing method is '
         'an error, not a silent fallback to separate writes'
     )

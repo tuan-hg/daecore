@@ -556,7 +556,7 @@ class ServingContext:
                 )
 
             from daecore.inference.execution import inference_wait
-            from daecore.memory.engine import NEIGHBOR_CANDIDATES
+            from daecore.memory.writes import NEIGHBOR_CANDIDATES
 
             # The probe owns its read snapshot through inference. A concurrent
             # reader retirement reaches the writer's optional-probe handler.

@@ -1,6 +1,6 @@
-"""Lifecycle engine: writes and typed lifecycle events.
+"""Memory writes and their typed lifecycle events.
 
-The Engine operates on a MemoryStore owner for locking and a database adapter
+The writer operates on a MemoryStore owner for locking and a database adapter
 for file I/O. All locking is acquired via ``store._locked()`` so that tests
 can patch ``store._locked`` or ``store._acquire_file_lock_nonblocking``
 and have the intercept fire correctly.
@@ -67,13 +67,13 @@ NEIGHBOR_MIN_COSINE = 0.40
 NEIGHBOR_CANDIDATES = 8
 
 
-class Engine:
-    """Lifecycle engine.
+class MemoryWriter:
+    """Commits memory writes and their lifecycle events.
 
     Receives the owning ``MemoryStore`` instance so all locking flows through
     ``store._locked()`` — preserving the invariant that test patches applied
     to ``store._locked`` or ``store._acquire_file_lock_nonblocking`` intercept
-    every lock acquisition initiated by this engine.
+    every lock acquisition initiated by this writer.
     """
 
     def __init__(self, store: MemoryStore) -> None:
@@ -86,8 +86,7 @@ class Engine:
         self._similar_memory_probe = None
 
     @property
-    def _b(self):
-        """Shorthand accessor to the database."""
+    def _database(self):
         return self._store._database
 
     # ------------------------------------------------------------------
@@ -98,7 +97,7 @@ class Engine:
         # Indexed single-row read (O(1) on the production database), not a
         # full-store scan — keeps get-by-id constant-time as lossless
         # supersession tombstones accumulate. See database.get_record.
-        return self._b.get_record(record_id)
+        return self._database.get_record(record_id)
 
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
         """Stored records; the default view is every CURRENT revision.
@@ -107,7 +106,7 @@ class Engine:
         not narrow the default read — only retired correction revisions do.
         ``include_inactive=True`` adds those retired revisions.
         """
-        records = list(self._b.read_records().values())
+        records = list(self._database.read_records().values())
         if include_inactive:
             return records
         return [record for record in records if record.is_current]
@@ -119,7 +118,7 @@ class Engine:
         batch_size: int = 256,
     ):
         """Yield bounded record windows using the database's streaming reader."""
-        for batch in self._b.iter_record_batches(batch_size=batch_size):
+        for batch in self._database.iter_record_batches(batch_size=batch_size):
             if not include_inactive:
                 batch = [record for record in batch if record.is_current]
             if batch:
@@ -139,7 +138,7 @@ class Engine:
         # Read this subject through its index before selecting the revision.
         events = [
             event
-            for event in self._b.subject_events_for_record(record_id)
+            for event in self._database.subject_events_for_record(record_id)
             if event.record_id == record_id
         ]
         if extra:
@@ -177,7 +176,7 @@ class Engine:
         """Materialize the derived state and commit record+event atomically."""
         self._materialize_lifecycle(record, pending_events=[event], now=now)
         record.updated_at = now
-        revisions = self._b.commit_record_events([record], [event, *(extra_events or [])], revision_ids=(record.id,))
+        revisions = self._database.commit_record_events([record], [event, *(extra_events or [])], revision_ids=(record.id,))
         return ObservedMemory(record, revisions[record.id])
 
     # ------------------------------------------------------------------
@@ -253,7 +252,7 @@ class Engine:
             metadata={'lifecycle_credit': False, **attribution},
         )
         target.updated_at = created_at
-        revisions = self._b.commit_record_events([target], [event], revision_ids=(target.id,))
+        revisions = self._database.commit_record_events([target], [event], revision_ids=(target.id,))
         return ObservedMemory(target, revisions[target.id])
 
     def _similar_memory_probe_result(
@@ -305,8 +304,8 @@ class Engine:
         landed after the unlocked preflight decides this write.
         """
         with self._store._locked():
-            existing = self._b.get_record(record_id)
-            yield existing, {candidate: self._b.observe_record(candidate) for candidate in candidate_ids}
+            existing = self._database.get_record(record_id)
+            yield existing, {candidate: self._database.observe_record(candidate) for candidate in candidate_ids}
 
     def remember(
         self,
@@ -366,7 +365,7 @@ class Engine:
         if (
             _pending_winner_for is None
             and self._similar_memory_enabled
-            and self._b.get_record(record_id) is None
+            and self._database.get_record(record_id) is None
         ):
             if self._similar_memory_probe is None:
                 warnings.append('similar_memory_probe_unavailable')
@@ -383,11 +382,11 @@ class Engine:
             # timestamp verbatim for the chronological refusal below.
             created_at = now or utc_now()
             if existing is not None:
-                self._b.require_write_time((existing.id,), created_at)
+                self._database.require_write_time((existing.id,), created_at)
             if _pending_winner_for is not None:
                 # The target may change after tool preflight. Stage only while
                 # it can still own this correction, under the same writer lock.
-                target = self._b.get_record(_pending_winner_for)
+                target = self._database.get_record(_pending_winner_for)
                 if target is None or not target.is_current:
                     from daecore.memory.correction import CorrectionTargetChangedError
 
@@ -395,7 +394,7 @@ class Engine:
                         f'pending correction target {_pending_winner_for!r} is no longer current; '
                         'read the target again before retrying'
                     )
-                self._b.require_write_time((_pending_winner_for,), created_at)
+                self._database.require_write_time((_pending_winner_for,), created_at)
             if existing:
                 inactive_retry_owned = (
                     _pending_winner_for is not None
@@ -412,7 +411,7 @@ class Engine:
                     from daecore.memory.canonical.errors import MemoryRetiredError
                     from daecore.memory.correction_state import review_retirement
 
-                    state = review_retirement(self._b, existing.id).facts
+                    state = review_retirement(self._database, existing.id).facts
                     detail = f'memory content matches inactive revision {existing.id!r}, which is retired.'
                     if replacement := state.get('current_id'):
                         detail += f' Current replacement: {replacement}. Supersede or merge that replacement explicitly.'
@@ -507,7 +506,7 @@ class Engine:
                     client=client, model=model, session=session, now=created_at,
                 ))
             _validate_record(record)
-            revision = self._b.commit_remember(record, created_event, extra_events=citation_events)
+            revision = self._database.commit_remember(record, created_event, extra_events=citation_events)
             return RememberWriteResult(
                 record=record,
                 disposition=RememberDisposition.CREATED,
@@ -589,7 +588,7 @@ class Engine:
                 evidence_kind = parse_canonical(memory_id).kind
                 record = None
                 if evidence_kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
-                    record = self._b.get_record(memory_id)
+                    record = self._database.get_record(memory_id)
                     if record is None or record.incarnation_id != link.get('incarnation_id'):
                         continue
                     if evidence_kind is EvidenceKind.IMPORTED:
@@ -651,7 +650,7 @@ class Engine:
                 raise ValueError(
                     'withdrawn source identities must name links in this response'
                 )
-            outcome = self._b.commit_return(
+            outcome = self._database.commit_return(
                 response_id=response_id,
                 committed_at=format_time(at),
                 occurrence=occurrence,
@@ -712,7 +711,7 @@ class Engine:
         require_revision_token(memory_revision)
         with self._store._locked():
             at = now or utc_now()
-            observation = self._b.observe_record(record_id)
+            observation = self._database.observe_record(record_id)
             record = observation.record if observation is not None else None
             if record is None or not record.is_current or not record.is_owned:
                 raise CitationError(
@@ -773,20 +772,20 @@ class Engine:
                 # later edit moved or reverted it, and hand back a token the
                 # next write refuses.
                 if proven is not None and proven == current:
-                    revisions = self._b.commit_correction(
+                    revisions = self._database.commit_correction(
                         [], [], enqueue_projection=False,
                         expected_revisions={record_id: memory_revision}, revision_ids=(record_id,),
                     )
                     return {'outcome': 'already_applied', 'revision': proven, 'added': [], 'removed': [], 'reasserted': [],
                             'edited': [], 'memory_revision': revisions[record_id]}
                 raise CitationRevisionConflict(stale_message)
-            self._b.require_write_time([record.id], at)
+            self._database.require_write_time([record.id], at)
             event = apply_citation_delta(
                 record, operation='update', added=entries, removed=removed,
                 client=client, model=model, session=session, now=at,
             )
             _validate_record(record)
-            revisions = self._b.commit_correction([record], [event], enqueue_projection=False,
+            revisions = self._database.commit_correction([record], [event], enqueue_projection=False,
                                                    expected_revisions={record_id: memory_revision}, revision_ids=(record_id,))
             metadata = event.metadata
             return {

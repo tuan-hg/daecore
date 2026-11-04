@@ -1115,7 +1115,7 @@ class CanonicalDatabase(RecordReads, HistoryReads):
         return counts
 
     # ------------------------------------------------------------------
-    # Internal whole-store operations used by the lifecycle engine.
+    # Internal whole-store operations.
     # ------------------------------------------------------------------
 
     def _ensure_dir(self) -> None:

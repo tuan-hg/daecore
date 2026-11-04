@@ -587,7 +587,7 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
         clauses.append(f'{dormant_key} > ?' if filters.lifecycle == 'active' else f'{dormant_key} <= ?')
         params.append(now_text)
     if filters.tier is not None:
-        # Tier is derived the way the lifecycle engine derives it: long while
+        # Tier is derived the way the lifecycle derivation does: long while
         # an automatic long period is still running at the instant of the
         # read. Mirrored records have no tier, and a stored tier mode this
         # build cannot interpret has none either.

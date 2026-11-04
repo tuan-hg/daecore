@@ -25,7 +25,6 @@ from daecore.memory.canonical.location import (
     GLOBAL_MEMORY_STORE_ID,
     resolve_memory_store_location,
 )
-from daecore.memory.engine import Engine
 from daecore.memory.inventory import empty_counts as empty_inventory_counts
 from daecore.memory.records.remember import ReadoptionIntent, RememberWriteResult
 from daecore.memory.records.revisions import ObservedMemory
@@ -33,6 +32,7 @@ from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
 )
+from daecore.memory.writes import MemoryWriter
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
@@ -148,7 +148,7 @@ class MemoryStore:
 
     Owns the file lock so that test patches on ``store._locked`` or
     ``store._acquire_file_lock_nonblocking`` intercept every lock acquisition
-    initiated by the engine or maintenance helpers.
+    initiated by the writer or maintenance helpers.
     """
 
     def __init__(
@@ -205,7 +205,7 @@ class MemoryStore:
             mode='recovery-ro' if recovery_ro else 'active',
             repo_root=location.repo_root,
         )
-        self._engine = Engine(self)
+        self._writer = MemoryWriter(self)
         self._similar_memory_scope = nullcontext
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
@@ -299,9 +299,9 @@ class MemoryStore:
         leave through that scope; an enclosing mutation retains the cleanup
         until its durable outcome is known.
         """
-        self._engine._similar_memory_enabled = True
-        self._engine._similar_memory_threshold = float(threshold)
-        self._engine._similar_memory_probe = probe
+        self._writer._similar_memory_enabled = True
+        self._writer._similar_memory_threshold = float(threshold)
+        self._writer._similar_memory_probe = probe
         self._similar_memory_scope = write_scope
 
     # ------------------------------------------------------------------
@@ -459,11 +459,11 @@ class MemoryStore:
             yield reader
 
     # ------------------------------------------------------------------
-    # Engine delegates
+    # Reads and writes
     # ------------------------------------------------------------------
 
     def get(self, record_id: str) -> MemoryRecord | None:
-        return self._engine.get(record_id)
+        return self._writer.get(record_id)
 
     def observe(self, record_id: str) -> ObservedMemory | None:
         """The committed record and the exact edit token read with that state."""
@@ -485,7 +485,7 @@ class MemoryStore:
         return self._database.predecessors_of(record_id)
 
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
-        return self._engine.list_records(include_inactive=include_inactive)
+        return self._writer.list_records(include_inactive=include_inactive)
 
     def iter_record_batches(
         self,
@@ -494,7 +494,7 @@ class MemoryStore:
         batch_size: int = 256,
     ):
         """Yield stable, bounded record windows for bulk readers."""
-        yield from self._engine.iter_record_batches(
+        yield from self._writer.iter_record_batches(
             include_inactive=include_inactive,
             batch_size=batch_size,
         )
@@ -539,7 +539,7 @@ class MemoryStore:
             invocation = current_invocation(self._database)
             if invocation is not None and discard_hint is not None:
                 invocation.on_rollback(discard_hint)
-            return self._engine.remember(
+            return self._writer.remember(
                 content,
                 producer_id=producer_id,
                 evidence=evidence,
@@ -574,7 +574,7 @@ class MemoryStore:
         now=None,
     ) -> dict[str, Any]:
         """Commit one completed response write (evidence + credit) atomically."""
-        return self._engine.record_return(
+        return self._writer.record_return(
             response_id=response_id,
             occurrence=occurrence,
             links=links,
@@ -662,8 +662,8 @@ class MemoryStore:
         session: str | None = None,
         now=None,
     ) -> dict[str, Any]:
-        """Edit one current owned memory's citations; see the engine owner."""
-        return self._engine.update_citations(
+        """Edit one current owned memory's citations; see the writer."""
+        return self._writer.update_citations(
             record_id, citations_revision=citations_revision, memory_revision=memory_revision, add=add, remove=remove,
             edit=edit, corpus_resolver=corpus_resolver, client=client, model=model, session=session, now=now,
         )

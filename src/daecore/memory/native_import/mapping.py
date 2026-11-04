@@ -580,8 +580,8 @@ def _save_native_record(
     reason: str,
 ) -> None:
     # Cross-field schema validation belongs on every persistence path, not just
-    # the canonical Engine.remember() write. Native imports construct
-    # ``MemoryRecord`` directly without going through ``Engine.remember``, so
+    # the canonical MemoryWriter.remember() write. Native imports construct
+    # ``MemoryRecord`` directly without going through ``MemoryWriter.remember``, so
     # call ``validate_record`` here to keep enum-membership + temporal-ordering
     # invariants enforced consistently across all write entrypoints.
     from daecore.memory.records.validation import validate_record

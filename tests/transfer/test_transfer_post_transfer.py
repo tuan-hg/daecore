@@ -126,9 +126,9 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
         merge_records,
         supersede_record,
     )
-    from daecore.memory.engine import Engine
     from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
     from daecore.memory.records.lifecycle import Attention
+    from daecore.memory.writes import MemoryWriter
 
     first, second = transferred['a'], transferred['b']
 
@@ -149,8 +149,8 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                 ] == ['Confirmed again on the new device.']
 
                 # 2. reaffirmation through the ordinary write path
-                engine = Engine(store)
-                reaffirmed = engine.remember(NATIVE_A, producer_id='agent').record
+                writer = MemoryWriter(store)
+                reaffirmed = writer.remember(NATIVE_A, producer_id='agent').record
                 assert reaffirmed.id == first
                 assert reaffirmed.attention_state() is Attention.ACTIVE
                 assert any(
