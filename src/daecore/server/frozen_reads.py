@@ -37,7 +37,7 @@ _HANDLERS = {'browse': browse.browse, 'inspect': inspect.inspect,
              'health': admin.health, 'recall': recall.recall}
 
 
-class _SnapshotBackend:
+class _SnapshotDatabase:
     def __init__(self, reader):
         self.reader = reader
 
@@ -53,19 +53,19 @@ class _SnapshotStore:
     """The canonical read interface, over the already pinned transaction."""
 
     def __init__(self, reader):
-        self.backend = _SnapshotBackend(reader)
+        self.database = _SnapshotDatabase(reader)
 
     def get(self, record_id):
-        return self.backend.get_record(record_id)
+        return self.database.get_record(record_id)
 
     def observe(self, record_id):
-        return self.backend.observe_record(record_id)
+        return self.database.observe_record(record_id)
 
     def subject_events_for_record(self, record_id):
-        return self.backend.subject_events_for_record(record_id)
+        return self.database.subject_events_for_record(record_id)
 
     def pending_projection_observations(self, **options):
-        return self.backend.pending_projection_observations(**options)
+        return self.database.pending_projection_observations(**options)
 
 
 def _policy(registry, consent):
@@ -126,13 +126,13 @@ class FrozenReads:
         self.consent = deepcopy(consent_state())
         store = self._stack.enter_context(self._serving.inspection_store())
         if store is not None:
-            reader = self._stack.enter_context(store.backend.query_snapshot(frozen=True))
+            reader = self._stack.enter_context(store.database.query_snapshot(frozen=True))
             self._store = _SnapshotStore(reader)
-        self._erasure_floor = self._store.backend.erasure_generation_floor() if self._store is not None else 0
+        self._erasure_floor = self._store.database.erasure_generation_floor() if self._store is not None else 0
         if self._searcher is not None:
             self._stack.enter_context(self._searcher.read_snapshot(frozen=True))
             if self._store is not None:
-                self._store.backend.attach_query_snapshot(self._searcher.conn, include_metadata=True)
+                self._store.database.attach_query_snapshot(self._searcher.conn, include_metadata=True)
         with read_posture.bind(self):
             self.check('health')
             self.captured_health = deepcopy(admin.health.__wrapped__(telemetry=True))
@@ -147,7 +147,7 @@ class FrozenReads:
         def observe():
             self.check('health')
             result = frozen_read_sources(self._config)
-            result['store_file'] = str(self._store.backend.store_path.resolve()) if self._store else None
+            result['store_file'] = str(self._store.database.store_path.resolve()) if self._store else None
             if self._searcher is None:
                 result.update(index_file=None, index_generation=-1)
             else:

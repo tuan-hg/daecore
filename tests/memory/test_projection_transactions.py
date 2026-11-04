@@ -3,7 +3,7 @@ from contextlib import closing
 
 import pytest
 
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.storage.database import open_encrypted_db
 from tests.memory.test_projection_outbox import _event, _record
 
@@ -38,45 +38,45 @@ class _CommitFault:
 def test_worker_commit_failure_releases_transaction_and_keeps_work(
     tmp_path, operation, rollback_fails,
 ):
-    with closing(SqlcipherBackend(tmp_path, b'q' * 32)) as backend:
+    with closing(CanonicalDatabase(tmp_path, b'q' * 32)) as database:
         record = _record()
-        backend.commit_remember(record, _event(record))
-        connection = backend._connection()
+        database.commit_remember(record, _event(record))
+        connection = database._connection()
         connection.execute('UPDATE projection_outbox SET attempts=4')
         connection.commit()
-        (original,) = backend.pending_projection()
+        (original,) = database.pending_projection()
         faulty = _CommitFault(connection, rollback_fails=rollback_fails)
-        backend._conn = faulty
+        database._conn = faulty
         with pytest.raises(OSError, match='commit interrupted') as raised:
             if operation == 'failure':
-                backend.record_projection_failure(original.seq, 'failed projection')
+                database.record_projection_failure(original.seq, 'failed projection')
             else:
-                backend.complete_projection(original.seq)
+                database.complete_projection(original.seq)
         assert raised.value is faulty.error
         assert faulty.closed if rollback_fails else not connection.in_transaction
         if rollback_fails:
             assert any('rollback unavailable' in note for note in raised.value.__notes__)
         else:
-            backend._conn = connection  # Stop injecting commit faults.
+            database._conn = connection  # Stop injecting commit faults.
 
-        with closing(open_encrypted_db(backend.store_path, b'q' * 32)) as independent:
+        with closing(open_encrypted_db(database.store_path, b'q' * 32)) as independent:
             independent.execute('PRAGMA busy_timeout=0')
             independent.execute('BEGIN IMMEDIATE')
             row = independent.execute('SELECT seq, attempts FROM projection_outbox').fetchone()
             assert tuple(row) == (original.seq, 4)
             independent.rollback()
-        assert backend.pending_projection() == [original]
-        backend.complete_projection(original.seq)
-        assert backend.pending_projection() == []
+        assert database.pending_projection() == [original]
+        database.complete_projection(original.seq)
+        assert database.pending_projection() == []
 
 
 def test_drainer_does_not_go_idle_on_an_uncommitted_fifth_attempt(tmp_path, capsys):
     from daecore.memory.projection_outbox import OutboxDrainer
 
-    with closing(SqlcipherBackend(tmp_path, b'q' * 32)) as foreground:
+    with closing(CanonicalDatabase(tmp_path, b'q' * 32)) as foreground:
         record = _record()
         foreground.commit_remember(record, _event(record))
-        with closing(foreground.projection_worker_backend()) as worker:
+        with closing(foreground.projection_worker_database()) as worker:
             connection = worker._connection()
             connection.execute('UPDATE projection_outbox SET attempts=4')
             connection.commit()

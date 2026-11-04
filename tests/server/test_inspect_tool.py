@@ -15,7 +15,7 @@ from tests.server.test_recall_support import served as served
 def test_unreadable_event_history_returns_a_safe_operator_error(served):
     tools, _base, store = served
     record = store.remember('A record whose history cannot be read.').record
-    conn = store.backend._connection()
+    conn = store.database._connection()
     conn.execute("UPDATE events SET payload='{}' WHERE record_id=?", (record.id,))
     conn.commit()
 
@@ -127,7 +127,7 @@ def test_unreadable_delivery_history_is_reported_not_shown_as_empty(served, monk
     def unreadable(*_args, **_kwargs):
         raise OSError('delivery history is unreadable')
 
-    monkeypatch.setattr(type(store.backend), 'query_occurrences_for_record', unreadable)
+    monkeypatch.setattr(type(store.database), 'query_occurrences_for_record', unreadable)
     failed = rendered(tools['inspect'](id=memory.id))
     included = rendered(tools['inspect'](id=memory.id, include=['delivered_queries']))
 

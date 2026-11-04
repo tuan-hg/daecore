@@ -86,7 +86,7 @@ def cmd_reclassify(args) -> int:
             except StoreNotProvisionedError:
                 existing = None
             try:
-                owed = Labeler(config, None, existing.backend if existing else None).owed()
+                owed = Labeler(config, None, existing.database if existing else None).owed()
             finally:
                 if existing is not None:
                     existing.close()
@@ -110,7 +110,7 @@ def cmd_reclassify(args) -> int:
     except Exception as exc:  # noqa: BLE001 -- contracted command boundary
         return refuse('Labeling could not start', exc, 'reclassify.preflight_failed')
 
-    labeler = Labeler(config, store, store.backend.projection_worker_backend())
+    labeler = Labeler(config, store, store.database.projection_worker_database())
     labeled = 0
     try:
         start = labeler.owed()

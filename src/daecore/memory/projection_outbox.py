@@ -309,7 +309,7 @@ class OutboxDrainer:
 
     def __init__(
         self,
-        backend,
+        database,
         *,
         project: Callable,
         remove: Callable[[str], None],
@@ -322,7 +322,7 @@ class OutboxDrainer:
             raise ValueError(
                 'query-withdrawal journal and consumer must be configured together'
             )
-        self.backend = backend
+        self.database = database
         self.project = project
         self.remove = remove
         # A change to a record's citations or notes alone refreshes its links;
@@ -365,8 +365,8 @@ class OutboxDrainer:
         if self._thread is not None:
             self._thread.join(timeout=None if timeout is None else max(0.0, timeout))
             if self._thread.is_alive():
-                raise TimeoutError('projection drainer is still running; its backend remains open')
-        close = getattr(self.backend, 'close', None)
+                raise TimeoutError('projection drainer is still running; its database remains open')
+        close = getattr(self.database, 'close', None)
         if callable(close):
             close()
 
@@ -374,13 +374,13 @@ class OutboxDrainer:
         if time.monotonic() < self._retry_at:
             return 0
         completed = 0
-        for item in self.backend.pending_projection(limit=limit, max_attempts=max_attempts):
+        for item in self.database.pending_projection(limit=limit, max_attempts=max_attempts):
             projected = False
             try:
                 if item.op == 'delete':
                     self.remove(item.record_id)
                 else:
-                    record = self.backend.get_record(item.record_id)
+                    record = self.database.get_record(item.record_id)
                     if record is None:
                         self.remove(item.record_id)
                     elif item.op == 'links':
@@ -388,7 +388,7 @@ class OutboxDrainer:
                     else:
                         self.project(record)
                 projected = True
-                self.backend.complete_projection(item.seq)
+                self.database.complete_projection(item.seq)
                 completed += 1
             except ProjectionDeferred:
                 break
@@ -414,7 +414,7 @@ class OutboxDrainer:
                     # after backoff without spending a content retry.
                     self._retry_at = time.monotonic() + (self.poll_seconds if delay is None else delay)
                     try:
-                        self.backend.record_projection_failure(
+                        self.database.record_projection_failure(
                             item.seq, _failure_detail(exc), spend_attempt=False,
                         )
                     except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
@@ -424,7 +424,7 @@ class OutboxDrainer:
                         )
                     break
                 try:
-                    self.backend.record_projection_failure(item.seq, _failure_detail(exc))
+                    self.database.record_projection_failure(item.seq, _failure_detail(exc))
                 except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
                     # The attempt counter is what caps retries and what doctor
                     # reads; losing it silently would mask a wedged outbox.
@@ -484,12 +484,12 @@ class OutboxDrainer:
 
         A failed probe deliberately returns ``True`` so the real drain runs
         inside its operation scope and emits normal failure telemetry if the
-        backend read is still broken there.
+        database read is still broken there.
         """
         if time.monotonic() < self._retry_at:
             return False
         try:
-            if self.backend.pending_projection(limit=1, max_attempts=MAX_PROJECTION_ATTEMPTS):
+            if self.database.pending_projection(limit=1, max_attempts=MAX_PROJECTION_ATTEMPTS):
                 return True
             if (
                 self.withdrawal_journal is not None

@@ -75,14 +75,14 @@ def test_opening_an_older_store_completes_the_inverse_before_it_can_be_read(stor
     a, b, correction = _replace(store)
     backup = store.backup_to(tmp_path / 'before-cancellation.enc')
     revert_correction(store, correction, now=_AT + timedelta(seconds=1))
-    location = store.backend.store_path
+    location = store.database.store_path
     config = store.authority_config
     store.close()
     shutil.copy2(backup, location)
     with closing(MemoryStore(config)) as restored:
         assert restored.get(a.id).is_current
         assert restored.get(b.id) is None
-        assert restored.backend.erasure_generation_floor() == 1
+        assert restored.database.erasure_generation_floor() == 1
 
 
 def test_failure_after_intent_reports_pending_and_open_recovers_forward(store, monkeypatch):
@@ -120,13 +120,13 @@ def test_reverse_order_undo_composes_from_a_backup_without_reviving_either_repla
     revert_correction(store, first, now=_AT + timedelta(seconds=3))
     assert store.get(a.id).is_current
     assert store.get(b.id) is None and store.get(d.id) is None
-    config, location = store.authority_config, store.backend.store_path
+    config, location = store.authority_config, store.database.store_path
     store.close()
     shutil.copy2(backup, location)
     with closing(MemoryStore(config)) as restored:
         assert restored.get(a.id).is_current
         assert restored.get(b.id) is None and restored.get(d.id) is None
-        assert restored.backend.erasure_generation_floor() == 2
+        assert restored.database.erasure_generation_floor() == 2
 
 
 def test_recovery_refuses_an_unexplained_missing_target_without_deleting_the_winner(store, tmp_path):
@@ -135,14 +135,14 @@ def test_recovery_refuses_an_unexplained_missing_target_without_deleting_the_win
     a, b, correction = _replace(store)
     backup = store.backup_to(tmp_path / 'missing-target.enc')
     revert_correction(store, correction, now=_AT + timedelta(seconds=1))
-    config, location = store.authority_config, store.backend.store_path
+    config, location = store.authority_config, store.database.store_path
     key = derive_memory_key(resolve_master(config=config, home=config.memory_root.parent).key)
     store.close()
     shutil.copy2(backup, location)
     # A damaged candidate lost A without any permanent exclusion decision.
     # The controlled recovery reader exposes that candidate only to the test.
     with closing(MemoryStore(config, encryption_key=key)) as damaged:
-        damaged.backend.commit_erasure({a.id: a.incarnation_id})
+        damaged.database.commit_erasure({a.id: a.incarnation_id})
         before = damaged.get(b.id).to_dict()
     with pytest.raises(CorrectionDependencyError, match='missing from a snapshot'):
         MemoryStore(config)
@@ -164,7 +164,7 @@ def test_recovery_preserves_a_surviving_winners_later_independent_save(store, tm
                                    expected_revisions=reviewed_revisions(store, a.id, winner=b))
     backup = store.backup_to(tmp_path / 'before-remote-cancellation.enc')
     revert_correction(store, correction['correction_id'], now=_AT + timedelta(seconds=1))
-    config, location = store.authority_config, store.backend.store_path
+    config, location = store.authority_config, store.database.store_path
     key = derive_memory_key(resolve_master(config=config, home=config.memory_root.parent).key)
     store.close()
     shutil.copy2(backup, location)
@@ -206,7 +206,7 @@ def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(store
     if restore:
         revert_correction(store, second, now=_AT + timedelta(seconds=4))
 
-    config, location = store.authority_config, store.backend.store_path
+    config, location = store.authority_config, store.database.store_path
     forget_at = _AT + timedelta(seconds=5)
     schedule_forget(config, plan_forget(config, reference=a.id, now=forget_at), now=forget_at)
     due = forget_at + FORGET_DELAY + timedelta(seconds=1)

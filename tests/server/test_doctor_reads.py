@@ -40,7 +40,7 @@ def test_live_doctor_reads_preserve_content_and_suppress_durable_read_effects(fr
     registry = install_registry(AttachmentRegistry())
     registry.install_attach_token('doctor-test')
     app = wrap_http_app(Starlette())
-    initial_revision = world.store.backend.activity_revision()
+    initial_revision = world.store.database.activity_revision()
 
     async def search():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
@@ -67,15 +67,15 @@ def test_live_doctor_reads_preserve_content_and_suppress_durable_read_effects(fr
         with pytest.raises(OperationRefusedError):
             with operation_scope('daecore.mcp.remember', initiator=Initiator.MCP):
                 pytest.fail('a writer entered the diagnostic window')
-        assert world.store.backend.activity_revision() == initial_revision
+        assert world.store.database.activity_revision() == initial_revision
         assert not (paths.home() / 'queries.jsonl').exists()
 
     # A reply serialized after Doctor still carries its original no-credit decision.
     asyncio.run(write.finish())
-    assert world.store.backend.activity_revision() == initial_revision
+    assert world.store.database.activity_revision() == initial_revision
     with operation_scope('daecore.mcp.remember', initiator=Initiator.MCP):
-        commit_test_records(world.store.backend, [make_record('Writes resume after Doctor.')])
-    assert world.store.backend.activity_revision() != initial_revision
+        commit_test_records(world.store.database, [make_record('Writes resume after Doctor.')])
+    assert world.store.database.activity_revision() != initial_revision
     assert append_mcp_event('recall_return', 'info', outcome='unavailable', credited=0)
 
 
@@ -160,7 +160,7 @@ def test_late_transport_telemetry_obeys_doctor_and_offline_exclusion(tmp_path, m
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('maintenance', ['reference-index', 'held-record'])
 def test_cold_recall_defers_optional_maintenance_then_converges_on_reuse(frozen_world, monkeypatch, maintenance):  # noqa: F811
-    from daecore.memory.canonical.backend import DURABLE_REFERENCE_INDEX_REVISION
+    from daecore.memory.canonical.database import DURABLE_REFERENCE_INDEX_REVISION
     from daecore.memory.canonical.record_holds import payload_sha256
     from daecore.server import lifecycle
     from daecore.server.tools.recall import recall
@@ -168,8 +168,8 @@ def test_cold_recall_defers_optional_maintenance_then_converges_on_reuse(frozen_
     world = frozen_world
     world.view.close()
     held = make_record('Another cache memory, held for revalidation.')
-    commit_test_records(world.store.backend, [held])
-    conn = world.store.backend._connection()
+    commit_test_records(world.store.database, [held])
+    conn = world.store.database._connection()
     if maintenance == 'reference-index':
         conn.execute("UPDATE runtime_state SET value='5' WHERE key='durable_reference_index_revision'")
     else:
@@ -180,7 +180,7 @@ def test_cold_recall_defers_optional_maintenance_then_converges_on_reuse(frozen_
             "VALUES (?,?,'quarantined','prior_validator','prior-runtime',5,"
             "'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')", (held.id, payload_sha256(payload)))
     conn.commit()
-    revision = world.store.backend.activity_revision()
+    revision = world.store.database.activity_revision()
     world.store.close()
     context = lifecycle.get_context()
     monkeypatch.setattr(context, '_memory_store', None)
@@ -193,23 +193,23 @@ def test_cold_recall_defers_optional_maintenance_then_converges_on_reuse(frozen_
             assert 'memory_store_unavailable' not in reply.content[0].text
             with operation_scope('daecore.mcp.fetch_stats', initiator=Initiator.MCP):
                 store = context.memory_store(prepare=False)
-                backend = store.backend
-                assert backend.activity_revision() == revision
-                assert backend.health_counts()['current_memories'] == 2
+                database = store.database
+                assert database.activity_revision() == revision
+                assert database.health_counts()['current_memories'] == 2
                 if maintenance == 'reference-index':
-                    assert backend._connection().execute(
+                    assert database._connection().execute(
                         "SELECT value FROM runtime_state WHERE key='durable_reference_index_revision'").fetchone()[0] == '5'
                 else:
-                    assert backend.get_record(held.id) is None
-                    assert backend.health_counts()['held_records'] == 1
+                    assert database.get_record(held.id) is None
+                    assert database.health_counts()['held_records'] == 1
         with operation_scope('daecore.mcp.remember', initiator=Initiator.MCP):
             assert context.memory_store(prepare=False) is store
-            assert backend.get_record(held.id).content == held.content
-            assert backend._connection().execute(
+            assert database.get_record(held.id).content == held.content
+            assert database._connection().execute(
                 "SELECT value FROM runtime_state WHERE key='durable_reference_index_revision'").fetchone()[0] == str(DURABLE_REFERENCE_INDEX_REVISION)
-            assert backend.health_counts()['held_records'] == 0
-            commit_test_records(backend, [make_record('Writing after a cold diagnostic read works.')])
-            assert backend.health_counts()['current_memories'] == 3
+            assert database.health_counts()['held_records'] == 0
+            commit_test_records(database, [make_record('Writing after a cold diagnostic read works.')])
+            assert database.health_counts()['current_memories'] == 3
     finally:
         if context._memory_store is not None:
             context._memory_store.close()

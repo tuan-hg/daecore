@@ -209,7 +209,7 @@ def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):
 
     store = MemoryStore(cfg)
     records = store.list_records(include_inactive=True)
-    states = store._backend.read_mirror_presence_states()
+    states = store._database.read_mirror_presence_states()
     assert first.records_imported == 1
     assert first_miss.records_pending_removal == 1
     assert first_miss.pending_removal_sources == {missing.path}
@@ -251,7 +251,7 @@ def test_an_unreadable_epoch_neither_confirms_nor_resets_a_pending_removal(tmp_p
     store = MemoryStore(cfg)
     try:
         records = store.list_records(include_inactive=True)
-        states = store.backend.read_mirror_presence_states()
+        states = store.database.read_mirror_presence_states()
     finally:
         store.close()
     assert first_miss.records_pending_removal == 1
@@ -289,7 +289,7 @@ def test_a_returning_file_resets_its_pending_removal(tmp_path, monkeypatch):
     store = MemoryStore(cfg)
     try:
         records = store.list_records(include_inactive=True)
-        states = store.backend.read_mirror_presence_states()
+        states = store.database.read_mirror_presence_states()
     finally:
         store.close()
     assert first_miss.records_pending_removal == 1
@@ -388,7 +388,7 @@ def test_missing_source_directory_is_transient_and_preserves_annotations(
     report = import_native_memory_sources(cfg, selected)
 
     records = MemoryStore(cfg).list_records(include_inactive=True)
-    states = MemoryStore(cfg)._backend.read_mirror_presence_states()
+    states = MemoryStore(cfg)._database.read_mirror_presence_states()
     assert report.transient_unavailable_sources == 1
     assert report.records_withdrawn == 0
     assert len(records) == 1
@@ -728,7 +728,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         from daecore.server.reads.browse import browse_request
 
         request = browse_request(compile_filters({'contains': 'revoked'}, resolve_workspace=lambda value: value))
-        page = read_exact_page(request, searcher=None, memory_backend=store.backend,
+        page = read_exact_page(request, searcher=None, memory_database=store.database,
                                selection=CorpusWorkspaceSelection.pinned(),
                                policy_snapshot=lambda: {'consent': consent_state()})
         assert page.matches == ()
@@ -839,7 +839,7 @@ def test_native_mirror_removal_deletes_only_the_reviewed_source(
     after = MemoryStore(cfg)
     records = after.list_records(include_inactive=True)
     events = after.list_events()
-    obligations = after.backend.pending_projection()
+    obligations = after.database.pending_projection()
     after.close()
     assert deleted == len(codex_ids) == len(record_ids)
     assert {record.id for record in records} == claude_ids
@@ -937,7 +937,7 @@ def test_native_mirror_removal_includes_a_held_imported_record(
     import_native_memory_sources(cfg, [source])
     store = MemoryStore(cfg)
     record = store.list_records(include_inactive=True)[0]
-    conn = store.backend._connection()
+    conn = store.database._connection()
     raw = conn.execute(
         'SELECT payload FROM records WHERE id = ?',
         (record.id,),
@@ -965,11 +965,11 @@ def test_native_mirror_removal_includes_a_held_imported_record(
 
     assert remove_native_mirror(cfg, 'imported:codex', record_ids) == 1
     after = MemoryStore(cfg)
-    assert after.backend._connection().execute(
+    assert after.database._connection().execute(
         'SELECT COUNT(*) FROM records WHERE id = ?',
         (record.id,),
     ).fetchone()[0] == 0
-    assert after.backend._connection().execute(
+    assert after.database._connection().execute(
         'SELECT COUNT(*) FROM record_holds WHERE record_id = ?',
         (record.id,),
     ).fetchone()[0] == 0
@@ -1094,8 +1094,8 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     with MutationInvocation(after, 'remember', request) as replay:
         assert replay.replay['outcome'] == 'created' and replay.availability == 'unavailable'
         assert 'id' not in replay.replay
-    assert after.backend._connection().execute('SELECT result_json FROM mutation_invocations').fetchone()[0] is None
-    assert after.backend._connection().execute('SELECT count(*) FROM mutation_invocation_references').fetchone()[0] == 0
+    assert after.database._connection().execute('SELECT result_json FROM mutation_invocations').fetchone()[0] is None
+    assert after.database._connection().execute('SELECT count(*) FROM mutation_invocation_references').fetchone()[0] == 0
     after.close()
     assert owned.citations == []
     # The locators into the note file go with their entries.

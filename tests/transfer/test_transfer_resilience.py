@@ -291,7 +291,7 @@ def test_historical_completion_does_not_rewrite_later_store_or_index_changes(hom
         with homes.as_destination():
             store = MemoryStore(load_config())
             try:
-                conn = store.backend._connection()
+                conn = store.database._connection()
                 row = conn.execute('SELECT rowid, payload FROM events ORDER BY rowid LIMIT 1').fetchone()
                 payload = json.loads(row['payload'])
                 payload['reason'] = 'changed after publication'

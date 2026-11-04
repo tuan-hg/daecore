@@ -66,7 +66,7 @@ def world(tmp_path):
             conn.commit()
         calls['links'].append(record.id)
 
-    drainer = OutboxDrainer(store.backend, project=project, remove=lambda _id: None, project_links=refresh)
+    drainer = OutboxDrainer(store.database, project=project, remove=lambda _id: None, project_links=refresh)
     try:
         yield store, index, drainer, calls
     finally:
@@ -105,7 +105,7 @@ def test_a_citation_change_refreshes_the_links_without_projecting_the_text_again
         add=(CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),), corpus_resolver=_resolve,
         memory_revision=store.observe(record.id).memory_revision,
     )
-    assert [item.op for item in store.backend.pending_projection()] == ['links']
+    assert [item.op for item in store.database.pending_projection()] == ['links']
     drainer.drain_once()
     assert calls == {'project': [record.id], 'links': [record.id]}
     after_row, after_statuses, after_revision = _index_state(index, record.id)
@@ -142,16 +142,16 @@ def test_a_note_brings_its_links_and_a_memory_citation_moves_the_links_revision(
 def test_a_links_refresh_never_drops_a_queued_publication(world):
     store, _index, _drainer, _calls = world
     record = _remember(store, 'Installs run twice.')
-    (queued,) = store.backend.pending_projection()
+    (queued,) = store.database.pending_projection()
     assert queued.op == 'upsert'
     # A worker may be publishing the record as it was: a fresh publication follows.
-    store.backend.enqueue_projection(record.id, 'links')
-    (fresh,) = store.backend.pending_projection()
+    store.database.enqueue_projection(record.id, 'links')
+    (fresh,) = store.database.pending_projection()
     assert (fresh.op, fresh.seq > queued.seq) == ('upsert', True)
-    store.backend.enqueue_projection(record.id, 'delete')
-    (removal,) = store.backend.pending_projection()
-    store.backend.enqueue_projection(record.id, 'links')
-    assert [(item.op, item.seq) for item in store.backend.pending_projection()] == [('delete', removal.seq)]
+    store.database.enqueue_projection(record.id, 'delete')
+    (removal,) = store.database.pending_projection()
+    store.database.enqueue_projection(record.id, 'links')
+    assert [(item.op, item.seq) for item in store.database.pending_projection()] == [('delete', removal.seq)]
 
 
 def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
@@ -186,7 +186,7 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
 
     drainer.project_links = edit_after_read
     assert drainer.drain_once() == 1
-    (queued,) = store.backend.pending_projection()
+    (queued,) = store.database.pending_projection()
     assert queued.op == 'links'
     current = store.get(record.id)
     with closing(connections.open_db_readonly(index)) as conn:
@@ -194,7 +194,7 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
 
     drainer.project_links = refresh
     assert drainer.drain_once() == 1
-    assert store.backend.pending_projection() == []
+    assert store.database.pending_projection() == []
     with closing(connections.open_db_readonly(index)) as conn:
         links = current_memory_links(conn, current)
         assert [link.target for link in links['body']] == ['ops/runbook.md']
@@ -214,16 +214,16 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
 def test_canonical_link_revision_follows_committed_links_not_projection_or_labeling(world, monkeypatch):
     store, _index, _drainer, _calls = world
     record = store.remember('The canonical link counter starts with this memory.').record
-    before = store.backend.links_revision(())
+    before = store.database.links_revision(())
     assert before > 0
     classifier = FakeClassifier()
     use_classifier(monkeypatch, classifier)
     assert label_owed(store, classifier=classifier) == 1
-    assert store.backend.links_revision(()) == before
+    assert store.database.links_revision(()) == before
     annotate_record(store, record.id, content='See [the guide](docs/guide.md).',
         expected_revisions=reviewed_revisions(store, record.id),
     )
-    annotated = store.backend.links_revision(())
+    annotated = store.database.links_revision(())
     assert annotated > before
     current = store.get(record.id)
     store.update_citations(
@@ -231,24 +231,24 @@ def test_canonical_link_revision_follows_committed_links_not_projection_or_label
         corpus_resolver=_resolve,
         memory_revision=store.observe(record.id).memory_revision,
     )
-    cited = store.backend.links_revision(())
+    cited = store.database.links_revision(())
     assert cited > annotated
     supersede_record(store, record.id, reason='This claim has been withdrawn.',
         expected_revisions=reviewed_revisions(store, record.id),
     )
-    assert store.backend.links_revision(()) > cited
+    assert store.database.links_revision(()) > cited
 
 
 def test_a_failed_canonical_write_rolls_back_its_link_revision(world, monkeypatch):
     store, _index, _drainer, _calls = world
     record = store.remember('A failed note must change neither the body nor its links.').record
-    before = store.backend.links_revision(())
+    before = store.database.links_revision(())
     # Fail when the note's link work is queued, after the real record and
     # counter writes. The transaction must roll them all back; none of those
     # writes is mocked.
     from tests._helpers.sql_faults import fail_after_write
 
-    fault = fail_after_write(monkeypatch, store.backend,
+    fault = fail_after_write(monkeypatch, store.database,
         matches=lambda sql, _args: sql.startswith('INSERT INTO projection_outbox'),
         error=RuntimeError('link publication failed'))
     with pytest.raises(RuntimeError, match='link publication failed'):
@@ -256,7 +256,7 @@ def test_a_failed_canonical_write_rolls_back_its_link_revision(world, monkeypatc
             expected_revisions=reviewed_revisions(store, record.id),
         )
     assert fault.matches == 1
-    assert store.backend.links_revision(()) == before
+    assert store.database.links_revision(()) == before
     assert not (store.get(record.id).metadata or {}).get('annotations')
 
 
@@ -287,12 +287,12 @@ def test_link_attachment_refuses_only_visible_annotation_changes(world, imported
     else:
         record = store.remember('Annotation edits do not invalidate the ranking revision.').record
         scopes = ()
-    with store.backend.query_snapshot() as reader:
+    with store.database.query_snapshot() as reader:
         before = reader.links_revision(scopes)
         annotate_record(store, record.id, content='A note saved between the two read snapshots.',
             expected_revisions=reviewed_revisions(store, record.id),
         )
-        assert (store.backend.links_revision(scopes) > before) is admitted
+        assert (store.database.links_revision(scopes) > before) is admitted
         with closing(connections.open_db_readonly(index, allow_wal=True)) as conn:
             conn.execute('BEGIN')
             try:

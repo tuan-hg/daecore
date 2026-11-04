@@ -36,11 +36,11 @@ def test_canceled_reason_and_quotes_leave_only_bound_history(store, tmp_path, mo
         expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=mode == 'created'),
     )
     correction = result['correction_id']
-    prior = store.backend.correction_events(correction)[0]
+    prior = store.database.correction_events(correction)[0]
     backup = store.backup_to(tmp_path / 'before-undo.enc') if restore else None
     undo_at = _AT + timedelta(seconds=1)
     revert_correction(store, correction, now=undo_at)
-    config, location = store.authority_config, store.backend.store_path
+    config, location = store.authority_config, store.database.store_path
     store.close()
     if restore:
         shutil.copy2(backup, location)
@@ -50,17 +50,17 @@ def test_canceled_reason_and_quotes_leave_only_bound_history(store, tmp_path, mo
             assert (current.get(b.id) is None) is (mode == 'created')
         payload = inspect_evidence(a.id, store=current, options=InspectionOptions(classifier_installed=False))
         assert _REMOVED not in json.dumps(payload)
-        history = current.backend.correction_events(correction)
+        history = current.database.correction_events(correction)
         canceled = next(event for event in history if event.event_id == prior.event_id)
         assert canceled.event_type is MemoryEventType.CANCELED_CORRECTION
         assert canceled.created_at == prior.created_at
         assert canceled.metadata['canceled_at'] == undo_at.isoformat().replace('+00:00', 'Z')
         assert canceled.reason is None and 'reason_citations' not in canceled.metadata
         assert read_occurrence(history).canceled
-        assert correction in current.backend.matching_correction_ids(correction[:16], limit=5)
+        assert correction in current.database.matching_correction_ids(correction[:16], limit=5)
         refusal = prepare_memory_action(MemoryActionIntent.REVERT, store=current, correction_id=correction[:16])
         assert refusal.code == 'action_preflight.correction_inactive'
-        assert current.backend.reason_citation_candidates(
+        assert current.database.reason_citation_candidates(
             b.id if b is not None else a.id, after=None, limit=16, consent={}, history=True,
         ) == []
         records = {record.id: record for record in current.list_records(include_inactive=True)}

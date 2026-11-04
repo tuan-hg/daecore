@@ -97,9 +97,9 @@ def test_bounded_walk_knows_whether_its_last_permitted_read_reached_the_end(leng
 def test_retry_state_does_not_disclose_a_successor_without_import_consent():
     successor = make_record('source-owned replacement', origin=Origin.IMPORTED, origin_subtype='codex')
     original = make_record('retired wording', superseded_by=successor.id, invalid_at=_AT)
-    backend = SimpleNamespace(get_record={successor.id: successor}.get)
+    database = SimpleNamespace(get_record={successor.id: successor}.get)
 
-    assert current_memory_state(backend, observation_fixture(original), include_correction=False) == {
+    assert current_memory_state(database, observation_fixture(original), include_correction=False) == {
         'id': original.id, 'state': 'retired',
         'memory_revision': ABSENT_REVISION,
     }

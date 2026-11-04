@@ -54,7 +54,7 @@ def test_inspection_reads_only_payload_scores_without_mutation(field):
 @pytest.mark.parametrize('lane', ['mem_', 'corp_'])
 def test_browse_public_read_carries_stored_roles_in_both_lanes(native_text_searcher, tmp_path, lane, monkeypatch):
     from daecore.classifier_inputs import input_digest
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.filtering import compile_filters
     from daecore.server.scoping import CorpusWorkspaceSelection
     from tests._helpers.labels import CONTRACT, label, put_label
@@ -64,22 +64,22 @@ def test_browse_public_read_carries_stored_roles_in_both_lanes(native_text_searc
 
     scores = stamp(trap=1, decision=.99)
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
-    backend = SqlcipherBackend(tmp_path / 'memory', b's' * 32)
+    database = CanonicalDatabase(tmp_path / 'memory', b's' * 32)
     try:
         if lane == 'mem_':
             record = make_record('Stored score evidence')
-            commit_test_records(backend, [record])
+            commit_test_records(database, [record])
             digest = input_digest(record.content)
         else:
             rowid = _put(native_text_searcher, 'scored.md', 'Stored score evidence')
             conn = native_text_searcher.conn
             digest = bytes(conn.execute('SELECT classifier_input_digest FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0])
-        put_label(backend, digest, label('trap', 'decision', posteriors=scores['facet_posteriors']))
+        put_label(database, digest, label('trap', 'decision', posteriors=scores['facet_posteriors']))
         page = read_browse(compile_filters({'id_prefix': [lane]}, resolve_workspace=lambda value: value),
-                           searcher=native_text_searcher, memory_backend=backend,
+                           searcher=native_text_searcher, memory_database=database,
                            selection=CorpusWorkspaceSelection.pinned('a'),
                            policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
         assert len(page['items']) == 1
         assert page['items'][0]['roles'] == ['trap', 'decision']
     finally:
-        backend.close()
+        database.close()

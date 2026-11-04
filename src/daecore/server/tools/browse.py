@@ -78,7 +78,7 @@ def _read_context(workspaces, ctx):
             store = get_context().memory_store(prepare=False)
             if store is None:
                 raise PageError('metadata_unavailable', 'retained workspace provenance could not be read')
-            with store.backend.metadata_snapshot() as connection:
+            with store.database.metadata_snapshot() as connection:
                 return retained_origin_exists(connection, workspace_id)
 
         registry = load_registry_or_none()
@@ -260,7 +260,7 @@ def browse(
         request = browse_request(compiled, order=order)
         store, searcher = _lanes(compiled, links=compiled.links is not None, support=True)
         page = read_exact_page(
-            request, searcher=searcher, memory_backend=store.backend if store else None,
+            request, searcher=searcher, memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
             count_totals='totals' in sections, calendar=calendar,
         )
@@ -383,7 +383,7 @@ def fetch_stats(
         dimensions = compile_group_by(group_by)
         store, searcher = _lanes(compiled, links=compiled.links is not None or 'links' in sections)
         result = _fetch_stats(
-            compiled, searcher=searcher, memory_backend=store.backend if store else None,
+            compiled, searcher=searcher, memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, group_by=dimensions, include=sections,
         )
     except (PageError, FilterError) as exc:

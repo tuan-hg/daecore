@@ -44,7 +44,7 @@ def mirror(tmp_path, monkeypatch):
 
 def _hold(store, record_id, payload):
     raw = json.dumps(payload)
-    connection = store.backend._connection()
+    connection = store.database._connection()
     connection.execute('UPDATE records SET payload=? WHERE id=?', (raw, record_id))
     create_hold(connection, record_id=record_id, raw_payload=raw,
                 failure=PayloadFailure('payload_schema_invalid', -1),
@@ -80,7 +80,7 @@ def test_disconnect_refuses_unclassifiable_imported_rows(mirror, damage, disconn
     if disconnected:
         with pytest.raises(MemoryStoreIntegrityError, match=record.id):
             remove_native_mirror(config, source.consent_key, ())
-    assert store.backend._connection().execute(
+    assert store.database._connection().execute(
         'SELECT payload FROM records WHERE id=?', (record.id,),
     ).fetchone()[0] == raw
 
@@ -100,7 +100,7 @@ def test_inventory_closes_its_cursor_on_success_and_refusal(mirror, monkeypatch,
     from daecore_core import sqlcipher
 
     _config, store, record = mirror
-    connection = store.backend._connection()
+    connection = store.database._connection()
     if damaged:
         _hold(store, record.id, {**record.to_dict(), 'metadata': {}})
     opened = []
@@ -111,12 +111,12 @@ def test_inventory_closes_its_cursor_on_success_and_refusal(mirror, monkeypatch,
             opened.append(cursor)
             return cursor
 
-    monkeypatch.setattr(store.backend, '_connection', Connection)
+    monkeypatch.setattr(store.database, '_connection', Connection)
     if damaged:
         with pytest.raises(MemoryStoreIntegrityError):
-            store.backend.read_native_mirror_record_ids('imported:codex')
+            store.database.read_native_mirror_record_ids('imported:codex')
     else:
-        store.backend.read_native_mirror_record_ids('imported:codex')
+        store.database.read_native_mirror_record_ids('imported:codex')
     cursor, = opened
     with pytest.raises(sqlcipher.ProgrammingError, match='closed cursor'):
         cursor.fetchone()
@@ -128,7 +128,7 @@ def test_inventory_keeps_retained_and_classifiable_held_rows(mirror):
                            created_at=record.created_at, invalid_at=utc_now(),
                            metadata={key: value for key, value in record.metadata.items()
                                      if key != IMPORTED_SOURCE_UID_KEY})
-    store.backend.commit_correction([retained], [], enqueue_projection=False)
+    store.database.commit_correction([retained], [], enqueue_projection=False)
     _hold(store, record.id, {**record.to_dict(), 'schema_version': -1})
     owned = store.remember('Unrelated owned memory.').record
     _hold(store, owned.id, [])
@@ -146,7 +146,7 @@ def test_inventory_does_not_buffer_unrelated_payloads(mirror, tmp_path):
     _grant_consent(other_source)
     import_native_memory_sources(config, [other_source])
     other_id, = native_mirror_record_ids(config, other_source.consent_key)
-    connection = store.backend._connection()
+    connection = store.database._connection()
     connection.execute("UPDATE records SET payload=json_set(payload, '$.metadata.padding', ?) WHERE id=?",
                        ('x' * 65536, other_id))
     connection.commit()
@@ -156,7 +156,7 @@ def test_inventory_does_not_buffer_unrelated_payloads(mirror, tmp_path):
         _copy_mirror_rows(connection, other_id, count)
         connection.commit()
         # Warm the connection and schema before measuring only the inventory.
-        store.backend.read_native_mirror_record_ids('imported:codex')
+        store.database.read_native_mirror_record_ids('imported:codex')
         tracemalloc.start()
         try:
             native_ids = native_mirror_record_ids(config, 'imported:codex')

@@ -24,7 +24,7 @@ def _forget_source(homes, record):
             generation = seal_erasure(authority, [ErasureTarget(record.id, record.incarnation_id)],
                                       request_id='fg_' + 'a' * 32, at=utc_now())
             assert not authority.targets('fg_' + 'a' * 32)
-        store.backend.commit_erasure({record.id: record.incarnation_id}, erasure_generation=generation)
+        store.database.commit_erasure({record.id: record.incarnation_id}, erasure_generation=generation)
 
 
 def _assert_authority(homes, forgotten):

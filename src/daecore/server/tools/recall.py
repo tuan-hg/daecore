@@ -570,7 +570,7 @@ def recent_context(
 
         page = recent_context_snapshot(
             searcher=searcher,
-            memory_backend=store.backend if store else None,
+            memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
             open_names_index=optional_support_index,
         )

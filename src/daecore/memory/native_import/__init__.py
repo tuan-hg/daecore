@@ -65,7 +65,7 @@ def native_mirror_record_ids(
     except StoreNotProvisionedError:
         return ()
     try:
-        return store.backend.read_native_mirror_record_ids(consent_key)
+        return store.database.read_native_mirror_record_ids(consent_key)
     finally:
         store.close()
 
@@ -105,7 +105,7 @@ def remove_native_mirror(
         return 0
     try:
         with store._locked():
-            return store.backend.commit_native_mirror_removal(
+            return store.database.commit_native_mirror_removal(
                 consent_key,
                 set(record_ids),
             )

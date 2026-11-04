@@ -89,7 +89,7 @@ def _allow_deterministic_test_key(_daecore_env_isolation, monkeypatch):
     reachable: with no supported provider offered, provisioning lands on the
     override instead of writing real sealed files or credential entries for
     every temporary home. Children cannot inherit that Python patch, so their
-    keyring backend is disabled through its process environment as well.
+    keyring database is disabled through its process environment as well.
 
     Tests that exercise provider selection itself re-patch the order, and
     security-posture tests clear the variable to exercise the production

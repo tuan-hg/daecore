@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 from daecore.memory.canonical.record_holds import (
     PayloadFailure,
@@ -47,12 +47,12 @@ def _scope():
 @pytest.mark.parametrize('fault', ['tier_mode', 'imported_header'])
 def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> None:
     key = hashlib.sha256(b"record-hold-test-key").digest()
-    backend = SqlcipherBackend(tmp_path, key)
+    database = CanonicalDatabase(tmp_path, key)
     record = _record() if fault == 'tier_mode' else make_record(origin=Origin.IMPORTED, origin_subtype='codex')
     scopes = () if record.is_owned else (record.metadata['_daecore_source_id'],)
     with _scope():
-        backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
-        conn = backend._connection()
+        database.commit_remember(record, make_created_event(record.id, at=record.created_at))
+        conn = database._connection()
         raw = json.loads(
             conn.execute("SELECT payload FROM records WHERE id=?", (record.id,)).fetchone()[0]
         )
@@ -64,11 +64,11 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> No
         conn.execute("UPDATE records SET payload=? WHERE id=?", (malformed, record.id))
         conn.commit()
 
-        links_before = backend.links_revision(scopes)
-        assert backend.read_records() == {}
-        assert backend.links_revision(scopes) > links_before
+        links_before = database.links_revision(scopes)
+        assert database.read_records() == {}
+        assert database.links_revision(scopes) > links_before
         with pytest.raises(MemoryStoreIntegrityError, match="complete memory read"):
-            list(backend.iter_transfer_snapshot())
+            list(database.iter_transfer_snapshot())
 
         hold = conn.execute(
             "SELECT payload_sha256, reason_code FROM record_holds WHERE record_id=?",
@@ -83,7 +83,7 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> No
         assert any(
             event.event_type.value == "hold_created"
             and event.record_id == record.id
-            for event in backend.list_events()
+            for event in database.list_events()
         )
 
 
@@ -91,14 +91,14 @@ def test_recovery_read_only_reports_invalid_payload_without_writing_a_hold(
     tmp_path,
 ) -> None:
     key = hashlib.sha256(b"record-hold-read-only-key").digest()
-    backend = SqlcipherBackend(tmp_path, key)
+    database = CanonicalDatabase(tmp_path, key)
     record = _record()
     with _scope():
-        backend.commit_remember(
+        database.commit_remember(
             record,
             make_created_event(record.id, at=record.created_at),
         )
-        conn = backend._connection()
+        conn = database._connection()
         payload = json.loads(
             conn.execute(
                 "SELECT payload FROM records WHERE id = ?", (record.id,)
@@ -110,9 +110,9 @@ def test_recovery_read_only_reports_invalid_payload_without_writing_a_hold(
             (json.dumps(payload, sort_keys=True), record.id),
         )
         conn.commit()
-    backend.close()
+    database.close()
 
-    recovery = SqlcipherBackend(tmp_path, key, mode="recovery-ro")
+    recovery = CanonicalDatabase(tmp_path, key, mode="recovery-ro")
     try:
         with pytest.raises(MemoryStoreIntegrityError, match="read-only recovery"):
             recovery.read_records()
@@ -126,10 +126,10 @@ def test_recovery_read_only_reports_invalid_payload_without_writing_a_hold(
 def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> None:
     key = hashlib.sha256(b"record-hold-release-key").digest()
     record = _record()
-    backend = SqlcipherBackend(tmp_path, key)
+    database = CanonicalDatabase(tmp_path, key)
     with _scope():
-        backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
-        conn = backend._connection()
+        database.commit_remember(record, make_created_event(record.id, at=record.created_at))
+        conn = database._connection()
         raw_payload = conn.execute(
             "SELECT payload FROM records WHERE id=?", (record.id,)
         ).fetchone()[0]
@@ -142,10 +142,10 @@ def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> N
             (record.id, payload_sha256(raw_payload)),
         )
         conn.commit()
-        links_before = backend.links_revision(())
-        backend.close()
+        links_before = database.links_revision(())
+        database.close()
 
-        reopened = SqlcipherBackend(tmp_path, key)
+        reopened = CanonicalDatabase(tmp_path, key)
         try:
             restored = reopened.get_record(record.id)
             assert reopened.links_revision(()) > links_before
@@ -172,24 +172,24 @@ def test_only_a_changed_runtime_rechecks_an_existing_hold(tmp_path, monkeypatch)
 
     monkeypatch.setattr(record_holds, 'runtime_identity', lambda: 'runtime-a')
     key = b'h' * 32
-    backend = SqlcipherBackend(tmp_path, key)
+    database = CanonicalDatabase(tmp_path, key)
     record = _record()
     with _scope():
-        backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
-        conn = backend._connection()
+        database.commit_remember(record, make_created_event(record.id, at=record.created_at))
+        conn = database._connection()
         raw = conn.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0]
         create_hold(conn, record_id=record.id, raw_payload=raw, failure=PayloadFailure('prior_check', record.schema_version),
                     current_runtime_identity='runtime-a')
         conn.commit()
-        backend.close()
-        same_runtime = SqlcipherBackend(tmp_path, key)
+        database.close()
+        same_runtime = CanonicalDatabase(tmp_path, key)
         try:
             assert same_runtime.get_record(record.id) is None
             assert same_runtime._connection().execute('SELECT COUNT(*) FROM record_holds').fetchone()[0] == 1
         finally:
             same_runtime.close()
         monkeypatch.setattr(record_holds, 'runtime_identity', lambda: 'runtime-b')
-        changed_runtime = SqlcipherBackend(tmp_path, key)
+        changed_runtime = CanonicalDatabase(tmp_path, key)
         try:
             assert changed_runtime.get_record(record.id).to_dict() == record.to_dict()
             assert changed_runtime._connection().execute('SELECT COUNT(*) FROM record_holds').fetchone()[0] == 0
@@ -200,8 +200,8 @@ def test_only_a_changed_runtime_rechecks_an_existing_hold(tmp_path, monkeypatch)
 def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) -> None:
     """Windows clock granularity must not collapse distinct hold episodes."""
     key = hashlib.sha256(b"record-hold-repeat-key").digest()
-    backend = SqlcipherBackend(tmp_path, key)
-    conn = backend._connection()
+    database = CanonicalDatabase(tmp_path, key)
+    conn = database._connection()
     at = datetime(2026, 7, 24, 12, 0, tzinfo=UTC)
     record_id = mem_ref("repeat_hold")
     raw_payload = json.dumps({"id": record_id})
@@ -243,4 +243,4 @@ def test_repeat_hold_episode_in_one_clock_tick_has_unique_audit_ids(tmp_path) ->
         ]
         assert len({row["event_id"] for row in rows}) == 3
     finally:
-        backend.close()
+        database.close()

@@ -40,7 +40,7 @@ def pending_context_hit(store, query: str, *, limit: int, admits, seen: set[str]
     from daecore.memory.read_facts import MemoryRead
 
     consent = consent_state()
-    with store.backend.query_snapshot() as reader:
+    with store.database.query_snapshot() as reader:
         for observation in reversed(reader.pending_projection_observations(limit=limit)):
             record = observation.record
             if not admits(record):

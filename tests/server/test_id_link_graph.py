@@ -175,7 +175,7 @@ def test_ambiguous_prefixes_refuse_and_hidden_candidates_do_not_change_results(w
     assert second.id[:12] == prefix and second.id != first.id
     ambiguous, skipped = walk(conn, store, source.id, direction='outgoing', mentions=True)
     assert set(ambiguous) == {source.id} and skipped['unresolved'] == 1
-    canonical = store.backend._connection()
+    canonical = store.database._connection()
     payload = canonical.execute('SELECT payload FROM records WHERE id=?', (second.id,)).fetchone()[0]
     assert create_hold(canonical, record_id=second.id, raw_payload=payload,
                        failure=PayloadFailure('payload_schema_invalid', second.schema_version),

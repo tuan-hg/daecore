@@ -52,12 +52,12 @@ def test_observations_preserve_record_revisions_events_and_projection_work(store
     record = store.remember('Use `old.py`.', now=NOW).record
     before = store.observe(record.id)
     events = store.list_events()
-    pending = store.backend.pending_projection()
-    revisions = (store.backend.record_revision(), store.backend.query_revision())
+    pending = store.database.pending_projection()
+    revisions = (store.database.record_revision(), store.database.query_revision())
     seed_flag(store, record.id)
     assert store.observe(record.id) == before
-    assert store.list_events() == events and store.backend.pending_projection() == pending
-    assert (store.backend.record_revision(), store.backend.query_revision()) == revisions
+    assert store.list_events() == events and store.database.pending_projection() == pending
+    assert (store.database.record_revision(), store.database.query_revision()) == revisions
     assert capture_and_observe(store, NOW.timestamp() + 101 + ABSENCE_SECONDS, False) == 0
 
 
@@ -74,7 +74,7 @@ def test_one_spelling_retains_every_extracted_interpretation(store, text, value,
     target, = [target for target in captured.targets if target.record_id == record.id]
     assert target.reference.value == value and target.reference.kinds == kinds
     capture_and_observe(store, NOW.timestamp() + 1, True, capture=captured)
-    assert target in store.backend.name_targets()
+    assert target in store.database.name_targets()
     capture_and_observe(store, NOW.timestamp() + 100, False)
     capture_and_observe(store, NOW.timestamp() + 101 + ABSENCE_SECONDS, False)
     assert current_flags(store, record.id) == (value,)
@@ -87,9 +87,9 @@ def test_stored_name_kinds_reject_empty_duplicate_unsorted_and_unknown_members(s
     store.remember('Use `old.py`.', now=NOW)
     capture_and_observe(store, NOW.timestamp() + 1, True)
     with pytest.raises(DB_ERRORS, match='CHECK constraint'):
-        with store.backend._connection() as conn:
+        with store.database._connection() as conn:
             conn.execute('UPDATE name_targets SET kinds=?', (kinds,))
-    assert store.backend.name_targets()[0].reference.kinds == {'filename'}
+    assert store.database.name_targets()[0].reference.kinds == {'filename'}
 
 
 def test_notes_keep_the_flag_and_a_fresh_save_gets_a_new_assertion(store):
@@ -175,7 +175,7 @@ def test_explicit_readoption_starts_new_presence_history(store):
     at = NOW + timedelta(days=1, seconds=200)
     supersede_record(store, record.id, reason='Retire this advice.', now=at,
                      expected_revisions=reviewed_revisions(store, record.id))
-    review = review_retirement(store.backend, record.id)
+    review = review_retirement(store.database, record.id)
     store.remember(record.content, readopt=ReadoptionIntent(review.token, 'The advice applies again.'),
                    now=at + timedelta(seconds=10))
     capture_and_observe(store, at.timestamp() + 2 * ABSENCE_SECONDS, False)
@@ -201,9 +201,9 @@ def test_erasure_deletes_observations_and_prevents_an_inflight_recreation(store)
     record = store.remember('Use `old.py`.', now=NOW).record
     seed_flag(store, record.id)
     capture = store.capture_name_targets()
-    store.backend.commit_erasure({record.id: record.incarnation_id})
+    store.database.commit_erasure({record.id: record.incarnation_id})
     assert store.name_histories((record.id,)) == {}
-    assert store.backend.name_targets() == ()
+    assert store.database.name_targets() == ()
     assert capture_and_observe(store, NOW.timestamp() + 2 * ABSENCE_SECONDS, True, capture=capture) is None
     new = store.remember(record.content, now=NOW + timedelta(days=3)).record
     assert new.incarnation_id != record.incarnation_id and not current_flags(store, new.id)
@@ -213,14 +213,14 @@ def test_a_failed_history_write_rolls_back_its_targets_rows_and_revision(store):
     from daecore.storage.database import DB_ERRORS
 
     store.remember('Use `old.py`.', now=NOW)
-    connection = store.backend._connection()
+    connection = store.database._connection()
     connection.execute("CREATE TEMP TRIGGER reject_observation BEFORE INSERT ON name_observations "
                        "BEGIN SELECT RAISE(ABORT, 'observation refused'); END")
     try:
         with pytest.raises(DB_ERRORS, match='observation refused'):
             capture_and_observe(store, NOW.timestamp() + 1, True)
-        assert store.backend.name_targets() == ()
-        assert store.backend.name_history_revision() == 0
+        assert store.database.name_targets() == ()
+        assert store.database.name_history_revision() == 0
     finally:
         connection.execute('DROP TRIGGER reject_observation')
     assert capture_and_observe(store, NOW.timestamp() + 2, True) == 1
@@ -234,13 +234,13 @@ def test_cancellation_stops_capture_and_rolls_back_a_partly_written_round(store)
     capture = store.capture_name_targets()
     at = NOW.timestamp() + 1
     observed = NameObservation('workspace', 'cancelled-scan', 'boot', at, at + 1, 'a' * 64, True)
-    connection = store.backend._connection()
+    connection = store.database._connection()
     # Cancel only after a real row has been inserted in the open transaction.
     def cancelled():
         return connection.execute('SELECT COUNT(*) FROM name_observations').fetchone()[0] > 0
     with pytest.raises(InterruptedError, match='publication cancelled'):
         store.commit_name_observations(capture, {target: (observed,) for target in capture.targets}, cancelled=cancelled)
-    assert store.backend.name_targets() == () and store.backend.name_history_revision() == 0
+    assert store.database.name_targets() == () and store.database.name_history_revision() == 0
 
 
 @pytest.mark.parametrize('change', ['unchanged', 'body', 'revoked'])
@@ -282,5 +282,5 @@ def test_imports_keep_unchanged_history_and_remove_replaced_or_revoked_evidence(
             assert 'old.py' in current_flags(store, record.id)
         else:
             assert store.name_histories((record.id,)) == {}
-            assert store.backend.name_targets() == ()
+            assert store.database.name_targets() == ()
             assert not current_flags(store, record.id)

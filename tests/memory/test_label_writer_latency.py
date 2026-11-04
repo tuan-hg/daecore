@@ -21,8 +21,8 @@ def test_paced_labels_keep_foreground_writer_p95_below_two_seconds(tmp_path, mon
     store = MemoryStore(store_config(tmp_path), encryption_key=b'P' * 32)
     for number in range(256):
         store.remember(f'Existing text number {number} requires a background label.')
-    labeler = Labeler(SimpleNamespace(index_path=Path(store.backend.memory_dir) / 'no-index.db'), store,
-                      store.backend.projection_worker_backend(), load_classifier=lambda: classifier)
+    labeler = Labeler(SimpleNamespace(index_path=Path(store.database.memory_dir) / 'no-index.db'), store,
+                      store.database.projection_worker_database(), load_classifier=lambda: classifier)
     stop, began = threading.Event(), threading.Event()
     errors, committed = [], []
 

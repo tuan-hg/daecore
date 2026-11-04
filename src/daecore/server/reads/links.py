@@ -152,20 +152,20 @@ class _SnapshotStore:
     """A canonical store read snapshot, as the graph and citation lookups read it."""
 
     def __init__(self, reader) -> None:
-        self.backend = reader
+        self.database = reader
 
     def get(self, record_id: str):
-        return self.backend.get_record(record_id)
+        return self.database.get_record(record_id)
 
     def observe(self, record_id: str):
-        return self.backend.observe_record(record_id)
+        return self.database.observe_record(record_id)
 
 class _NoMemory:
     """An installation that has provisioned no memory store yet: nothing cites
     and nothing is cited, while its documents still link."""
 
     def __init__(self) -> None:
-        self.backend = self
+        self.database = self
 
     def get(self, record_id: str):
         return None
@@ -200,7 +200,7 @@ def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, _S
             if store is None:
                 yield searcher.conn, _NoMemory()
             else:
-                with store.backend.query_snapshot() as reader:
+                with store.database.query_snapshot() as reader:
                     reader.attach_query_snapshot(searcher.conn, link_scopes=access.scopes)
                     yield searcher.conn, _SnapshotStore(reader)
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:

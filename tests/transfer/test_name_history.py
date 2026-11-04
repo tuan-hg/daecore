@@ -27,7 +27,7 @@ def test_transfer_moves_memory_but_leaves_name_history_behind(homes):
     assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
     with homes.as_destination(), closing(MemoryStore(load_config())) as store:
         assert store.get(record.id).content == record.content
-        assert store.backend.name_targets() == () and store.name_histories((record.id,)) == {}
+        assert store.database.name_targets() == () and store.name_histories((record.id,)) == {}
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         assert store.name_histories((record.id,)) == before
 

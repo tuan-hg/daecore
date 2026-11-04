@@ -1,7 +1,7 @@
 """Indexed query metadata derived from canonical records and events.
 
 Canonical payloads and table layouts stay independent of these rebuildable
-tables. The backend publishes each projection in the same transaction as
+tables. The database publishes each projection in the same transaction as
 the canonical write. Serving accepts only the current store layout.
 """
 from __future__ import annotations

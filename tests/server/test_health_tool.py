@@ -424,7 +424,7 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
             conn.commit()
         expected = _backlog(gone=1, recheck=[(record.id, 'gone')])
         assert _citations() == expected
-        canonical = store.backend._connection()
+        canonical = store.database._connection()
         payload = canonical.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0]
         identity = runtime_identity()
         assert create_hold(canonical, record_id=record.id, raw_payload=payload,

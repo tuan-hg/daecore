@@ -279,7 +279,7 @@ def _memory_activity(reader, consent, after, *, memory_read):
             cursor.close()
 
 
-def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snapshot, cursor=None,
+def recent_context_snapshot(*, searcher, memory_database, selection, policy_snapshot, cursor=None,
                             open_names_index=None):
     """Return a bounded current view and refuse a mixed read after mutation.
 
@@ -301,7 +301,7 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
         raise PageError('invalid_cursor', 'the continuation belongs to a different workspace; restart without it')
     after = tuple(page['after']) if page else None
     policy = policy_snapshot()
-    present = memory_backend is not None and file_probe.path_exists(memory_backend.store_path)
+    present = memory_database is not None and file_probe.path_exists(memory_database.store_path)
     degradations = []
     if selection.state == 'unresolved':
         degradations.append('corpus_workspace_unresolved')
@@ -318,7 +318,7 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
                 index_state = [searcher.resolved_db_path,
                                metadata.get_meta(searcher.conn, 'rebuild_nonce'), index_revision]
             if present:
-                reader = stack.enter_context(memory_backend.query_snapshot(include_activity=True))
+                reader = stack.enter_context(memory_database.query_snapshot(include_activity=True))
                 memory_state = reader.activity_revision()
             # The corpus page is the costly read (a per-workspace scan of the
             # newest occurrences) and its watermark is read inside the snapshot,
@@ -357,7 +357,7 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
             if page and page['state'] != state:
                 raise PageError('cursor_stale', 'recent activity changed; restart without the continuation')
             if (access_binding(policy_snapshot()) != access_binding(policy)
-                    or (memory_backend is not None and file_probe.path_exists(memory_backend.store_path)) != present):
+                    or (memory_database is not None and file_probe.path_exists(memory_database.store_path)) != present):
                 raise ActivityChanged('activity access changed; retry the request')
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise ActivityChanged('activity changed; retry the request') from exc

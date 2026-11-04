@@ -72,7 +72,7 @@ def repo(tmp_path) -> Path:
 
 
 def _offline_session(configs, monkeypatch):
-    """A session with the observer backend forced absent."""
+    """A session with the observer database forced absent."""
     monkeypatch.setitem(sys.modules, "watchdog.observers", None)
     return start_hint_capture(configs)
 

@@ -36,7 +36,7 @@ def capture_family(tmp_path, monkeypatch):
         def open_store(*_args, **_kwargs):
             if resource == 'index':
                 raise memory_store.StoreNotProvisionedError('absent fixture')
-            return SimpleNamespace(backend=SimpleNamespace(store_path=path),
+            return SimpleNamespace(database=SimpleNamespace(store_path=path),
                                    read_identity_snapshot=unreadable_store, close=lambda: None)
 
         monkeypatch.setattr(memory_store, 'MemoryStore', open_store)

@@ -70,7 +70,7 @@ def _refresh_carried_dates(store: Any, get_record, *, canceled: set[str]) -> lis
                 continue
             if key in visiting:
                 raise CorrectionDependencyError('The carried-date history contains a cycle; inspect its correction history.')
-            history = store.backend.correction_events(identity)
+            history = store.database.correction_events(identity)
             occurrence = read_occurrence(history) if history else None
             if occurrence is None or not occurrence.complete or occurrence.legacy:
                 cache_dates[key] = parse_time(opaque)
@@ -87,7 +87,7 @@ def _refresh_carried_dates(store: Any, get_record, *, canceled: set[str]) -> lis
         return cache_dates[root]
 
     changed = []
-    for identity, stored_dates in store.backend.carried_correction_dates():
+    for identity, stored_dates in store.database.carried_correction_dates():
         computed = {correction: format_time(value) for correction, prior in stored_dates.items()
                     if (value := evaluate(correction, prior)) is not None}
         if computed == stored_dates:

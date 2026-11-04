@@ -18,7 +18,7 @@ def pending_query_withdrawal_ids(config) -> set[str]:
 
 def drain_query_withdrawals(config) -> int:
     store = MemoryStore(config, create=False)
-    worker = store.backend.projection_worker_backend()
+    worker = store.database.projection_worker_database()
     drainer = OutboxDrainer(
         worker,
         project=lambda _record: None,

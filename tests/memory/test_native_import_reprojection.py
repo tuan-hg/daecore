@@ -61,7 +61,7 @@ def mirror(tmp_path, monkeypatch):
         yield SimpleNamespace(store=store, index=index, sources=sources, sync=sync,
                               source_ref=entry['source_ref'], key=entry['consent_key'],
                               marker=fake / '.daecore' / 'external_imports.json',
-                              drainer=OutboxDrainer(store.backend, project=project, remove=remove))
+                              drainer=OutboxDrainer(store.database, project=project, remove=remove))
 
 
 def _canonical(mirror):
@@ -76,7 +76,7 @@ def _seed_current(mirror):
         expected_revisions=reviewed_revisions(mirror.store, record.id),
     )
     assert mirror.drainer.drain_once() == 2
-    assert not mirror.store.backend.pending_projection()
+    assert not mirror.store.database.pending_projection()
 
 
 def _disconnect_before_cleanup(mirror, monkeypatch):
@@ -102,7 +102,7 @@ def _start_pending_reconnect(mirror, monkeypatch):
 
 def _observe_replay(mirror, monkeypatch):
     enqueued, reads = [], []
-    enqueue = mirror.store.backend.enqueue_projection
+    enqueue = mirror.store.database.enqueue_projection
     read_text = type(mirror.marker).read_text
 
     def queue(record_id, op='upsert'):
@@ -114,7 +114,7 @@ def _observe_replay(mirror, monkeypatch):
             reads.append(True)
         return read_text(path, *args, **kwargs)
 
-    monkeypatch.setattr(mirror.store.backend, 'enqueue_projection', queue)
+    monkeypatch.setattr(mirror.store.database, 'enqueue_projection', queue)
     monkeypatch.setattr(type(mirror.marker), 'read_text', read)
     return enqueued, reads
 
@@ -185,7 +185,7 @@ def test_current_partial_sync_neither_enqueues_nor_rewrites(mirror, monkeypatch)
     assert report.skipped_unchanged == 1 and not report.errors
     assert enqueued == [] and len(reads) == 3
     assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'current'
-    assert not mirror.store.backend.pending_projection()
+    assert not mirror.store.database.pending_projection()
     assert _canonical(mirror) == before
 
 
@@ -194,11 +194,11 @@ def test_enqueue_failure_keeps_pending_intent_for_retry(mirror, monkeypatch):
     before = _canonical(mirror)
     _start_pending_reconnect(mirror, monkeypatch)
     with monkeypatch.context() as failed:
-        failed.setattr(mirror.store.backend, 'enqueue_projection', Mock(side_effect=OSError('queue unavailable')))
+        failed.setattr(mirror.store.database, 'enqueue_projection', Mock(side_effect=OSError('queue unavailable')))
         report = mirror.sync()
     assert len(report.errors) == 2 and all('queue unavailable' in error for error in report.errors)
     assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'pending'
-    assert not mirror.store.backend.pending_projection()
+    assert not mirror.store.database.pending_projection()
     assert _canonical(mirror) == before
     monkeypatch.setattr(ni, 'import_native_memory_sources', lambda _config, sources: mirror.sync(sources))
     assert sc.apply_connect(sc.plan_connect(mirror.source_ref)).reconciled

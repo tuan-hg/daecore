@@ -56,7 +56,7 @@ def test_delivered_query_history_is_receipt_backed_not_recall_counted(
     store = MemoryStore(store_config(tmp_path))
     record = store.remember("A fact that gets surfaced a lot.").record
 
-    assert store.backend.query_occurrences_for_record(record.id) == []
+    assert store.database.query_occurrences_for_record(record.id) == []
 
 
 def test_unpinned_writes_take_auto_mode(tmp_path) -> None:

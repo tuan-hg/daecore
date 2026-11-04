@@ -38,7 +38,7 @@ def dated(native_text_searcher):
 
 def _page(searcher, filters=None, order='newest_first'):
     return read_browse(compile_filters({'id_prefix': ['corp_'], **(filters or {})}, resolve_workspace=lambda v: v),
-                       searcher=searcher, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
+                       searcher=searcher, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
                        policy_snapshot=lambda: json.loads(json.dumps(POLICY)), order=order)
 
 
@@ -61,7 +61,7 @@ def test_date_filters_admit_only_dated_passages(dated):
     window = {'recorded_from': '2026-09-02', 'recorded_to': '2026-09-02'}
     assert [item['source_path'] for item in _page(dated, window)['items']] == ['committed.md']
     counted = fetch_stats(compile_filters({'id_prefix': ['corp_'], **window}, resolve_workspace=lambda v: v),
-                          searcher=dated, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
+                          searcher=dated, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
                           policy_snapshot=lambda: json.loads(json.dumps(POLICY)), group_by=None)
     assert counted['totals']['corp_'] == 1
 
@@ -76,7 +76,7 @@ def test_date_filters_admit_only_dated_passages(dated):
 def test_a_day_only_passage_matches_by_its_written_date(dated, window, expected):
     assert [item['source_path'] for item in _page(dated, window)['items']] == expected
     counted = fetch_stats(compile_filters({'id_prefix': ['corp_'], **window}, resolve_workspace=lambda v: v),
-                          searcher=dated, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
+                          searcher=dated, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
                           policy_snapshot=lambda: json.loads(json.dumps(POLICY)), group_by=None)
     assert counted['totals']['corp_'] == len(expected)
 
@@ -92,7 +92,7 @@ def test_a_selection_open_at_both_ends_still_bounds_day_only_dates(dated):
 
     filters = compile_filters({'id_prefix': ['corp_'], 'recorded_from': '2026-09-02'}, resolve_workspace=lambda v: v,
                               calendar=Clamped())
-    dependencies = dict(searcher=dated, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
+    dependencies = dict(searcher=dated, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
                         policy_snapshot=lambda: json.loads(json.dumps(POLICY)))
     items = read_browse(filters, order='newest_first', **dependencies)['items']
     assert [item['source_path'] for item in items] == ['authored.md', 'committed.md']
@@ -118,7 +118,7 @@ def test_an_undated_passage_continues_across_pages(dated, monkeypatch):
     seen, cursor = [], None
     while True:
         page = read_browse(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda v: v),
-                           searcher=dated, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
+                           searcher=dated, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
                            policy_snapshot=lambda: json.loads(json.dumps(POLICY)), cursor=cursor, limits=PageLimits(2))
         seen.extend(item['source_path'] for item in page['items'])
         cursor = page['cursor']
@@ -151,7 +151,7 @@ def test_a_day_only_date_sorts_at_its_local_midnight_across_pages(evening, order
     from daecore.time_utils import LocalCalendar
 
     local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
-    dependencies = dict(searcher=evening, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
+    dependencies = dict(searcher=evening, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
                         policy_snapshot=lambda: json.loads(json.dumps(POLICY)), calendar=local)
     filters = compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda v: v)
     # September 3 begins at 05:00Z there: after the evening before and before the morning. At UTC
@@ -190,7 +190,7 @@ def test_a_cursor_binds_the_dates_it_was_issued_for_as_well_as_their_spans(eveni
         return compile_filters({'id_prefix': ['corp_'], 'recorded_from': '2026-09-01', 'recorded_to': last},
                                resolve_workspace=lambda v: v, calendar=Skipping())
 
-    dependencies = dict(searcher=evening, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
+    dependencies = dict(searcher=evening, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
                         policy_snapshot=lambda: json.loads(json.dumps(POLICY)))
     through_skipped, through_before = compiled('2026-09-04'), compiled('2026-09-03')
     assert through_skipped.recorded.spans == through_before.recorded.spans

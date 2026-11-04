@@ -30,7 +30,7 @@ def test_disconnect_removes_bounded_batches_in_one_transaction(tmp_path, monkeyp
     monkeypatch.setattr('daecore.config.load_config', lambda: config)
     store = MemoryStore(config)
     try:
-        connection = store.backend._connection()
+        connection = store.database._connection()
         if count is None:
             variable_limit = next(int(row[0].split('=')[1]) for row in connection.execute('PRAGMA compile_options')
                                   if row[0].startswith('MAX_VARIABLE_NUMBER='))
@@ -50,7 +50,7 @@ def test_disconnect_removes_bounded_batches_in_one_transaction(tmp_path, monkeyp
                             origin_subtype='claude-code',
                             metadata={'_daecore_source_consent_key': 'imported:claude-code:-other',
                                       '_daecore_source_kind': 'claude-code'})
-        store.backend.commit_correction([other], [], enqueue_projection=False)
+        store.database.commit_correction([other], [], enqueue_projection=False)
         at = target.created_at + timedelta(seconds=1)
         store.record_return(
             response_id='mirror-return',
@@ -63,16 +63,16 @@ def test_disconnect_removes_bounded_batches_in_one_transaction(tmp_path, monkeyp
         )
         plan = plan_disconnect('codex')
         if fail_midway:
-            backend_type = type(store.backend)
-            commit = backend_type.commit_native_mirror_removal
+            database_type = type(store.database)
+            commit = database_type.commit_native_mirror_removal
 
-            def fail_after_deletion(backend, *args, **kwargs):
-                fail_after_write(monkeypatch, backend,
+            def fail_after_deletion(database, *args, **kwargs):
+                fail_after_write(monkeypatch, database,
                                  matches=lambda sql, _params: sql.startswith('DELETE FROM records WHERE id IN'),
                                  error=OSError('injected mirror removal failure'))
-                return commit(backend, *args, **kwargs)
+                return commit(database, *args, **kwargs)
 
-            monkeypatch.setattr(backend_type, 'commit_native_mirror_removal', fail_after_deletion)
+            monkeypatch.setattr(database_type, 'commit_native_mirror_removal', fail_after_deletion)
         outcome = apply_disconnect(plan)
         assert consent_state()['imported:codex']['enabled'] is False
         if fail_midway:

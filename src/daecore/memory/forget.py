@@ -176,10 +176,10 @@ def plan_forget(config, *, reference=None, workspace=None, all_records=False, fi
     deadline = time.monotonic() + timeout_seconds
     try:
         with closing(MemoryStore(config, create=False, recovery_ro=True)) as store:
-            with store.backend.metadata_snapshot(timeout_seconds=max(0, deadline-time.monotonic())) as connection:
+            with store.database.metadata_snapshot(timeout_seconds=max(0, deadline-time.monotonic())) as connection:
                 plan = capture_forget_plan(connection, reference=reference, workspace=workspace, filters=filters,
                                 at=at, deadline=deadline)
-                floor = store.backend.erasure_generation_floor(connection=connection)
+                floor = store.database.erasure_generation_floor(connection=connection)
             with ErasureAuthority.open(daecore_home_for(config), key_config=config,
                                        read_only=True, deadline=deadline) as authority:
                 if authority.generation() != floor:
@@ -221,7 +221,7 @@ def schedule_forget(
     store = _open_store(config)
     try:
         with store._locked():
-            current = store.backend.record_incarnations(plan.record_ids)
+            current = store.database.record_incarnations(plan.record_ids)
             planned = dict(zip(
                 plan.record_ids, plan.incarnation_ids, strict=True,
             ))
@@ -370,7 +370,7 @@ def erasure_convergence_required(
 ) -> bool:
     """Whether a live store needs mutation before it may escape."""
 
-    floor = store.backend.erasure_generation_floor() if store is not None else 0
+    floor = store.database.erasure_generation_floor() if store is not None else 0
     if forget_watermark(config, now=now):
         return True
     try:
@@ -421,7 +421,7 @@ def execute_due_forgets(
                                 return authority.permission_for(targets, observed,
                                                                 referenced_instances=prepared.referenced_instances)
 
-                            counts = store.backend.commit_erasure(
+                            counts = store.database.commit_erasure(
                                 {
                                     target.record_id: target.incarnation_id
                                     for target in targets
@@ -487,7 +487,7 @@ def reconcile_erasure_publication(
 
     path = erasure_ledger_path(_home(config))
     if not file_probe.path_exists(path):
-        if store is not None and store.backend.erasure_generation_floor():
+        if store is not None and store.database.erasure_generation_floor():
             raise ForgetError('The exclusion authority is missing; restore its protected state before serving content.')
         return 0
     owned_store = store is None and store_factory is None
@@ -505,7 +505,7 @@ def reconcile_erasure_publication(
             proof = (dependency_view if dependency_view is not None else dependency_scope(store)) if has_cancellations else nullcontext((None, None))
             source_references, deadline = resources.enter_context(proof)
             with store._locked(), _open_authority(config) as authority:
-                floor = store.backend.erasure_generation_floor()
+                floor = store.database.erasure_generation_floor()
                 if authority.generation() < floor:
                     raise ForgetError('The exclusion authority is older than the canonical store; restore its protected state.')
                 if authority.generation() == 0:

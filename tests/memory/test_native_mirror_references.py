@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from daecore.memory.canonical.backend import DURABLE_REFERENCE_INDEX_REVISION
+from daecore.memory.canonical.database import DURABLE_REFERENCE_INDEX_REVISION
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 from daecore.memory.canonical.reference_cleanup import (
     durable_event_references,
@@ -38,7 +38,7 @@ def test_disconnect_scrubs_imported_links_in_current_and_rebuilt_indexes(tmp_pat
         survivor = store.remember(body, linked_memory_ids=[target.id, unrelated.id],
                                   evidence={'native_id': target.id}).record
         assert owned_record_references(survivor.to_dict()) == {unrelated.id}
-        connection = store.backend._connection()
+        connection = store.database._connection()
         if held:
             payload = {**survivor.to_dict(), 'schema_version': -1}
             raw = json.dumps(payload)
@@ -59,7 +59,7 @@ def test_disconnect_scrubs_imported_links_in_current_and_rebuilt_indexes(tmp_pat
     assert remove_native_mirror(config, 'imported:codex', ids) == 1
     store = MemoryStore(config)
     try:
-        connection = store.backend._connection()
+        connection = store.database._connection()
         payload = json.loads(connection.execute('SELECT payload FROM records WHERE id=?', (survivor.id,)).fetchone()[0])
         assert payload['linked_memory_ids'] == [unrelated.id]
         assert payload['evidence'] == {}

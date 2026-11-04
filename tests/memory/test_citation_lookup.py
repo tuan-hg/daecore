@@ -33,11 +33,11 @@ from tests._helpers.serving_index import create_index
 
 def incoming_citations(store, conn, target, **kwargs):
     path = next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main')
-    with closing(connections.open_db_readonly(path, allow_wal=True)) as index, store.backend.query_snapshot() as reader:
+    with closing(connections.open_db_readonly(path, allow_wal=True)) as index, store.database.query_snapshot() as reader:
         index.execute('BEGIN')
         try:
             reader.attach_query_snapshot(index, link_scopes=kwargs['visible_scopes'])
-            return _incoming_citations(SimpleNamespace(backend=reader, get=reader.get_record), index, target, **kwargs)
+            return _incoming_citations(SimpleNamespace(database=reader, get=reader.get_record), index, target, **kwargs)
         finally:
             index.rollback()
 
@@ -363,7 +363,7 @@ def test_only_the_correction_that_stands_gives_its_reason(tmp_path, store):
         reason_citations=(_cite('docs/deploy.md', 'Rebuild the index before every deploy.'),),
         expected_revisions=reviewed_revisions(store, record.id),
     )
-    first_reason = store.backend.correction_events(first['correction_id'])[0].metadata['reason_citations'][0]['edge_id']
+    first_reason = store.database.correction_events(first['correction_id'])[0].metadata['reason_citations'][0]['edge_id']
     revert_correction(store, first['correction_id'])
     second = supersede_record(
         store, record.id, reason='Wrong again.', corpus_resolver=_resolve,
@@ -416,16 +416,16 @@ def test_a_page_reads_the_reasons_of_the_memories_it_examines_only(tmp_path, sto
             expected_revisions=reviewed_revisions(store, retired.id),
         )
     read = []
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
 
-    get_event = SqlcipherBackend.get_event
+    get_event = CanonicalDatabase.get_event
 
     def counted(reader, event_id):
         event = get_event(reader, event_id)
         read.append(event.record_id)
         return event
 
-    monkeypatch.setattr(SqlcipherBackend, 'get_event', counted)
+    monkeypatch.setattr(CanonicalDatabase, 'get_event', counted)
     with closing(_index(tmp_path / 'index.db', store, CORPUS)) as conn:
         page, after, examined = incoming_citations(
             store, conn, _doc('docs/deploy.md'), visible_scopes=(WS,), consent={}, history=True,
@@ -494,7 +494,7 @@ def test_reason_citations_are_those_of_the_corrections_standing_for_a_memory(sto
 
 
 def test_reason_pages_read_only_selected_events_and_deduplicate_merge_evidence(store, monkeypatch):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.correction import merge_records
 
     winner = _remember(store, 'The corrected account of installation.')
@@ -511,21 +511,21 @@ def test_reason_pages_read_only_selected_events_and_deduplicate_merge_evidence(s
     expected = {entry['edge_id'] for event in _supersessions(store) for entry in event.metadata['reason_citations']}
     assert len(expected) == 9
     read, seen, after = [], [], None
-    get_event = SqlcipherBackend.get_event
+    get_event = CanonicalDatabase.get_event
 
-    def counted(backend, event_id):
+    def counted(database, event_id):
         read.append(event_id)
-        return get_event(backend, event_id)
+        return get_event(database, event_id)
 
-    monkeypatch.setattr(SqlcipherBackend, 'get_event', counted)
+    monkeypatch.setattr(CanonicalDatabase, 'get_event', counted)
     for _page in range(8):
         read.clear()
-        with store.backend.query_snapshot() as reader:
+        with store.database.query_snapshot() as reader:
             # The same canonical read boundary used by the paired graph snapshot.
             from types import SimpleNamespace
 
             page, after, examined = reason_citation_page(
-                SimpleNamespace(backend=reader, get=reader.get_record), winner.id,
+                SimpleNamespace(database=reader, get=reader.get_record), winner.id,
                 consent={}, history=False, after=after, examine=2,
             )
         assert len(read) == examined == len(page) <= 2
@@ -547,7 +547,7 @@ def test_holds_hide_reason_evidence_before_paging_and_release_restores_the_looku
                   reason_citations=(_cite('docs/deploy.md'),), corpus_resolver=_resolve,
         expected_revisions=reviewed_revisions(store, [target.id for target in targets], winner=winner),
     )
-    conn = store.backend._connection()
+    conn = store.database._connection()
 
     def reasons():
         return reason_citation_page(store, winner.id, consent={}, history=False, after=None, examine=1)
@@ -582,10 +582,10 @@ def test_erasure_scrubs_citation_selectors_and_cleans_deleted_record_and_event_o
                      reason_citations=(CitationInput(support.id),),
         expected_revisions=reviewed_revisions(store, retired.id, winner=survivor),
     )
-    conn = store.backend._connection()
+    conn = store.database._connection()
     assert conn.execute('SELECT COUNT(*) FROM canonical_citations WHERE target_id=?', (support.id,)).fetchone()[0] == 2
     with store._locked():
-        store.backend.commit_erasure({support.id: support.incarnation_id})
+        store.database.commit_erasure({support.id: support.incarnation_id})
     assert store.get(survivor.id).citations == []
     assert conn.execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 0
     # Deleting citation owners uses the record/event delete triggers, including
@@ -601,5 +601,5 @@ def test_erasure_scrubs_citation_selectors_and_cleans_deleted_record_and_event_o
     )
     assert conn.execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 2
     with store._locked():
-        store.backend.commit_erasure({survivor.id: survivor.incarnation_id})
+        store.database.commit_erasure({survivor.id: survivor.incarnation_id})
     assert conn.execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 0

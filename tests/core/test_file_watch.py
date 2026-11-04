@@ -271,7 +271,7 @@ def test_timed_out_reader_start_must_be_cleaned_before_retry(tmp_path, monkeypat
     from watchdog.observers import winapi
 
     if not hasattr(winapi, 'DirectoryChangeReader'):
-        pytest.skip('this backend opens its handle synchronously')
+        pytest.skip('this database opens its handle synchronously')
     entered, release = threading.Event(), threading.Event()
     create, allocations = winapi.CreateFileW, []
 

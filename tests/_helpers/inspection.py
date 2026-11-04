@@ -20,7 +20,7 @@ class CurrentInspectionStore:
             raise ValueError('correction history requires a real canonical store fixture')
         self._record, self._events = deepcopy(record), deepcopy(list(events))
         self._label_reader = label_reader
-        self.backend = self
+        self.database = self
 
     @contextmanager
     def query_snapshot(self, **_options):

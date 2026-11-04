@@ -46,8 +46,8 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     record_digest = hashlib.sha256()
     event_digest = hashlib.sha256()
     try:
-        erasure_floor = store.backend.erasure_generation_floor()
-        for kind, item in store.backend.iter_transfer_snapshot():
+        erasure_floor = store.database.erasure_generation_floor()
+        for kind, item in store.database.iter_transfer_snapshot():
             if kind == 'meta':
                 meta = item
             elif kind == 'record':

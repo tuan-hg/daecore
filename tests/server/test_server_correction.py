@@ -511,7 +511,7 @@ class RevertToolTests(_CorrectionToolCase):
                     **correction_arguments(target.id),
                 )))
             assert result['outcome'] == 'retired'
-        before = [store.get(target.id).to_dict() for target in targets], store.backend.event_count()
+        before = [store.get(target.id).to_dict() for target in targets], store.database.event_count()
 
         refused = json.loads(_text(server_tools_correction.revert_correction(
             model='claude-test', correction_id=correction_ids[0][:21],
@@ -520,7 +520,7 @@ class RevertToolTests(_CorrectionToolCase):
         assert refused['outcome'] == 'refused'
         for correction_id in correction_ids:
             assert correction_id in refused['error']['message']
-        assert ([store.get(target.id).to_dict() for target in targets], store.backend.event_count()) == before
+        assert ([store.get(target.id).to_dict() for target in targets], store.database.event_count()) == before
 
         restored = json.loads(_text(server_tools_correction.revert_correction(
             model='claude-test', correction_id=correction_ids[1],
@@ -825,13 +825,13 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             expected_revisions=reviewed_revisions(store, rec.id),
         )  # target now retired
 
-        before = len(self._fresh_store()._backend.read_records())
+        before = len(self._fresh_store()._database.read_records())
         result = _text(server_tools_correction.correct_memory(model='claude-test',
             operation='replace', correction_reason='try to replace',
             new_content='Port is 3000.',
             **correction_arguments(rec.id, 'Port is 3000.'),
         ))
-        after = len(self._fresh_store()._backend.read_records())
+        after = len(self._fresh_store()._database.read_records())
 
         assert 'not a current memory revision' in result
         assert after == before  # no replacement minted
@@ -861,7 +861,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             ))
 
         assert json.loads(result)['outcome'] == 'error'
-        recs = self._fresh_store()._backend.read_records()
+        recs = self._fresh_store()._database.read_records()
         assert recs[rec.id].is_current  # target not retired
         winners = [r for r in recs.values()
                    if r.content == 'Port is 3000.' and r.id != rec.id]
@@ -901,7 +901,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         ))
         assert json.loads(r2)['outcome'] == 'replaced'
 
-        recs = self._fresh_store()._backend.read_records()
+        recs = self._fresh_store()._database.read_records()
         winners = [r for r in recs.values()
                    if r.content == 'Port is 3000.' and r.id != target.id]
         assert len(winners) == 1  # no second record minted
@@ -1024,7 +1024,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             ))
 
         assert json.loads(result)['outcome'] == 'error'
-        recs = self._fresh_store()._backend.read_records()
+        recs = self._fresh_store()._database.read_records()
         winners = [r for r in recs.values()
                    if r.content == 'Port is 3000.' and r.id != target.id]
         assert winners == []
@@ -1260,14 +1260,14 @@ class ReopenedWinnerTests(_CorrectionToolCase):
     def test_supersede_reopens_retained_wording(self):
         from daecore.memory.correction import supersede_record
         store = self._fresh_store()
-        inactive = store.remember('The cache backend is memcached.').record
+        inactive = store.remember('The cache database is memcached.').record
         supersede_record(store, inactive.id, reason='replace it', expected_revisions=reviewed_revisions(store, inactive.id))
-        target = store.remember('The cache backend is redis.').record
+        target = store.remember('The cache database is redis.').record
 
         result = _text(server_tools_correction.correct_memory(model='claude-test',
             operation='replace', correction_reason='fix it',
-            new_content='The cache backend is memcached.',
-            **correction_arguments(target.id, 'The cache backend is memcached.'),
+            new_content='The cache database is memcached.',
+            **correction_arguments(target.id, 'The cache database is memcached.'),
         ))
 
         assert json.loads(result)['outcome'] == 'replaced'
@@ -1327,7 +1327,7 @@ class ReopenedWinnerTests(_CorrectionToolCase):
             **correction_arguments([a.id, b.id], 'Merged AB.'),
         ))
         assert json.loads(r2)['outcome'] == 'merged'
-        recs = self._fresh_store()._backend.read_records()
+        recs = self._fresh_store()._database.read_records()
         winners = [r for r in recs.values()
                    if r.content == 'Merged AB.' and r.id not in (a.id, b.id)]
         assert len(winners) == 1  # no duplicate winner minted on retry

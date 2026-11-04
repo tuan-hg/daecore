@@ -1,4 +1,4 @@
-"""Name history row access inside the canonical backend's owned snapshots."""
+"""Name history row access inside the canonical database's owned snapshots."""
 from __future__ import annotations
 
 import hashlib

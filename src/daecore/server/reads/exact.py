@@ -32,23 +32,23 @@ from ._exact_types import (
 )
 
 
-def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selection, policy_snapshot,
+def read_exact_page(request: ExactRequest, *, searcher, memory_database, selection, policy_snapshot,
                     cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS,
                     count_totals: bool = False, calendar: Calendar = UTC_CALENDAR) -> ExactPage:
     """One detached page at the common confirmed frontier of all active lanes."""
     return _exact_paging.read_exact_page(
-        request, sources=_exact_snapshot.Sources(searcher, memory_backend, selection, policy_snapshot),
+        request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot),
         cursor=cursor, limits=limits, count_totals=count_totals, calendar=calendar,
     )
 
 
-def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy_snapshot,
+def fetch_stats(filters: Filters, *, searcher, memory_database, selection, policy_snapshot,
                 group_by: tuple[str, ...] | None = (), include: frozenset[str] = frozenset(),
                 limits: StatsLimits = DEFAULT_STATS_LIMITS,
                 clock: Callable[[], float] = time.monotonic) -> CompleteStatsRead | IncompleteStatsRead:
     """Exact counts over the eligible population, plus optional breakdowns."""
     return _exact_statistics.fetch_stats(
-        filters, sources=_exact_snapshot.Sources(searcher, memory_backend, selection, policy_snapshot),
+        filters, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot),
         group_by=group_by, include=include, limits=limits, clock=clock,
     )
 

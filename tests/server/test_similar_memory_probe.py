@@ -35,7 +35,7 @@ def duplicate_context(tmp_path, monkeypatch):
         with closing(MemoryStore(config)) as store:
             store.has_records()
             if canonical_memory:
-                commit_test_records(store.backend, [record, *(item for item, _vector in projected)])
+                commit_test_records(store.database, [record, *(item for item, _vector in projected)])
         create_index(config.index_path)
         from tests._helpers.execution_profile import stamp_embedding_execution
 
@@ -342,9 +342,9 @@ def handoff_context(duplicate_context, monkeypatch):
     context._get_model()
     context.searcher(allow_build=False)
     context._model_residency.mark_primed(model)
-    for item in store.backend.pending_projection():
-        store.backend.complete_projection(item.seq)
-    drainer = OutboxDrainer(store.backend, project=context._memory_projection.project,
+    for item in store.database.pending_projection():
+        store.database.complete_projection(item.seq)
+    drainer = OutboxDrainer(store.database, project=context._memory_projection.project,
                            remove=context._memory_projection.remove)
     return context, store, existing, model, calls, vector, drainer
 
@@ -366,14 +366,14 @@ def test_remember_vector_is_ready_before_commit_exposes_projection(handoff_conte
 
     monkeypatch.setattr(index_projection, 'project_record', observed)
     if eager:
-        commit = store.backend.commit_remember
+        commit = store.database.commit_remember
 
         def immediate_projection(*args, **kwargs):
             result = commit(*args, **kwargs)
             assert drainer.drain_once() == 1
             return result
 
-        monkeypatch.setattr(store.backend, 'commit_remember', immediate_projection)
+        monkeypatch.setattr(store.database, 'commit_remember', immediate_projection)
     result = store.remember(content)
     assert result.similar_memory_id == existing.id and result.warnings == ()
     assert store.get(result.record.id).content == content
@@ -417,12 +417,12 @@ def test_failed_canonical_commit_discards_the_probe_vector(handoff_context, monk
         assert context._embedding_handoff.snapshot()['entries'] == 1
         raise RuntimeError('canonical commit failed')
 
-    monkeypatch.setattr(store.backend, 'commit_remember', failed)
+    monkeypatch.setattr(store.database, 'commit_remember', failed)
     with pytest.raises(RuntimeError, match='canonical commit failed'):
         store.remember('must not publish')
     assert len(calls) == 1 and context._embedding_handoff.snapshot()['entries'] == 0
     assert store.get(memory_id('must not publish')) is None
-    assert store.backend.pending_projection() == []
+    assert store.database.pending_projection() == []
 
 
 def test_request_rollback_after_record_write_discards_its_probe_vector(handoff_context):
@@ -437,7 +437,7 @@ def test_request_rollback_after_record_write_discards_its_probe_vector(handoff_c
             assert context._embedding_handoff.snapshot()['entries'] == 1
             raise RuntimeError('result rejected before the durable commit')
     assert store.get(memory_id(content)) is None
-    assert store.backend.pending_projection() == []
+    assert store.database.pending_projection() == []
     assert len(calls) == 1
     assert context._embedding_handoff.snapshot()['entries'] == 0
 
@@ -452,7 +452,7 @@ def test_uncompleted_request_discards_its_hint_without_a_python_error(handoff_co
         store.remember(content)
         assert context._embedding_handoff.snapshot()['entries'] == 1
     assert store.get(memory_id(content)) is None
-    assert store.backend.pending_projection() == []
+    assert store.database.pending_projection() == []
     assert context._embedding_handoff.snapshot()['entries'] == 0
 
 
@@ -469,7 +469,7 @@ def test_error_after_durable_completion_preserves_the_committed_hint(handoff_con
                                 [result.record.id])
             raise RuntimeError('caller failed after commit')
     assert store.get(memory_id(content)) is not None
-    assert store.backend.pending_projection()
+    assert store.database.pending_projection()
     assert context._embedding_handoff.take(content, ('qualified-session', 0), dimension=768).tobytes() == vector.tobytes()
 
 
@@ -533,7 +533,7 @@ def test_failed_projection_retries_without_reusing_a_consumed_hint(handoff_conte
     with pytest.raises(RuntimeError, match='publication failed'):
         context._memory_projection.project(record)
     assert context._embedding_handoff.snapshot()['entries'] == 0
-    assert len(calls) == 1 and store.backend.pending_projection()
+    assert len(calls) == 1 and store.database.pending_projection()
     context._memory_projection.project(record)
     assert len(calls) == 2 and store.get(record.id).content == record.content
 
@@ -556,10 +556,10 @@ def test_normal_write_hands_its_vector_to_its_publication(handoff_context, monke
 
     monkeypatch.setattr(index_projection, 'project_record', observed)
     record = store.remember('ordinary asynchronous remember').record
-    assert [item.op for item in store.backend.pending_projection()] == ['upsert']
+    assert [item.op for item in store.database.pending_projection()] == ['upsert']
 
     def drain_in_worker():
-        with closing(store.backend.projection_worker_backend()) as worker:
+        with closing(store.database.projection_worker_database()) as worker:
             drainer = OutboxDrainer(worker, project=context._memory_projection.project,
                                    remove=context._memory_projection.remove)
             assert drainer._drain_if_pending() == 1
@@ -568,4 +568,4 @@ def test_normal_write_hands_its_vector_to_its_publication(handoff_context, monke
         pool.submit(drain_in_worker).result(timeout=5)
     assert published == [vector.tobytes()]
     assert calls == [((record.content,), 'passage')]
-    assert store.backend.pending_projection() == []
+    assert store.database.pending_projection() == []

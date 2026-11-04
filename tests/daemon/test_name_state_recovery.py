@@ -55,7 +55,7 @@ def roundtrip(config, store, record, offset):
         assert all(scan.complete for scan in scans)
         changed = reconcile_name_history(store, config, scans, registry=registry, boot_id='scan-boot')
         assert changed is not None
-    with store.backend.query_snapshot() as reader, closing(open_db_readonly(
+    with store.database.query_snapshot() as reader, closing(open_db_readonly(
         config.index_path, allow_wal=True, metadata_only=True, require_current_schema=True,
     )) as index:
         index.execute('BEGIN')
@@ -243,8 +243,8 @@ def test_a_name_the_rules_no_longer_find_leaves_with_the_next_scan(
     config, _, _ = prepared_workspace
     with closing(MemoryStore(config)) as store:
         record = flagged_memory(config, store)
-        assert store.backend.name_targets()
+        assert store.database.name_targets()
         monkeypatch.setattr(name_state, 'extract_names', lambda _text: ())
         assert roundtrip(config, store, record, 400 + ABSENCE_SECONDS) == []
-        assert store.backend.name_targets() == ()
+        assert store.database.name_targets() == ()
         assert store.name_histories((record.id,)) == {}

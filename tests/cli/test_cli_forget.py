@@ -98,7 +98,7 @@ def test_erasure_warning_matches_direct_and_expanded_revisions(cli, capsys, sele
 
     newer = make_record('corrected wording', created_at=_NOW, updated_at=_NOW)
     older = make_record('previous wording', successor=newer, invalid_at=_NOW)
-    commit_test_records(cli.store.backend, [older, newer])
+    commit_test_records(cli.store.database, [older, newer])
     plan = plan_forget(cli.config, all_records=selection == 'all',
                       reference={'all': None, 'older': older.id, 'newer': newer.id}[selection])
     assert (plan.direct_match_count, plan.historical_count) == (direct, historical)

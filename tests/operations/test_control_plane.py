@@ -622,13 +622,13 @@ def test_low_level_canonical_store_write_requires_runtime_authority(
     store = MemoryStore(store_config(tmp_path / "memory"), encryption_key=b"k" * 32)
     try:
         with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-            store.backend.enqueue_projection(mem_ref("authority_probe"))
+            store.database.enqueue_projection(mem_ref("authority_probe"))
 
         with operation_scope(
             INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
             initiator=Initiator.INTERNAL,
         ):
-            store.backend.enqueue_projection(mem_ref("authority_probe"))
+            store.database.enqueue_projection(mem_ref("authority_probe"))
     finally:
         store.close()
 
@@ -989,19 +989,19 @@ def test_new_encrypted_store_provisions_through_internal_coordinator(
     store-mutation coordinator, so a read-only operation on a fresh
     encrypted home reads an empty store instead of crashing; data writes
     still demand an admitted context of their own."""
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
 
     (tmp_path / "memory").mkdir()
-    backend = SqlcipherBackend(tmp_path / "memory", b"k" * 32)
+    database = CanonicalDatabase(tmp_path / "memory", b"k" * 32)
     try:
-        assert backend.read_records() == {}
-        assert backend.store_path.exists()
+        assert database.read_records() == {}
+        assert database.store_path.exists()
         with pytest.raises(
             OperationAuthorityError, match="admitted operation context"
         ):
-            backend.enqueue_projection(mem_ref("authority_probe"))
+            database.enqueue_projection(mem_ref("authority_probe"))
     finally:
-        backend.close()
+        database.close()
 
 
 def test_new_meta_store_provisions_through_internal_coordinator(

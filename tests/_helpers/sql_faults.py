@@ -22,8 +22,8 @@ def exclusive_database(path, key):
             connection.rollback()
 
 
-def fail_after_write(monkeypatch, backend, *, matches, error, occurrence=1):
-    connection = backend._connection()
+def fail_after_write(monkeypatch, database, *, matches, error, occurrence=1):
+    connection = database._connection()
 
     class Connection:
         def __init__(self):
@@ -41,5 +41,5 @@ def fail_after_write(monkeypatch, backend, *, matches, error, occurrence=1):
             return result
 
     proxy = Connection()
-    monkeypatch.setattr(backend, '_connection', lambda: proxy)
+    monkeypatch.setattr(database, '_connection', lambda: proxy)
     return proxy

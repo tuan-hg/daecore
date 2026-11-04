@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.filtering import FilterError, compile_filters
 from daecore.server.reads.browse import browse_projection, browse_request
 from daecore.server.reads.exact import PageLimits, continuation_for, fetch_stats, read_exact_page
@@ -29,14 +29,14 @@ def words(raw):
 
 @pytest.fixture
 def exact_population(native_text_searcher, tmp_path, monkeypatch):
-    backend = SqlcipherBackend(tmp_path / 'memory', b'e' * 32)
-    backend._connection()
+    database = CanonicalDatabase(tmp_path / 'memory', b'e' * 32)
+    database._connection()
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     policy = {'consent': {}, 'registry': {'workspaces': []}}
-    dependencies = dict(searcher=native_text_searcher, memory_backend=backend,
+    dependencies = dict(searcher=native_text_searcher, memory_database=database,
                         selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
-    yield native_text_searcher, backend, dependencies
-    backend.close()
+    yield native_text_searcher, database, dependencies
+    database.close()
 
 
 def add_passage(searcher, path, text, at, *, header_length=0):
@@ -50,7 +50,7 @@ def add_passage(searcher, path, text, at, *, header_length=0):
 @pytest.mark.parametrize('direction', ['oldest_first', 'newest_first'])
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
 def test_tiny_shared_budgets_and_fitted_prefixes_never_skip_across_lanes(exact_population, direction, mode):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     expected = []
     start = datetime(2026, 9, 1, tzinfo=UTC)
     records = []
@@ -64,7 +64,7 @@ def test_tiny_shared_budgets_and_fitted_prefixes_never_skip_across_lanes(exact_p
         ident = add_passage(searcher, f'{index}.md', text, at.isoformat())
         if hit:
             expected.extend((record.id, ident))
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     request = browse_request(compile_filters({'contains': 'as_of', 'match': mode}, resolve_workspace=lambda x: x),
                              order=direction)
     cursor, seen, empty, reduced = None, [], False, False
@@ -89,7 +89,7 @@ def test_tiny_shared_budgets_and_fitted_prefixes_never_skip_across_lanes(exact_p
 
 @pytest.mark.parametrize('direction', ['oldest_first', 'newest_first'])
 def test_growing_batches_resume_after_the_last_delivered_position(exact_population, monkeypatch, direction):
-    _, backend, deps = exact_population
+    _, database, deps = exact_population
     start = datetime(2026, 9, 1, tzinfo=UTC)
     # Every record carries the posting words and only whole literals confirm.
     # From either end the lane reads 3, 6 and then 12 rows, and fills its three
@@ -97,9 +97,9 @@ def test_growing_batches_resume_after_the_last_delivered_position(exact_populati
     hits = {0, 9, 14, 25, 30, 39}
     records = [make_record(f'{"as_of" if index in hits else "as of"} candidate {index}',
                            created_at=start + timedelta(seconds=index)) for index in range(40)]
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     statements = []
-    original = backend.query_snapshot
+    original = database.query_snapshot
 
     @contextmanager
     def traced():
@@ -111,7 +111,7 @@ def test_growing_batches_resume_after_the_last_delivered_position(exact_populati
             finally:
                 connection.set_trace_callback(None)
 
-    monkeypatch.setattr(backend, 'query_snapshot', traced)
+    monkeypatch.setattr(database, 'query_snapshot', traced)
     request = browse_request(compile_filters({'id_prefix': ['mem_'], 'contains': 'as_of'},
                                              resolve_workspace=lambda value: value), order=direction)
     cursor, seen = None, []
@@ -133,10 +133,10 @@ def test_growing_batches_resume_after_the_last_delivered_position(exact_populati
 
 
 def test_page_and_prefix_are_detached_and_projections_are_fresh(exact_population):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     body = 'left ' * 150 + 'as_of' + ' right' * 150
     records = [make_record(body + str(i)) for i in range(3)]
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     request = browse_request(compile_filters({'contains': 'as_of'}, resolve_workspace=lambda x: x))
     page = read_exact_page(request, **deps)
     assert page.matches
@@ -174,12 +174,12 @@ def test_framing_is_not_searchable_and_spans_address_the_body(exact_population, 
 
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
 def test_mirrored_framing_is_neither_matched_nor_projected(exact_population, mode):
-    _, backend, deps = exact_population
+    _, database, deps = exact_population
     frame = 'Generated anchor title\n\n'
     records = [make_record(frame + body, origin='imported', origin_subtype='codex',
                            metadata={'_daecore_header_length': len(frame)})
                for body in ('other words', 'é 😀 anchor body')]
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     deps['policy_snapshot']()['consent'] = {
         'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     filters = compile_filters({'contains': 'anchor', 'match': mode}, resolve_workspace=lambda value: value)
@@ -206,9 +206,9 @@ def test_invalid_filters_are_refused_before_reads(raw):
                                            ('ffi_name', 'ﬃ_name'), ('a\u0345_name', 'a\u03b9_name')])
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
 def test_unicode_literal_candidates_never_exclude_confirmed_bodies(exact_population, query, body, mode):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     record = make_record(body)
-    commit_test_records(backend, [record])
+    commit_test_records(database, [record])
     passage = add_passage(searcher, 'unicode.md', body, '2026-09-01')
     filters = compile_filters({'contains': query, 'match': mode}, resolve_workspace=lambda value: value)
     page = read_exact_page(browse_request(filters), **deps)
@@ -217,9 +217,9 @@ def test_unicode_literal_candidates_never_exclude_confirmed_bodies(exact_populat
 
 @pytest.mark.parametrize('order', ['oldest_first', 'newest_first'])
 def test_unrestricted_literal_candidates_still_have_bounded_progress(exact_population, order):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     records = [make_record(f'unrelated {index}') for index in range(7)] + [make_record('ﬃ_')]
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     for index, record in enumerate(records):
         add_passage(searcher, f'{index}.md', record.content, '2026-09-01')
     # A joiner makes a whole identifier whose only component is unsafe to narrow.
@@ -240,18 +240,18 @@ def test_unrestricted_literal_candidates_still_have_bounded_progress(exact_popul
 
 
 def test_a_new_label_restarts_the_cursor_but_a_longer_page_does_not(exact_population):
-    _, backend, deps = exact_population
+    _, database, deps = exact_population
     records = [make_record(f'anchor item {index}') for index in range(3)]
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     browse = browse_request(words({'contains': 'anchor'}))
     first = read_exact_page(browse, **deps, limits=PageLimits(1))
     # A cursor binds the population, not the length of the page that issued it.
     rest = read_exact_page(browse, **deps, cursor=continuation_for(first.prefix()), limits=PageLimits(2))
     assert len(rest.matches) == 2
-    query_revision, record_revision = backend.query_revision(), backend.record_revision()
-    put_label(backend, records[0], label('decision'))
-    assert backend.query_revision() == query_revision and backend.record_revision() == record_revision
-    assert backend.label_revision() > 0
+    query_revision, record_revision = database.query_revision(), database.record_revision()
+    put_label(database, records[0], label('decision'))
+    assert database.query_revision() == query_revision and database.record_revision() == record_revision
+    assert database.label_revision() > 0
     # A new label changes displayed facts without changing records or recall eligibility.
     with pytest.raises(PageError) as error:
         read_exact_page(browse, **deps, cursor=continuation_for(first.prefix()))
@@ -261,8 +261,8 @@ def test_a_new_label_restarts_the_cursor_but_a_longer_page_does_not(exact_popula
 def test_access_recheck_compares_to_the_original_binding(exact_population, monkeypatch):
     from daecore.storage.index.text_match import TextMatcher
 
-    _, backend, deps = exact_population
-    commit_test_records(backend, [make_record('anchor item')])
+    _, database, deps = exact_population
+    commit_test_records(database, [make_record('anchor item')])
     read_span = TextMatcher.first_span
 
     def changed(matcher, query, body):

@@ -122,9 +122,9 @@ def test_duplicate_reinforcement_is_atomic(tmp_path) -> None:
         first = store.remember("Atomic duplicate reinforcement contract.").record
         before = store.get(first.id).to_dict()
         events_before = [event.to_dict() for event in store.list_events()]
-        pending_before = list(store.backend.pending_projection())
+        pending_before = list(store.database.pending_projection())
         with mock.patch.object(
-            store.backend,
+            store.database,
             "commit_record_events",
             side_effect=RuntimeError("injected event write failure"),
         ), pytest.raises(RuntimeError, match="injected event"):
@@ -134,7 +134,7 @@ def test_duplicate_reinforcement_is_atomic(tmp_path) -> None:
             )
         assert store.get(first.id).to_dict() == before
         assert [event.to_dict() for event in store.list_events()] == events_before
-        assert store.backend.pending_projection() == pending_before
+        assert store.database.pending_projection() == pending_before
 
 
 def test_content_limit_refuses_without_mutating_or_rewriting(tmp_path) -> None:

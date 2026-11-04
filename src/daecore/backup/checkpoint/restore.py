@@ -618,7 +618,7 @@ def _enforce_erasure_authority(
         return 0
     try:
         snapshot = erasure_admission(home,
-                                     generation_floor=max(generation_floor, store.backend.erasure_generation_floor()),
+                                     generation_floor=max(generation_floor, store.database.erasure_generation_floor()),
                                      master_key=master_key)
         if snapshot.generation == 0:
             return 0
@@ -668,7 +668,7 @@ def _prepare_restored_memory(config: Any, master_key: bytes | None) -> None:
     except StoreNotProvisionedError:
         return
     try:
-        store.backend.rotate_publication_epoch()
+        store.database.rotate_publication_epoch()
         store.purge_facet_labels()
     finally:
         store.close()

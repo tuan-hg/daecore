@@ -5,7 +5,7 @@ from threading import Barrier, Event
 import pytest
 
 from daecore import sqlite_identity
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.canonical.store_schema import EncryptedSchemaMismatchError
 from daecore.storage.database import ReadPool, open_encrypted_db
 from tests._helpers.records import make_created_event, make_record
@@ -16,11 +16,11 @@ KEY = b'a' * 32
 
 @pytest.fixture
 def store(tmp_path):
-    with closing(SqlcipherBackend(tmp_path, KEY)) as writer:
+    with closing(CanonicalDatabase(tmp_path, KEY)) as writer:
         record = make_record('admission fixture')
         writer.commit_remember(record, make_created_event(record.id))
-    with closing(SqlcipherBackend(tmp_path, KEY, mode='recovery-ro')) as backend:
-        yield backend
+    with closing(CanonicalDatabase(tmp_path, KEY, mode='recovery-ro')) as database:
+        yield database
 
 
 @pytest.fixture
@@ -49,7 +49,7 @@ def test_cold_readers_share_admission_and_close_invalidates_it(store, integrity_
 
 
 def test_writer_preflight_and_readers_share_one_integrity_admission(store, integrity_checks):
-    with closing(SqlcipherBackend(store.memory_dir, KEY)) as writer:
+    with closing(CanonicalDatabase(store.memory_dir, KEY)) as writer:
         assert writer.has_records()
         with ExitStack() as stack:
             readers = [stack.enter_context(writer.query_snapshot()) for _ in range(8)]
@@ -82,7 +82,7 @@ def test_publication_rechecks_replaced_file_without_retaining_a_handle(store, in
 
     assert store.publication_generation_floor() == 0
     replacement = tmp_path / 'replacement'
-    with closing(SqlcipherBackend(replacement, KEY)) as writer:
+    with closing(CanonicalDatabase(replacement, KEY)) as writer:
         record = make_record('replacement population')
         writer.commit_remember(record, make_created_event(record.id))
         connection = writer._connection()
@@ -199,7 +199,7 @@ def test_replacing_file_cannot_reuse_its_predecessors_proof(store, integrity_che
     store._query_readers.close()
     store._query_readers = ReadPool(store._open_query_reader)
     replacement = tmp_path / 'replacement'
-    with closing(SqlcipherBackend(replacement, KEY)) as writer:
+    with closing(CanonicalDatabase(replacement, KEY)) as writer:
         record = make_record('a different canonical population')
         writer.commit_remember(record, make_created_event(record.id))
         if corrupt:

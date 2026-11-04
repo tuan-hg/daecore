@@ -15,18 +15,18 @@ BELOW_NATIVE_WAIT = 4.0
 
 @pytest.mark.parametrize('surface', ['canonical', 'erasure'])
 def test_authority_open_is_bounded_and_recovers(tmp_path, canonical_store_authority, surface):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureAuthorityError
     from daecore.security.key_material import derive_erasure_ledger_key
 
     if surface == 'canonical':
-        with closing(SqlcipherBackend(tmp_path / 'memory', KEY)) as writer:
+        with closing(CanonicalDatabase(tmp_path / 'memory', KEY)) as writer:
             assert writer.read_records() == {}
             path = writer.store_path
         key = KEY
 
         def read(seconds):
-            with closing(SqlcipherBackend(path.parent, KEY, mode='recovery-ro')) as reader:
+            with closing(CanonicalDatabase(path.parent, KEY, mode='recovery-ro')) as reader:
                 with reader.metadata_snapshot(timeout_seconds=seconds) as connection:
                     return connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]
         expected_error = DB_OPERATIONAL_ERRORS

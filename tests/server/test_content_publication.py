@@ -69,7 +69,7 @@ def test_a_prepared_response_cannot_reuse_proof_after_the_store_disappears(prepa
     from daecore.server.publication import prepare_handoff
 
     store, _correction, frame, replacement, secret = prepared
-    path = store.backend.store_path
+    path = store.database.store_path
     store.close()
     path.unlink()
     body, lease = prepare_handoff(json.dumps(frame).encode('utf-8'))

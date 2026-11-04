@@ -168,7 +168,7 @@ def _prior_mirrors_for_file(
     source_path: str,
 ) -> list[Any]:
     """Current matches and reserved withdrawn identities for one source file."""
-    return store.backend.read_native_file_records(source.consent_key, source_path)
+    return store.database.read_native_file_records(source.consent_key, source_path)
 
 
 def _parse_native_chunks(
@@ -301,7 +301,7 @@ def _import_chunk(
             # Pending consent carries unfinished publication as well as import.
             # Requeue the same bytes without rewriting history.
             with store._locked():
-                store.backend.enqueue_projection(record_id)
+                store.database.enqueue_projection(record_id)
         report.skipped_unchanged += 1
         report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
         return True
@@ -590,7 +590,7 @@ def _save_native_record(
         # Source preparation runs outside this lock; the notes carried are
         # the ones current at commit.
         prior = store.get(record.id)
-        if prior is None and store.backend.record_exists(record.id):
+        if prior is None and store.database.record_exists(record.id):
             from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
             raise MemoryStoreIntegrityError(
@@ -602,7 +602,7 @@ def _save_native_record(
         if prior is None:
             record.created_at = record.updated_at
         else:
-            store.backend.require_write_time([record.id], record.updated_at)
+            store.database.require_write_time([record.id], record.updated_at)
             # The file clock belongs to these section bytes, not to a
             # later edit elsewhere in the file. Use the fresh record.
             if prior.is_current and prior.content == record.content:
@@ -611,7 +611,7 @@ def _save_native_record(
                     record.metadata[SOURCE_WRITTEN_AT_KEY] = written
             _preserve_native_notes(record, prior)
         validate_record(record)
-        store._backend.commit_correction([record], [MemoryEvent(
+        store._database.commit_correction([record], [MemoryEvent(
             record_id=record.id,
             event_type=event_type,
             created_at=record.updated_at,

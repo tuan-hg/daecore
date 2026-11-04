@@ -145,8 +145,8 @@ def rows(monkeypatch, tmp_path):
     searcher = Searcher()
     searcher.conn = conn
 
-    backend = Reader()
-    yield SimpleNamespace(conn=conn, backend=backend, records=records, passages=passages,
+    database = Reader()
+    yield SimpleNamespace(conn=conn, database=database, records=records, passages=passages,
                           searcher=searcher, selection=CorpusWorkspaceSelection.pinned('a'))
     conn.close()
 
@@ -156,7 +156,7 @@ def rows(monkeypatch, tmp_path):
 @pytest.mark.parametrize('surface', ['browse', 'stats'])
 def test_explicit_label_filters_refuse_without_a_staged_classifier(monkeypatch, selectors, surface):
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: None)
-    args = dict(searcher=None, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
+    args = dict(searcher=None, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
     with pytest.raises(PageError, match='no classifier is staged') as error:
         if surface == 'browse':
@@ -174,7 +174,7 @@ def test_explicit_label_filters_refuse_without_a_staged_classifier(monkeypatch, 
 def test_label_counts_refuse_without_a_staged_classifier(monkeypatch, requested):
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: None)
     with pytest.raises(PageError, match='no classifier is staged'):
-        fetch_stats(filters(), searcher=None, memory_backend=None,
+        fetch_stats(filters(), searcher=None, memory_database=None,
                     selection=CorpusWorkspaceSelection.pinned('a'),
                     policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}}, **requested)
 
@@ -184,7 +184,7 @@ def test_label_counts_refuse_without_a_staged_classifier(monkeypatch, requested)
     ({'label': 'decision', 'strict': False}, {0}), ({'scored': True}, {0}), ({'scored': False}, {1, 2})])
 def test_only_current_contract_labels_filter_and_display(rows, lane, selectors, indices):
     chosen = filters(id_prefix=[lane], **selectors)
-    page = read_exact_page(browse_request(chosen), searcher=rows.searcher, memory_backend=rows.backend,
+    page = read_exact_page(browse_request(chosen), searcher=rows.searcher, memory_database=rows.database,
                            selection=rows.selection, policy_snapshot=policy)
     ids = [record.id for record in rows.records] if lane == 'mem_' else rows.passages
     assert {match.id for match in page.matches} == {ids[index] for index in indices}
@@ -195,7 +195,7 @@ def test_only_current_contract_labels_filter_and_display(rows, lane, selectors, 
 
 
 def test_current_contract_counts_match_filters_and_ignore_older_labels(rows):
-    result = fetch_stats(filters(id_prefix=['corp_']), searcher=rows.searcher, memory_backend=rows.backend,
+    result = fetch_stats(filters(id_prefix=['corp_']), searcher=rows.searcher, memory_database=rows.database,
                          selection=rows.selection, policy_snapshot=policy,
                          group_by=('label', 'strict_label'), include=frozenset({'labels'}))
     assert result['complete'] and result['totals']['records'] == 3
@@ -204,7 +204,7 @@ def test_current_contract_counts_match_filters_and_ignore_older_labels(rows):
     assert {tuple(group['key'].values()): group['records'] for group in result['groups']['buckets']} == {
         ('decision', 'decision'): 1, (None, None): 2,
     }
-    report = fetch_stats(filters(id_prefix=['mem_']), searcher=None, memory_backend=rows.backend,
+    report = fetch_stats(filters(id_prefix=['mem_']), searcher=None, memory_database=rows.database,
                          selection=rows.selection, policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}},
                          include=frozenset({'classification', 'labels'}), group_by=('label',))
     assert report['complete'] and report['totals']['records'] == 3
@@ -218,7 +218,7 @@ def test_classification_counts_only_current_records_even_in_a_history_population
     retired = rows.records[0].id
     for table in ('records', 'record_queries'):
         rows.conn.execute(f'UPDATE {table} SET invalid_at=? WHERE id=?', ('2026-10-23T00:00:00Z', retired))
-    report = fetch_stats(filters(id_prefix=['mem_'], state='all'), searcher=None, memory_backend=rows.backend,
+    report = fetch_stats(filters(id_prefix=['mem_'], state='all'), searcher=None, memory_database=rows.database,
                          selection=rows.selection, policy_snapshot=policy, include=frozenset({'classification'}))
     assert report['complete'] and report['totals']['records'] == 3
     assert report['classification'] == {'complete': 0, 'incomplete': 2, 'population': 2,
@@ -228,12 +228,12 @@ def test_classification_counts_only_current_records_even_in_a_history_population
 @pytest.mark.parametrize('changed', ['contract', 'labels'])
 def test_browse_cursor_binds_contract_and_label_revision(rows, monkeypatch, changed):
     request = browse_request(filters(id_prefix=['mem_']))
-    args = dict(searcher=None, memory_backend=rows.backend, selection=rows.selection, policy_snapshot=policy)
+    args = dict(searcher=None, memory_database=rows.database, selection=rows.selection, policy_snapshot=policy)
     first = read_exact_page(request, **args, limits=PageLimits(1))
     cursor = continuation_for(first.prefix())
     assert cursor is not None
     if changed == 'labels':
-        monkeypatch.setattr(rows.backend, 'label_revision', lambda: 3)
+        monkeypatch.setattr(rows.database, 'label_revision', lambda: 3)
     else:
         monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: OLD_CONTRACT)
     with pytest.raises(PageError) as failure:
@@ -244,12 +244,12 @@ def test_browse_cursor_binds_contract_and_label_revision(rows, monkeypatch, chan
 @pytest.mark.parametrize('failure', ['absent', 'unreadable', 'attachment'])
 def test_unavailable_label_store_refuses_instead_of_returning_empty(rows, monkeypatch, failure):
     if failure == 'absent':
-        backend = None
+        database = None
     else:
-        backend = rows.backend
+        database = rows.database
         def unavailable(*args, **kwargs):
             raise ValueError('refused snapshot')
-        monkeypatch.setattr(backend, 'query_snapshot' if failure == 'unreadable' else 'attach_query_snapshot',
+        monkeypatch.setattr(database, 'query_snapshot' if failure == 'unreadable' else 'attach_query_snapshot',
                             unavailable, raising=False)
     searcher = None
     if failure == 'attachment':
@@ -257,7 +257,7 @@ def test_unavailable_label_store_refuses_instead_of_returning_empty(rows, monkey
         searcher = SimpleNamespace(conn=rows.conn, read_snapshot=lambda **kwargs: nullcontext(1),
                                    resolved_db_path='fixture')
     with pytest.raises(PageError, match='labels could not be read'):
-        fetch_stats(filters(label='decision'), searcher=searcher, memory_backend=backend,
+        fetch_stats(filters(label='decision'), searcher=searcher, memory_database=database,
                     selection=rows.selection, policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
 
 
@@ -268,11 +268,11 @@ def inspection_store(record, lookup):
 
 
 def test_inspection_label_lookup_uses_exact_bytes_and_current_contract(rows, monkeypatch):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
 
-    # The public backend method runs its real label lookup on this plain connection.
+    # The public database method runs its real label lookup on this plain connection.
     def lookup(digests, *, contract):
-        return SqlcipherBackend.facet_labels(rows.backend, digests, contract=contract)
+        return CanonicalDatabase.facet_labels(rows.database, digests, contract=contract)
 
     for index, record in enumerate(rows.records):
         payload = inspect_evidence(record.id, store=inspection_store(record, lookup), options=InspectionOptions(classifier_installed=True))['record']
@@ -292,12 +292,12 @@ def test_inspection_label_lookup_uses_exact_bytes_and_current_contract(rows, mon
 
 @pytest.mark.parametrize('readable', [True, False])
 def test_corpus_inspection_reads_labels_without_reading_a_memory_record(rows, readable):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
 
     def lookup(digests, *, contract):
         if not readable:
             raise OSError('label store unavailable')
-        return SqlcipherBackend.facet_labels(rows.backend, digests, contract=contract)
+        return CanonicalDatabase.facet_labels(rows.database, digests, contract=contract)
 
     store = SimpleNamespace(get=lambda _: pytest.fail('a passage is not a canonical memory record'), facet_labels=lookup)
     for index in (0, 1):

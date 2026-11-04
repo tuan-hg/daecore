@@ -651,7 +651,7 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
     local_types = ('hold_created', 'hold_revalidation_failed', 'hold_released', 'restamped', 'classified')
     with homes.as_source(), closing(MemoryStore(load_config())) as store, canonical_mutation():
         native = store.get(native_id)
-        store.backend.commit_record_events([native], [
+        store.database.commit_record_events([native], [
             MemoryEvent(record_id=native.id, event_type=MemoryEventType(kind), created_at=native.updated_at)
             for kind in local_types
         ])
@@ -1511,7 +1511,7 @@ def test_malformed_native_notes_refuse_before_combining(homes, missing_field):
     with homes.as_source():
         store = _open_source_store()
         try:
-            connection = store.backend._connection()
+            connection = store.database._connection()
             payload = json.loads(connection.execute('SELECT payload FROM records WHERE id = ?', (target,)).fetchone()[0])
             del payload['metadata']['annotations'][0][missing_field]
             connection.execute('UPDATE records SET payload = ? WHERE id = ?', (json.dumps(payload), target))

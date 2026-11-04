@@ -72,7 +72,7 @@ def _insert_event(conn: Any, event: MemoryEvent) -> None:
     Hold auditing used to carry its own INSERT and its own payload
     serializer; two writers against one table drift in column list and in
     stored bytes (separators differed), so the ledger's own rows were not
-    byte-comparable. Imported at call time because the backend reaches back
+    byte-comparable. Imported at call time because the database reaches back
     into this module for hold decisions.
     """
     from daecore.memory.canonical import _rows

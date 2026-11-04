@@ -17,8 +17,8 @@ pytest_plugins = ('tests.server.test_exact_search',)
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
-def _observe_memory_queries(monkeypatch, backend, callback):
-    acquire = backend.query_snapshot
+def _observe_memory_queries(monkeypatch, database, callback):
+    acquire = database.query_snapshot
 
     @contextmanager
     def observed(*args, **kwargs):
@@ -30,15 +30,15 @@ def _observe_memory_queries(monkeypatch, backend, callback):
             finally:
                 conn.set_trace_callback(None)
 
-    monkeypatch.setattr(backend, 'query_snapshot', observed)
+    monkeypatch.setattr(database, 'query_snapshot', observed)
 
 
 @pytest.mark.parametrize('group_by', [None, ()])
 def test_default_counts_skip_optional_reports_and_facet_parsing(exact_population, monkeypatch, group_by):
     from daecore.retrieval import presentation
 
-    searcher, backend, deps = exact_population
-    commit_test_records(backend, [make_record('one memory')])
+    searcher, database, deps = exact_population
+    commit_test_records(database, [make_record('one memory')])
     add_passage(searcher, 'a.md', 'one passage', '2026-10-17')
     statements = []
     acquire = searcher.read_snapshot
@@ -56,7 +56,7 @@ def test_default_counts_skip_optional_reports_and_facet_parsing(exact_population
         pytest.fail('an unrequested report was computed')
 
     monkeypatch.setattr(searcher, 'read_snapshot', observed)
-    _observe_memory_queries(monkeypatch, backend, statements.append)
+    _observe_memory_queries(monkeypatch, database, statements.append)
     monkeypatch.setattr(presentation, 'strong_facets', unused)
     result = fetch_stats(compile_filters(None, resolve_workspace=lambda value: value), **deps, group_by=group_by)
     assert result['complete'] and result['totals']['records'] == 2
@@ -67,10 +67,10 @@ def test_default_counts_skip_optional_reports_and_facet_parsing(exact_population
 
 
 def test_requested_citation_counts_enumerate_stored_citations(exact_population, monkeypatch):
-    _, backend, deps = exact_population
-    commit_test_records(backend, [make_record('uncited memory')])
+    _, database, deps = exact_population
+    commit_test_records(database, [make_record('uncited memory')])
     statements = []
-    _observe_memory_queries(monkeypatch, backend, statements.append)
+    _observe_memory_queries(monkeypatch, database, statements.append)
     result = fetch_stats(compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value),
                          **deps, include=frozenset({'citations'}))
     assert result['complete'] and result['citations'] == {
@@ -81,11 +81,11 @@ def test_requested_citation_counts_enumerate_stored_citations(exact_population, 
 
 def test_malformed_memory_labels_raise_without_poisoning_later_reads(exact_population):
     """Unreadable label JSON must not become a tier error or an empty report."""
-    _, backend, deps = exact_population
+    _, database, deps = exact_population
     record = make_record('memory with a damaged label')
-    commit_test_records(backend, [record])
-    put_label(backend, record, label('decision'))
-    conn = backend._connection()
+    commit_test_records(database, [record])
+    put_label(database, record, label('decision'))
+    conn = database._connection()
     conn.execute("UPDATE facet_labels SET content_types='['")
     conn.commit()
     filters = compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value)
@@ -95,15 +95,15 @@ def test_malformed_memory_labels_raise_without_poisoning_later_reads(exact_popul
 
     # Default counts do not read optional labels, and the failed report must
     # have released its snapshot and SQL budget before another read begins.
-    commit_test_records(backend, [make_record('memory after the failed report')])
+    commit_test_records(database, [make_record('memory after the failed report')])
     result = fetch_stats(filters, **deps)
     assert result['complete'] and result['totals'] == {'records': 2, 'mem_': 2, 'imp_': 0, 'corp_': 0}
     assert 'labels' not in result
 
 
 def test_requested_report_failure_is_not_hidden_by_default_counts(exact_population, monkeypatch):
-    _, backend, deps = exact_population
-    commit_test_records(backend, [make_record('one memory')])
+    _, database, deps = exact_population
+    commit_test_records(database, [make_record('one memory')])
     filters = compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value)
     now = [0.0]
 
@@ -111,7 +111,7 @@ def test_requested_report_failure_is_not_hidden_by_default_counts(exact_populati
         if 'SELECT record_id, event_type' in sql:
             now[0] = 100.0
 
-    _observe_memory_queries(monkeypatch, backend, expire_attribution)
+    _observe_memory_queries(monkeypatch, database, expire_attribution)
     assert fetch_stats(filters, **deps, clock=lambda: now[0])['complete']
     requested = fetch_stats(filters, **deps, include=frozenset({'attribution'}), clock=lambda: now[0])
     assert not requested['complete'] and requested['reason'] == 'the aggregate exceeded its time budget'
@@ -124,7 +124,7 @@ def test_browse_totals_finishing_after_their_deadline_are_incomplete(exact_popul
     once it has finished."""
     import daecore.server.reads._exact_statistics as statistics
 
-    searcher, _backend, deps = exact_population
+    searcher, _database, deps = exact_population
     add_passage(searcher, 'a.md', 'one passage', '2026-10-17')
     # A deadline that has passed as the count starts, and a progress handler that never fires.
     monkeypatch.setattr(statistics, 'DEFAULT_STATS_LIMITS', StatsLimits(seconds=0))
@@ -135,10 +135,10 @@ def test_browse_totals_finishing_after_their_deadline_are_incomplete(exact_popul
 
 
 def test_creator_grouping_still_reads_attribution_without_a_report(exact_population, monkeypatch):
-    _, backend, deps = exact_population
-    commit_test_records(backend, [make_record('one memory')])
+    _, database, deps = exact_population
+    commit_test_records(database, [make_record('one memory')])
     statements = []
-    _observe_memory_queries(monkeypatch, backend, statements.append)
+    _observe_memory_queries(monkeypatch, database, statements.append)
     result = fetch_stats(compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value),
                          **deps, group_by=('creator_model',))
     assert result['complete'] and result['groups']['buckets']
@@ -149,10 +149,10 @@ def test_creator_grouping_still_reads_attribution_without_a_report(exact_populat
 @pytest.mark.parametrize('primary', ['original-workspace', None])
 @pytest.mark.parametrize('view', ['matches', 'groups'])
 def test_workspace_filters_and_groups_include_corroborated_origins(exact_population, primary, view):
-    _, backend, deps = exact_population
+    _, database, deps = exact_population
     record = make_record('shared knowledge', workspace_id=primary,
                          metadata={'corroboration_origins': ['later-workspace', 'later-workspace']})
-    commit_test_records(backend, [record])
+    commit_test_records(database, [record])
     raw = {'id_prefix': ['mem_']}
     if view == 'matches':
         raw['origin_workspace'] = 'later-workspace'
@@ -168,10 +168,10 @@ def test_workspace_filters_and_groups_include_corroborated_origins(exact_populat
 
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
 def test_every_report_counts_confirmed_occurrences(exact_population, mode):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     bodies = ['AS_OF anchor', 'as of anchor', 'my_as_of anchor', 'as_of_date anchor', 'different']
     records = [make_record(body) for body in bodies]
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     for index, body in enumerate(bodies):
         add_passage(searcher, f'{index}.md', body, '2026-09-01')
     frame = 'Generated as_of\n\n'
@@ -188,28 +188,28 @@ def test_every_report_counts_confirmed_occurrences(exact_population, mode):
 
 @pytest.mark.parametrize('cause', ['deadline', 'cap', 'unreadable', 'rewritten', 'rewritten_with_revision'])
 def test_incomplete_statistics_never_publish_partial_counts(exact_population, cause):
-    _, backend, deps = exact_population
+    _, database, deps = exact_population
     records = [make_record(f'as_of item {index}') for index in range(2)]
     # An imported identity names its source, not its words, so only the stored
     # revision binds a mirrored record's words.
     records.append(make_record('as_of item 2', origin='imported', origin_subtype='codex')
                    if cause == 'rewritten' else make_record('as_of item 2'))
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     deps['policy_snapshot']()['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     filters = compile_filters({'contains': 'as_of'}, resolve_workspace=lambda value: value)
     if cause == 'unreadable':
-        backend._connection().execute("UPDATE records SET payload='{}' WHERE id=?", (records[-1].id,))
-        backend._connection().commit()
+        database._connection().execute("UPDATE records SET payload='{}' WHERE id=?", (records[-1].id,))
+        database._connection().commit()
     elif cause.startswith('rewritten'):
         # Both copies of the words change while the identity, and first the
         # stored revision too, still name the original words.
         words = 'as_of item rewritten'
         revision = correction_revision_identity(records[-1].id, words) if cause.endswith('revision') else None
-        backend._connection().execute(
+        database._connection().execute(
             "UPDATE records SET content=?, payload=json_set(payload, '$.content', ?, "
             "'$.correction_revision_identity', coalesce(?, json_extract(payload, '$.correction_revision_identity'))) "
             'WHERE id=?', (words, words, revision, records[-1].id))
-        backend._connection().commit()
+        database._connection().commit()
         page = read_exact_page(browse_request(filters), **deps)
         assert [omission.code for omission in page.omissions] == ['memory_record_unreadable']
     limits = StatsLimits(seconds=0) if cause == 'deadline' else StatsLimits(memory_records=1) if cause == 'cap' else StatsLimits()
@@ -219,9 +219,9 @@ def test_incomplete_statistics_never_publish_partial_counts(exact_population, ca
 
 
 def test_a_whole_identifier_keeps_the_symbols_its_words_join_in_both_lanes(exact_population):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     brain = '\U0001f9e0'
-    commit_test_records(backend, [make_record(f'as_of{brain} memory'), make_record('as_of memory')])
+    commit_test_records(database, [make_record(f'as_of{brain} memory'), make_record('as_of memory')])
     add_passage(searcher, 'joined.md', f'as_of{brain} passage', '2026-09-01')
     add_passage(searcher, 'plain.md', 'as_of passage', '2026-09-02')
     for text in (f'as_of{brain}', 'as_of'):
@@ -233,10 +233,10 @@ def test_a_whole_identifier_keeps_the_symbols_its_words_join_in_both_lanes(exact
 
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
 def test_an_identifier_keeps_a_symbol_the_index_reads_as_its_own_word_in_both_lanes(exact_population, mode):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     brain = '\U0001f9e0'
     whole, apart, alone = f'foo_{brain} whole', f'foo_ {brain} apart', f'{brain} alone'
-    commit_test_records(backend, [make_record(body) for body in (whole, apart, alone)])
+    commit_test_records(database, [make_record(body) for body in (whole, apart, alone)])
     for index, body in enumerate((whole, apart, alone)):
         add_passage(searcher, f'{index}.md', body, '2026-09-01')
     term = f'foo_{brain}'
@@ -248,8 +248,8 @@ def test_an_identifier_keeps_a_symbol_the_index_reads_as_its_own_word_in_both_la
 
 
 def test_aggregate_confirmation_does_not_stop_at_page_caps(exact_population):
-    searcher, backend, deps = exact_population
-    commit_test_records(backend, [make_record('as_of remembered')])
+    searcher, database, deps = exact_population
+    commit_test_records(database, [make_record('as_of remembered')])
     for index in range(205):
         add_passage(searcher, f'{index}.md', f'retry unrelated limit {index}', '2026-09-01')
     add_passage(searcher, 'wanted.md', 'the retry limit', '2026-09-02')
@@ -261,8 +261,8 @@ def test_aggregate_confirmation_does_not_stop_at_page_caps(exact_population):
 def test_link_files_are_selected_from_confirmed_passages(exact_population, monkeypatch):
     from daecore.server.reads import browse_links
 
-    searcher, backend, deps = exact_population
-    commit_test_records(backend, [make_record('unrelated memory')])
+    searcher, database, deps = exact_population
+    commit_test_records(database, [make_record('unrelated memory')])
     add_passage(searcher, 'match.md', 'as_of literal', '2026-09-01')
     add_passage(searcher, 'miss.md', 'as of separate words', '2026-09-02')
     calls = []
@@ -278,21 +278,21 @@ def test_link_files_are_selected_from_confirmed_passages(exact_population, monke
 
 
 def test_injected_deadline_applies_during_confirmation_and_closes_snapshots(exact_population):
-    _, backend, deps = exact_population
-    commit_test_records(backend, [make_record(f'as of candidate {i}') for i in range(30)])
+    _, database, deps = exact_population
+    commit_test_records(database, [make_record(f'as of candidate {i}') for i in range(30)])
     instants = iter([0.0] * 5 + [6.0] * 100)
     filters = compile_filters({'contains': 'as_of'}, resolve_workspace=lambda value: value)
     result = fetch_stats(filters, **deps, clock=lambda: next(instants))
     assert not result['complete'] and 'totals' not in result
-    commit_test_records(backend, [make_record('AS_OF arrived')])
+    commit_test_records(database, [make_record('AS_OF arrived')])
     assert fetch_stats(filters, **deps)['totals']['records'] == 1
 
 
 @pytest.mark.parametrize(('query', 'body'), [('STRASSE_name', 'Straße_name'),
                                            ('ffi_name', 'ﬃ_name'), ('a\u0345_name', 'a\u03b9_name')])
 def test_statistics_keep_unicode_literal_matches(exact_population, query, body):
-    searcher, backend, deps = exact_population
-    commit_test_records(backend, [make_record(body)])
+    searcher, database, deps = exact_population
+    commit_test_records(database, [make_record(body)])
     add_passage(searcher, 'unicode.md', body, '2026-09-01')
     filters = compile_filters({'contains': query}, resolve_workspace=lambda value: value)
     result = fetch_stats(filters, **deps)

@@ -41,7 +41,7 @@ def read_inspection_extras(payload: dict, *, serving) -> InspectionExtras:
             with serving.inspection_store() as store:
                 if store is None:
                     return InspectionExtras(**names_shown)
-                with store.backend.query_snapshot() as reader:
+                with store.database.query_snapshot() as reader:
                     current = reader.get_record(record['id'])
                     if current is None:
                         return InspectionExtras(**names_shown)

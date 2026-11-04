@@ -311,7 +311,7 @@ def resource_memory_stats() -> str:
                 return _resource_json(payload)
             records = current = active = 0
             attention, tiers = {}, {}
-            with store.backend.query_snapshot(include_activity=True) as snapshot:
+            with store.database.query_snapshot(include_activity=True) as snapshot:
                 for batch in snapshot.iter_record_batches():
                     for record in batch:
                         records += 1

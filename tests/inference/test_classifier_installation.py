@@ -98,12 +98,12 @@ def test_a_batch_from_before_removal_cannot_publish_after_it(home, monkeypatch, 
     from types import SimpleNamespace
 
     worker = Labeler(SimpleNamespace(index_path=home / 'no-index.db'), store,
-                     store.backend.projection_worker_backend(), load_classifier=lambda: classifier)
+                     store.database.projection_worker_database(), load_classifier=lambda: classifier)
     try:
         result = worker.label_batch()
         assert result.planned == 1 and result.dropped and result.labeled == 0
-        assert store.backend.facet_label_count() == 0
-        assert store.backend.facet_label_retries(contract=classifier.contract_digest) == {}
+        assert store.database.facet_label_count() == 0
+        assert store.database.facet_label_retries(contract=classifier.contract_digest) == {}
     finally:
         worker.close()
         store.close()

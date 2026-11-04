@@ -43,14 +43,14 @@ def persist(store, record):
     from daecore.operations.runtime import operation_scope
 
     with operation_scope('daecore.internal.canonical.store.mutation', initiator=Initiator.INTERNAL):
-        commit_test_records(store.backend, [record])
+        commit_test_records(store.database, [record])
 
 
 def wait_for_projection(store):
     deadline = time.monotonic() + 5
-    while store.backend.pending_projection() and time.monotonic() < deadline:
+    while store.database.pending_projection() and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert store.backend.pending_projection() == []
+    assert store.database.pending_projection() == []
 
 
 def projected_ids(base):
@@ -80,7 +80,7 @@ def test_shutdown_keeps_a_busy_projection_owned_and_can_finish_after_it_returns(
             serving.close(timeout=0)
         assert any(isinstance(exc, TimeoutError) for exc in caught.value.exceptions)
         assert store.get(record.id) is not None
-        assert store.backend.pending_projection()
+        assert store.database.pending_projection()
     finally:
         release.set()
         serving.close(timeout=5)
@@ -193,7 +193,7 @@ def test_absent_index_keeps_the_obligation_until_a_valid_generation_exists(servi
     persist(store, record)
     serving.notify_projection()
     assert completed_attempt.wait(5)
-    pending = store.backend.pending_projection()
+    pending = store.database.pending_projection()
     assert len(pending) == 1 and pending[0].record_id == record.id
     assert pending[0].attempts == 0
     assert not gens.index_exists(base)

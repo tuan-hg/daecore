@@ -11,10 +11,10 @@ def upkeep_snapshot(store, index_path, *, config):
     def applied():
         if erasure_convergence_required(config, store=store):
             raise RuntimeError('a forget is due but not yet applied; Daecore applies it before its next search or save')
-        return store.backend.erasure_generation_floor()
+        return store.database.erasure_generation_floor()
 
     before = applied()
-    with store.backend.query_snapshot() as reader, closing(connections.open_db_readonly(
+    with store.database.query_snapshot() as reader, closing(connections.open_db_readonly(
             index_path, allow_wal=True, require_current_schema=True, metadata_only=True)) as index:
         index.execute('BEGIN')
         try:

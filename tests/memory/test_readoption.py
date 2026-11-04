@@ -32,7 +32,7 @@ def _retire(store, target, *, winner=None, day=1):
 
 
 def _intent(store, target):
-    review = review_retirement(store.backend, target.id)
+    review = review_retirement(store.database, target.id)
     assert review.token is not None, review.facts
     return ReadoptionIntent(review.token, 'The original policy applies again.')
 
@@ -107,7 +107,7 @@ def test_repeated_readoption_keeps_honest_history_after_intermediate_erasure(sto
             _retire(store, target, day=0)
     _consistent(store)
     with store._locked():
-        store.backend.commit_erasure({records[index].id: records[index].incarnation_id for index in erased})
+        store.database.commit_erasure({records[index].id: records[index].incarnation_id for index in erased})
     assert all(store.get(records[index].id) is None for index in erased)
     _consistent(store)
     import json
@@ -129,7 +129,7 @@ def test_adoption_path_refuses_ambiguous_stored_proof_at_decode_and_commit(store
     _retire(store, a, winner=b)
     _retire(store, b, day=2)
     adopted = store.remember(a.content, readopt=_intent(store, a), now=NOW + timedelta(days=3))
-    event = replace(store.backend.get_event(adopted.adoption_event_id), event_id=memory_event_id())
+    event = replace(store.database.get_event(adopted.adoption_event_id), event_id=memory_event_id())
     payload = deepcopy(event.to_dict())
     path = payload['metadata']['path']
     if damage == 'empty':
@@ -151,7 +151,7 @@ def test_adoption_path_refuses_ambiguous_stored_proof_at_decode_and_commit(store
     before = store.observe(a.id)
     events = store.list_events()
     with pytest.raises(ValueError):
-        store.backend.commit_record_events([before.record], [event])
+        store.database.commit_record_events([before.record], [event])
     assert store.observe(a.id) == before
     assert store.list_events() == events
 
@@ -166,10 +166,10 @@ def test_readoption_respects_the_surviving_route_after_erasure(store, ending):
     elif ending == 'erased':
         d = store.remember('Removed final D.', now=NOW).record
         _retire(store, c, winner=d, day=0)
-        store.backend.commit_erasure({d.id: d.incarnation_id})
-    store.backend.commit_erasure({b.id: b.incarnation_id})
+        store.database.commit_erasure({d.id: d.incarnation_id})
+    store.database.commit_erasure({b.id: b.incarnation_id})
     assert store.get(a.id).superseded_by == c.id
-    review = review_retirement(store.backend, a.id)
+    review = review_retirement(store.database, a.id)
     if ending == 'current':
         assert review.token is None and review.facts['current_id'] == c.id
     else:
@@ -179,7 +179,7 @@ def test_readoption_respects_the_surviving_route_after_erasure(store, ending):
         after = store.get(c.id)
         assert not after.is_current and after.superseded_by == a.id
         assert (after.invalid_at, after.closed_by) == (before.invalid_at, before.closed_by)
-        assert store.backend.replacement_details(c.id, a.id, after.closed_by) == {
+        assert store.database.replacement_details(c.id, a.id, after.closed_by) == {
             'adoption_event_id': result.adoption_event_id,
         }
     _consistent(store)
@@ -188,7 +188,7 @@ def test_readoption_respects_the_surviving_route_after_erasure(store, ending):
 def test_current_successor_requires_explicit_correction_instead_of_readoption(store):
     a, b = [store.remember(body, now=NOW).record for body in ('Original.', 'Replacement.')]
     _retire(store, a, winner=b)
-    review = review_retirement(store.backend, a.id)
+    review = review_retirement(store.database, a.id)
     assert review.token is None and review.facts['current_id'] == b.id
     with pytest.raises(CurrentReplacementRequiredError, match=b.id):
         store.remember(a.content, readopt=ReadoptionIntent('rrv1_' + '0' * 64, 'Use the earlier policy.'),
@@ -240,7 +240,7 @@ def test_retirement_token_survives_restart_but_not_a_new_store_publication(store
     store.close()
     with closing(MemoryStore(config)) as reopened:
         assert _intent(reopened, target) == intent
-        reopened.backend.rotate_publication_epoch()
+        reopened.database.rotate_publication_epoch()
         with pytest.raises(MemoryRevisionError, match='retirement changed'):
             reopened.remember(target.content, readopt=intent, now=NOW + timedelta(days=2))
         assert not reopened.get(target.id).is_current
@@ -276,7 +276,7 @@ def test_incomplete_path_supplies_no_adoption_token(store, monkeypatch):
     _retire(store, b, winner=c, day=2)
     _retire(store, c, day=3)
     monkeypatch.setattr(state, 'READOPTION_MAX_HOPS', 1)
-    review = review_retirement(store.backend, a.id)
+    review = review_retirement(store.database, a.id)
     assert review.resolution.state == 'limit_reached' and review.token is None
 
 
@@ -328,7 +328,7 @@ def test_readoption_activity_is_counted_separately_from_creation(store):
     supersede_record(store, original.id, reason='No longer applicable.', now=now,
                      expected_revisions=reviewed_revisions(store, original.id))
     store.remember(original.content, readopt=_intent(store, original), now=now)
-    counts = store.backend.inventory_counts(consent={}, now=now)
+    counts = store.database.inventory_counts(consent={}, now=now)
     assert counts['changes_24h'] == {'saved': 1, 'corrected': 1, 'annotated': 0, 'readopted': 1}
     assert counts['saved']['retained'] == counts['saved']['current'] == 1
 

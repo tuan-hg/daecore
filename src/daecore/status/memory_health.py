@@ -124,7 +124,7 @@ def _composition(store, now) -> dict:
     from daecore.memory.consent import consent_state
     from daecore.memory.store import empty_inventory_counts
 
-    counts = (store.backend.inventory_counts(consent=consent_state(), now=now)
+    counts = (store.database.inventory_counts(consent=consent_state(), now=now)
               if store is not None else empty_inventory_counts())
     saved = counts['saved']
     cited = _stats(store, {'id_prefix': ['mem_']}, include=('citations',))['citations']['cited'] if store else 0
@@ -205,7 +205,7 @@ def _stats(store, raw_filters, *, group_by=(), include=()) -> dict:
 
     result = fetch_stats(
         compile_filters(raw_filters, resolve_workspace=no_workspace, calendar=calendar()),
-        searcher=None, memory_backend=store.backend, selection=CorpusWorkspaceSelection.pinned(),
+        searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
         policy_snapshot=policy_snapshot, group_by=compile_group_by(list(group_by)) if group_by else (),
         include=frozenset(include),
     )

@@ -757,7 +757,7 @@ def validate_encrypted_schema(conn: Any) -> None:
         if sql_contract_tokens(actual) != sql_contract_tokens(statement.replace('IF NOT EXISTS ', '', 1)):
             raise EncryptedSchemaMismatchError(f'encrypted store index differs from its contract: {name}')
     # This was historically called one line after schema validation by the
-    # backend. Keeping it inside the validator makes the public contract true:
+    # database. Keeping it inside the validator makes the public contract true:
     # callers cannot accidentally prove only DDL while skipping existing rows
     # that violate those exact CHECK constraints. It adds no store-open work.
     from daecore.sqlite_identity import require_database_integrity

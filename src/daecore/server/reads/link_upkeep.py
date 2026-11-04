@@ -54,7 +54,7 @@ def current_referrers(targets, conn, snapshot, access):
                          memory_selection=current,
                          memory_targets=indexed_memory_selection(dict(access.consent), current=False))
     eligible, parameters = canonical_selection_sql(dict(access.consent), current=True)
-    pending = bool(snapshot.backend._connection().execute(
+    pending = bool(snapshot.database._connection().execute(
         'SELECT EXISTS (SELECT 1 FROM projection_outbox p JOIN record_queries r ON r.id=p.record_id '
         f"WHERE p.op IN ('upsert', 'links', 'classify') AND {eligible})", parameters,
     ).fetchone()[0])

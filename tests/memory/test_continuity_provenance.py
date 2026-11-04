@@ -70,7 +70,7 @@ def test_unknown_absorption_shape_cannot_hide_later_author_work(store, canonical
     correction = supersede_record(store, target.id, winner=winner, reason='An accidental correction.',
                                    workspace_id='ws-correction',
                                    expected_revisions=reviewed_revisions(store, target.id, winner=winner))
-    store.backend.commit_record_events([store.get(winner.id)], [MemoryEvent(
+    store.database.commit_record_events([store.get(winner.id)], [MemoryEvent(
         record_id=winner.id, event_type=MemoryEventType.REINFORCED,
         metadata={CONTINUITY_NATIVE_RECORDS_KEY: 1, 'lifecycle_credit': False, **change},
     )])

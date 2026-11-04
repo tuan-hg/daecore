@@ -56,7 +56,7 @@ class MetaStore:
     Holds assurance state that cannot be sharded per project: the encrypted
     ledger, its projections, recovery state, and cryptographic checkpoints.
 
-    Connection lifecycle mirrors :class:`SqlcipherBackend` — lazy open
+    Connection lifecycle mirrors :class:`CanonicalDatabase` — lazy open
     under a per-instance lock; reuses one connection across threads
     because SQLite WAL handles cross-thread access after open.
     """

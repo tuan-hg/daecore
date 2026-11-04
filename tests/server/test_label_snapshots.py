@@ -4,7 +4,7 @@ from contextlib import nullcontext
 
 import pytest
 
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.request_deadline import RequestDeadline, bind_deadline
 from daecore.server.reads.exact import fetch_stats
 from daecore.server.reads.pagination import PageError
@@ -17,14 +17,14 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def test_corpus_display_filter_and_count_hide_older_contracts(exact_population):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     ids = {}
     for name, contract in (('current', CONTRACT), ('older', OLD_CONTRACT)):
         ids[name] = add_passage(searcher, name + '.md', name + ' content', '2026-10-23')
         digest = searcher.conn.execute(
             'SELECT classifier_input_digest FROM chunks WHERE id=?', (ids[name],),
         ).fetchone()[0]
-        put_label(backend, bytes(digest), label('decision'), contract=contract)
+        put_label(database, bytes(digest), label('decision'), contract=contract)
     filters = words({'id_prefix': ['corp_']})
     page = read_browse(filters, **deps)
     by_id = {item['id']: item for item in page['items']}
@@ -39,21 +39,21 @@ def test_corpus_display_filter_and_count_hide_older_contracts(exact_population):
 
 @pytest.mark.parametrize('timed', [False, True])
 def test_label_write_between_snapshots_never_mixes_counts(exact_population, monkeypatch, timed):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     record = make_record('concurrent label input')
-    commit_test_records(backend, [record])
+    commit_test_records(database, [record])
     add_passage(searcher, 'a.md', record.content, '2026-10-23')
-    original = SqlcipherBackend.attach_query_snapshot
+    original = CanonicalDatabase.attach_query_snapshot
     changed = []
-    query_revision, record_revision = backend.query_revision(), backend.record_revision()
+    query_revision, record_revision = database.query_revision(), database.record_revision()
 
     def race(reader, connection, **kwargs):
         if not changed:
-            put_label(backend, record, label('decision'))
+            put_label(database, record, label('decision'))
             changed.append(True)
         return original(reader, connection, **kwargs)
 
-    monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', race)
+    monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', race)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)) if timed else nullcontext():
         if timed:
             result = fetch_stats(words(None), **deps, include=frozenset({'labels'}))
@@ -64,4 +64,4 @@ def test_label_write_between_snapshots_never_mixes_counts(exact_population, monk
             with pytest.raises(PageError) as failure:
                 fetch_stats(words(None), **deps, include=frozenset({'labels'}))
             assert failure.value.code == 'snapshot_changed'
-    assert backend.query_revision() == query_revision and backend.record_revision() == record_revision
+    assert database.query_revision() == query_revision and database.record_revision() == record_revision

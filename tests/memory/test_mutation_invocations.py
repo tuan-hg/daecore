@@ -47,7 +47,7 @@ def remember(store, content=BODY, *, agent='claude-code'):
 
 
 def census(store, tables=('records', 'events', 'projection_outbox')):
-    return tuple(store.backend._connection().execute(f'SELECT count(*) FROM {table}').fetchone()[0]
+    return tuple(store.database._connection().execute(f'SELECT count(*) FROM {table}').fetchone()[0]
                  for table in tables)
 
 
@@ -55,7 +55,7 @@ RETRY_LEDGER = ('mutation_invocations', 'mutation_invocation_references')
 
 
 def orphan_references(store):
-    return store.backend._connection().execute(
+    return store.database._connection().execute(
         'SELECT count(*) FROM mutation_invocation_references r WHERE NOT EXISTS '
         '(SELECT 1 FROM mutation_invocations i WHERE i.request_digest = r.request_digest)',
     ).fetchone()[0]
@@ -93,7 +93,7 @@ def test_a_receipt_records_the_stable_operation_and_replays_the_tools_reply(stor
 
     original, _, _ = remember(store)
 
-    stored = store.backend._connection().execute('SELECT operation FROM mutation_invocations').fetchall()
+    stored = store.database._connection().execute('SELECT operation FROM mutation_invocations').fetchall()
     assert [row[0] for row in stored] == ['memory.remember']
     assert remember(store)[0]['tool'] == original['tool'] == 'remember'
     assert all(operation.startswith('memory.') and operation not in TOOL_OPERATIONS
@@ -131,7 +131,7 @@ def test_preparation_does_not_hold_the_writer_and_staged_rows_are_private(store)
         with ThreadPoolExecutor(max_workers=1) as pool:
             assert pool.submit(store.get, result.record.id).result(timeout=5) is None
             assert pool.submit(store.get, unrelated.record.id).result(timeout=5) is not None
-        reader = store.backend.projection_worker_backend()
+        reader = store.database.projection_worker_database()
         try:
             assert reader.get_record(result.record.id) is None
         finally:
@@ -306,7 +306,7 @@ def test_a_reviewed_noop_holds_its_state_until_receipt_then_erasure_redacts_repl
         ready.set()
         with domain_authority_scope(internal_operation_type=INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
                                     authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE), store._locked():
-            store.backend.commit_erasure({record.id: record.incarnation_id})
+            store.database.commit_erasure({record.id: record.incarnation_id})
 
     with ThreadPoolExecutor(max_workers=1) as writer:
         with MutationInvocation(store, 'annotate_memory', arguments) as invocation:
@@ -336,7 +336,7 @@ def test_erasing_a_neighbor_removes_only_its_id_from_a_saved_result(store):
 
     def erase(record):
         with store._locked():
-            store.backend.commit_erasure({record.id: record.incarnation_id})
+            store.database.commit_erasure({record.id: record.incarnation_id})
 
     # A neighbor is a candidate, not part of the result: the save stays disclosed.
     admitted(erase, neighbors[0])

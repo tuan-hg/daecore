@@ -87,7 +87,7 @@ def test_due_execution_deletes_the_exact_incarnation(tmp_path):
         assert authority.generation() == 1
         # One exact-incarnation marker and one identity marker per target.
         assert authority.marker_count() == 2
-    assert store.backend.erasure_generation_floor() == 1
+    assert store.database.erasure_generation_floor() == 1
 
 
 def test_watermark_does_not_cache_a_stale_snapshot_under_a_newer_ledger(tmp_path, monkeypatch):
@@ -163,7 +163,7 @@ def test_keyboard_interrupt_propagates_and_leaves_a_retryable_request(
     store = MemoryStore(config)
     request, _record = _schedule(config, store, 'interrupt me')
 
-    fail_after_write(monkeypatch, store.backend,
+    fail_after_write(monkeypatch, store.database,
                      matches=lambda sql, _params: sql.startswith('DELETE FROM records '),
                      error=KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
@@ -178,11 +178,11 @@ def test_plan_is_revalidated_after_approval(tmp_path):
     store = MemoryStore(config)
     record = _remember(store, 'approval target')
     plan = plan_forget(config, reference=record.id)
-    store.backend._connection().execute(
+    store.database._connection().execute(
         'UPDATE records SET incarnation_id = ? WHERE id = ?',
         ('f' * 64, record.id),
     )
-    store.backend._connection().commit()
+    store.database._connection().commit()
 
     with pytest.raises(ForgetError, match='changed after approval'):
         schedule_forget(config, plan, now=_NOW)
@@ -221,7 +221,7 @@ def test_workspace_plan_includes_attributable_quarantined_records(
         'held but still attributable',
         workspace_id='ws-alpha',
     )
-    conn = store.backend._connection()
+    conn = store.database._connection()
     payload = json.loads(conn.execute(
         'SELECT payload FROM records WHERE id = ?', (record.id,),
     ).fetchone()['payload'])

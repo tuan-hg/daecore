@@ -58,7 +58,7 @@ def test_preflight_and_direct_writer_share_reason_contract(store, merge, reason,
         assert isinstance(prepared, PreparedMemoryAction)
         assert prepared.correction_reason == expected
         result = write()
-        closures = [event for event in store.backend.correction_events(result['correction_id'])
+        closures = [event for event in store.database.correction_events(result['correction_id'])
                     if event.event_type is MemoryEventType.SUPERSEDED]
         assert len(closures) == len(target_ids)
         assert all(event.reason == expected for event in closures)

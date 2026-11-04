@@ -4,7 +4,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
 from daecore.server.reads.browse import browse_request
 from daecore.server.reads.exact import (
@@ -26,27 +26,27 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('surface', ['page', 'stats'])
 @pytest.mark.parametrize('boundary', ['attachment', 'close'])
 def test_a_write_restarts_the_whole_read_on_a_fresh_snapshot(exact_population, monkeypatch, surface, boundary):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     first, added = make_record('first anchor'), make_record('new anchor')
-    commit_test_records(backend, [first])
+    commit_test_records(database, [first])
     corpus = add_passage(searcher, 'a.md', 'corpus anchor', '2026-10-31')
     writes = []
 
     def write_once():
         if not writes:
-            commit_test_records(backend, [added])
+            commit_test_records(database, [added])
             writes.append(added.id)
 
     if boundary == 'attachment':
-        original = SqlcipherBackend.attach_query_snapshot
+        original = CanonicalDatabase.attach_query_snapshot
 
         def attach(reader, conn, **kwargs):
             write_once()
             return original(reader, conn, **kwargs)
 
-        monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', attach)
+        monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     else:
-        original = SqlcipherBackend.query_snapshot
+        original = CanonicalDatabase.query_snapshot
 
         @contextmanager
         def snapshot(owner, **kwargs):
@@ -54,7 +54,7 @@ def test_a_write_restarts_the_whole_read_on_a_fresh_snapshot(exact_population, m
                 yield reader
                 write_once()
 
-        monkeypatch.setattr(SqlcipherBackend, 'query_snapshot', snapshot)
+        monkeypatch.setattr(CanonicalDatabase, 'query_snapshot', snapshot)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)):
         if surface == 'page':
             result = read_exact_page(browse_request(words(None)), **deps, count_totals=True)
@@ -67,13 +67,13 @@ def test_a_write_restarts_the_whole_read_on_a_fresh_snapshot(exact_population, m
 
 
 def test_a_real_continuation_stays_stale_under_a_request_deadline(exact_population):
-    _, backend, deps = exact_population
-    commit_test_records(backend, [make_record('anchor one'), make_record('anchor two')])
+    _, database, deps = exact_population
+    commit_test_records(database, [make_record('anchor one'), make_record('anchor two')])
     request = browse_request(words({'contains': 'anchor'}))
     first = read_exact_page(request, **deps, limits=PageLimits(1))
     cursor = continuation_for(first.prefix())
     assert cursor is not None
-    commit_test_records(backend, [make_record('anchor three')])
+    commit_test_records(database, [make_record('anchor three')])
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
         read_exact_page(request, **deps, cursor=cursor)
     assert error.value.code == 'cursor_stale'
@@ -81,8 +81,8 @@ def test_a_real_continuation_stays_stale_under_a_request_deadline(exact_populati
 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
 def test_access_changes_are_not_retried_with_an_old_selection(exact_population, surface):
-    _, backend, deps = exact_population
-    commit_test_records(backend, [make_record('eligible anchor')])
+    _, database, deps = exact_population
+    commit_test_records(database, [make_record('eligible anchor')])
     policy = deps['policy_snapshot']()
     observations = []
 
@@ -104,16 +104,16 @@ def test_access_changes_are_not_retried_with_an_old_selection(exact_population, 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
 @pytest.mark.parametrize('changed', ['access', 'classifier'])
 def test_retries_do_not_adopt_changed_access_or_classifier(exact_population, monkeypatch, surface, changed):
-    searcher, backend, deps = exact_population
-    commit_test_records(backend, [make_record('first anchor')])
+    searcher, database, deps = exact_population
+    commit_test_records(database, [make_record('first anchor')])
     add_passage(searcher, 'a.md', 'corpus anchor', '2026-10-31')
-    original = SqlcipherBackend.attach_query_snapshot
+    original = CanonicalDatabase.attach_query_snapshot
     writes = []
 
     def attach(reader, conn, **kwargs):
         if not writes:
             record = make_record('new anchor')
-            commit_test_records(backend, [record])
+            commit_test_records(database, [record])
             writes.append(record.id)
             if changed == 'access':
                 deps['policy_snapshot']()['consent']['imported:codex'] = {
@@ -122,7 +122,7 @@ def test_retries_do_not_adopt_changed_access_or_classifier(exact_population, mon
                 monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: OLD_CONTRACT)
         return original(reader, conn, **kwargs)
 
-    monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', attach)
+    monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
         if surface == 'page':
             read_exact_page(browse_request(words(None)), **deps)
@@ -133,10 +133,10 @@ def test_retries_do_not_adopt_changed_access_or_classifier(exact_population, mon
 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
 def test_retries_release_leases_and_observe_the_original_deadline(exact_population, monkeypatch, surface):
-    searcher, backend, deps = exact_population
-    commit_test_records(backend, [make_record('initial anchor')])
+    searcher, database, deps = exact_population
+    commit_test_records(database, [make_record('initial anchor')])
     add_passage(searcher, 'a.md', 'corpus anchor', '2026-10-31')
-    original = SqlcipherBackend.attach_query_snapshot
+    original = CanonicalDatabase.attach_query_snapshot
     writes = []
 
     class CallerDeadline(RequestDeadline):
@@ -147,11 +147,11 @@ def test_retries_release_leases_and_observe_the_original_deadline(exact_populati
     def attach(reader, conn, **kwargs):
         assert len(writes) < 12, 'a retry renewed the expired caller budget'
         record = make_record(f'changing anchor {len(writes)}')
-        commit_test_records(backend, [record])
+        commit_test_records(database, [record])
         writes.append(record.id)
         return original(reader, conn, **kwargs)
 
-    monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', attach)
+    monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     deadline = CallerDeadline(time.perf_counter(), 5)
     with bind_deadline(deadline), pytest.raises(RequestDeadlineExceeded):
         if surface == 'page':
@@ -159,25 +159,25 @@ def test_retries_release_leases_and_observe_the_original_deadline(exact_populati
         else:
             fetch_stats(words(None), **deps)
     assert len(writes) == 12
-    monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', original)
+    monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', original)
     assert fetch_stats(words(None), **deps)['totals']['records'] == 14
 
 
 def test_stats_retries_share_the_aggregate_time_budget(exact_population, monkeypatch):
-    searcher, backend, deps = exact_population
-    commit_test_records(backend, [make_record('initial anchor')])
+    searcher, database, deps = exact_population
+    commit_test_records(database, [make_record('initial anchor')])
     add_passage(searcher, 'a.md', 'corpus anchor', '2026-10-31')
-    original = SqlcipherBackend.attach_query_snapshot
+    original = CanonicalDatabase.attach_query_snapshot
     now, writes = [0.0], []
 
     def attach(reader, conn, **kwargs):
         record = make_record(f'changing anchor {len(writes)}')
-        commit_test_records(backend, [record])
+        commit_test_records(database, [record])
         writes.append(record.id)
         now[0] += 0.4
         return original(reader, conn, **kwargs)
 
-    monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', attach)
+    monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
         fetch_stats(words(None), **deps, limits=StatsLimits(seconds=1), clock=lambda: now[0])
     assert error.value.code == 'snapshot_changed'
@@ -185,10 +185,10 @@ def test_stats_retries_share_the_aggregate_time_budget(exact_population, monkeyp
 
 
 def test_invalidated_pages_do_not_replenish_confirmation_work(exact_population, monkeypatch):
-    searcher, backend, deps = exact_population
-    commit_test_records(backend, [make_record('memory anchor')])
+    searcher, database, deps = exact_population
+    commit_test_records(database, [make_record('memory anchor')])
     add_passage(searcher, 'a.md', 'corpus anchor', '2026-10-31')
-    original = SqlcipherBackend.query_snapshot
+    original = CanonicalDatabase.query_snapshot
     writes = []
 
     @contextmanager
@@ -197,10 +197,10 @@ def test_invalidated_pages_do_not_replenish_confirmation_work(exact_population, 
             yield reader
             if not writes:
                 record = make_record('new anchor')
-                commit_test_records(backend, [record])
+                commit_test_records(database, [record])
                 writes.append(record.id)
 
-    monkeypatch.setattr(SqlcipherBackend, 'query_snapshot', snapshot)
+    monkeypatch.setattr(CanonicalDatabase, 'query_snapshot', snapshot)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
         read_exact_page(browse_request(words({'contains': 'anchor'})), **deps,
                         limits=PageLimits(1, ordinary_confirmations=2))
@@ -211,12 +211,12 @@ def test_invalidated_pages_do_not_replenish_confirmation_work(exact_population, 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
 @pytest.mark.parametrize('change', ['withdrawal', 'close'])
 def test_data_withdrawal_retries_but_retired_searchers_refuse(exact_population, monkeypatch, surface, change):
-    searcher, backend, deps = exact_population
+    searcher, database, deps = exact_population
     record = make_record('retained memory')
-    commit_test_records(backend, [record])
+    commit_test_records(database, [record])
     add_passage(searcher, 'a.md', 'withdrawn corpus', '2026-10-31')
     writer = searcher.conn
-    original = SqlcipherBackend.query_snapshot
+    original = CanonicalDatabase.query_snapshot
     changes = []
 
     @contextmanager
@@ -231,7 +231,7 @@ def test_data_withdrawal_retries_but_retired_searchers_refuse(exact_population, 
                     writer.commit()
                 changes.append(change)
 
-    monkeypatch.setattr(SqlcipherBackend, 'query_snapshot', snapshot)
+    monkeypatch.setattr(CanonicalDatabase, 'query_snapshot', snapshot)
 
     def read():
         if surface == 'page':

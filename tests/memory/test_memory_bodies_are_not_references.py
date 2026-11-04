@@ -96,7 +96,7 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
                          reason_citations=(CitationInput(target.id),),
             expected_revisions=reviewed_revisions(store, retired.id),
         )
-        conn = store.backend._connection()
+        conn = store.database._connection()
         sql = 'SELECT owner_kind, owner_id, owner, target_id FROM durable_reference_index'
         written = {tuple(row) for row in conn.execute(sql)}
         assert {row[2] for row in written if row[1] == source.id and row[3] == target.id} == {'body', 'structure'}
@@ -108,7 +108,7 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
         with store._locked():
             conn.execute('DELETE FROM durable_reference_index')
             conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
-            store.backend._rebuild_reference_index_core(conn)
+            store.database._rebuild_reference_index_core(conn)
             conn.commit()
         assert {tuple(row) for row in conn.execute(sql)} == written
 
@@ -255,9 +255,9 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
     """A quoted ID indexed by an older runtime is removed once, not forever."""
     from datetime import UTC, datetime
 
-    from daecore.memory.canonical.backend import (
+    from daecore.memory.canonical.database import (
         DURABLE_REFERENCE_INDEX_REVISION,
-        SqlcipherBackend,
+        CanonicalDatabase,
     )
     from daecore.memory.records.schema import MemoryEvent
     from tests._helpers.records import make_record
@@ -270,11 +270,11 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
     record.metadata = {'annotations': [_note()]}
     created = datetime(2026, 9, 1, tzinfo=UTC)
     event = MemoryEvent(record_id=record.id, event_type='created', created_at=created, metadata={})
-    backend = SqlcipherBackend(memory_dir, key)
-    backend.commit_record_events([target, record], [
+    database = CanonicalDatabase(memory_dir, key)
+    database.commit_record_events([target, record], [
         MemoryEvent(record_id=target.id, event_type='created', created_at=created, metadata={}), event,
     ])
-    conn = backend._connection()
+    conn = database._connection()
     # Simulate an unstamped projection that indexed note text as a link.
     conn.executemany(
         'INSERT OR IGNORE INTO durable_reference_index('
@@ -289,9 +289,9 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
         ('durable_reference_index_revision',),
     )
     conn.commit()
-    backend.close()
+    database.close()
 
-    reopened = SqlcipherBackend(memory_dir, key)
+    reopened = CanonicalDatabase(memory_dir, key)
     current = reopened._connection()
     rows = {
         (str(row['owner_kind']), str(row['owner_id']), str(row['target_id']))
@@ -313,29 +313,29 @@ def test_a_newer_reference_projection_is_refused_without_rewriting(
     tmp_path,
     canonical_store_authority,
 ) -> None:
-    from daecore.memory.canonical.backend import (
+    from daecore.memory.canonical.database import (
         DURABLE_REFERENCE_INDEX_REVISION,
-        SqlcipherBackend,
+        CanonicalDatabase,
     )
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     memory_dir = tmp_path / 'memory'
     memory_dir.mkdir()
     key = b'n' * 32
-    backend = SqlcipherBackend(memory_dir, key)
-    conn = backend._connection()
+    database = CanonicalDatabase(memory_dir, key)
+    conn = database._connection()
     future = DURABLE_REFERENCE_INDEX_REVISION + 1
     conn.execute(
         'UPDATE runtime_state SET value = ? WHERE key = ?',
         (str(future), 'durable_reference_index_revision'),
     )
     conn.commit()
-    backend.close()
+    database.close()
 
     with pytest.raises(MemoryStoreIntegrityError, match='newer runtime'):
-        SqlcipherBackend(memory_dir, key)._connection()
+        CanonicalDatabase(memory_dir, key)._connection()
 
-    recovery = SqlcipherBackend(memory_dir, key, mode='recovery-ro')
+    recovery = CanonicalDatabase(memory_dir, key, mode='recovery-ro')
     assert recovery._connection().execute(
         'SELECT value FROM runtime_state WHERE key = ?',
         ('durable_reference_index_revision',),
@@ -348,15 +348,15 @@ def test_reference_projection_upgrade_never_opens_with_a_stale_index(
     monkeypatch,
     canonical_store_authority,
 ) -> None:
-    from daecore.memory.canonical.backend import (
+    from daecore.memory.canonical.database import (
         DURABLE_REFERENCE_INDEX_REVISION,
-        SqlcipherBackend,
+        CanonicalDatabase,
     )
     from daecore.memory.canonical.errors import MemoryStoreWriteError
 
-    backend = SqlcipherBackend(tmp_path / 'memory', b'l' * 32)
+    database = CanonicalDatabase(tmp_path / 'memory', b'l' * 32)
     monkeypatch.setattr(
-        backend,
+        database,
         '_reference_index_revision',
         lambda _conn: DURABLE_REFERENCE_INDEX_REVISION - 1,
     )
@@ -368,7 +368,7 @@ def test_reference_projection_upgrade_never_opens_with_a_stale_index(
             raise RuntimeError('database is locked')
 
     with pytest.raises(MemoryStoreWriteError, match='reference index.*retry'):
-        backend._converge_reference_index(_LockedConnection())
+        database._converge_reference_index(_LockedConnection())
 
 
 def test_malformed_unhashable_supersession_is_left_for_typed_validation() -> None:

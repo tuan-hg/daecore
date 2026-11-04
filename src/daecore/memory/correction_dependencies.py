@@ -214,7 +214,7 @@ def dependency_scope(store):
     from daecore.memory.canonical.retry_outcomes import current_invocation
 
     resource = _pinned_sources(store)
-    invocation = current_invocation(store.backend)
+    invocation = current_invocation(store.database)
     if invocation is None:
         with resource as evidence:
             yield evidence
@@ -229,12 +229,12 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
     from daecore.memory.records.succession import clear_succession_fields
     from daecore.memory.records.validation import validate_record
 
-    if store.backend.has_held_records():
+    if store.database.has_held_records():
         raise CorrectionIsolationError('An unreadable held memory prevents a complete dependency check; repair it first.',
                                        unavailable=True)
     found = set()
     asserted_references = {}
-    for payload in store.backend.correction_reference_records():
+    for payload in store.database.correction_reference_records():
         require_proof_budget(deadline)
         try:
             record = MemoryRecord.from_dict(json.loads(payload))
@@ -259,7 +259,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
     # Reasserted citations, assertion chains and reasons are held by events and
     # survive retirement; notes were read with their records above.
     cited_edges = set()
-    for payload in store.backend.correction_reference_events(target_id):
+    for payload in store.database.correction_reference_events(target_id):
         require_proof_budget(deadline)
         try:
             event = MemoryEvent.from_dict(json.loads(payload))
@@ -296,7 +296,7 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
     pending = [event.metadata.get('correction_id') for event in later]
     from daecore.memory.records.schema import MemoryEvent
 
-    for payload in store.backend.correction_reference_events(target_id):
+    for payload in store.database.correction_reference_events(target_id):
         require_proof_budget(deadline)
         pending.append(MemoryEvent.from_dict(json.loads(payload)).metadata.get('correction_id'))
     visited, omitted, detours, cancellations = set(), set(), set(), set()
@@ -306,7 +306,7 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
         if correction_id is None or correction_id in visited:
             continue
         visited.add(correction_id)
-        history = store.backend.correction_events(correction_id)
+        history = store.database.correction_events(correction_id)
         if not history:
             continue
         decision = exclusions.cancellations.get(correction_id)
@@ -319,7 +319,7 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
             omitted.update(effects)
             cancellations.add(correction_id)
             if ref and ref.record_id:
-                pending.extend(event.metadata.get('correction_id') for event in store.backend.subject_events_after_correction(
+                pending.extend(event.metadata.get('correction_id') for event in store.database.subject_events_after_correction(
                     ref.record_id, correction_id, applied_only=True,
                 ))
             continue
@@ -337,8 +337,8 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
         if occurrence.winner_id is None:
             continue
         winner = store.get(occurrence.winner_id)
-        subsequent = store.backend.subject_events_after_correction(occurrence.winner_id, correction_id)
-        pending.extend(event.metadata.get('correction_id') for event in store.backend.subject_events_after_correction(
+        subsequent = store.database.subject_events_after_correction(occurrence.winner_id, correction_id)
+        pending.extend(event.metadata.get('correction_id') for event in store.database.subject_events_after_correction(
             occurrence.winner_id, correction_id, applied_only=True,
         ))
         if occurrence.winner_disposition is not WinnerDisposition.CREATED or winner is None or winner.is_current:
@@ -380,7 +380,7 @@ def _noted_since(store, winner, correction_id, later) -> bool:
         return False
     if any(event.event_type is MemoryEventType.ARRIVED for event in later):
         return True
-    applied = [event.created_at for event in store.backend.correction_events(correction_id)
+    applied = [event.created_at for event in store.database.correction_events(correction_id)
                if event.event_type is MemoryEventType.SUPERSEDED]
     return bool(applied) and any(parse_time(note['at']) >= max(applied) for note in notes)
 
@@ -400,7 +400,7 @@ def prove_winner_isolation(store, winner, *, correction_id, owned_events, restor
     )
     if not winner.is_current and not canceled_period:
         raise CorrectionIsolationError('The winner is no longer in the current period this correction created.')
-    later = store.backend.subject_events_after_correction(winner.id, correction_id)
+    later = store.database.subject_events_after_correction(winner.id, correction_id)
     omitted, detours, cancellations = _canceled_bookkeeping(store, winner.id, later, source_references, deadline, exclusions)
     for item in applied_cancellations:
         omitted.update(target.event_id for target in item.targets)

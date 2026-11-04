@@ -216,14 +216,14 @@ def test_pipeline_requests_every_record_from_the_store(monkeypatch, tmp_path):
 
     seen: dict = {}
 
-    class _Backend:
+    class _Database:
         @staticmethod
         def erasure_generation_floor() -> int:
             # No erasure history: the admission wrapper's fast path applies.
             return 0
 
     class _Store:
-        backend = _Backend()
+        database = _Database()
 
         def iter_record_batches(self, *, include_inactive=False, batch_size=256):
             del batch_size

@@ -57,7 +57,7 @@ def test_one_history_larger_than_sql_parameter_limit_can_be_forgotten(tmp_path):
     store = MemoryStore(config)
     target = _remember(store, 'target with a long history')
     survivor = _remember(store, 'surviving referenced memory')
-    conn = store.backend._connection()
+    conn = store.database._connection()
     variable_limit = next(int(row[0].split('=')[1]) for row in conn.execute('PRAGMA compile_options')
                           if row[0].startswith('MAX_VARIABLE_NUMBER='))
     count = variable_limit + 1
@@ -111,7 +111,7 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
         metadata={'merge_targets': [target.id]},
     )
     with store._locked():
-        store.backend.commit_correction([], [event], enqueue_projection=False)
+        store.database.commit_correction([], [event], enqueue_projection=False)
     _schedule(config, target)
 
     execute_due_forgets(config, now=_DUE, store=store)
@@ -121,14 +121,14 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
     assert restored.evidence == {}
     # A note naming the erased memory is the user's own text, kept verbatim.
     assert restored.metadata['annotations'][0]['content'] == f'note names {target.id}'
-    event_row = store.backend._connection().execute(
+    event_row = store.database._connection().execute(
         'SELECT reason, payload FROM events WHERE event_id = ?',
         (event.event_id,),
     ).fetchone()
     assert target.id not in str(event_row['reason'])
     assert '[erased-memory-reference]' in str(event_row['reason'])
     assert target.id not in str(event_row['payload'])
-    assert store.backend._connection().execute(
+    assert store.database._connection().execute(
         'SELECT COUNT(*) FROM durable_reference_index WHERE target_id = ?',
         (target.id,),
     ).fetchone()[0] == 0
@@ -174,11 +174,11 @@ def test_erasure_does_not_scan_unrelated_record_payloads(tmp_path):
         _remember(store, f'unrelated {index}')
     _schedule(config, target)
     statements: list[str] = []
-    store.backend._connection().set_trace_callback(statements.append)
+    store.database._connection().set_trace_callback(statements.append)
 
     execute_due_forgets(config, now=_DUE, store=store)
 
-    store.backend._connection().set_trace_callback(None)
+    store.database._connection().set_trace_callback(None)
     normalized = [' '.join(statement.lower().split()) for statement in statements]
     assert not any(
         statement.startswith('select id, payload from records')
@@ -199,14 +199,14 @@ def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path):
         citation = {**_citation_of(target), 'target_id': [target.id]}
         payload = {**survivor.to_dict(), 'origin': 'invalid-origin', 'citations': [citation]}
         raw = json.dumps(payload)
-        conn = store.backend._connection()
+        conn = store.database._connection()
         with store._locked():
             conn.execute('UPDATE records SET payload=? WHERE id=?', (raw, survivor.id))
             create_hold(conn, record_id=survivor.id, raw_payload=raw,
                         failure=PayloadFailure('payload_schema_invalid', survivor.schema_version),
                         current_runtime_identity='erasure-test')
             conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
-            store.backend._rebuild_reference_index_core(conn)
+            store.database._rebuild_reference_index_core(conn)
             conn.commit()
         assert conn.execute(
             'SELECT owner FROM durable_reference_index WHERE owner_id=? AND target_id=?',
@@ -251,14 +251,14 @@ def test_a_held_correction_never_blocks_erasure_and_is_counted_only_when_well_fo
         payload = {**winner.to_dict(), 'origin': 'invalid-origin',
                    'metadata': {SAC_CORRECTION_PROVENANCE_KEY: provenance}}
         raw = json.dumps(payload)
-        conn = store.backend._connection()
+        conn = store.database._connection()
         with store._locked():
             conn.execute('UPDATE records SET payload=? WHERE id=?', (raw, winner.id))
             create_hold(conn, record_id=winner.id, raw_payload=raw,
                         failure=PayloadFailure('payload_schema_invalid', winner.schema_version),
                         current_runtime_identity='erasure-test')
             conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
-            store.backend._rebuild_reference_index_core(conn)
+            store.database._rebuild_reference_index_core(conn)
             conn.commit()
         _schedule(config, target)
 
@@ -312,17 +312,17 @@ def test_erasure_refuses_when_an_indexed_citation_event_cannot_be_decoded(tmp_pa
                      if event.event_type is MemoryEventType.CITATIONS_CHANGED)
         payload = event.to_dict()
         payload['metadata']['added'][0]['target_id'] = [target.id]
-        conn = store.backend._connection()
+        conn = store.database._connection()
         with store._locked():
             conn.execute('UPDATE events SET payload=? WHERE event_id=?', (json.dumps(payload), event.event_id))
             conn.execute("DELETE FROM runtime_state WHERE key='durable_reference_index_revision'")
-            store.backend._rebuild_reference_index_core(conn)
+            store.database._rebuild_reference_index_core(conn)
             conn.commit()
         assert conn.execute('SELECT owner FROM durable_reference_index WHERE owner_id=? AND target_id=?',
                             (event.event_id, target.id)).fetchone()[0] == 'body'
 
         with pytest.raises(MemoryStoreIntegrityError, match='event.*cannot be decoded'):
-            store.backend.commit_erasure({target.id: target.incarnation_id})
+            store.database.commit_erasure({target.id: target.incarnation_id})
 
         assert store.get(target.id) is not None
         assert store.get(survivor.id).citations == survivor.citations
@@ -344,7 +344,7 @@ def test_erasing_a_target_unlinks_its_pending_winner_without_publishing_it(tmp_p
     assert changed and carried['pending_winner_for'] is None
     assert carried['invalid_at'] == carried['created_at']
     _schedule(config, target)
-    connection = store.backend._connection()
+    connection = store.database._connection()
     if held:
         malformed = {**pending.to_dict(), 'origin': 'invalid-origin'}
         if held == 'missing_created':
@@ -381,7 +381,7 @@ def test_erasing_a_target_unlinks_its_pending_winner_without_publishing_it(tmp_p
         assert survivor.content == pending.content
         assert survivor.pending_winner_for is None
         assert not survivor.is_current and survivor.invalid_at == survivor.created_at
-    assert store.backend._connection().execute(
+    assert store.database._connection().execute(
         'SELECT COUNT(*) FROM durable_reference_index WHERE target_id = ?', (target.id,),
     ).fetchone()[0] == 0
 
@@ -397,7 +397,7 @@ def test_one_failed_request_does_not_starve_a_later_due_request(
     second_request = _schedule(config, second)
     from tests._helpers.sql_faults import fail_after_write
 
-    fail_after_write(monkeypatch, store.backend,
+    fail_after_write(monkeypatch, store.database,
                      matches=lambda sql, params: sql.startswith('DELETE FROM records ') and first.id in params,
                      error=OSError('first request failed'))
     with pytest.raises(ForgetSweepPartialError):
@@ -417,7 +417,7 @@ def test_erasure_does_not_copy_unrelated_malformed_held_state_into_columns(tmp_p
     target = _remember(store, 'An erased link target.')
     survivor = _remember(store, 'A quarantined survivor.', linked_memory_ids=[target.id])
     _schedule(config, target)
-    connection = store.backend._connection()
+    connection = store.database._connection()
     malformed = {**survivor.to_dict(), 'invalid_at': 'not-a-time'}
     raw = json.dumps(malformed)
     with store._locked():
@@ -472,26 +472,26 @@ def test_erasure_commit_rolls_back_cleanup_and_deletion_after_sql_failure(tmp_pa
         events = store.list_events()
         targets = {target.id: target.incarnation_id}
         with store._locked(), monkeypatch.context() as fault:
-            fail_after_write(fault, store.backend,
+            fail_after_write(fault, store.database,
                              matches=lambda sql, _params: sql.startswith('DELETE FROM records '),
                              error=OSError('injected erasure failure after deletion'))
             with pytest.raises(OSError, match='injected erasure failure after deletion'):
-                store.backend.commit_erasure(targets, erasure_generation=1)
+                store.database.commit_erasure(targets, erasure_generation=1)
         assert {identity: store.observe(identity) for identity in observations} == observations
         assert store.list_events() == events
-        assert store.backend.erasure_generation_floor() == 0
-        assert store.backend._connection().execute(
+        assert store.database.erasure_generation_floor() == 0
+        assert store.database._connection().execute(
             "SELECT COUNT(*) FROM projection_outbox WHERE op='delete'",
         ).fetchone()[0] == 0
 
         with store._locked():
-            removed = store.backend.commit_erasure(targets, erasure_generation=1)
+            removed = store.database.commit_erasure(targets, erasure_generation=1)
         assert removed.records_deleted == 1
         assert removed.events_deleted == sum(event.record_id == target.id for event in events)
         assert store.get(target.id) is None
         kept = store.get(survivor.id)
         assert kept.linked_memory_ids == [] and kept.citations == []
         assert kept.metadata['annotations'][0]['content'] == 'A retained note.'
-        assert store.backend.erasure_generation_floor() == 1
+        assert store.database.erasure_generation_floor() == 1
     finally:
         store.close()

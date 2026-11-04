@@ -67,7 +67,10 @@ def test_harness_identity_and_model_family_are_independent(host, model, basis):
 
 
 def test_revision_five_reference_index_rebuilds_without_touching_author_history(tmp_path, canonical_store_authority):
-    from daecore.memory.canonical.backend import DURABLE_REFERENCE_INDEX_REVISION, SqlcipherBackend
+    from daecore.memory.canonical.database import (
+        DURABLE_REFERENCE_INDEX_REVISION,
+        CanonicalDatabase,
+    )
     from tests._helpers.records import make_record
 
     model = 'mem_' + 'e' * 64
@@ -79,17 +82,17 @@ def test_revision_five_reference_index_rebuilds_without_touching_author_history(
                         metadata={'model': model, 'client': 'host', 'session': 's'})
     root = tmp_path / 'memory'
     root.mkdir()
-    backend = SqlcipherBackend(root, b'a' * 32)
+    database = CanonicalDatabase(root, b'a' * 32)
     try:
-        backend.commit_record_events([record], [event])
-        conn = backend._connection()
+        database.commit_record_events([record], [event])
+        conn = database._connection()
         conn.executemany('INSERT INTO durable_reference_index(owner_kind,owner_id,owner,target_id) VALUES (?,?,?,?)',
                          [('record', record.id, 'structure', model), ('event', event.event_id, 'structure', model)])
         conn.execute("UPDATE runtime_state SET value='5' WHERE key='durable_reference_index_revision'")
         conn.commit()
     finally:
-        backend.close()
-    reopened = SqlcipherBackend(root, b'a' * 32)
+        database.close()
+    reopened = CanonicalDatabase(root, b'a' * 32)
     try:
         conn = reopened._connection()
         assert not conn.execute('SELECT 1 FROM durable_reference_index WHERE target_id=?', (model,)).fetchall()

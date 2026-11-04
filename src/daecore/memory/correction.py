@@ -329,7 +329,7 @@ def _commit_correction_under_lock(
     returns ``(events, result, changed)`` where ``changed`` lists exactly the
     records it mutated. Only those rows are written — the closure is the
     authority on what it touched, so the commit never has to diff the whole
-    store. The SQLCipher backend commits those rows and their audit events in
+    store. The SQLCipher database commits those rows and their audit events in
     one ``BEGIN IMMEDIATE`` transaction. Content or retrieval-coordinate
     changes also enqueue projection work; metadata-only annotation explicitly
     does not.
@@ -337,7 +337,7 @@ def _commit_correction_under_lock(
     with store._locked():
         # A write only reads its named participants. Repeated references share
         # one mutable object for this transaction; unrelated bodies stay unread.
-        get_record = cache(store._backend.get_record)
+        get_record = cache(store._database.get_record)
         at = now or utc_now()
         try:
             events, result, changed = mutate(get_record, at)
@@ -355,7 +355,7 @@ def _commit_correction_under_lock(
         if events or changed:
             # A note change records no event; it happens at the write's own time.
             written = min(event.created_at for event in events) if events else at
-            store._backend.require_write_time((record.id for record in changed), written)
+            store._database.require_write_time((record.id for record in changed), written)
         from daecore.memory.records.validation import validate_record
 
         for record in changed:
@@ -364,7 +364,7 @@ def _commit_correction_under_lock(
         participants.update(result[key] for key in ('target_id', 'winner_id') if result.get(key))
         if proof_deadline is not None:
             require_proof_budget(proof_deadline)
-        revisions = store._backend.commit_correction(
+        revisions = store._database.commit_correction(
             changed,
             events,
             enqueue_projection=enqueue_projection,
@@ -741,7 +741,7 @@ def readopt_record(
                                       else min(MAX_MEMORY_CONTENT_BYTES, content_byte_limit))
     identity = memory_id(content)
     origin, origin_subtype = authored_origin(producer_id)
-    review = review_retirement(store.backend, identity)
+    review = review_retirement(store.database, identity)
     if review.token is None:
         if review.resolution.state == 'current' and review.resolution.last_available.id != identity:
             raise CurrentReplacementRequiredError(
@@ -793,7 +793,7 @@ def readopt_record(
                                                corpus_resolver=corpus_resolver, now=at)
             events.append(apply_citation_delta(target, operation='readopt', added=entries,
                                                client=client, model=model, session=session, now=at))
-        materialize_lifecycle(target, events=[*store.backend.subject_events_for_record(identity), *events], now=at)
+        materialize_lifecycle(target, events=[*store.database.subject_events_for_record(identity), *events], now=at)
         return events, {'target_id': identity, 'record': target, 'adoption_event_id': event.event_id}, changed
 
     result = _commit_correction_under_lock(store, _mutate, now=now, reviewed_ids=tuple(expected),

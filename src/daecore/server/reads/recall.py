@@ -90,18 +90,18 @@ def search_channels(
                     channels.append(RerankChannel(
                         name='corpus', selection=dated(ChunkSelection.corpus() & workspace_scope),
                     ))
-                memory_backend = None
+                memory_database = None
                 # Whether any memory is projected at all; a kind with no records
                 # is an empty channel, not unprojected memory.
                 has_memory = bool(memory_prefixes) and ChunkSelection.memory().exists(searcher.conn)
                 if has_memory and not memory_unavailable:
                     try:
-                        memory_backend = get_context().memory_store().backend
-                        memory_backend.has_records()
+                        memory_database = get_context().memory_store().database
+                        memory_database.has_records()
                     except Exception:  # noqa: BLE001 - the channel reader reports the unavailable store
                         # Canonical-store failure removes memory eligibility before rank.
                         # The downstream channel reader reports the unavailable store.
-                        memory_backend = None
+                        memory_database = None
                         memory_unavailable = True
                 if memory_prefixes:
                     # The requested kinds, unless the canonical store cannot be read.
@@ -110,7 +110,7 @@ def search_channels(
                 ranked = searcher.fused_channel_search(
                     query_text, query_embedding, channels=channels,
                     query_variants=query_pairs,
-                    memory_backend=memory_backend,
+                    memory_database=memory_database,
                 )
 
                 corpus_results = list(ranked.get('corpus', []))

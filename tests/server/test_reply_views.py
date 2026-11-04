@@ -322,7 +322,7 @@ def test_body_availability_uses_the_producers_resolved_lineage(expanded, success
     with closing(MemoryStore(store_config(tmp_path))) as store:
         record = store.remember('retired exact text', now=_AT).record
         if successor_exists:
-            commit_test_records(store.backend, [successor])
+            commit_test_records(store.database, [successor])
         record.invalid_at, record.superseded_by = _AT, successor.id
         record.succession = SuccessionEndpoint('successor', successor.id, successor.incarnation_id)
         set_exact_record_state(store, [record])

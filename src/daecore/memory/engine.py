@@ -1,6 +1,6 @@
 """Lifecycle engine: writes and typed lifecycle events.
 
-The Engine operates on a MemoryStore owner for locking and a backend adapter
+The Engine operates on a MemoryStore owner for locking and a database adapter
 for file I/O. All locking is acquired via ``store._locked()`` so that tests
 can patch ``store._locked`` or ``store._acquire_file_lock_nonblocking``
 and have the intercept fire correctly.
@@ -87,17 +87,17 @@ class Engine:
 
     @property
     def _b(self):
-        """Shorthand accessor to the backend."""
-        return self._store._backend
+        """Shorthand accessor to the database."""
+        return self._store._database
 
     # ------------------------------------------------------------------
     # Read-only accessors
     # ------------------------------------------------------------------
 
     def get(self, record_id: str) -> MemoryRecord | None:
-        # Indexed single-row read (O(1) on the production backend), not a
+        # Indexed single-row read (O(1) on the production database), not a
         # full-store scan — keeps get-by-id constant-time as lossless
-        # supersession tombstones accumulate. See backend.get_record.
+        # supersession tombstones accumulate. See database.get_record.
         return self._b.get_record(record_id)
 
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
@@ -118,7 +118,7 @@ class Engine:
         include_inactive: bool = False,
         batch_size: int = 256,
     ):
-        """Yield bounded record windows using the backend's streaming reader."""
+        """Yield bounded record windows using the database's streaming reader."""
         for batch in self._b.iter_record_batches(batch_size=batch_size):
             if not include_inactive:
                 batch = [record for record in batch if record.is_current]

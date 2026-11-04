@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.shared.exceptions import MCPError
 
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.request_deadline import RequestDeadline, bind_deadline, current_deadline
 from daecore.server.lifecycle import get_context
 from daecore.server.reads import links
@@ -33,7 +33,7 @@ def _changed_support(served):
 
 
 def _overlap(monkeypatch, write, *, boundary='close'):
-    snapshot, attach = links.link_snapshot, SqlcipherBackend.attach_query_snapshot
+    snapshot, attach = links.link_snapshot, CanonicalDatabase.attach_query_snapshot
     attempts, active = [], []
 
     def attachment(*args, **kwargs):
@@ -47,7 +47,7 @@ def _overlap(monkeypatch, write, *, boundary='close'):
         try:
             with monkeypatch.context() as patch:
                 if boundary == 'attachment':
-                    patch.setattr(SqlcipherBackend, 'attach_query_snapshot', attachment)
+                    patch.setattr(CanonicalDatabase, 'attach_query_snapshot', attachment)
                 with snapshot(*args, **kwargs) as pair:
                     yield pair
                     if boundary == 'close':

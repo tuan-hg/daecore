@@ -329,7 +329,7 @@ def test_batch_citation_changes_keep_unmentioned_evidence_and_refuse_partial_upd
     removed = record.citations[0]['edge_id']
     reference = removed[:21] if short else removed
     before = record.to_dict()
-    event_count = store.backend.event_count()
+    event_count = store.database.event_count()
     with pytest.raises(CitationError) as refused:
         store.update_citations(
             record.id, citations_revision=citations_revision_for(record), remove=(reference,),
@@ -338,7 +338,7 @@ def test_batch_citation_changes_keep_unmentioned_evidence_and_refuse_partial_upd
         )
     assert refused.value.code == 'citation_target_unavailable'
     assert store.get(record.id).to_dict() == before
-    assert store.backend.event_count() == event_count
+    assert store.database.event_count() == event_count
     changed = store.update_citations(
         record.id, citations_revision=citations_revision_for(record), remove=(reference,),
         add=(CitationInput(replacement.id),),
@@ -356,7 +356,7 @@ def test_colliding_short_citation_ids_refuse_without_removing_either(tmp_path, m
     monkeypatch.setattr(citations, 'edge_identity', lambda *, target, **kwargs: by_target[target.id])
     record = store.remember('Supported by two facts.', citations=tuple(CitationInput(target.id) for target in targets)).record
     revision = citations_revision_for(record)
-    before = record.to_dict(), store.backend.event_count()
+    before = record.to_dict(), store.database.event_count()
 
     with pytest.raises(CitationError) as ambiguous:
         store.update_citations(record.id, citations_revision=revision, remove=(edges[0][:21],),
@@ -364,7 +364,7 @@ def test_colliding_short_citation_ids_refuse_without_removing_either(tmp_path, m
         )
     assert ambiguous.value.code == 'invalid_citation'
     assert all(edge in str(ambiguous.value) for edge in edges)
-    assert (store.get(record.id).to_dict(), store.backend.event_count()) == before
+    assert (store.get(record.id).to_dict(), store.database.event_count()) == before
 
     changed = store.update_citations(record.id, citations_revision=revision, remove=(edges[1],),
         memory_revision=store.observe(record.id).memory_revision,

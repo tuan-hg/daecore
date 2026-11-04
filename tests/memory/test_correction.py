@@ -60,7 +60,7 @@ def test_pending_winner_is_fenced_without_metadata_and_only_its_target_can_retry
     other = _remember(store, 'Other target.')
     pending = _remember(store, 'Replacement.', _pending_winner_for=first.id)
     assert not pending.is_current and pending.pending_winner_for == first.id
-    assert store.backend.health_counts()['current_memories'] == 2, 'an uncommitted winner is not current'
+    assert store.database.health_counts()['current_memories'] == 2, 'an uncommitted winner is not current'
     before = store.get(pending.id).to_dict()
     with pytest.raises(ValueError, match='inactive revision'):
         _remember(store, 'Replacement.', _pending_winner_for=other.id)
@@ -92,8 +92,8 @@ def test_pure_retire_closes_validity_and_preserves_the_record(store) -> None:
 
 def test_retrieval_visible_correction_still_enqueues_projection(store) -> None:
     target = _remember(store, "The service uses port 3001.")
-    for pending in store.backend.pending_projection():
-        store.backend.complete_projection(pending.seq)
+    for pending in store.database.pending_projection():
+        store.database.complete_projection(pending.seq)
 
     supersede_record(
         store,
@@ -105,7 +105,7 @@ def test_retrieval_visible_correction_still_enqueues_projection(store) -> None:
 
     assert [
         (pending.record_id, pending.op)
-        for pending in store.backend.pending_projection()
+        for pending in store.database.pending_projection()
     ] == [(target.id, 'upsert')]
 
 
@@ -185,7 +185,7 @@ def test_resolving_and_reverting_one_correction_does_not_scan_or_decode_unrelate
     correction_id = supersede_record(store, target.id, reason='No longer applicable.', now=NOW,
         expected_revisions=reviewed_revisions(store, target.id),
     )['correction_id']
-    conn = store.backend._connection()
+    conn = store.database._connection()
 
     def lookup_steps():
         steps = 0
@@ -280,7 +280,7 @@ def test_undo_refuses_dependents_atomically_and_safe_order_restores_state(store,
 
     # Compare the entire canonical database, including events and projection work.
     def database_state():
-        conn = store.backend._connection()
+        conn = store.database._connection()
         tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
         return {name: [tuple(row) for row in conn.execute('SELECT * FROM "' + name.replace('"', '""') + '"')]
                 for name in tables}
@@ -475,7 +475,7 @@ def test_a_later_merge_recomputes_its_date_only_while_it_holds_every_target(stor
     )
     if forget:
         with store._locked():
-            store.backend.commit_erasure({admin.id: admin.incarnation_id})
+            store.database.commit_erasure({admin.id: admin.incarnation_id})
 
     revert_correction(store, first["correction_id"], now=NOW + timedelta(minutes=2))
     # Holding every target, the merge recomputes its date without the reverted one.
@@ -523,9 +523,9 @@ def test_merge_event_references_grow_linearly_and_whole_group_remains_reversible
                            winner=winner, winner_created=True, activate_winner=True, now=NOW,
         expected_revisions=reviewed_revisions(store, target_ids, winner=winner, winner_created=True),
     )
-    events = store.backend.correction_events(result['correction_id'])
+    events = store.database.correction_events(result['correction_id'])
     event_ids = [event.event_id for event in events]
-    references = store.backend._connection().execute(
+    references = store.database._connection().execute(
         'SELECT COUNT(*) FROM durable_reference_index WHERE owner_kind = ? AND owner_id IN ('
         + ','.join('?' for _ in event_ids) + ')', ('event', *event_ids),
     ).fetchone()[0]
@@ -559,7 +559,7 @@ def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, hel
         expected_revisions=reviewed_revisions(store, [record.id for record in targets], winner=winner, winner_created=True),
     )['correction_id']
     held = targets[held_index]
-    conn = store.backend._connection()
+    conn = store.database._connection()
     raw = conn.execute('SELECT payload FROM records WHERE id=?', (held.id,)).fetchone()[0]
     create_hold(conn, record_id=held.id, raw_payload=raw,
                 failure=PayloadFailure('payload_schema_invalid', held.schema_version),
@@ -568,10 +568,10 @@ def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, hel
     # The visible participant still names this operation. Undo must retain
     # all of its targets and refuse rather than restoring only that participant.
     assert resolve_correction_reference(store, correction_id[:21], operation='revert') == correction_id
-    before = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], store.backend.event_count()
+    before = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], store.database.event_count()
     with pytest.raises(CorrectionError, match='no longer owns every target'):
         revert_correction(store, correction_id, now=NOW + timedelta(seconds=1))
-    after = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], store.backend.event_count()
+    after = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], store.database.event_count()
     assert after == before
     release_hold(conn, record_id=held.id, raw_hash=payload_sha256(raw), current_runtime_identity='correction-revert-test')
     conn.commit()
@@ -674,7 +674,7 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     assert after.dormant_at == before.dormant_at
     assert after.dormancy_basis_event_id == before.dormancy_basis_event_id
     # The note republishes the memory: still exactly one pending publication.
-    assert [(item.record_id, item.op, item.attempts) for item in store.backend.pending_projection()] == [
+    assert [(item.record_id, item.op, item.attempts) for item in store.database.pending_projection()] == [
         (target.id, 'upsert', 0),
     ]
     summary = active_annotations(after)[-1]
@@ -713,7 +713,7 @@ def test_correction_commit_failure_persists_neither_record_nor_event(store, monk
     def _fail(*_args, **_kwargs):
         raise OSError("injected commit failure")
 
-    monkeypatch.setattr(store.backend, "commit_correction", _fail)
+    monkeypatch.setattr(store.database, "commit_correction", _fail)
     with pytest.raises(OSError, match="injected commit failure"):
         supersede_record(store, target.id, reason="Should not land.", now=NOW,
             expected_revisions=reviewed_revisions(store, target.id),
@@ -751,13 +751,13 @@ def test_pending_winner_stays_out_of_sql_selection(store):
 
     def selected(current):
         predicate, params = canonical_selection_sql({}, current=current)
-        with store.backend.query_snapshot() as reader:
+        with store.database.query_snapshot() as reader:
             return {row['id'] for row in reader._connection().execute(
                 f'SELECT r.id FROM record_queries r WHERE {predicate}', params,
             )}
 
     assert selected(False) == selected(True) == {target.id}
-    revision = store.backend.query_revision()
+    revision = store.database.query_revision()
 
     supersede_record(store, target.id, reason='activate the prepared correction',
                      winner=winner, activate_winner=True, now=NOW,
@@ -767,7 +767,7 @@ def test_pending_winner_stays_out_of_sql_selection(store):
     assert selected(False) == {target.id, winner.id}
     assert selected(True) == {winner.id}
     assert store.get(winner.id).pending_winner_for is None
-    assert store.backend.query_revision() > revision
+    assert store.database.query_revision() > revision
 
 
 @pytest.mark.parametrize('operation', ['supersede', 'merge'])

@@ -66,7 +66,7 @@ def test_note_and_correction_writes_do_not_scan_unrelated_records(store, monkeyp
     parent = store.remember('A record with a note.', now=NOW).record
     winner = store.remember('An existing replacement.', now=NOW).record
     peer = store.remember('Another old statement.', now=NOW).record
-    monkeypatch.setattr(store.backend, 'read_records', lambda: pytest.fail('a bounded correction scanned the store'))
+    monkeypatch.setattr(store.database, 'read_records', lambda: pytest.fail('a bounded correction scanned the store'))
     note = annotate_record(store, parent.id, content='A note.', now=NOW, expected_revisions=reviewed_revisions(store, parent.id))
     edited = edit_annotation(store, parent.id, note_id=note['note_id'], note_revision=note['note_revision'],
                              content='An edited note.', now=NOW,
@@ -156,7 +156,7 @@ def test_unchanged_notes_check_the_revision_without_writing(store):
         store, target.id, note_id=first['note_id'], note_revision=first['note_revision'], content='Current note.',
         now=NOW, expected_revisions=reviewed_revisions(store, target.id),
     )
-    connection = store.backend._connection()
+    connection = store.database._connection()
     changes = connection.total_changes
     statements = []
     connection.set_trace_callback(statements.append)

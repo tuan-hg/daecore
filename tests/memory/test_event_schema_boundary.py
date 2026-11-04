@@ -86,6 +86,6 @@ def test_assertion_credit_is_a_boolean_at_read_and_commit(event_type, credit, st
     event.metadata['lifecycle_credit'] = credit
     before = store.observe(record.id).memory_revision
     with pytest.raises(ValueError, match='lifecycle_credit'):
-        store.backend.commit_record_events([record], [event])
+        store.database.commit_record_events([record], [event])
     assert store.observe(record.id).memory_revision == before
     assert [item.event_type for item in store.list_events()] == [MemoryEventType.CREATED]

@@ -19,8 +19,8 @@ def converge_exclusions(store, exclusions, *, source_references, deadline, admit
         nonlocal instances
         if instances is None:
             instances = {instance_commitment(identity, incarnation): identity
-                         for identity, incarnation in store.backend.record_erasure_target_rows()}
-        participants = {key: store.backend.get_record(instances[key]) if key in instances else None
+                         for identity, incarnation in store.database.record_erasure_target_rows()}
+        participants = {key: store.database.get_record(instances[key]) if key in instances else None
                         for key in decision.reference_map}
         changed, events, _result, _dependencies = prepare_cancellation_inverse(
             store, decision, participants, exclusions=state, source_references=source_references,
@@ -30,4 +30,4 @@ def converge_exclusions(store, exclusions, *, source_references, deadline, admit
             validate_record(record)
         return changed, events
 
-    return store.backend.converge_exclusions(exclusions, prepare, admit, converted_records=converted_records)
+    return store.database.converge_exclusions(exclusions, prepare, admit, converted_records=converted_records)

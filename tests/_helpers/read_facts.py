@@ -5,7 +5,7 @@ from tests._helpers.inspection import CurrentInspectionStore
 
 
 def observed_facts(store, identity):
-    with store.backend.query_snapshot() as reader:
+    with store.database.query_snapshot() as reader:
         observed = reader.observe_record(identity)
         assert observed is not None
         return MemoryRead(reader, admit=lambda _record: True).facts(observed)

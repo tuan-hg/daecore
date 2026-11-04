@@ -74,8 +74,8 @@ class InventoryReader:
             except StoreNotProvisionedError:
                 return empty_inventory_counts()
             budget['timeout_seconds'] = FIRST_READ_SECONDS
-        result = self._store.backend.inventory_counts(consent=consent_state(), now=utc_now(), **budget)
-        result['bytes'] = self._store.backend.store_path.stat().st_size
+        result = self._store.database.inventory_counts(consent=consent_state(), now=utc_now(), **budget)
+        result['bytes'] = self._store.database.store_path.stat().st_size
         return result
 
 

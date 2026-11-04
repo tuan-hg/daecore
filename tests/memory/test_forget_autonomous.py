@@ -59,7 +59,7 @@ def test_failed_store_open_releases_handles_before_rollback(tmp_path, monkeypatc
     monkeypatch.setenv('DAECORE_HOME', str(config.memory_root.parent))
     first = MemoryStore(config)
     request, record = _schedule_due(config, first)
-    path = first.backend.store_path
+    path = first.database.store_path
     first.close()
     # Model a retained older store beside the independently permanent ledger.
     with ErasureAuthority.open(config.memory_root.parent, key_config=config) as ledger:
@@ -79,7 +79,7 @@ def test_failed_store_open_releases_handles_before_rollback(tmp_path, monkeypatc
     recovered = MemoryStore(config, create=False)
     try:
         assert recovered.get(record.id) is None
-        assert recovered.backend.erasure_generation_floor() == 1
+        assert recovered.database.erasure_generation_floor() == 1
     finally:
         recovered.close()
 

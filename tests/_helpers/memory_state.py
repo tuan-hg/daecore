@@ -32,9 +32,9 @@ def seed_exact_state(store, records: Iterable[MemoryRecord], *, events: Sequence
     by_id = {record.id: record for record in records}
     for record in by_id.values():
         validate_record(record)
-    backend = store.backend
+    database = store.database
     with _store_replacement_authority(), store._locked():
-        conn = backend._connection()
+        conn = database._connection()
         old_ids = {str(row[0]) for row in conn.execute('SELECT id FROM records')}
         try:
             conn.execute('BEGIN IMMEDIATE')
@@ -54,12 +54,12 @@ def seed_exact_state(store, records: Iterable[MemoryRecord], *, events: Sequence
         except BaseException:
             conn.rollback()
             raise
-        backend.commit_correction([by_id[key] for key in sorted(by_id)], list(events))
+        database.commit_correction([by_id[key] for key in sorted(by_id)], list(events))
         remaining = {str(row[0]) for row in conn.execute('SELECT id FROM records')}
         held = {str(row[0]) for row in conn.execute('SELECT record_id FROM record_holds')}
         for record_id in sorted((old_ids - remaining) | (held & remaining)):
-            backend.enqueue_projection(record_id, 'delete')
-        backend.commit_query_result_link_removal(sorted(old_ids - remaining))
+            database.enqueue_projection(record_id, 'delete')
+        database.commit_query_result_link_removal(sorted(old_ids - remaining))
 
 
 def set_exact_record_state(store, updated: Iterable[MemoryRecord]) -> None:
@@ -72,17 +72,17 @@ def set_exact_record_state(store, updated: Iterable[MemoryRecord]) -> None:
     for record in records:
         validate_record(record)
     with _store_replacement_authority(), store._locked():
-        backend = store.backend
-        conn = backend._connection()
+        database = store.database
+        conn = database._connection()
         pending = {
             record.id: conn.execute('SELECT * FROM projection_outbox WHERE record_id=?', (record.id,)).fetchone()
             for record in records
         }
-        backend.commit_correction(records, [], enqueue_projection=False)
+        database.commit_correction(records, [], enqueue_projection=False)
         for record in records:
             row = pending[record.id]
             if row is None:
-                backend.enqueue_projection(record.id)
+                database.enqueue_projection(record.id)
                 continue
             columns = tuple(row.keys())
             try:

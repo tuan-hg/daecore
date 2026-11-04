@@ -15,7 +15,7 @@ import pytest
 from tests._helpers.evidence_ids import mem_ref
 
 # Every test runs under the registered production capability for the surfaces
-# it drives; direct backend and protocol writes refuse without an admitted
+# it drives; direct database and protocol writes refuse without an admitted
 # operation.
 pytestmark = pytest.mark.usefixtures('forget_executor_authority')
 

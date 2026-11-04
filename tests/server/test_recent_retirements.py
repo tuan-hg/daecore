@@ -24,7 +24,7 @@ def recent(tmp_path, native_text_searcher):
     store = MemoryStore(store_config(tmp_path))
 
     def read(cursor=None):
-        page = recent_context_snapshot(searcher=native_text_searcher, memory_backend=store.backend,
+        page = recent_context_snapshot(searcher=native_text_searcher, memory_database=store.database,
                                        selection=CorpusWorkspaceSelection.pinned('a'),
                                        policy_snapshot=lambda: {'consent': {}, 'workspaces': ['a']}, cursor=cursor)
         return json.loads(reply_body(activity_packet(page, duration_ms=0)))
@@ -50,7 +50,7 @@ def test_a_pure_retirement_has_its_time_and_reason_and_disappears_on_revert(rece
 
 
 def test_retirements_page_in_order_alongside_current_activity(recent, monkeypatch):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
 
     store, read = recent
     identities = []
@@ -62,13 +62,13 @@ def test_retirements_page_in_order_alongside_current_activity(recent, monkeypatc
         )
     current = store.remember('The current finding.', now=NOW + timedelta(seconds=20)).record
     hydrated = []
-    get_record = SqlcipherBackend.observe_record
+    get_record = CanonicalDatabase.observe_record
 
-    def read_record(backend, identity):
+    def read_record(database, identity):
         hydrated.append(identity)
-        return get_record(backend, identity)
+        return get_record(database, identity)
 
-    monkeypatch.setattr(SqlcipherBackend, 'observe_record', read_record)
+    monkeypatch.setattr(CanonicalDatabase, 'observe_record', read_record)
     first = read()
     assert len(hydrated) == 11
     hydrated.clear()

@@ -87,7 +87,7 @@ def _labeled_store(config):
     put_label(store, record, label('decision'))
     from daecore.time_utils import utc_now
     store.commit_facet_labels({}, {b'x' * 32: 'temporary failure'}, contract=CONTRACT,
-                              erasure_generation=store.backend.erasure_generation_floor(),
+                              erasure_generation=store.database.erasure_generation_floor(),
                               installation_generation=choice.read_installation().generation, now=utc_now())
     return store, record
 
@@ -104,8 +104,8 @@ def test_remove_purges_labels_and_retries_but_preserves_records_history_and_back
     assert setup.configure_classifier('remove', assume_yes=True) == exit_codes.OK
     assert not choice.installed() and not choice.read_installation().cleanup_pending
     with closing(MemoryStore(config, create=False)) as store:
-        assert store.backend.facet_label_count() == 0
-        assert store.backend.facet_label_retries(contract=CONTRACT) == {}
+        assert store.database.facet_label_count() == 0
+        assert store.database.facet_label_retries(contract=CONTRACT) == {}
         assert store.get(record.id).to_dict() == before_record
         assert [e.to_dict() for e in store.subject_events_for_record(record.id)] == before_events
     assert backup.read_bytes() == b'pre-existing encrypted backup bytes'
@@ -130,7 +130,7 @@ def test_interrupted_remove_is_durably_absent_and_startup_recovery_converges(tra
     assert setup.reconcile_absence(config)[0] == 0
     with closing(MemoryStore(config, create=False)) as store:
         assert store.get(record.id).content == record.content
-        assert store.backend.facet_label_retries(contract=CONTRACT) == {}
+        assert store.database.facet_label_retries(contract=CONTRACT) == {}
 
 
 @pytest.mark.parametrize('no_restart,disabled', [(True, False), (False, True)])

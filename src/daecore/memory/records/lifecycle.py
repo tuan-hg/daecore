@@ -69,7 +69,7 @@ LIFECYCLE_CREDIT_RANK_MAX = 10
 # silent disagreement between them does not fail, it just makes every delivery
 # non-qualifying, so credit quietly stops existing.
 RETURN_RANK_METADATA_KEY = 'rank'
-# The backend produces these outcomes; the engine and transport recorder
+# The database produces these outcomes; the engine and transport recorder
 # use the same vocabulary for atomic commit and duplicate detection.
 OUTCOME_COMMITTED = 'committed'
 OUTCOME_DUPLICATE = 'duplicate'

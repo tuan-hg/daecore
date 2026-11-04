@@ -109,9 +109,9 @@ def _enter_slot(resources: ExitStack, path) -> None:
         time.sleep(min(_WAIT_POLL_SECONDS, remaining))
 
 
-def current_invocation(backend=None):
+def current_invocation(database=None):
     invocation = _ACTIVE.get()
-    return invocation if invocation is not None and (backend is None or invocation.backend is backend) else None
+    return invocation if invocation is not None and (database is None or invocation.database is database) else None
 
 
 class _MutationWrite:
@@ -137,9 +137,9 @@ class _MutationWrite:
 
 
 @contextmanager
-def mutation_writer(backend, *, expected_revisions=None):
+def mutation_writer(database, *, expected_revisions=None):
     """Own the writer snapshot before a compound operation prepares its changes."""
-    invocation = current_invocation(backend)
+    invocation = current_invocation(database)
     if invocation is not None:
         invocation.begin_write(expected_revisions=expected_revisions)
         try:
@@ -150,7 +150,7 @@ def mutation_writer(backend, *, expected_revisions=None):
             invocation.failed = True
             raise
         return
-    connection = backend._connection()
+    connection = database._connection()
     try:
         connection.execute('BEGIN IMMEDIATE')
         from daecore.memory.canonical._revisions import require_revisions
@@ -166,14 +166,14 @@ def mutation_writer(backend, *, expected_revisions=None):
 
 
 @contextmanager
-def mutation_transaction(backend, records, events, *, expected_revisions=None):
+def mutation_transaction(database, records, events, *, expected_revisions=None):
     """Ordinary mutations retain the same transaction and attribution boundary."""
-    with mutation_writer(backend, expected_revisions=expected_revisions) as writer:
+    with mutation_writer(database, expected_revisions=expected_revisions) as writer:
         writer.set_changes(records, events)
         yield writer.connection
 
 
-def _recover_cancellation_audit(backend, connection, decision, audit):
+def _recover_cancellation_audit(database, connection, decision, audit):
     """Complete an interrupted retry receipt in the same recovered canonical write.
 
     The permanent intent can outlive the bounded request slot. An expired or
@@ -198,7 +198,7 @@ def _recover_cancellation_audit(backend, connection, decision, audit):
         if part.role == 'winner' and decision.winner_disposition is WinnerDisposition.CREATED:
             continue
         ref = refs[part.commitment]
-        record = backend.get_record(ref.record_id) if ref.record_id is not None else None
+        record = database.get_record(ref.record_id) if ref.record_id is not None else None
         if record is None or record.incarnation_id != ref.incarnation_id or not imported_record_is_eligible(record):
             available = False
             break
@@ -207,7 +207,7 @@ def _recover_cancellation_audit(backend, connection, decision, audit):
             restored.append(record.id)
         elif decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
             retired.append(record.id)
-        latest = backend.latest_transition_for_record(record.id)
+        latest = database.latest_transition_for_record(record.id)
         positions[record.id] = latest[0] if latest else 0
     packet = {'tool': 'revert_correction', 'ok': True, 'outcome': 'reverted', 'duration_ms': 0.0,
               'correction_id': decision.correction_id, 'restored': restored,
@@ -226,9 +226,9 @@ def _recover_cancellation_audit(backend, connection, decision, audit):
         )
 
 
-def recover_cancellation_outcome(backend, connection, decision):
+def recover_cancellation_outcome(database, connection, decision):
     for audit in decision.audits:
-        _recover_cancellation_audit(backend, connection, decision, audit)
+        _recover_cancellation_audit(database, connection, decision, audit)
 
 
 class MutationInvocation:
@@ -239,7 +239,7 @@ class MutationInvocation:
         if tool not in MUTATION_TOOLS:
             raise ValueError('not a registered memory mutation')
         # Replies name the public tool; the receipt and its request key, the stable operation.
-        self.store, self.backend, self.tool = store, store.backend, tool
+        self.store, self.database, self.tool = store, store.database, tool
         self.operation = TOOL_OPERATIONS[tool]
         self.workspace_id = workspace_id
         self.model_attribution = deepcopy(model_attribution)
@@ -262,7 +262,7 @@ class MutationInvocation:
             }).encode('utf-8')
         except (TypeError, ValueError) as exc:
             raise MutationRetryError('invalid_request', 'Mutation arguments must be finite, valid UTF-8 JSON values.') from exc
-        self.request_digest = hmac.new(self.backend._key, b'invocation-request-v1:' + encoded, hashlib.sha256).hexdigest()
+        self.request_digest = hmac.new(self.database._key, b'invocation-request-v1:' + encoded, hashlib.sha256).hexdigest()
         self.connection = None
         self.replay = None
         self.availability = 'unchanged'
@@ -284,10 +284,10 @@ class MutationInvocation:
             require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
             if current_invocation() is not None:
                 raise RuntimeError('memory mutation invocations cannot be nested')
-            self.backend._connection()  # provision/validate before opening a private handle
+            self.database._connection()  # provision/validate before opening a private handle
             stripe = int(self.request_digest[:2], 16) % _LEASE_STRIPES
             _enter_slot(self._resources, self.store._access_home / '.mutation-requests' / f'{stripe:02x}.lock')
-            self.connection = open_encrypted_db(self.backend.store_path, self.backend._key, durability='full')
+            self.connection = open_encrypted_db(self.database.store_path, self.database._key, durability='full')
             self._resources.callback(self.connection.close)
             token = _ACTIVE.set(self)
             self._resources.callback(_ACTIVE.reset, token)
@@ -377,7 +377,7 @@ class MutationInvocation:
         for ref in self.connection.execute(
             'SELECT * FROM mutation_invocation_references WHERE request_digest=?', (self.request_digest,),
         ).fetchall():
-            observation = self.backend.observe_record(ref['record_id'])
+            observation = self.database.observe_record(ref['record_id'])
             record = observation.record if observation is not None else None
             if (record is None or record.incarnation_id != ref['incarnation_id']
                     or not imported_record_is_eligible(record)):
@@ -391,10 +391,10 @@ class MutationInvocation:
         if available:
             for observation in changed:
                 record = observation.record
-                correction = (self.backend.latest_transition_for_record(record.id, after=positions[record.id])
+                correction = (self.database.latest_transition_for_record(record.id, after=positions[record.id])
                               if record.id in positions else None)
                 self.current.append(current_memory_state(
-                    self.backend, observation, include_correction=False, correction=correction[1] if correction else None,
+                    self.database, observation, include_correction=False, correction=correction[1] if correction else None,
                 ))
             return saved
         self.availability = 'unavailable'
@@ -518,7 +518,7 @@ class MutationInvocation:
         positions = {}
         available = True
         for reference in sorted(self.references):
-            record = self.backend.get_record(reference)
+            record = self.database.get_record(reference)
             if record is None or not imported_record_is_eligible(record):
                 if reference in required or record is not None:
                     available = False
@@ -526,7 +526,7 @@ class MutationInvocation:
                 rows.append((self.request_digest, record.id, record.incarnation_id, self._revision(record)))
                 # A body-free append position distinguishes corrections applied
                 # after this result from old history, including winner-side reuse.
-                latest = self.backend.latest_transition_for_record(record.id)
+                latest = self.database.latest_transition_for_record(record.id)
                 positions[record.id] = latest[0] if latest else 0
         # The hour can end while the request runs, and another request may
         # already have pruned the binding. Saving then would leave an outcome no

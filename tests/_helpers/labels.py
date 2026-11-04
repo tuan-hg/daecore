@@ -1,7 +1,7 @@
 """Explicit label-table fixtures; remembering text never supplies classifier output."""
 from daecore.classifier_inputs import input_digest, memory_input
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-from daecore.memory.canonical.backend import StoredLabel
+from daecore.memory.canonical.database import StoredLabel
 from daecore.time_utils import utc_now
 
 CONTRACT = 'a' * 64
@@ -30,10 +30,10 @@ def put_label(store, record_or_digest, value, *, contract=CONTRACT):
             state = publish_installation(True)
     digest = (record_or_digest if isinstance(record_or_digest, bytes)
               else input_digest(memory_input(record_or_digest.content)))
-    backend = getattr(store, 'backend', store)
+    database = getattr(store, 'database', store)
     return store.commit_facet_labels(
         {digest: value}, {}, contract=contract,
-        erasure_generation=backend.erasure_generation_floor(), now=utc_now(),
+        erasure_generation=database.erasure_generation_floor(), now=utc_now(),
         installation_generation=state.generation,
     )
 

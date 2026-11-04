@@ -12,7 +12,7 @@ def test_orphan_manifest_stays_until_erasure_generation_is_applied(
     marker = home() / 'orphaned.json'
     before = marker.read_bytes()
 
-    # The backend's real generation is zero. A newly visible sealed erasure
+    # The database's real generation is zero. A newly visible sealed erasure
     # generation must prevent this older store from being declared adopted.
     monkeypatch.setattr(
         'daecore.memory.canonical.erasure_ledger.erasure_admission',

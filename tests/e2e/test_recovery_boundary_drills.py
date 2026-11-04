@@ -12,7 +12,7 @@ the boundary.
 These drills kill the writer outright at named crashpoints
 (``daecore.testing.crashpoints``) and then observe the wreckage from a fresh
 process: the ring is listed from the directory, manifests are re-verified
-independently, records are read back through the ordinary backend, and the
+independently, records are read back through the ordinary database, and the
 assurance chain is re-verified from its rows.
 
 Each drill proves one of exactly two outcomes:
@@ -72,7 +72,7 @@ _DRIVER = textwrap.dedent(
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.contracts import MemoryEventType, memory_id
     from daecore.memory.records.schema import MemoryEvent, MemoryRecord, TierMode
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
@@ -115,8 +115,8 @@ _DRIVER = textwrap.dedent(
         )
 
 
-    def _backend():
-        return SqlcipherBackend(
+    def _database():
+        return CanonicalDatabase(
             HOME / "projects" / WORKSPACE,
             derive_project_key(KEY, WORKSPACE),
         )
@@ -124,9 +124,9 @@ _DRIVER = textwrap.dedent(
 
     def _write_record(record_id, content):
         # Seed through the ordinary atomic remember transaction.
-        backend = _backend()
+        database = _database()
         try:
-            backend.commit_remember(
+            database.commit_remember(
                 _record(record_id, content),
                 MemoryEvent(
                     record_id=record_id, created_at=NOW,
@@ -134,17 +134,17 @@ _DRIVER = textwrap.dedent(
                 ),
             )
         finally:
-            backend.close()
+            database.close()
 
     def _read_records():
         store = HOME / "projects" / WORKSPACE
         if not store.exists():
             return None
-        backend = _backend()
+        database = _database()
         try:
-            return sorted(backend.read_records())
+            return sorted(database.read_records())
         finally:
-            backend.close()
+            database.close()
 
 
     def _append(kind, payload, correlation):

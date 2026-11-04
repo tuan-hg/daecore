@@ -64,24 +64,24 @@ def test_below_threshold_fill_is_recorded_without_lifecycle_credit(store):
     assert links[0]['lifecycle_credit'] is False
     result = store.record_return(response_id='resp_fill', occurrence=_occurrence(), links=list(links), now=NOW)
     assert result['credited'] == []
-    assert store.backend.query_occurrence_count_for_record(record.id) == 1
+    assert store.database.query_occurrence_count_for_record(record.id) == 1
 
 
 def test_written_top_ten_return_moves_lifecycle_once_and_records_atomic_history(store):
     record = store.remember("one response is one event", now=NOW - timedelta(days=1)).record
     args = dict(response_id="resp_one", occurrence=_occurrence(), links=_links(record), now=NOW + timedelta(seconds=5))
     first = store.record_return(**args)
-    before = store.backend.read_identity_snapshot()
+    before = store.database.read_identity_snapshot()
     second = store.record_return(**args)
     assert first["credited"] == [record.id]
     assert second["outcome"] == "duplicate" and second["credited"] == []
-    assert store.backend.read_identity_snapshot() == before
+    assert store.database.read_identity_snapshot() == before
     after = store.get(record.id)
     assert after.updated_at == NOW, 'the action time is its event time, not delayed bookkeeping'
     assert after.dormancy_basis_event_type == "returned"
     assert after.dormancy_basis_event_at == NOW
-    assert store.backend.query_occurrence_count_for_record(record.id) == 1
-    conn = store.backend._connection()
+    assert store.database.query_occurrence_count_for_record(record.id) == 1
+    conn = store.database._connection()
     assert conn.execute("SELECT count(*) FROM response_writes").fetchone()[0] == 1
     assert (
         conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0] == 1
@@ -93,7 +93,7 @@ def test_delivery_history_refuses_query_text_and_stores_none(store):
     with pytest.raises(ValueError, match="query"):
         store.record_return(response_id="resp_asked", occurrence={**_occurrence(), "query": "a private question"},
                             links=_links(record), now=NOW)
-    conn = store.backend._connection()
+    conn = store.database._connection()
     assert conn.execute("SELECT count(*) FROM response_writes").fetchone()[0] == 0
     assert conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0] == 0
 
@@ -102,7 +102,7 @@ def test_delivery_history_refuses_query_text_and_stores_none(store):
     assert "query" not in {row[1] for row in conn.execute("PRAGMA table_info(query_occurrences)")}
     (payload,) = conn.execute("SELECT payload FROM query_occurrences").fetchone()
     assert "query" not in json.loads(payload)
-    assert [sorted(row) for row in store.backend.query_occurrences_for_record(record.id)] == [[
+    assert [sorted(row) for row in store.database.query_occurrences_for_record(record.id)] == [[
         "created_at", "final_rank", "focus", "lifecycle_credit", "occurrence_id", "requester",
         "retrieval_identity", "score_kind",
     ]]
@@ -124,7 +124,7 @@ def test_recurrence_uses_elapsed_24_hours_not_a_calendar_boundary(store, elapsed
         now=at + elapsed,
     )
     assert bool(result["credited"]) is credited
-    assert store.backend.query_occurrence_count_for_record(record.id) == 2
+    assert store.database.query_occurrence_count_for_record(record.id) == 2
     assert store.get(record.id).dormancy_basis_event_at == (at + elapsed if credited else at)
 
 
@@ -150,17 +150,17 @@ def test_only_exact_top_ten_revisions_earn_credit(store, rank, revision, expecte
     )
     assert bool(result["credited"]) is expected
     assert result["links"][-1]["lifecycle_credit"] is expected
-    assert store.backend.query_occurrence_count_for_record(record.id) == 1
+    assert store.database.query_occurrence_count_for_record(record.id) == 1
 
 
 def test_boolean_rank_refuses_before_any_canonical_write(store):
     record = store.remember("true is not rank one", now=NOW).record
-    before = store.backend.read_identity_snapshot()
+    before = store.database.read_identity_snapshot()
     links = _links(record)
     links[0]["final_rank"] = True
     with pytest.raises(ValueError, match="integer ranks"):
         store.record_return(response_id="resp_bad", occurrence=_occurrence(), links=links, now=NOW)
-    assert store.backend.read_identity_snapshot() == before
+    assert store.database.read_identity_snapshot() == before
 
 
 def test_erased_incarnation_cannot_recreate_a_query_link(store):
@@ -173,13 +173,13 @@ def test_erased_incarnation_cannot_recreate_a_query_link(store):
     with operation_scope(
         INTERNAL_OPERATION_TYPES["canonical-store-mutation"], initiator=Initiator.INTERNAL
     ):
-        store.backend.commit_erasure({record.id: record.incarnation_id})
+        store.database.commit_erasure({record.id: record.incarnation_id})
     result = store.record_return(
         response_id="resp_erased", occurrence=_occurrence(), links=links, now=NOW
     )
     assert result["credited"] == []
     assert store.get(record.id) is None
-    assert store.backend.query_occurrence_count_for_record(record.id) == 0
+    assert store.database.query_occurrence_count_for_record(record.id) == 0
 
 
 def test_source_withdrawal_keeps_surviving_memory_at_its_original_rank(store, tmp_path):
@@ -215,7 +215,7 @@ def test_recreated_text_cannot_inherit_a_response_for_the_erased_incarnation(sto
     with operation_scope(
         INTERNAL_OPERATION_TYPES["canonical-store-mutation"], initiator=Initiator.INTERNAL
     ):
-        store.backend.commit_erasure({original.id: original.incarnation_id})
+        store.database.commit_erasure({original.id: original.incarnation_id})
     recreated = store.remember(original.content, now=NOW + timedelta(minutes=1)).record
     assert recreated.id == original.id and recreated.incarnation_id != original.incarnation_id
     result = store.record_return(
@@ -252,20 +252,20 @@ def test_canonical_credit_refuses_a_busy_thread_lock_without_waiting_for_its_own
     finally:
         release.set()
         thread.join(2)
-    assert store.backend.query_occurrence_count_for_record(record.id) == 0
+    assert store.database.query_occurrence_count_for_record(record.id) == 0
 
 
 def test_failure_rolls_back_history_and_lifecycle_together(store, monkeypatch):
     from tests._helpers.sql_faults import fail_after_write
 
     record = store.remember('all canonical response state commits together', now=NOW - timedelta(days=1)).record
-    before = store.backend.read_identity_snapshot()
-    fault = fail_after_write(monkeypatch, store.backend,
+    before = store.database.read_identity_snapshot()
+    fault = fail_after_write(monkeypatch, store.database,
         matches=lambda sql, _args: sql.startswith('INSERT INTO events '), error=OSError('event write failed'))
     with pytest.raises(OSError, match='event write failed'):
         store.record_return(response_id='resp_fail', occurrence=_occurrence(), links=_links(record), now=NOW)
     assert fault.matches == 1
-    assert store.backend.read_identity_snapshot() == before
+    assert store.database.read_identity_snapshot() == before
 
 
 @pytest.mark.parametrize("enabled", [True, False])
@@ -278,7 +278,7 @@ def test_imported_return_uses_consent_without_requiring_a_corpus_index(
     from tests._helpers.records import make_created_event, make_record
 
     record = make_record("imported evidence is not a corpus occurrence", origin=Origin.IMPORTED)
-    store.backend.commit_record_events([record], [make_created_event(record.id)])
+    store.database.commit_record_events([record], [make_created_event(record.id)])
     monkeypatch.setattr(
         memory_consent,
         "consent_state",
@@ -302,7 +302,7 @@ def test_imported_return_uses_consent_without_requiring_a_corpus_index(
     )
     assert result["credited"] == []
     assert [row["memory_id"] for row in result["links"]] == ([record.id] if enabled else [])
-    assert store.backend.query_occurrence_count_for_record(record.id) == int(enabled)
+    assert store.database.query_occurrence_count_for_record(record.id) == int(enabled)
 
 
 def test_concurrent_returns_share_one_credit_interval(store):
@@ -321,4 +321,4 @@ def test_concurrent_returns_share_one_credit_interval(store):
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(record_response, ["one", "two"]))
     assert sum(len(result["credited"]) for result in results) == 1
-    assert store.backend.query_occurrence_count_for_record(record.id) == 2
+    assert store.database.query_occurrence_count_for_record(record.id) == 2

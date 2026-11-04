@@ -20,7 +20,7 @@ def test_full_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monk
     from daecore_core import sqlcipher
 
     from daecore.memory.assurance_provider import inspect_memory_lifecycle_full
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.schema import (
@@ -30,7 +30,7 @@ def test_full_inspection_keeps_records_and_events_in_one_snapshot(tmp_path, monk
     from daecore.security.key_material import derive_memory_key
 
     master = b'm' * 32
-    writer = SqlcipherBackend(tmp_path / 'projects' / 'default', derive_memory_key(master))
+    writer = CanonicalDatabase(tmp_path / 'projects' / 'default', derive_memory_key(master))
     now = datetime(2026, 9, 26, tzinfo=UTC)
 
     def append(text):
@@ -71,7 +71,7 @@ def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_
     from datetime import timedelta
 
     from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.index_projection import project_record, remove_record
     from daecore.memory.projection_outbox import OutboxDrainer
     from daecore.memory.records.contracts import MemoryEventType
@@ -84,11 +84,11 @@ def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_
     now = datetime(2026, 9, 26, tzinfo=UTC)
     content = 'A retired memory must leave the searchable population.'
     record = MemoryRecord(id=memory_id(content), content=content, created_at=now, updated_at=now)
-    backend = SqlcipherBackend(tmp_path / 'memory', b'r' * 32)
+    database = CanonicalDatabase(tmp_path / 'memory', b'r' * 32)
     index = connections.open_db(tmp_path / 'index.db')
     try:
         chunk_projection.init_schema(index, embed_dim=3)
-        backend.commit_remember(record, MemoryEvent(record_id=record.id,
+        database.commit_remember(record, MemoryEvent(record_id=record.id,
                                 event_type=MemoryEventType.CREATED, created_at=now))
         project_record(index, record, [1.0, 0.0, 0.0])
         index.commit()
@@ -98,11 +98,11 @@ def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_
 
         retired = replace(record, invalid_at=now + timedelta(seconds=1), updated_at=now + timedelta(seconds=1),
                           succession=TERMINAL_SUCCESSION)
-        backend.commit_correction([retired], [MemoryEvent(record_id=record.id,
+        database.commit_correction([retired], [MemoryEvent(record_id=record.id,
                                   event_type=MemoryEventType.SUPERSEDED, created_at=retired.updated_at)])
-        pending, = backend.pending_projection()
+        pending, = database.pending_projection()
         assert pending.op == 'upsert'
-        inspection = inspect_memory_connection(backend._connection(), record_count=1, projection_outbox_count=1)
+        inspection = inspect_memory_connection(database._connection(), record_count=1, projection_outbox_count=1)
         assert inspection.consistency_faults == 0
 
         def project(current):
@@ -113,13 +113,13 @@ def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_
             remove_record(index, record_id)
             index.commit()
 
-        drainer = OutboxDrainer(backend, project=project, remove=remove)
+        drainer = OutboxDrainer(database, project=project, remove=remove)
         assert drainer.drain_once() == 1
-        assert backend.pending_projection() == []
+        assert database.pending_projection() == []
         assert index.execute('SELECT COUNT(*) FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == 0
     finally:
         index.close()
-        backend.close()
+        database.close()
 
 
 def _connection_with_record(
@@ -326,7 +326,7 @@ def test_forgetting_a_superseded_memory_leaves_a_coherent_store(tmp_path) -> Non
 
         assert store.get(target.id) is None
         inspection = inspect_memory_connection(
-            store.backend._connection(), record_count=0, projection_outbox_count=0,
+            store.database._connection(), record_count=0, projection_outbox_count=0,
         )
         assert inspection.consistency_faults == 0
     finally:

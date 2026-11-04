@@ -28,7 +28,7 @@ def test_current_route_and_each_reason_are_independent(store):
     a, b, c = [_save(store, text) for text in ('Use port 3001.', 'Use port 3002.', 'Use port 3003.')]
     first = _replace(store, a, b, 'First decision.')
     second = _replace(store, b, c, 'Second decision.', day=2)
-    with store.backend.query_snapshot() as reader:
+    with store.database.query_snapshot() as reader:
         read = MemoryRead(reader)
         facts = read.facts(reader.observe_record(a.id))
         assert facts['current'] is False
@@ -47,7 +47,7 @@ def test_reused_winner_and_deliberate_return_keep_distinct_decisions(store):
     first = _replace(store, a, b, 'Choose B.')
     _replace(store, c, b, 'C agrees with B.', day=2)
     last = _replace(store, b, a, 'Choose A again.', day=3)
-    with store.backend.query_snapshot() as reader:
+    with store.database.query_snapshot() as reader:
         read = MemoryRead(reader)
         facts = read.facts(reader.observe_record(a.id))
         assert facts['current'] is True
@@ -62,7 +62,7 @@ def test_canceled_detour_does_not_look_like_an_effective_correction(store):
     a, b = [_save(store, text) for text in ('Original wording.', 'Accidentally chosen wording.')]
     operation = _replace(store, a, b, 'Mistaken decision.')
     revert_correction(store, operation['correction_id'], now=NOW + timedelta(days=2))
-    with store.backend.query_snapshot() as reader:
+    with store.database.query_snapshot() as reader:
         read = MemoryRead(reader)
         assert 'correction' not in read.facts(reader.observe_record(a.id))
         assert 'correction' not in read.facts(reader.observe_record(b.id))
@@ -75,7 +75,7 @@ def test_wide_merge_relationships_are_exact_and_pageable_without_bodies(store):
     merged = merge_records(store, [record.id for record in targets], winner=winner, reason='One shared decision.',
                            now=NOW + timedelta(days=1),
                            expected_revisions=reviewed_revisions(store, [r.id for r in targets], winner=winner))
-    with store.backend.query_snapshot() as reader:
+    with store.database.query_snapshot() as reader:
         read = MemoryRead(reader)
         record = reader.get_record(winner.id)
         summary = read.summary(record)
@@ -93,9 +93,9 @@ def test_erased_intermediate_keeps_the_surviving_route_separate_from_the_old_dec
     first = _replace(store, a, b, 'The first decision.')
     _replace(store, b, c, 'The second decision.', day=2)
     with store._locked():
-        store.backend.commit_erasure({b.id: b.incarnation_id})
+        store.database.commit_erasure({b.id: b.incarnation_id})
     assert store.get(a.id).superseded_by == c.id
-    with store.backend.query_snapshot() as reader:
+    with store.database.query_snapshot() as reader:
         read = MemoryRead(reader)
         lineage = read.lineage(reader.get_record(c.id))
         assert lineage['relationships_total'] == 1
@@ -112,9 +112,9 @@ def test_legacy_link_survives_without_an_invented_correction_reason(store):
 
     current = make_record('Current legacy wording.')
     prior = make_record('Old legacy wording.', successor=current)
-    store.backend.commit_record_events([prior, current], [make_created_event(record.id, at=record.created_at)
+    store.database.commit_record_events([prior, current], [make_created_event(record.id, at=record.created_at)
                                                         for record in (prior, current)])
-    with store.backend.query_snapshot() as reader:
+    with store.database.query_snapshot() as reader:
         read = MemoryRead(reader)
         summary = read.facts(reader.observe_record(current.id))['correction']
         assert summary['events'] == [] and summary['events_total'] == 0
@@ -127,7 +127,7 @@ def test_legacy_link_survives_without_an_invented_correction_reason(store):
 def test_one_known_corroborating_origin_survives_an_unknown_first_origin(store):
     first = store.remember('A statement later saved in a known workspace.').record
     store.remember(first.content, workspace_id='ws-later')
-    with store.backend.query_snapshot() as reader:
+    with store.database.query_snapshot() as reader:
         facts = MemoryRead(reader).facts(reader.observe_record(first.id))
         assert facts['workspace_id'] is None
         assert facts['origin_workspace_ids'] == ['ws-later']

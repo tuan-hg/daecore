@@ -109,7 +109,7 @@ def test_memory_a_due_forget_will_erase_is_never_read(served):
     target = stored(served.store, citing)
     with operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
         schedule_forget(served.config, plan_forget(served.config, reference=target, now=asked), now=asked)
-    applied = served.store.backend.erasure_generation_floor()
+    applied = served.store.database.erasure_generation_floor()
 
     report = build_memory_health(store=served.store)
     assert report['citations']['state'] == 'unavailable' and 'forget' in report['citations']['error']
@@ -117,7 +117,7 @@ def test_memory_a_due_forget_will_erase_is_never_read(served):
     # MCP health reads through the same owner and leaves the block out.
     assert 'citations' not in _call(served.tools['health'])
     # Reading applied nothing; erasing stays with the forget's own sweep.
-    assert served.store.backend.erasure_generation_floor() == applied
+    assert served.store.database.erasure_generation_floor() == applied
     assert served.store.get(target) is not None
 
 

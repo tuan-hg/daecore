@@ -49,7 +49,7 @@ def test_read_uses_current_complete_observations_and_current_policy(installed_wo
         def read():
             with closing(open_db_readonly(config.index_path, allow_wal=True, metadata_only=True)) as index:
                 index.execute('BEGIN')
-                with store.backend.query_snapshot() as reader:
+                with store.database.query_snapshot() as reader:
                     view = read_name_support(reader, index, boot_id=boot)
                     return view.missing(reader.get_record(record.id))
 

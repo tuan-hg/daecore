@@ -55,7 +55,7 @@ def test_scheduled_erasure_preserves_a_later_predecessors_current_successor(tmp_
         assert after.memory_revision != before.memory_revision
         assert after.record.succession == SuccessionEndpoint('successor', c.id, c.incarnation_id)
         assert resolve_successor(after.record, store.get).last_available.id == c.id
-        history = store.backend.correction_events(original['correction_id'])
+        history = store.database.correction_events(original['correction_id'])
         assert history[0].metadata['winner_erased'] is True and history[0].metadata['winner_id'] is None
         assert history[0].metadata[ERASURE_SUCCESSION_KEY] == after.record.succession.to_dict()
         assert history[0].reason == 'The configuration changed.'
@@ -214,7 +214,7 @@ def test_interrupted_erasure_keeps_routing_for_restart_convergence(tmp_path, mon
         _replace(store, b, c, 2)
         before = store.observe(a.id)
         with monkeypatch.context() as fault:
-            fail_after_write(fault, store.backend,
+            fail_after_write(fault, store.database,
                              matches=lambda sql, _params: sql.startswith('DELETE FROM records '),
                              error=OSError('interrupted after canonical deletion'))
             with pytest.raises(OSError, match='interrupted after canonical deletion'):

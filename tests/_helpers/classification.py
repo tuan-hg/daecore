@@ -67,8 +67,8 @@ def label_owed(store, *, classifier: FakeClassifier, index_path: Path | str | No
     assert current_contract() == classifier.contract_digest, 'stage the classifier with use_classifier first'
 
     config = SimpleNamespace(index_path=Path(index_path) if index_path is not None
-                             else Path(store.backend.memory_dir) / 'no-index.db')
-    labeler = Labeler(config, store, store.backend.projection_worker_backend(),
+                             else Path(store.database.memory_dir) / 'no-index.db')
+    labeler = Labeler(config, store, store.database.projection_worker_database(),
                       load_classifier=lambda: classifier)
     labeled = 0
     try:

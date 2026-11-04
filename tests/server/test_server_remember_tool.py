@@ -56,7 +56,7 @@ def test_one_store_belongs_to_the_active_serving_home():
     serving = get_context()
     store = serving.memory_store()
     assert store is serving.memory_store()
-    assert store.backend.memory_dir == paths.home() / 'projects' / 'default'
+    assert store.database.memory_dir == paths.home() / 'projects' / 'default'
 
 
 @pytest.mark.parametrize('name,subtype', [('Claude Code', 'claude-code'), ('Codex CLI', 'codex-cli')])
@@ -262,7 +262,7 @@ def test_unavailable_changed_replay_keeps_identifiers_and_correction_details_red
     store = get_context().memory_store()
     record = store.get(stored(store, original['id']))
     with store._locked():
-        store.backend.commit_erasure({record.id: record.incarnation_id})
+        store.database.commit_erasure({record.id: record.incarnation_id})
     replay = write('Erase the result, including its correction disclosure.')
     assert replay['retry'] == {'replayed': True, 'result_availability': 'unavailable'}
     assert 'id' not in replay
@@ -461,7 +461,7 @@ def test_a_replacement_reaches_the_worker_only_after_the_final_commit(monkeypatc
         # The former gap between mint and correction is now one uncommitted
         # transaction. The actual worker has its own connection and cannot
         # observe or publish that replacement until the outcome commits.
-        with closing(store.backend.projection_worker_backend()) as worker:
+        with closing(store.database.projection_worker_database()) as worker:
             assert worker.get_record(result.record.id) is None
             assert result.record.id not in {item.record_id for item in worker.pending_projection()}
         return result
@@ -476,7 +476,7 @@ def test_a_replacement_reaches_the_worker_only_after_the_final_commit(monkeypatc
     winner = stored(store, packet['id'])
     assert store.get(winner).is_current
     assert not store.get(target.id).is_current
-    assert winner in {item.record_id for item in store.backend.pending_projection() if item.op == 'upsert'}
+    assert winner in {item.record_id for item in store.database.pending_projection() if item.op == 'upsert'}
 
 
 def test_neighbors_are_compact_with_closeness_and_openings_cut_at_a_word():

@@ -352,13 +352,13 @@ def test_erasing_a_cited_memory_preserves_received_history_order(homes):
     outcome, sent = homes.receive()
     assert outcome.ok and sent['ok'], outcome.to_dict()
     with homes.receiving() as config, closing(MemoryStore(config)) as store:
-        conn = store.backend._connection()
+        conn = store.database._connection()
         before = list(conn.execute('SELECT rowid, event_id FROM events WHERE record_id=? ORDER BY rowid',
                                    (subject.id,)))
         arrival = next(event for event in store.subject_events_for_record(subject.id)
                        if event.event_type.value == 'arrived')
         with store._locked():
-            store.backend.commit_erasure({evidence.id: evidence.incarnation_id})
+            store.database.commit_erasure({evidence.id: evidence.incarnation_id})
         after = list(conn.execute('SELECT rowid, event_id FROM events WHERE record_id=? ORDER BY rowid',
                                   (subject.id,)))
         assert [tuple(row) for row in after] == [tuple(row) for row in before]

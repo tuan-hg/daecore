@@ -26,8 +26,8 @@ def store(tmp_path):
 
 
 def _labeler(store, classifier, **kwargs) -> Labeler:
-    config = SimpleNamespace(index_path=Path(store.backend.memory_dir) / 'no-index.db')
-    return Labeler(config, store, store.backend.projection_worker_backend(),
+    config = SimpleNamespace(index_path=Path(store.database.memory_dir) / 'no-index.db')
+    return Labeler(config, store, store.database.projection_worker_database(),
                    load_classifier=lambda: classifier, **kwargs)
 
 
@@ -78,8 +78,8 @@ def test_nothing_due_never_loads_the_classifier(store, monkeypatch):
         loads.append(1)
         return classifier
 
-    labeler = Labeler(SimpleNamespace(index_path=Path(store.backend.memory_dir) / 'no-index.db'), store,
-                      store.backend.projection_worker_backend(), load_classifier=load)
+    labeler = Labeler(SimpleNamespace(index_path=Path(store.database.memory_dir) / 'no-index.db'), store,
+                      store.database.projection_worker_database(), load_classifier=load)
     try:
         assert labeler.label_batch().planned == 0
         assert loads == []
@@ -113,9 +113,9 @@ def test_an_erasure_while_a_batch_classifies_drops_the_whole_batch(store, monkey
         def classify_batch(self, texts, *, on_progress=None):
             results = super().classify_batch(texts)
             # Erasure completes after the labeler read its inputs.
-            store.backend.commit_erasure(
+            store.database.commit_erasure(
                 {record.id: record.incarnation_id},
-                erasure_generation=store.backend.erasure_generation_floor() + 1,
+                erasure_generation=store.database.erasure_generation_floor() + 1,
             )
             return results
 
@@ -139,9 +139,9 @@ def test_erasure_removes_the_labels_of_the_erased_text(store, monkeypatch):
     erased = store.remember('A memory that goes.').record
     assert label_owed(store, classifier=classifier) == 2
 
-    store.backend.commit_erasure(
+    store.database.commit_erasure(
         {erased.id: erased.incarnation_id},
-        erasure_generation=store.backend.erasure_generation_floor() + 1,
+        erasure_generation=store.database.erasure_generation_floor() + 1,
     )
 
     remaining = store.facet_labels([_digest(kept), _digest(erased)], contract=classifier.contract_digest)
@@ -155,15 +155,15 @@ def test_erasure_clears_all_derived_labels_when_the_input_binding_is_unknown(sto
     erased = store.remember('The erased text has a damaged input binding.').record
     kept = store.remember('This separate memory remains canonical.').record
     assert label_owed(store, classifier=classifier) == 2
-    conn = store.backend._connection()
+    conn = store.database._connection()
     if corruption == 'fingerprint':
         conn.execute('UPDATE records SET classifier_input_digest=? WHERE id=?', (b'x' * 32, erased.id))
     else:
         conn.execute('UPDATE records SET payload=? WHERE id=?', ('{}', erased.id))
     conn.commit()
-    store.backend.commit_erasure(
+    store.database.commit_erasure(
         {erased.id: erased.incarnation_id},
-        erasure_generation=store.backend.erasure_generation_floor() + 1,
+        erasure_generation=store.database.erasure_generation_floor() + 1,
     )
     assert store.facet_labels([_digest(kept), _digest(erased)], contract=classifier.contract_digest) == {}
     assert store.get(kept.id).content == kept.content
@@ -205,7 +205,7 @@ def test_an_unreconstructable_corpus_input_backs_off_without_starving_later_text
 
     classifier = FakeClassifier()
     use_classifier(monkeypatch, classifier)
-    index = Path(store.backend.memory_dir) / 'no-index.db'
+    index = Path(store.database.memory_dir) / 'no-index.db'
     with connections.open_db(index) as conn:
         chunk_projection.init_schema(conn)
         for text in ('A damaged binding.', 'A healthy section.'):
@@ -344,7 +344,7 @@ def test_background_service_reports_owed_work_and_wakes_for_new_text(store, monk
         store.remember('A second input arrives while the worker is idle.')
         service.notify()
         completed(2)
-        assert store.backend.facet_label_count() == 2
+        assert store.database.facet_label_count() == 2
     finally:
         service.stop()
     assert classifier.released == 1

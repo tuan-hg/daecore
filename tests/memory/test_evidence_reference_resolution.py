@@ -86,7 +86,7 @@ def test_memory_abbreviations_ignore_holds_and_reconsider_released_records(store
         inspect_evidence(prefix, store=store)
     assert set(ambiguous.value.matches) == {visible.id, hidden.id}
 
-    conn = store.backend._connection()
+    conn = store.database._connection()
     raw = conn.execute('SELECT payload FROM records WHERE id=?', (hidden.id,)).fetchone()[0]
     create_hold(conn, record_id=hidden.id, raw_payload=raw,
                 failure=PayloadFailure('payload_schema_invalid', hidden.schema_version),
@@ -124,7 +124,7 @@ def test_correction_prefixes_filter_holds_before_ambiguity_and_the_match_limit(s
         monkeypatch.setattr('daecore.memory.correction.new_correction_id', lambda value=correction_id: value)
         supersede_record(store, target.id, reason='The source changed.', expected_revisions=reviewed_revisions(store, target.id))
         if number < 7:
-            conn = store.backend._connection()
+            conn = store.database._connection()
             raw = conn.execute('SELECT payload FROM records WHERE id=?', (target.id,)).fetchone()[0]
             create_hold(conn, record_id=target.id, raw_payload=raw,
                         failure=PayloadFailure('payload_schema_invalid', target.schema_version),

@@ -12,7 +12,7 @@ from typing import Any
 
 from daecore import exception_text, file_probe
 from daecore._exclusive_lock import lock_contended
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.canonical.errors import (
     DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
     DEFAULT_LOCK_TIMEOUT_SECONDS,
@@ -93,7 +93,7 @@ def ensure_master_key_provisioned(config) -> None:
     provisioned material resolves get-only. The index build calls this BEFORE
     its first index open: the index key derives get-only from the same master,
     so resolving the index key first would cache a machine-derived key while
-    the mid-build store bootstrap seals a strong-backend master — one home,
+    the mid-build store bootstrap seals a strong-database master — one home,
     two keys, and the next process cannot open the index it just built.
     """
     _resolve_memory_store_key(config, create=True)
@@ -199,7 +199,7 @@ class MemoryStore:
             )
         elif not create and not file_probe.path_exists(store_dir / 'store.enc'):
             raise StoreNotProvisionedError(str(store_dir))
-        self._backend = SqlcipherBackend(
+        self._database = CanonicalDatabase(
             store_dir,
             encryption_key,
             mode='recovery-ro' if recovery_ro else 'active',
@@ -240,7 +240,7 @@ class MemoryStore:
                 self._converge_erasure_before_use(config)
             except BaseException as exc:
                 # The caller never receives this object. Its exception can
-                # retain the backend through a traceback during rollback.
+                # retain the database through a traceback during rollback.
                 try:
                     self.close()
                 except Exception as cleanup_error:  # noqa: BLE001 - preserve the construction failure
@@ -267,24 +267,24 @@ class MemoryStore:
             ensure_erasure_ready(config, store=self)
 
     def close(self) -> None:
-        """Release backend-owned database resources."""
-        self._backend.close()
+        """Release database-owned database resources."""
+        self._database.close()
 
     def read_identity_snapshot(self) -> dict[str, object]:
         """Read semantic store identity without exposing key material."""
-        return dict(self._backend.read_identity_snapshot())
+        return dict(self._database.read_identity_snapshot())
 
     def backup_to(self, destination: Path | str) -> Path:
         """Create a consistent encrypted snapshot without exposing the key."""
-        return self._backend.backup_to(destination)
+        return self._database.backup_to(destination)
 
     # ------------------------------------------------------------------
-    # Public backend handle for atomic store operations and projection workers.
+    # Public database handle for atomic store operations and projection workers.
     # ------------------------------------------------------------------
 
     @property
-    def backend(self):
-        return self._backend
+    def database(self):
+        return self._database
 
     def configure_similar_memory_probe(
         self,
@@ -310,15 +310,15 @@ class MemoryStore:
 
     @property
     def memory_dir(self):
-        return self._backend.memory_dir
+        return self._database.memory_dir
 
     @property
     def repo_root(self):
-        return self._backend.repo_root
+        return self._database.repo_root
 
     @property
     def lock_path(self):
-        return self._backend.lock_path
+        return self._database.lock_path
 
     # ------------------------------------------------------------------
     # Locking — lives here so test patches on store._locked /
@@ -365,7 +365,7 @@ class MemoryStore:
         from daecore.memory.canonical.access_lock import store_access
         from daecore.memory.publication import mutation_publication
 
-        publication = (mutation_publication(self.authority_config, self._backend,
+        publication = (mutation_publication(self.authority_config, self._database,
                                             timeout_seconds=self.lock_timeout_seconds if deadline is None else remaining())
                        if self._check_exclusions_on_write else nullcontext())
         with publication, store_access(
@@ -378,7 +378,7 @@ class MemoryStore:
 
     @contextmanager
     def _locked_store(self, *, timeout_seconds: float | None = None):
-        self._backend._ensure_dir()
+        self._database._ensure_dir()
         deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
         if not self._thread_lock.acquire(timeout=-1 if timeout_seconds is None else timeout_seconds):
             raise MemoryStoreLockTimeout('timed out waiting for the in-process memory writer')
@@ -425,17 +425,17 @@ class MemoryStore:
             self._thread_lock.release()
 
     def list_events(self) -> list[MemoryEvent]:
-        return self._backend.list_events()
+        return self._database.list_events()
 
     def subject_events_for_record(self, record_id: str) -> list[MemoryEvent]:
         """Index-served read of the events this record is the SUBJECT of."""
-        return self._backend.subject_events_for_record(record_id)
+        return self._database.subject_events_for_record(record_id)
 
     def subject_events_for_records(
         self, record_ids: Iterable[str],
     ) -> dict[str, list[MemoryEvent]]:
         """One index-served read of the events each record is the SUBJECT of."""
-        return self._backend.subject_events_for_records(record_ids)
+        return self._database.subject_events_for_records(record_ids)
 
     def pending_projection_observations(self, *, limit: int | None = None) -> list[ObservedMemory]:
         """Pending bodies and tokens from one committed snapshot.
@@ -454,8 +454,8 @@ class MemoryStore:
         # Keep normal lazy provisioning/admission, but never let a public
         # observation borrow an unfinished writer transaction. A token for
         # rolled-back state could otherwise match an unrelated later edit.
-        self._backend._connection()
-        with self._backend.query_snapshot(frozen=True) as reader:
+        self._database._connection()
+        with self._database.query_snapshot(frozen=True) as reader:
             yield reader
 
     # ------------------------------------------------------------------
@@ -478,11 +478,11 @@ class MemoryStore:
     def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
         """Reverse supersession edge — records superseded BY ``record_id``.
 
-        Reads the durable backend (chain edges are committed at supersede);
+        Reads the durable database (chain edges are committed at supersede);
         inspection uses it to show what a memory replaced. Returns
         terminal/superseded rows; never the record itself.
         """
-        return self._backend.predecessors_of(record_id)
+        return self._database.predecessors_of(record_id)
 
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
         return self._engine.list_records(include_inactive=include_inactive)
@@ -536,7 +536,7 @@ class MemoryStore:
         # caller's transaction, which can still roll back after this method
         # returns; its owner retains the same cleanup until the final commit.
         with self._similar_memory_scope() as discard_hint:
-            invocation = current_invocation(self._backend)
+            invocation = current_invocation(self._database)
             if invocation is not None and discard_hint is not None:
                 invocation.on_rollback(discard_hint)
             return self._engine.remember(
@@ -557,11 +557,11 @@ class MemoryStore:
 
     def has_records(self) -> bool:
         """Whether any memory identity exists, without decoding record bodies."""
-        return self.backend.has_records()
+        return self.database.has_records()
 
     def delivered_query(self, occurrence_id: str) -> dict[str, Any] | None:
         """One retained delivered-query occurrence with its result links."""
-        return self.backend.query_occurrence(occurrence_id)
+        return self.database.query_occurrence(occurrence_id)
 
     @_canonical_store_mutation
     def record_return(
@@ -609,14 +609,14 @@ class MemoryStore:
     @_canonical_store_mutation
     def commit_name_observations(self, capture, observations, *, cancelled=None) -> int | None:
         with self._locked():
-            return self._backend.commit_name_observations(capture.targets, observations,
+            return self._database.commit_name_observations(capture.targets, observations,
                                                          erasure_generation=capture.erasure_generation,
                                                          history_revision=capture.history_revision, cancelled=cancelled)
 
     @_canonical_store_mutation
     def invalidate_name_observations(self, capture) -> int | None:
         with self._locked():
-            return self._backend.invalidate_name_observations(history_revision=capture.history_revision)
+            return self._database.invalidate_name_observations(history_revision=capture.history_revision)
 
     # Classifier labels: derived results keyed by the exact text they describe.
 
@@ -625,7 +625,7 @@ class MemoryStore:
 
         Reads on a pooled query connection, never the writer's.
         """
-        with self._backend.query_snapshot(frozen=True) as reader:
+        with self._database.query_snapshot(frozen=True) as reader:
             return reader.facet_labels(digests, contract=contract)
 
     @_canonical_store_mutation
@@ -635,7 +635,7 @@ class MemoryStore:
     ) -> int | None:
         """Store a batch's labels and failures; None when an erasure completed since it was planned."""
         with self._locked():
-            return self._backend.commit_facet_labels(
+            return self._database.commit_facet_labels(
                 labels, failures, contract=contract, erasure_generation=erasure_generation, now=now,
                 installation_generation=installation_generation,
             )
@@ -644,7 +644,7 @@ class MemoryStore:
     def purge_facet_labels(self) -> int:
         """Remove every label and retry row; returns how many labels went."""
         with self._locked():
-            return self._backend.purge_facet_labels()
+            return self._database.purge_facet_labels()
 
     @_canonical_store_mutation
     def update_citations(

@@ -172,7 +172,7 @@ def test_link_filters_share_phrase_attribution_order_and_count_semantics(served)
 def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(served, monkeypatch, surface):
     from concurrent.futures import ThreadPoolExecutor
 
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
@@ -183,7 +183,7 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     memory = _remember(served, 'A note whose support changes during the read.')
     reports = ['links', 'citations', 'labels', 'attribution']
     baseline = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=reports)
-    attach = SqlcipherBackend.attach_query_snapshot
+    attach = CanonicalDatabase.attach_query_snapshot
     changed = False
 
     def add_citation():
@@ -202,7 +202,7 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
                 worker.submit(add_citation).result(timeout=10)
         return attach(reader, connection, **kwargs)
 
-    monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', racing)
+    monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', racing)
     tool = served.browse if surface == 'browse' else served.stats
     filters = {'id_prefix': ['mem_']}
     if surface != 'stats':
@@ -478,9 +478,9 @@ def test_a_busy_index_leaves_memory_counts_exact(served, graph, monkeypatch):
 
 
 def test_optional_link_counts_do_not_hide_a_population_change(served, graph, monkeypatch):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
 
-    attach = SqlcipherBackend.attach_query_snapshot
+    attach = CanonicalDatabase.attach_query_snapshot
     attempted = []
 
     def changed(reader, conn, **kwargs):
@@ -488,7 +488,7 @@ def test_optional_link_counts_do_not_hide_a_population_change(served, graph, mon
         attempted.append(True)
         return attach(reader, conn, **kwargs)
 
-    monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', changed)
+    monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', changed)
     packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['links'])
     # Repeated changes still refuse rather than publish mixed or partial counts.
     assert len(attempted) > 1

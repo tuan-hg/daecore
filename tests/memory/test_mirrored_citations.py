@@ -56,7 +56,7 @@ def _reference_rows(cfg) -> set[tuple[str, ...]]:
     with closing(MemoryStore(cfg)) as store:
         return {
             tuple(str(value) for value in row)
-            for row in store.backend._connection().execute(
+            for row in store.database._connection().execute(
                 'SELECT owner_kind, owner_id, owner, target_id FROM durable_reference_index'
             )
         }
@@ -83,7 +83,7 @@ def test_a_citation_of_mirrored_memory_is_a_locator_into_its_note_file(tmp_path,
         ('record', record.id, 'body', mirror.id),
     }
     with closing(MemoryStore(cfg)) as store:
-        row = store.backend._connection().execute(
+        row = store.database._connection().execute(
             "SELECT document_id FROM canonical_citations WHERE owner_kind = 'record' AND owner_id = ?", (record.id,),
         ).fetchone()
         assert row[0] == document_id(scope, 'raw_memories.md')
@@ -164,18 +164,18 @@ def test_a_rebuilt_reference_index_holds_exactly_the_rows_its_writers_recorded(t
             expected_revisions=reviewed_revisions(store, stale.id),
         )
         citations_sql = 'SELECT * FROM canonical_citations ORDER BY edge_id'
-        citation_rows = [tuple(row) for row in store.backend._connection().execute(citations_sql)]
+        citation_rows = [tuple(row) for row in store.database._connection().execute(citations_sql)]
         assert len(citation_rows) == 2
     written = _reference_rows(cfg)
     assert not any(row[3].startswith('doc_') for row in written)
     assert {row[2] for row in written if row[3] == mirror.id} == {'body', 'correction'}
 
     with closing(MemoryStore(cfg)) as store:
-        conn = store.backend._connection()
+        conn = store.database._connection()
         conn.execute('DELETE FROM durable_reference_index')
         conn.execute('DELETE FROM canonical_citations')
         conn.execute("DELETE FROM runtime_state WHERE key = 'durable_reference_index_revision'")
         conn.commit()
     assert _reference_rows(cfg) == written
     with closing(MemoryStore(cfg)) as store:
-        assert [tuple(row) for row in store.backend._connection().execute(citations_sql)] == citation_rows
+        assert [tuple(row) for row in store.database._connection().execute(citations_sql)] == citation_rows

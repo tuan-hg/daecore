@@ -170,7 +170,7 @@ def _erasure_admitted_batches(root_config: Config, store, batches):
 
     snapshot = erasure_admission(
         daecore_home_for(root_config),
-        generation_floor=store.backend.erasure_generation_floor(),
+        generation_floor=store.database.erasure_generation_floor(),
         key_config=root_config,
     )
     for batch in batches:

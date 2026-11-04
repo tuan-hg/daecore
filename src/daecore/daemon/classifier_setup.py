@@ -22,7 +22,7 @@ def label_count(config) -> int:
     except StoreNotProvisionedError:
         return 0
     with closing(store):
-        return store.backend.facet_label_count()
+        return store.database.facet_label_count()
 
 
 def reconcile_absence(config):
@@ -63,7 +63,7 @@ def wait_for_labels(config) -> int:
 
     try:
         with closing(MemoryStore(config, create=False, recovery_ro=True)) as store:
-            counter = Labeler(config, None, store.backend)
+            counter = Labeler(config, None, store.database)
             previous = None
             while True:
                 owed = counter.owed()

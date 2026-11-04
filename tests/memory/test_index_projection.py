@@ -56,8 +56,8 @@ def test_projection_convergence_clears_obsolete_memory_metadata_without_reembedd
 
     with closing(MemoryStore(config, encryption_key=b'p' * 32)) as store:
         set_exact_record_state(store, [record])
-        for obligation in store.backend.pending_projection():
-            store.backend.complete_projection(obligation.seq)
+        for obligation in store.database.pending_projection():
+            store.database.complete_projection(obligation.seq)
         with offline_store_operation(INTERNAL_OPERATION_TYPES['runtime-update']) as context:
             result = converge_projection(config, store, fence=SimpleNamespace(operation_context=context),
                                          embed_fn=unexpected_embedding)
@@ -84,7 +84,7 @@ def test_offline_convergence_withdraws_a_quarantined_memory_and_keeps_its_hold(t
                 index.commit()
         raw = json.dumps({**record.to_dict(), 'origin': 'broken-origin'})
         with store._locked():
-            conn = store.backend._connection()
+            conn = store.database._connection()
             conn.execute('UPDATE records SET payload=? WHERE id=?', (raw, record.id))
             create_hold(conn, record_id=record.id, raw_payload=raw,
                         failure=PayloadFailure('payload_schema_invalid', record.schema_version),
@@ -94,8 +94,8 @@ def test_offline_convergence_withdraws_a_quarantined_memory_and_keeps_its_hold(t
             converge_projection(config, store, fence=SimpleNamespace(operation_context=context),
                                 embed_fn=lambda _texts: pytest.fail('held content must not be embedded'))
         # The hold is doctor's to repair; releasing it republishes the memory.
-        assert store.backend.pending_projection() == []
-        assert store.backend.is_record_held(record.id)
+        assert store.database.pending_projection() == []
+        assert store.database.is_record_held(record.id)
     with closing(connections.open_db_readonly(config.index_path)) as conn:
         assert conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == 0
 

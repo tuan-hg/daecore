@@ -49,7 +49,7 @@ def _record_return(store: MemoryStore, occurrence_id: str, records) -> None:
 
 
 def _erase(store: MemoryStore, records) -> None:
-    store.backend.commit_erasure({
+    store.database.commit_erasure({
         record.id: record.incarnation_id for record in records
     })
 
@@ -111,10 +111,10 @@ def test_historical_corpus_link_preserves_its_delivered_occurrence(tmp_path) -> 
     assert occurrence['occurrence_id'] == 'occ-corpus-history'
     assert [link['memory_id'] for link in occurrence['links']] == [corpus_id]
 
-    store.backend.commit_query_result_link_removal([corpus_id])
+    store.database.commit_query_result_link_removal([corpus_id])
     assert store.delivered_query('occ-corpus-history') is None
     # Source publication retries can repeat the exact withdrawal safely.
-    store.backend.commit_query_result_link_removal([corpus_id])
+    store.database.commit_query_result_link_removal([corpus_id])
     assert store.delivered_query('occ-corpus-history') is None
 
 
@@ -138,7 +138,7 @@ def test_source_withdrawal_link_and_occurrence_roll_back_together(tmp_path) -> N
         }],
         now=at,
     )
-    conn = store.backend._connection()
+    conn = store.database._connection()
     conn.execute(
         "CREATE TRIGGER refuse_source_occurrence_delete "
         "BEFORE DELETE ON query_occurrences BEGIN "
@@ -147,7 +147,7 @@ def test_source_withdrawal_link_and_occurrence_roll_back_together(tmp_path) -> N
     conn.commit()
 
     with pytest.raises(Exception, match='injected source occurrence failure'):
-        store.backend.commit_query_result_link_removal([corpus_id])
+        store.database.commit_query_result_link_removal([corpus_id])
 
     occurrence = store.delivered_query('occ-source-rollback')
     assert occurrence is not None
@@ -155,7 +155,7 @@ def test_source_withdrawal_link_and_occurrence_roll_back_together(tmp_path) -> N
 
     conn.execute('DROP TRIGGER refuse_source_occurrence_delete')
     conn.commit()
-    store.backend.commit_query_result_link_removal([corpus_id])
+    store.database.commit_query_result_link_removal([corpus_id])
     assert store.delivered_query('occ-source-rollback') is None
 
 
@@ -163,7 +163,7 @@ def test_link_and_final_occurrence_deletion_roll_back_together(tmp_path) -> None
     store = MemoryStore(store_config(tmp_path))
     record = _remember(store, 'rollback keeps query evidence closed')
     _record_return(store, 'occ-rollback', [record])
-    conn = store.backend._connection()
+    conn = store.database._connection()
     conn.execute(
         "CREATE TRIGGER refuse_occurrence_delete "
         "BEFORE DELETE ON query_occurrences BEGIN "
@@ -189,7 +189,7 @@ def test_reading_an_existing_orphan_never_performs_cleanup(tmp_path) -> None:
     store = MemoryStore(store_config(tmp_path))
     record = _remember(store, 'read-only query history remains read-only')
     _record_return(store, 'occ-read-only', [record])
-    conn = store.backend._connection()
+    conn = store.database._connection()
     conn.execute(
         'DELETE FROM query_result_links WHERE occurrence_id = ?',
         ('occ-read-only',),
@@ -220,7 +220,7 @@ def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation,
             'native mirror removed record',
             origin=Origin.IMPORTED,
         )
-        store.backend.commit_record_events(
+        store.database.commit_record_events(
             [removed],
             [make_created_event(removed.id)],
         )
@@ -230,12 +230,12 @@ def test_bulk_record_removals_share_the_same_occurrence_rule(tmp_path, mutation,
     assert len(store.delivered_query(f'occ-{mutation}')['links']) == 2
 
     if mutation == 'mirror_removal':
-        store.backend.commit_native_mirror_removal(
+        store.database.commit_native_mirror_removal(
             'imported:codex',
             {removed.id},
         )
     else:
-        store.backend.commit_erasure({removed.id: removed.incarnation_id})
+        store.database.commit_erasure({removed.id: removed.incarnation_id})
 
     occurrence = store.delivered_query(f'occ-{mutation}')
     assert occurrence is not None
@@ -249,7 +249,7 @@ def test_erasing_other_records_preserves_links_to_held_records_that_still_exist(
     held = _remember(store, 'held record with delivered evidence')
     other = _remember(store, 'independently erased record')
     _record_return(store, 'occ-held', [held])
-    conn = store.backend._connection()
+    conn = store.database._connection()
     raw_payload = conn.execute(
         'SELECT payload FROM records WHERE id = ?', (held.id,),
     ).fetchone()[0]
@@ -265,7 +265,7 @@ def test_erasing_other_records_preserves_links_to_held_records_that_still_exist(
     )
     conn.commit()
 
-    store.backend.commit_erasure({other.id: other.incarnation_id})
+    store.database.commit_erasure({other.id: other.incarnation_id})
 
     assert conn.execute(
         'SELECT 1 FROM records WHERE id = ?', (held.id,),

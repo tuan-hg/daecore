@@ -76,7 +76,7 @@ def resolve_record_reference(
         return parsed.text
     return resolve(
         parsed.text,
-        _candidates(store.backend._connection(), "records", "id", parsed.text),
+        _candidates(store.database._connection(), "records", "id", parsed.text),
         operation=operation,
     )
 
@@ -104,7 +104,7 @@ def resolve_correction_reference(store: Any, reference: object, *, operation: st
     parsed = require_kind(reference, EvidenceKind.CORRECTION, operation=operation)
     if parsed.is_canonical:
         return parsed.text
-    return resolve(parsed.text, store.backend.matching_correction_ids(parsed.text, limit=_MATCH_LIMIT),
+    return resolve(parsed.text, store.database.matching_correction_ids(parsed.text, limit=_MATCH_LIMIT),
                    operation=operation)
 
 
@@ -133,7 +133,7 @@ def resolve_evidence_reference(
             raise UnknownEvidenceReference(
                 f"the memory store is unavailable, so {parsed.text} cannot be resolved"
             )
-        conn, table = store.backend._connection(), "records"
+        conn, table = store.database._connection(), "records"
     elif parsed.kind in (EvidenceKind.CORPUS, EvidenceKind.DOCUMENT):
         if index_conn is None:
             raise UnknownEvidenceReference(

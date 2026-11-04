@@ -98,7 +98,7 @@ def test_native_record_with_another_sources_identity_refuses_transfer(homes) -> 
         with closing(MemoryStore(load_config())) as store, canonical_mutation():
             record = store.get(seeded['imported_ids'][0])
             record.metadata['_daecore_source_id'] = 'src_' + '0' * 32
-            store.backend.commit_record_events([record], [make_created_event(record.id, at=record.updated_at)])
+            store.database.commit_record_events([record], [make_created_event(record.id, at=record.updated_at)])
     before = homes.store_sha256(homes.source)
     request, _key = new_receive_request(endpoint=Endpoint('127.0.0.1', free_port()))
     with pytest.raises(TransferRefusal) as refused:

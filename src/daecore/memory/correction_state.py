@@ -2,7 +2,7 @@
 
 Successor traversal reports why it stopped. Callers supply the record reader
 appropriate to their visibility boundary and keep their own response shapes.
-The canonical backend owns indexed relationship/event queries; this module
+The canonical database owns indexed relationship/event queries; this module
 owns their interpretation, shared with correction eligibility checks.
 """
 from __future__ import annotations
@@ -53,9 +53,9 @@ class RetirementReview:
         return self.facts.get('retirement_revision')
 
 
-def review_retirement(backend: Any, record_id: str, *, expected_revision: str | None = None) -> RetirementReview:
+def review_retirement(database: Any, record_id: str, *, expected_revision: str | None = None) -> RetirementReview:
     """Read the body state, retirement reason and path from one committed snapshot."""
-    with backend.query_snapshot(frozen=True) as reader:
+    with database.query_snapshot(frozen=True) as reader:
         first = reader.observe_record(record_id)
         require_observed_revision(first.memory_revision if first else None, expected_revision)
         if first is None:
@@ -198,7 +198,7 @@ def owns_retirement(record: MemoryRecord, event: MemoryEvent) -> bool:
 
 
 def current_memory_state(
-    backend: Any, observation, *, include_correction: bool = True, correction: MemoryEvent | None = None,
+    database: Any, observation, *, include_correction: bool = True, correction: MemoryEvent | None = None,
 ) -> dict[str, Any]:
     """Body-free current state for a changed retry or an exact retired re-save.
 
@@ -211,7 +211,7 @@ def current_memory_state(
     record = observation.record
 
     def read_available(record_id: str) -> MemoryRecord | None:
-        replacement = backend.get_record(record_id)
+        replacement = database.get_record(record_id)
         return replacement if replacement is not None and imported_record_is_eligible(replacement) else None
 
     state: dict[str, Any] = {
@@ -227,11 +227,11 @@ def current_memory_state(
     elif correction is not None:
         state.update(_correction_fact(correction))
     elif include_correction:
-        latest = backend.latest_transition_for_record(record.id)
+        latest = database.latest_transition_for_record(record.id)
         if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
             state['adoption'] = adoption_fact(latest[1])
             return state
-        latest_correction = _authored_correction(backend, record)
+        latest_correction = _authored_correction(database, record)
         if latest_correction is not None:
             state.update(_correction_fact(latest_correction))
     return state
@@ -242,12 +242,12 @@ def _correction_fact(event):
             'correction_action': 'reverted' if event.event_type == MemoryEventType.CORRECTION_REVERTED else 'applied'}
 
 
-def _authored_correction(backend, record):
+def _authored_correction(database, record):
     author = next((entry for entry in reversed(author_chain(record))
                    if entry.get('action') in ('superseded', 'reverted')), None)
     if not author or not (correction_id := author.get('correction_id')):
         return None
-    for event in reversed(backend.correction_events(correction_id)):
+    for event in reversed(database.correction_events(correction_id)):
         if _matches_authored_correction(record, author, event):
             return event
     return None

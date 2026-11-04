@@ -1,4 +1,4 @@
-"""SqlcipherBackend round-trip and lock-semantics tests."""
+"""CanonicalDatabase round-trip and lock-semantics tests."""
 from __future__ import annotations
 
 import contextvars
@@ -14,7 +14,7 @@ from tests._helpers.records import commit_test_records
 
 
 def _record_content(idx: int) -> str:
-    return f'sqlcipher backend round-trip content {idx}'
+    return f'sqlcipher database round-trip content {idx}'
 
 
 def _record_id(idx: int) -> str:
@@ -50,7 +50,7 @@ def _make_event(record_id: str, idx: int):
     )
 
 
-class SqlcipherBackendTests:
+class CanonicalDatabaseTests:
     @pytest.fixture(autouse=True)
     def _isolated_home(self, tmp_path, monkeypatch, canonical_store_authority):
         self._tmp = tmp_path
@@ -58,16 +58,16 @@ class SqlcipherBackendTests:
         control_root = tmp_path.with_name(f'{tmp_path.name}-control')
         monkeypatch.setenv('LOCALAPPDATA' if os.name == 'nt' else 'XDG_STATE_HOME', str(control_root))
 
-    def _backend(self):
-        from daecore.memory.canonical.backend import SqlcipherBackend
-        return SqlcipherBackend(self._tmp / 'memory', b'k' * 32)
+    def _database(self):
+        from daecore.memory.canonical.database import CanonicalDatabase
+        return CanonicalDatabase(self._tmp / 'memory', b'k' * 32)
 
     def test_round_trip_records_preserves_all_fields(self) -> None:
-        backend = self._backend()
+        database = self._database()
         try:
             recs = {_record_id(i): _make_record(i) for i in range(5)}
-            commit_test_records(backend, recs)
-            loaded = backend.read_records()
+            commit_test_records(database, recs)
+            loaded = database.read_records()
             assert set(loaded.keys()) == set(recs.keys())
             for rid, orig in recs.items():
                 got = loaded[rid]
@@ -85,7 +85,7 @@ class SqlcipherBackendTests:
                 # origin-workspace attribution survives the round trip
                 assert got.workspace_id == orig.workspace_id
         finally:
-            backend.close()
+            database.close()
 
     def test_health_counts_currency_backlog_and_holds_without_decoding(self):
         from dataclasses import replace
@@ -95,25 +95,25 @@ class SqlcipherBackendTests:
         from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
         from daecore.memory.records.succession import TERMINAL_SUCCESSION
 
-        backend = self._backend()
+        database = self._database()
         try:
             active, dormant, retired = [_make_record(i) for i in range(3)]
             dormant = replace(dormant, dormant_at=dormant.updated_at)
             retired = replace(retired, invalid_at=retired.updated_at, succession=TERMINAL_SUCCESSION)
-            commit_test_records(backend, [active, dormant, retired])
-            conn = backend._connection()
+            commit_test_records(database, [active, dormant, retired])
+            conn = database._connection()
             conn.execute("UPDATE records SET payload = '{' WHERE id = ?", (active.id,))
             create_hold(conn, record_id=active.id, raw_payload='{',
                         failure=PayloadFailure('payload_json_invalid', None), current_runtime_identity='test')
             conn.commit()
-            backend.enqueue_projection(active.id, 'delete')
+            database.enqueue_projection(active.id, 'delete')
             conn.execute("UPDATE projection_outbox SET attempts = ?, enqueued_at = '2026-01-01T00:00:00Z' WHERE record_id = ?",
                          (MAX_PROJECTION_ATTEMPTS, active.id))
             conn.commit()
             before = conn.total_changes
-            with patch.object(type(backend), '_decode_or_hold', side_effect=AssertionError('health decoded content')), \
-                 patch.object(type(backend), 'list_events', side_effect=AssertionError('health decoded events')):
-                counts = backend.health_counts()
+            with patch.object(type(database), '_decode_or_hold', side_effect=AssertionError('health decoded content')), \
+                 patch.object(type(database), 'list_events', side_effect=AssertionError('health decoded events')):
+                counts = database.health_counts()
             assert counts['current_memories'] == 2  # dormant is current; retired is not
             assert counts['held_records'] == 1
             assert counts['pending_updates'] == 3
@@ -122,12 +122,12 @@ class SqlcipherBackendTests:
             assert conn.total_changes == before
             conn.execute('DELETE FROM projection_outbox')
             conn.commit()
-            empty = backend.health_counts()
+            empty = database.health_counts()
             assert empty['pending_updates'] == 0
             assert empty['failed_updates'] == 0
             assert empty['oldest_pending_seconds'] is None
         finally:
-            backend.close()
+            database.close()
 
     def test_health_reads_committed_counts_even_when_every_recall_reader_is_busy(self):
         import time
@@ -136,59 +136,59 @@ class SqlcipherBackendTests:
         from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
         from daecore.storage.database import READ_POOL_CAPACITY
 
-        backend = self._backend()
+        database = self._database()
         try:
-            commit_test_records(backend, [_make_record(0)])
+            commit_test_records(database, [_make_record(0)])
             with ExitStack() as stack:
                 for _ in range(READ_POOL_CAPACITY):
-                    stack.enter_context(backend._query_readers.acquire())
+                    stack.enter_context(database._query_readers.acquire())
                 with bind_deadline(RequestDeadline(time.perf_counter(), .02)):
                     with pytest.raises(RequestDeadlineExceeded):
-                        stack.enter_context(backend._query_readers.acquire())
-                conn = backend._connection()
+                        stack.enter_context(database._query_readers.acquire())
+                conn = database._connection()
                 conn.execute('BEGIN')
                 conn.execute('DELETE FROM records')
                 try:
-                    assert backend.health_counts()['current_memories'] == 1
+                    assert database.health_counts()['current_memories'] == 1
                     assert conn.in_transaction
                 finally:
                     conn.rollback()
         finally:
-            backend.close()
+            database.close()
 
     def test_health_reuses_connection_but_observes_new_commits_and_reopens_after_close(self):
         from unittest.mock import patch
 
-        backend = self._backend()
-        commit_test_records(backend, [_make_record(0)])
+        database = self._database()
+        commit_test_records(database, [_make_record(0)])
         opened = []
-        original = type(backend)._open_validated
+        original = type(database)._open_validated
 
         def track(reader, existed):
             opened.append(reader)
             return original(reader, existed)
 
         try:
-            with patch.object(type(backend), '_open_validated', track):
-                assert backend.health_counts()['current_memories'] == 1
-                assert backend.health_counts()['current_memories'] == 1
+            with patch.object(type(database), '_open_validated', track):
+                assert database.health_counts()['current_memories'] == 1
+                assert database.health_counts()['current_memories'] == 1
                 assert len(opened) == 1
-                commit_test_records(backend, [_make_record(1)])
-                assert backend.health_counts()['current_memories'] == 2
+                commit_test_records(database, [_make_record(1)])
+                assert database.health_counts()['current_memories'] == 2
                 assert len(opened) == 1
-                backend.close()
+                database.close()
                 assert opened[0]._conn is None
-                assert backend.health_counts()['current_memories'] == 2
+                assert database.health_counts()['current_memories'] == 2
                 assert len(opened) == 2
         finally:
-            backend.close()
+            database.close()
 
     def test_record_batches_release_each_read_before_yield(self) -> None:
-        backend = self._backend()
+        database = self._database()
         try:
             records = {_record_id(i): _make_record(i) for i in range(3)}
-            commit_test_records(backend, records)
-            batches = backend.iter_record_batches(batch_size=1)
+            commit_test_records(database, records)
+            batches = database.iter_record_batches(batch_size=1)
 
             # Pages are keyset-ordered by id, so the first one holds the
             # least reference rather than the earliest-written record.
@@ -207,19 +207,19 @@ class SqlcipherBackendTests:
             late_id = _record_id(latecomer)
             assert late_id > max(records)
             records[late_id] = _make_record(latecomer)
-            commit_test_records(backend, [records[late_id]])
+            commit_test_records(database, [records[late_id]])
             remaining = [record.id for batch in batches for record in batch]
             assert late_id in remaining
         finally:
-            backend.close()
+            database.close()
 
     def test_round_trip_events_preserves_chain_hashes(self) -> None:
-        backend = self._backend()
+        database = self._database()
         try:
-            backend.read_records()  # ensure schema initialized
+            database.read_records()  # ensure schema initialized
             events = [_make_event(_record_id(1), i) for i in range(4)]
-            backend.commit_correction([], events, enqueue_projection=False)
-            loaded = backend.list_events()
+            database.commit_correction([], events, enqueue_projection=False)
+            loaded = database.list_events()
             assert len(loaded) == len(events)
             for orig, got in zip(events, loaded, strict=False):
                 assert got.record_id == orig.record_id
@@ -227,21 +227,21 @@ class SqlcipherBackendTests:
                 assert got.reason == orig.reason
                 assert got.metadata == orig.metadata
         finally:
-            backend.close()
+            database.close()
 
     def test_lock_semantics_block_concurrent_write(self) -> None:
         """Two writers racing on the same rows serialize without corruption."""
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
         memory_dir = self._tmp / 'memory'
         # Pre-create the shared schema before racing both writers.
-        primer = SqlcipherBackend(memory_dir, b'k' * 32)
+        primer = CanonicalDatabase(memory_dir, b'k' * 32)
         primer.read_records()
         primer.close()
         results: list[str] = []
 
         def writer(label: str) -> None:
             try:
-                back = SqlcipherBackend(memory_dir, b'k' * 32)
+                back = CanonicalDatabase(memory_dir, b'k' * 32)
                 racers = [_make_record(i) for i in range(10)]
                 commit_test_records(back, racers)
                 back.close()
@@ -260,76 +260,76 @@ class SqlcipherBackendTests:
         # SQLite either serializes both or returns a lock error to one.
         assert len(results) == 2
         assert any(r.endswith(':ok') for r in results), f'expected at least one writer to succeed, got {results!r}'
-        check = SqlcipherBackend(memory_dir, b'k' * 32)
+        check = CanonicalDatabase(memory_dir, b'k' * 32)
         assert len(check.read_records()) == 10
         check.close()
 
-    def test_backend_kind_reports_sqlcipher(self) -> None:
-        # Backend exposes its identity via the MemoryStore wrapper, but
-        # the bare backend object also carries a discoverable attribute
+    def test_database_kind_reports_sqlcipher(self) -> None:
+        # Database exposes its identity via the MemoryStore wrapper, but
+        # the bare database object also carries a discoverable attribute
         # for diagnostics. Confirm the class name + path.
-        backend = self._backend()
+        database = self._database()
         try:
-            assert backend.store_path.name.endswith('.enc')
-            assert backend.__class__.__name__ == 'SqlcipherBackend'
+            assert database.store_path.name.endswith('.enc')
+            assert database.__class__.__name__ == 'CanonicalDatabase'
         finally:
-            backend.close()
+            database.close()
 
     # ------------------------------------------------------------------
     # mode='recovery-ro' plumbing (F5: recovery-read-only wiring)
     # ------------------------------------------------------------------
 
     def test_mode_defaults_to_active(self) -> None:
-        backend = self._backend()
+        database = self._database()
         try:
-            assert backend._mode == 'active'
+            assert database._mode == 'active'
         finally:
-            backend.close()
+            database.close()
 
     def test_constructor_does_not_create_directory_before_guarded_open(self) -> None:
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
 
         memory_dir = self._tmp / 'not-opened'
-        backend = SqlcipherBackend(memory_dir, b'k' * 32)
+        database = CanonicalDatabase(memory_dir, b'k' * 32)
         try:
             assert not memory_dir.exists()
         finally:
-            backend.close()
+            database.close()
 
     def test_mode_recovery_ro_reads_existing_store_and_rejects_writes(self) -> None:
         from daecore_core import sqlcipher
 
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
 
         memory_dir = self._tmp / 'memory'
-        primer = SqlcipherBackend(memory_dir, b'k' * 32)
+        primer = CanonicalDatabase(memory_dir, b'k' * 32)
         try:
             commit_test_records(primer, [_make_record(i) for i in range(3)])
         finally:
             primer.close()
 
-        backend = SqlcipherBackend(memory_dir, b'k' * 32, mode='recovery-ro')
+        database = CanonicalDatabase(memory_dir, b'k' * 32, mode='recovery-ro')
         try:
-            assert backend._mode == 'recovery-ro'
-            loaded = backend.read_records()
+            assert database._mode == 'recovery-ro'
+            loaded = database.read_records()
             assert len(loaded) == 3, 'recovery-ro must still read existing data'
             with pytest.raises(sqlcipher.DatabaseError):
-                commit_test_records(backend, [_make_record(0)])
+                commit_test_records(database, [_make_record(0)])
         finally:
-            backend.close()
+            database.close()
 
     def test_mode_recovery_ro_never_creates_a_missing_store(self) -> None:
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
         from daecore.storage.database import EncryptedDbUnavailable
 
         memory_dir = self._tmp / 'never-created'
-        backend = SqlcipherBackend(memory_dir, b'k' * 32, mode='recovery-ro')
+        database = CanonicalDatabase(memory_dir, b'k' * 32, mode='recovery-ro')
         try:
             with pytest.raises(EncryptedDbUnavailable):
-                backend.read_records()
+                database.read_records()
         finally:
-            backend.close()
-        assert not backend.store_path.exists(), 'recovery-ro must never create the store file it did not find'
+            database.close()
+        assert not database.store_path.exists(), 'recovery-ro must never create the store file it did not find'
         assert not memory_dir.exists(), 'recovery-ro must not create the missing parent directory'
 
     @pytest.fixture
@@ -343,14 +343,14 @@ class SqlcipherBackendTests:
                 lambda **_kwargs: MasterKey(b'k' * 32, ProviderId.OS_KEYCHAIN),
             )
 
-    def test_memory_store_dispatches_to_sqlcipher_backend(self, pinned_store_key) -> None:
+    def test_memory_store_dispatches_to_sqlcipher_database(self, pinned_store_key) -> None:
         """End-to-end smoke: MemoryStore round-trips through the encrypted store.
 
         Verifies the dispatch path: ``MemoryStore.__init__`` constructs
-        a SqlcipherBackend, ``remember()`` flows through the engine into
-        ``backend.commit_remember()``, and ``list_records()`` reads back
+        a CanonicalDatabase, ``remember()`` flows through the engine into
+        ``database.commit_remember()``, and ``list_records()`` reads back
         from the encrypted store. This is the only test that exercises
-        the path at the public API surface; bare-backend tests above
+        the path at the public API surface; bare-database tests above
         cover the persistence primitive in isolation.
         """
         from daecore.memory.store import MemoryStore
@@ -361,38 +361,38 @@ class SqlcipherBackendTests:
         ids = {r.id for r in loaded}
         assert rec.id in ids
         # Round-trip the encrypted store: close + reopen + read; record
-        # must survive. Drop the in-process backend handle by losing the
+        # must survive. Drop the in-process database handle by losing the
         # reference; SQLite WAL ensures durability.
-        store.backend.close()
+        store.database.close()
         store2 = MemoryStore(config)
         survived = store2.list_records(include_inactive=True)
         assert rec.id in {r.id for r in survived}
-        store2.backend.close()
+        store2.database.close()
 
     def test_corrupt_store_raises_clear_error(self) -> None:
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
         from daecore.storage.database import EncryptedDbUnavailable
-        backend = SqlcipherBackend(self._tmp / 'memory', b'g' * 32)
+        database = CanonicalDatabase(self._tmp / 'memory', b'g' * 32)
         commit_test_records(
-            backend, {_record_id(i): _make_record(i) for i in range(5)},
+            database, {_record_id(i): _make_record(i) for i in range(5)},
         )
-        path = backend.store_path
-        backend.close()
+        path = database.store_path
+        database.close()
         # Re-open with wrong key → EncryptedDbUnavailable.
         with pytest.raises(EncryptedDbUnavailable):
-            bad = SqlcipherBackend(path.parent, b'b' * 32)
+            bad = CanonicalDatabase(path.parent, b'b' * 32)
             bad.read_records()
 
     def test_unsupported_schema_version_is_refused_without_mutation(self) -> None:
         """A non-current store refuses rather than silently self-healing."""
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
         from daecore.memory.canonical.store_schema import EncryptedSchemaMismatchError
         from daecore.storage.database import open_encrypted_db
 
-        backend = self._backend()
-        backend.read_records()
-        path = backend.store_path
-        backend.close()
+        database = self._database()
+        database.read_records()
+        path = database.store_path
+        database.close()
 
         conn = open_encrypted_db(path, b'k' * 32, durability='full')
         conn.execute(
@@ -402,7 +402,7 @@ class SqlcipherBackendTests:
         conn.commit()
         conn.close()
 
-        reopened = SqlcipherBackend(path.parent, b'k' * 32)
+        reopened = CanonicalDatabase(path.parent, b'k' * 32)
         with pytest.raises(EncryptedSchemaMismatchError):
             reopened.read_records()
         reopened.close()
@@ -420,14 +420,14 @@ class SqlcipherBackendTests:
     def test_newer_schema_version_is_not_downgraded(self) -> None:
         """A store written by a NEWER runtime stays refused — the stamp guard
         never downgrades, so forward-compat detection holds."""
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
         from daecore.memory.canonical.store_schema import EncryptedSchemaMismatchError
         from daecore.storage.database import open_encrypted_db
 
-        backend = self._backend()
-        backend.read_records()
-        path = backend.store_path
-        backend.close()
+        database = self._database()
+        database.read_records()
+        path = database.store_path
+        database.close()
 
         conn = open_encrypted_db(path, b'k' * 32, durability='full')
         conn.execute(
@@ -437,7 +437,7 @@ class SqlcipherBackendTests:
         conn.commit()
         conn.close()
 
-        reopened = SqlcipherBackend(path.parent, b'k' * 32)
+        reopened = CanonicalDatabase(path.parent, b'k' * 32)
         with pytest.raises(EncryptedSchemaMismatchError):
             reopened.read_records()
         reopened.close()
@@ -455,16 +455,16 @@ class SqlcipherBackendTests:
     def test_current_schema_open_does_not_run_schema_initializer(self) -> None:
         from unittest.mock import patch
 
-        backend = self._backend()
-        backend.read_records()
-        path = backend.store_path
-        backend.close()
+        database = self._database()
+        database.read_records()
+        path = database.store_path
+        database.close()
 
         with patch(
-            'daecore.memory.canonical.backend.init_encrypted_schema',
+            'daecore.memory.canonical.database.init_encrypted_schema',
             side_effect=AssertionError('existing stores must be validated, not initialized'),
         ):
-            reopened = type(backend)(path.parent, b'k' * 32)
+            reopened = type(database)(path.parent, b'k' * 32)
             try:
                 assert reopened.read_records() == {}
             finally:
@@ -472,24 +472,24 @@ class SqlcipherBackendTests:
 
 
     def test_transfer_emptiness_includes_every_memory_bound_residue(self) -> None:
-        backend = self._backend()
+        database = self._database()
         try:
-            conn = backend._connection()
-            assert backend.transfer_population_is_empty()
+            conn = database._connection()
+            assert database.transfer_population_is_empty()
             record_id = mem_ref('transfer-residue')
             conn.execute(
                 'INSERT INTO stamp_ledger(ts, record_id, payload) VALUES (?,?,?)',
                 ('2026-01-01T00:00:00Z', record_id, '{}'),
             )
             conn.commit()
-            assert not backend.transfer_population_is_empty()
+            assert not database.transfer_population_is_empty()
             conn.execute('DELETE FROM stamp_ledger')
             conn.execute(
                 'INSERT INTO mirror_reconcile_state(record_id) VALUES (?)',
                 (record_id,),
             )
             conn.commit()
-            assert not backend.transfer_population_is_empty()
+            assert not database.transfer_population_is_empty()
             conn.execute('DELETE FROM mirror_reconcile_state')
             conn.execute(
                 'INSERT INTO query_result_links('
@@ -498,40 +498,40 @@ class SqlcipherBackendTests:
                 ('occ-transfer-residue', record_id, 'owned_memory', 1, 0),
             )
             conn.commit()
-            assert not backend.transfer_population_is_empty()
+            assert not database.transfer_population_is_empty()
             conn.execute('DELETE FROM query_result_links')
             conn.commit()
-            assert backend.transfer_population_is_empty()
+            assert database.transfer_population_is_empty()
         finally:
-            backend.close()
+            database.close()
 
     def test_transfer_snapshot_names_a_malformed_record_without_its_contents(self) -> None:
         from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
         record = _make_record(0)
-        backend = self._backend()
+        database = self._database()
         try:
-            commit_test_records(backend, [record])
-            conn = backend._connection()
+            commit_test_records(database, [record])
+            conn = database._connection()
             conn.execute(
                 "UPDATE records SET payload = json_set(payload, '$.origin', ?) WHERE id = ?",
                 ('private origin text', record.id),
             )
             conn.commit()
             with pytest.raises(MemoryStoreIntegrityError, match='payload is malformed') as caught:
-                list(backend.iter_transfer_snapshot())
+                list(database.iter_transfer_snapshot())
             assert 'private origin text' not in str(caught.value)
         finally:
-            backend.close()
+            database.close()
 
     def test_transfer_snapshot_refuses_event_column_payload_mismatch(self) -> None:
         from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
         records = [_make_record(0), _make_record(1)]
-        backend = self._backend()
+        database = self._database()
         try:
-            commit_test_records(backend, records)
-            conn = backend._connection()
+            commit_test_records(database, records)
+            conn = database._connection()
             conn.execute(
                 'UPDATE events SET event_id = ? WHERE rowid = '
                 '(SELECT MIN(rowid) FROM events)',
@@ -539,7 +539,7 @@ class SqlcipherBackendTests:
             )
             conn.commit()
             with pytest.raises(MemoryStoreIntegrityError, match='payload disagrees with its indexed identity'):
-                list(backend.iter_transfer_snapshot())
+                list(database.iter_transfer_snapshot())
             conn.execute(
                 "UPDATE events SET event_id = json_extract(payload, '$.event_id')"
             )
@@ -549,6 +549,6 @@ class SqlcipherBackendTests:
             )
             conn.commit()
             with pytest.raises(MemoryStoreIntegrityError, match='payload disagrees with its indexed identity'):
-                list(backend.iter_transfer_snapshot())
+                list(database.iter_transfer_snapshot())
         finally:
-            backend.close()
+            database.close()

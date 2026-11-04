@@ -5,7 +5,7 @@ from itertools import combinations, product
 import pytest
 
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.filtering import compile_filters
 from daecore.server.reads.exact import fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
@@ -28,8 +28,8 @@ def _digest(searcher, path):
 def corpus(native_text_searcher, tmp_path, monkeypatch):
     from daecore.storage.index import chunk_projection
 
-    backend = SqlcipherBackend(tmp_path / 'memory', b'g' * 32)
-    backend._connection()
+    database = CanonicalDatabase(tmp_path / 'memory', b'g' * 32)
+    database._connection()
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     # Source, workspace, the label's facets and the facets that clear the
     # contract cut; a passage without facets is not labeled yet.
@@ -44,23 +44,23 @@ def corpus(native_text_searcher, tmp_path, monkeypatch):
                                            source_path=f'{number}.md', workspace_id=workspace)], source_name=source)[0]
         chunk_projection.insert_chunk(native_text_searcher.conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
         if loose is not None:
-            put_label(backend, _digest(native_text_searcher, f'{number}.md'), label(
+            put_label(database, _digest(native_text_searcher, f'{number}.md'), label(
                 *loose, posteriors={role: .99 if role in strict else .01 for role in CLASSIFIER_BUNDLE.contract_tau},
             ))
     native_text_searcher.conn.commit()
-    yield native_text_searcher, backend, facts
-    backend.close()
+    yield native_text_searcher, database, facts
+    database.close()
 
 
-def _deps(searcher, backend):
-    return dict(searcher=searcher, memory_backend=backend, selection=CorpusWorkspaceSelection.pinned('a', 'b'),
+def _deps(searcher, database):
+    return dict(searcher=searcher, memory_database=database, selection=CorpusWorkspaceSelection.pinned('a', 'b'),
                 policy_snapshot=lambda: _POLICY)
 
 
 @pytest.mark.parametrize('dimensions', list(combinations(
     ('id_prefix', 'source_provider', 'origin_workspace', 'label', 'strict_label', 'creator_model'), 2)))
 def test_corpus_pairs_count_real_values_and_preserve_their_correlation(corpus, dimensions):
-    searcher, backend, facts = corpus
+    searcher, database, facts = corpus
     expected = {}
     for source, workspace, loose, strict in facts:
         values = {'id_prefix': ['corp_'], 'source_provider': [source], 'origin_workspace': [workspace],
@@ -70,17 +70,17 @@ def test_corpus_pairs_count_real_values_and_preserve_their_correlation(corpus, d
         for key in product(*(values[dimension] for dimension in dimensions)):
             expected[key] = expected.get(key, 0) + 1
     result = fetch_stats(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value),
-                         **_deps(searcher, backend), group_by=dimensions)
+                         **_deps(searcher, database), group_by=dimensions)
     assert result['complete'] and result['totals']['corp_'] == len(facts)
     assert {tuple(bucket['key'][dimension] for dimension in dimensions): bucket['records']
             for bucket in result['groups']['buckets']} == expected
 
 
 def test_browse_refuses_malformed_passage_labels_instead_of_inventing_empty_ones(corpus):
-    searcher, backend, _ = corpus
-    conn = backend._connection()
+    searcher, database, _ = corpus
+    conn = database._connection()
     conn.execute('UPDATE facet_labels SET content_types=? WHERE input_digest=?', ('[', _digest(searcher, '0.md')))
     conn.commit()
     with pytest.raises(json.JSONDecodeError):
         read_browse(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value),
-                    **_deps(searcher, backend))
+                    **_deps(searcher, database))

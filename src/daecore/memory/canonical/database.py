@@ -1,4 +1,4 @@
-"""Encrypted canonical generated-memory backend.
+"""Encrypted canonical generated-memory database.
 
 Public API matches the public surface used by :class:`MemoryStore` and
 the final-erasure engine:
@@ -16,7 +16,7 @@ the final-erasure engine:
 There is no general whole-table record or event writer: a semantic
 record change commits its lifecycle event in the same transaction.
 
-The backend serializes every record, event, and edge as its canonical
+The database serializes every record, event, and edge as its canonical
 ``to_dict()`` JSON form. Explicit current-schema columns support indexed
 queries without parsing the payload; ``from_dict`` remains the single
 rehydration boundary.
@@ -25,7 +25,7 @@ Lock semantics: the SQLCipher database has its own SQLite WAL coordinator,
 but the operator-facing ``MemoryStoreLockTimeout`` / ``MemoryStoreWriteError``
 exceptions remain authoritative — :class:`MemoryStore._locked` is the
 mutex callers acquire around multi-write transactions (erasure execution,
-multi-record activation). The backend does not duplicate that lock; it
+multi-record activation). The database does not duplicate that lock; it
 delegates to the store-level lock and lets SQLite WAL handle low-level
 serialization.
 """
@@ -125,8 +125,8 @@ STORE_FILENAME = 'store.enc'
 """Canonical encrypted store filename within the installation's store directory."""
 
 
-class SqlcipherBackend:
-    """The canonical generated-memory backend.
+class CanonicalDatabase:
+    """The canonical generated-memory database.
 
     The high-level :class:`MemoryStore` resolves the canonical directory and
     key before construction. The SQLCipher connection opens lazily on first
@@ -175,7 +175,7 @@ class SqlcipherBackend:
     def _connection(self) -> Any:
         """Open (or reuse) the SQLCipher connection.
 
-        Lazy open so a backend instance that is never read does not
+        Lazy open so a database instance that is never read does not
         eagerly materialize ``store.enc`` on disk. Per-instance lock
         guards concurrent first-open under threading; SQLite WAL handles
         cross-thread access after the connection is built.
@@ -271,7 +271,7 @@ class SqlcipherBackend:
                     init_encrypted_schema(conn)
             if self._mode != 'recovery-ro':
                 # These projections can wait; schema and erasure checks cannot.
-                # Retry on the same cached backend's first writable access.
+                # Retry on the same cached database's first writable access.
                 self._open_maintenance_pending = read_posture.active()
                 if not self._open_maintenance_pending:
                     if store_existed:
@@ -613,13 +613,13 @@ class SqlcipherBackend:
         finally:
             conn.rollback()
 
-    def projection_worker_backend(self) -> SqlcipherBackend:
+    def projection_worker_database(self) -> CanonicalDatabase:
         """Return an independent connection owner for the outbox worker.
 
         The canonical store and background projector must never share one
         SQLite connection: a worker-side commit could otherwise commit or
         roll back a request transaction in another thread. The key remains
-        encapsulated inside this backend boundary. Provision the canonical
+        encapsulated inside this database boundary. Provision the canonical
         connection first so a fresh store's schema cannot be observed halfway
         through creation by the worker's independent connection.
         """
@@ -2118,6 +2118,6 @@ __all__ = [
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',
     'ProjectionObligation',
-    'SqlcipherBackend',
+    'CanonicalDatabase',
     'StoredLabel',
 ]

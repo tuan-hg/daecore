@@ -218,9 +218,9 @@ def _fused_searcher(path, store, *, corpus=6, memory=6, corpus_sources=('docs',)
     ) for i in range(memory)]
     if records:
         with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
-            commit_test_records(store.backend, records)
+            commit_test_records(store.database, records)
     else:
-        store.backend.has_records()
+        store.database.has_records()
     for record in records:
         chunk_projection.upsert_memory_chunk(
             conn, chunk=record_to_chunk(record), embedding=[0.9, 0.1, 0.0], now_epoch=1,
@@ -329,7 +329,7 @@ def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_rec
     store = serving_context().memory_store()
     record = store.get(reference)
     record.invalid_at = utc_now()
-    commit_test_records(store.backend, [record])
+    commit_test_records(store.database, [record])
     _text(server_tools_recall.recall('memory and corpus'))
     assert not any(item['reference'] == reference for item in executions[-1].response.items)
     assert len(calls) == 1 and cache.snapshot()['hits'] == 1
@@ -964,7 +964,7 @@ def test_context_capture_uses_one_serving_pass_and_cannot_pass_a_skipped_memory_
     before = store.get(_memory_ref(0)).to_dict()
     forbidden = store.get(_memory_ref(1))
     forbidden.invalid_at = utc_now()
-    commit_test_records(store.backend, [forbidden])
+    commit_test_records(store.database, [forbidden])
 
     def scores(query, passages):
         passages = list(passages)
@@ -1066,7 +1066,7 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     tool = recent_context
     assert set(inspect.signature(tool).parameters) == {'cursor', 'ctx'}, (
         'the activity feed takes a continuation and nothing that could widen its scope')
-    before = serving_context().memory_store().backend.record_revision()
+    before = serving_context().memory_store().database.record_revision()
     first = shown_packet(tool.__wrapped__(ctx=None).serialize(time.perf_counter()))
     assert first['ok'] is True
     assert len(first['items']) == 10
@@ -1074,7 +1074,7 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
     second = shown_packet(tool.__wrapped__(ctx=None).serialize(time.perf_counter()))
     assert {k: v for k, v in second.items() if k != 'duration_ms'} == {k: v for k, v in first.items() if k != 'duration_ms'}
     assert reranker.calls == []
-    assert serving_context().memory_store().backend.record_revision() == before
+    assert serving_context().memory_store().database.record_revision() == before
 
 
 def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fused_recall, monkeypatch):

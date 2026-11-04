@@ -138,7 +138,7 @@ def test_held_candidate_is_not_exposed_or_changed(store):
     from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, runtime_identity
 
     first = store.remember('Evidence withheld for a validation issue.').record
-    connection = store.backend._connection()
+    connection = store.database._connection()
     raw = connection.execute('SELECT payload FROM records WHERE id=?', (first.id,)).fetchone()[0]
     assert create_hold(
         connection, record_id=first.id, raw_payload=raw,
@@ -177,7 +177,7 @@ def test_probe_stays_outside_writer_lock_and_uses_indexed_record_reads(store, mo
         return [(first.id, 1.0)]
 
     monkeypatch.setattr(store, '_locked', observed_lock)
-    monkeypatch.setattr(store.backend, 'read_records', lambda: pytest.fail('remember scanned all records'))
+    monkeypatch.setattr(store.database, 'read_records', lambda: pytest.fail('remember scanned all records'))
     store.configure_similar_memory_probe(threshold=0.94, probe=probe)
     result = store.remember('New evidence.')
     assert result.record.id == memory_id('New evidence.')

@@ -54,21 +54,21 @@ def test_fresh_schema_is_exact_and_idempotent() -> None:
 
 @pytest.mark.parametrize('maintenance', ['ANALYZE', 'PRAGMA optimize=0x10002'])
 def test_engine_statistics_preserve_canonical_reopen(tmp_path, maintenance):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from tests.memory.test_projection_outbox import _event, _record
 
     record = _record('statistics do not change canonical evidence')
-    backend = SqlcipherBackend(tmp_path, b's' * 32)
+    database = CanonicalDatabase(tmp_path, b's' * 32)
     try:
-        backend.commit_remember(record, _event(record))
-        connection = backend._connection()
+        database.commit_remember(record, _event(record))
+        connection = database._connection()
         connection.execute(maintenance).fetchall()
         connection.commit()
         statistics = _names(connection, 'table') & {'sqlite_stat1', 'sqlite_stat4'}
         assert 'sqlite_stat1' in statistics, 'fixture must actually create planner statistics'
     finally:
-        backend.close()
-    reopened = SqlcipherBackend(tmp_path, b's' * 32, mode='recovery-ro')
+        database.close()
+    reopened = CanonicalDatabase(tmp_path, b's' * 32, mode='recovery-ro')
     try:
         assert reopened.get_record(record.id).to_dict() == record.to_dict()
         validate_encrypted_schema(reopened._connection())
@@ -77,40 +77,40 @@ def test_engine_statistics_preserve_canonical_reopen(tmp_path, maintenance):
 
 
 def test_partial_canonical_schema_stays_refused(tmp_path):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.storage.database import open_encrypted_db
 
     path = tmp_path / 'store.enc'
-    backend = SqlcipherBackend(tmp_path, b's' * 32)
+    database = CanonicalDatabase(tmp_path, b's' * 32)
     try:
-        assert not backend.has_records()
+        assert not database.has_records()
     finally:
-        backend.close()
+        database.close()
     connection = open_encrypted_db(path, b's' * 32)
     try:
         connection.execute('DROP TABLE stamp_ledger')
         connection.commit()
     finally:
         connection.close()
-    backend = SqlcipherBackend(tmp_path, b's' * 32)
+    database = CanonicalDatabase(tmp_path, b's' * 32)
     try:
         with pytest.raises(EncryptedSchemaMismatchError, match='stamp_ledger'):
-            backend.has_records()
+            database.has_records()
     finally:
-        backend.close()
+        database.close()
 
 
 @pytest.mark.parametrize('store_kind', ['canonical', 'assurance'])
 def test_open_rechecks_a_schema_completed_by_another_connection(tmp_path, monkeypatch, store_kind):
-    from daecore.memory.canonical import backend as sqlcipher_backend
+    from daecore.memory.canonical import database as sqlcipher_database
     from daecore.memory.canonical import store_schema
     from daecore.storage import meta_store
     from daecore.storage.database import open_encrypted_db
 
     if store_kind == 'canonical':
         owner = store_schema
-        writer = sqlcipher_backend.SqlcipherBackend(tmp_path, b'r' * 32)
-        reader = sqlcipher_backend.SqlcipherBackend(tmp_path, b'r' * 32)
+        writer = sqlcipher_database.CanonicalDatabase(tmp_path, b'r' * 32)
+        reader = sqlcipher_database.CanonicalDatabase(tmp_path, b'r' * 32)
         validator_name = 'validate_encrypted_schema'
     else:
         owner = meta_store
@@ -459,7 +459,7 @@ def test_pending_winner_constraint_rejects_a_closed_or_superseded_revision(tmp_p
 
     with closing(MemoryStore(store_config(tmp_path), encryption_key=b'p' * 32)) as store:
         record = store.remember('An uncommitted replacement.').record
-        conn = store.backend._connection()
+        conn = store.database._connection()
         conn.execute('UPDATE records SET pending_winner_for = ? WHERE id = ?',
                      (mem_ref('correction-target'), record.id))
         conn.commit()
@@ -477,7 +477,7 @@ def test_payload_dates_do_not_impose_one_clock_across_installations(tmp_path) ->
 
     with closing(MemoryStore(store_config(tmp_path), encryption_key=b't' * 32)) as store:
         record = store.remember('A same-second correction.', now=datetime(2026, 1, 1, tzinfo=UTC)).record
-        conn = store.backend._connection()
+        conn = store.database._connection()
         conn.execute('UPDATE records SET invalid_at = ? WHERE id = ?', ('2026-01-01T00:00:00.000001Z', record.id))
         conn.commit()
         # The event-aware local write boundary owns chronology. A SQL CHECK

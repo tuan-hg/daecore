@@ -71,21 +71,21 @@ class StoreConstructionTests(_IsolatedHome):
 
     def test_fresh_home_provisions_encrypted_store(self) -> None:
         """A fresh home provisions store.enc and leaves no plaintext residue."""
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
         from daecore.memory.store import MemoryStore
 
         store = MemoryStore(self._config)
         try:
             store.remember('fresh encrypted default probe')
-            assert isinstance(store.backend, SqlcipherBackend)
+            assert isinstance(store.database, CanonicalDatabase)
             assert (self._home / 'projects' / 'default' / 'store.enc').is_file()
             assert not (self._memory_dir / 'records.jsonl').exists(), 'fresh encrypted homes must not create plaintext residue'
         finally:
-            store.backend.close()
+            store.database.close()
 
     def test_a_master_provisioned_before_the_store_file_is_reused(self) -> None:
         """A key may legitimately predate the first memory store file."""
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
         from daecore.memory.store import MemoryStore, ensure_master_key_provisioned
         from daecore.security import key_material as km
 
@@ -100,10 +100,10 @@ class StoreConstructionTests(_IsolatedHome):
             try:
                 store.remember('a memory under the provisioned master')
             finally:
-                store.backend.close()
+                store.database.close()
         # The store it then opens is keyed by that master's fixed-domain project key:
-        # the backend opens lazily, so read through it to prove the key decrypts.
-        reopened = SqlcipherBackend(store_dir, km.derive_project_key(master, 'default'))
+        # the database opens lazily, so read through it to prove the key decrypts.
+        reopened = CanonicalDatabase(store_dir, km.derive_project_key(master, 'default'))
         try:
             assert reopened.record_revision() > 0
         finally:
@@ -253,7 +253,7 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
         the resulting connection is refused."""
         from daecore_core import sqlcipher
 
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
         from daecore.memory.store import MemoryStore
         from daecore.storage import database
 
@@ -272,12 +272,12 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
                 store = MemoryStore(self._config, recovery_ro=True)
 
         try:
-            assert isinstance(store.backend, SqlcipherBackend)
-            assert store.backend._mode == 'recovery-ro'
+            assert isinstance(store.database, CanonicalDatabase)
+            assert store.database._mode == 'recovery-ro'
             with pytest.raises(sqlcipher.DatabaseError):
-                store.backend.enqueue_projection(mem_ref('recovery_probe'))
+                store.database.enqueue_projection(mem_ref('recovery_probe'))
         finally:
-            store.backend.close()
+            store.database.close()
 
     def test_recovery_ro_never_mints_over_absent_store(self) -> None:
         """recovery_ro over a project with no store.enc must fail closed
@@ -304,7 +304,7 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
     def test_safe_home_default_recovery_ro_false_behavior_unchanged(self) -> None:
         """Default (recovery_ro=False) construction on a SAFE home is
         unaffected: active mode, normal writes succeed."""
-        from daecore.memory.canonical.backend import SqlcipherBackend
+        from daecore.memory.canonical.database import CanonicalDatabase
         from daecore.memory.store import MemoryStore
 
         master_key = b'\x51' * 32
@@ -313,11 +313,11 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
         with self._patched_master(master_key):
             store = MemoryStore(self._config)
         try:
-            assert isinstance(store.backend, SqlcipherBackend)
-            assert store.backend._mode == 'active'
+            assert isinstance(store.database, CanonicalDatabase)
+            assert store.database._mode == 'active'
             store.remember('safe-home unchanged behavior probe')
         finally:
-            store.backend.close()
+            store.database.close()
 
 
 class DeclaredTypesHaveNoWayInTests(_IsolatedHome):
@@ -333,4 +333,4 @@ class DeclaredTypesHaveNoWayInTests(_IsolatedHome):
                     store.remember('a free-form body', **{argument: ['trap']})
             assert store.list_records(include_inactive=True) == []
         finally:
-            store.backend.close()
+            store.database.close()

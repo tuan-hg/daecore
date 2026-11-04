@@ -9,7 +9,7 @@ from pydantic import TypeAdapter
 
 from daecore.classifier_inputs import input_digest
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-from daecore.memory.canonical.backend import StoredLabel
+from daecore.memory.canonical.database import StoredLabel
 from daecore.memory.read_facts import note_facts
 from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES, compose_context_bundle
 from daecore.retrieval.presentation import (

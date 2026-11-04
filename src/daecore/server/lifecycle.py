@@ -469,18 +469,18 @@ class ServingContext:
                     IndexQueryWithdrawalJournal,
                     OutboxDrainer,
                 )
-                worker_backend = ms.backend.projection_worker_backend()
+                worker_database = ms.database.projection_worker_database()
                 try:
                     self._outbox_drainer = OutboxDrainer(
-                        worker_backend,
+                        worker_database,
                         project=self._memory_projection.project,
                         remove=self._memory_projection.remove,
                         withdrawal_journal=IndexQueryWithdrawalJournal(cfg.index_path),
-                        withdraw_results=worker_backend.commit_query_result_link_removal,
+                        withdraw_results=worker_database.commit_query_result_link_removal,
                         project_links=self._memory_projection.links,
                     )
                 except BaseException:
-                    worker_backend.close()
+                    worker_database.close()
                     raise
             from daecore.classifier_installation import installed
 
@@ -488,7 +488,7 @@ class ServingContext:
                 # The labeler plans on its own connection and commits through the store.
                 from daecore.daemon.labeler import Labeler, LabelerService
 
-                label_reader = self._memory_store.backend.projection_worker_backend()
+                label_reader = self._memory_store.database.projection_worker_database()
                 try:
                     self._labeler = LabelerService(Labeler(
                         self.config(), self._memory_store, label_reader, build_lock=self._model_build_lock,

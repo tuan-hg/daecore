@@ -47,7 +47,7 @@ def _pending_record(store, config, kind, projected):
     if kind == 'imported':
         # A valid imported record can outlive its consent while cleanup is pending.
         record = make_record('Imported body awaiting publication.', origin=Origin.IMPORTED)
-        commit_test_records(store.backend, [record])
+        commit_test_records(store.database, [record])
     else:
         record = store.remember('Consult [the guide](guide.md) before proceeding.').record
     if projected:
@@ -66,13 +66,13 @@ def _pending_record(store, config, kind, projected):
         )
         record = store.get(record.id)
         assert not record.is_current
-    pending, = store.backend.pending_projection()
+    pending, = store.database.pending_projection()
     assert pending.record_id == record.id and pending.op == 'upsert'
     return record
 
 
 def _assert_removed(config, store, record):
-    assert store.backend.pending_projection() == []
+    assert store.database.pending_projection() == []
     assert store.get(record.id) is not None, 'index cleanup must retain canonical history'
     with closing(connections.open_db_readonly(config.index_path)) as conn:
         for table in ('chunks', 'memory_link_owners'):
@@ -98,7 +98,7 @@ def test_convergence_keeps_eligible_work_pending_when_embedding_fails(projection
     with pytest.raises(RuntimeError, match='embedder unavailable'):
         converge_projection(config, store, fence=fence, embed_fn=_unavailable_embedder(calls))
     assert calls == [(record.content,)]
-    pending, = store.backend.pending_projection()
+    pending, = store.database.pending_projection()
     assert pending.op == 'upsert' and pending.attempts == 1
 
 
@@ -114,14 +114,14 @@ def test_daemon_projection_checks_eligibility_before_loading_model(projection_st
 
     with ServingContext(config) as serving:
         monkeypatch.setattr(serving, '_get_model', model_boundary)
-        drainer = OutboxDrainer(store.backend, project=serving._memory_projection.project,
+        drainer = OutboxDrainer(store.database, project=serving._memory_projection.project,
                                remove=serving._memory_projection.remove,
                                project_links=serving._memory_projection.links)
         completed = drainer.drain_once()
         if kind == 'eligible':
             assert completed == 0
             assert model_gets == [True] and calls == [(record.content,)]
-            pending, = store.backend.pending_projection()
+            pending, = store.database.pending_projection()
             assert pending.attempts == 1 and 'embedder unavailable' in pending.last_error
         else:
             assert completed == 1
@@ -139,10 +139,10 @@ def test_unreadable_consent_keeps_projection_and_work_pending(projection_state, 
         consent_state()
     with ServingContext(config) as serving:
         monkeypatch.setattr(serving, '_get_model', lambda: pytest.fail('uncertain consent must stop before inference'))
-        drainer = OutboxDrainer(store.backend, project=serving._memory_projection.project,
+        drainer = OutboxDrainer(store.database, project=serving._memory_projection.project,
                                remove=serving._memory_projection.remove)
         assert drainer.drain_once() == 0
-    pending, = store.backend.pending_projection()
+    pending, = store.database.pending_projection()
     assert pending.attempts == 1 and 'unreadable' in pending.last_error
     with closing(connections.open_db_readonly(config.index_path)) as conn:
         assert conn.execute('SELECT id FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == record.id

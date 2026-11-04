@@ -114,7 +114,7 @@ def destination_emptiness_refusal(config: Any) -> TransferRefusal | None:
         )
     if store is not None:
         try:
-            empty = store.backend.transfer_population_is_empty()
+            empty = store.database.transfer_population_is_empty()
         except MemoryStoreIntegrityError as exc:
             return TransferRefusal(
                 'destination_not_ready',

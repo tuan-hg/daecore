@@ -33,7 +33,7 @@ from typing import Any
 
 from daecore import exception_text
 from daecore.classifier_inputs import input_digest, memory_input, section_input
-from daecore.memory.canonical.backend import StoredLabel
+from daecore.memory.canonical.database import StoredLabel
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +209,7 @@ class _CorpusSections:
 class Labeler:
     """Plan, classify and commit owed labels one batch at a time.
 
-    ``store`` commits; ``reader`` is an independent canonical backend for the
+    ``store`` commits; ``reader`` is an independent canonical database for the
     planning reads, so they never share a connection with a request's
     transaction. Hold :func:`labeling_lease` while calling
     :meth:`label_batch`. Without a store, as before any memory exists,
@@ -569,7 +569,7 @@ def report_labeling(config=None) -> None:
 
             config = load_daemon_config()
         with closing(MemoryStore(config, create=False, recovery_ro=True)) as store:
-            owed = Labeler(config, None, store.backend).owed()
+            owed = Labeler(config, None, store.database).owed()
         detail = ('the source index could not be counted' if owed.inputs is None
                   else f'{owed.inputs} texts remain; {owed.retrying} waiting to retry')
         term.step('info', 'Classifier labels', detail=detail, stream=sys.stdout)

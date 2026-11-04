@@ -722,7 +722,7 @@ class SemanticSearcher:
             result.memory_degradation = 'memory_record_unreadable'
 
     def _rank_texts(self, query_text, query_embedding, *, selection, query_variants=None,
-                   memory_backend=None, rerank=True):
+                   memory_database=None, rerank=True):
         from daecore.memory.canonical.errors import (
             MemoryQueryChanged,
             MemoryStoreIntegrityError,
@@ -736,7 +736,7 @@ class SemanticSearcher:
         for attempt in range(attempts):
             try:
                 memory_snapshot = (
-                    memory_backend.query_snapshot() if memory_backend is not None
+                    memory_database.query_snapshot() if memory_database is not None
                     else nullcontext(None)
                 )
                 with self.read_snapshot(), ExitStack() as snapshots:
@@ -948,25 +948,25 @@ class SemanticSearcher:
         return results
 
     def hybrid_search(self, query_text, query_embedding, *, selection=None, top_k=50,
-                      query_variants=None, memory_backend=None, rerank=True):
+                      query_variants=None, memory_database=None, rerank=True):
         """Rank eligible texts; only evaluation disables reranking for its ablation."""
         selected = selection if selection is not None else ChunkSelection()
         result = self._rank_texts(
             query_text, query_embedding, selection=selected, query_variants=query_variants,
-            memory_backend=memory_backend, rerank=rerank,
+            memory_database=memory_database, rerank=rerank,
         )
         del result[top_k:]
         return result
 
     def fused_channel_search(self, query_text, query_embedding, *, channels,
-                             query_variants=None, memory_backend=None):
+                             query_variants=None, memory_database=None):
         """Retrieve once from the eligible union; channel labels never allocate slots."""
         selected = ChunkSelection.none()
         for channel in channels:
             selected |= channel.selection
         results = self._rank_texts(
             query_text, query_embedding, selection=selected, query_variants=query_variants,
-            memory_backend=memory_backend,
+            memory_database=memory_database,
         )
         out = FusedSearchResults({channel.name: [] for channel in channels})
         out.calibration_binding = results.calibration_binding

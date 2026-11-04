@@ -147,7 +147,7 @@ def test_a_low_layer_imports_only_what_its_tables_record(layer):
     ('layer', 'source', 'target', 'kind'),
     [
         ('records', 'daecore.memory.records.schema', 'daecore.memory.store', 'module'),
-        ('records', 'daecore.memory.records.validation', 'daecore.memory.canonical.backend', 'deferred'),
+        ('records', 'daecore.memory.records.validation', 'daecore.memory.canonical.database', 'deferred'),
         ('records', 'daecore.memory.records.origin_rights', 'daecore.chunking.structural', 'module'),
         ('consent', 'daecore.memory.consent', 'daecore.sync.consent', 'deferred'),
         ('consent', 'daecore.memory.consent', 'daecore.memory.native_import', 'module'),

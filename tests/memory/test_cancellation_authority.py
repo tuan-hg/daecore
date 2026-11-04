@@ -26,7 +26,7 @@ def _decision(store, *, created=True):
         winner=winner, winner_created=created, activate_winner=created, now=_AT,
         expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=created),
     )
-    occurrence = read_occurrence(store.backend.correction_events(result['correction_id']))
+    occurrence = read_occurrence(store.database.correction_events(result['correction_id']))
     decision = Cancellation.capture(occurrence, canceled_at=_AT + timedelta(seconds=1))
     return target, winner, decision
 
@@ -90,7 +90,7 @@ def test_disagreeing_inverse_refuses_before_authority_changes(store, tmp_path):
 
 def test_independent_undos_agree_without_discarding_either_audit_or_selecting_a_device_clock(store, tmp_path):
     _target, _winner, first = _decision(store)
-    occurrence = read_occurrence(store.backend.correction_events(first.correction_id))
+    occurrence = read_occurrence(store.database.correction_events(first.correction_id))
     second = Cancellation.capture(occurrence, canceled_at=_AT + timedelta(seconds=5),
                                   actor=('another-agent', 'model-b', 'session-b'), retry_digest='a' * 64)
     with ErasureAuthority.open(tmp_path / 'first', master_key=_KEY, create=True) as left:

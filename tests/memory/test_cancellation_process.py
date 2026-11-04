@@ -57,7 +57,7 @@ def test_cancellation_recovers_only_after_its_durable_intent(tmp_path, dispositi
                 assert recovered.get(winner.id) is None
             elif winner is not None:
                 assert recovered.get(winner.id).is_current is (disposition == 'reused')
-            assert recovered.backend.erasure_generation_floor() == 1
+            assert recovered.database.erasure_generation_floor() == 1
             with ErasureAuthority.open(config.memory_root.parent, key_config=config) as authority:
                 assert authority.pending_cancellations() == ()
                 assert len(authority.exclusions().cancellations) == 1

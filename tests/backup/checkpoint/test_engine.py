@@ -70,16 +70,16 @@ def _record(record_label: str):
 
 
 def _seed_project(home, record_id: str = "memory-1"):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.security.key_material import derive_project_key
     from tests._helpers.records import commit_test_records
 
-    backend = SqlcipherBackend(
+    database = CanonicalDatabase(
         home / "projects" / "ws-checkpoint",
         derive_project_key(MASTER_KEY, "ws-checkpoint"),
     )
-    commit_test_records(backend, [_record(record_id)])
-    return backend
+    commit_test_records(database, [_record(record_id)])
+    return database
 
 
 @pytest.mark.parametrize('phase', ['applicability', 'copy', 'source', 'stage', 'verification'])
@@ -289,7 +289,7 @@ def test_provisioned_empty_stores_remain_non_applicable_but_are_restorable(
 ) -> None:
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.backup.checkpoint.verify import verify_checkpoint
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.security.key_material import derive_project_key
     from daecore.storage.meta_store import open_meta_store
 
@@ -297,7 +297,7 @@ def test_provisioned_empty_stores_remain_non_applicable_but_are_restorable(
     meta = open_meta_store(home, MASTER_KEY)
     meta.assurance_ledger().verify_integrity()
     meta.close()
-    project = SqlcipherBackend(
+    project = CanonicalDatabase(
         home / "projects" / "ws-checkpoint",
         derive_project_key(MASTER_KEY, "ws-checkpoint"),
     )
@@ -342,8 +342,8 @@ def test_checkpoint_captures_only_canonical_encrypted_state_and_key_envelopes(
     home = tmp_path / "home"
     home.mkdir()
     seed_governed_state(home)
-    backend = _seed_project(home)
-    backend.close()
+    database = _seed_project(home)
+    database.close()
     keystore = home / ".keystore"
     keystore.mkdir()
     (keystore / "operator.sealed").write_bytes(b"sealed-envelope")
@@ -395,14 +395,14 @@ def test_recovery_applicability_latches_after_first_restorable_state(tmp_path) -
 
     home = tmp_path / "home"
     seed_governed_state(home)
-    backend = _seed_project(home)
+    database = _seed_project(home)
     engine = CanonicalCheckpointEngine(home, MASTER_KEY)
 
     assert engine.refresh_applicability() is True
-    conn = backend._connection()  # noqa: SLF001 - exact zero-record fixture
+    conn = database._connection()  # noqa: SLF001 - exact zero-record fixture
     conn.execute("DELETE FROM records")
     conn.commit()
-    backend.close()
+    database.close()
 
     assert CanonicalCheckpointEngine(home, MASTER_KEY).refresh_applicability() is True
     meta = open_meta_store(home, MASTER_KEY)
@@ -443,8 +443,8 @@ def test_managed_checkpoint_requires_change_idle_and_six_hour_boundary(tmp_path)
 
     home = tmp_path / "home"
     seed_governed_state(home)
-    backend = _seed_project(home)
-    backend.close()
+    database = _seed_project(home)
+    database.close()
     current = [datetime(2026, 1, 1, tzinfo=UTC)]
     engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
 
@@ -455,8 +455,8 @@ def test_managed_checkpoint_requires_change_idle_and_six_hour_boundary(tmp_path)
     current[0] += timedelta(hours=6)
     assert engine.maybe_create_managed(idle=True) is None
 
-    backend = _seed_project(home, "memory-2")
-    backend.close()
+    database = _seed_project(home, "memory-2")
+    database.close()
     second = engine.maybe_create_managed(idle=True)
     assert second is not None
     assert second.checkpoint_id != first.checkpoint_id
@@ -467,8 +467,8 @@ def test_unchanged_overdue_state_is_inspected_once_until_a_write(tmp_path, monke
 
     home = tmp_path / "home"
     seed_governed_state(home)
-    backend = _seed_project(home)
-    backend.close()
+    database = _seed_project(home)
+    database.close()
     current = [datetime(2026, 1, 1, tzinfo=UTC)]
     engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
     assert engine.maybe_create_managed(idle=True) is not None
@@ -482,8 +482,8 @@ def test_unchanged_overdue_state_is_inspected_once_until_a_write(tmp_path, monke
         current[0] += timedelta(minutes=1)
     assert len(captures) == 1, 'an unchanged store is copied and inspected once, not on every poll'
 
-    backend = _seed_project(home, "memory-2")
-    backend.close()
+    database = _seed_project(home, "memory-2")
+    database.close()
     assert engine.maybe_create_managed(idle=True) is not None
     assert len(captures) == 2
 
@@ -702,16 +702,16 @@ def test_failed_source_snapshot_never_rotates_verified_managed_checkpoint(
 
     home = tmp_path / "home"
     seed_governed_state(home)
-    backend = _seed_project(home)
-    backend.close()
+    database = _seed_project(home)
+    database.close()
     current = [datetime(2026, 1, 1, tzinfo=UTC)]
     engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
     first = engine.maybe_create_managed(idle=True)
     assert first is not None
 
     current[0] += timedelta(hours=6)
-    backend = _seed_project(home, "memory-2")
-    backend.close()
+    database = _seed_project(home, "memory-2")
+    database.close()
     monkeypatch.setattr(
         checkpoint_engine,
         "backup_encrypted_store",
@@ -732,8 +732,8 @@ def test_pre_mutation_checkpoint_keeps_expiry(
 
     home = tmp_path / "home"
     seed_governed_state(home)
-    backend = _seed_project(home)
-    backend.close()
+    database = _seed_project(home)
+    database.close()
     current = datetime(2026, 1, 1, tzinfo=UTC)
     expiry = current + timedelta(days=30)
     engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current)

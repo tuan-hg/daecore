@@ -86,7 +86,7 @@ def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: da
 
 def _inverse_retirement_winner(store, event: MemoryEvent) -> str | None:
     """The exact disposition, including a retained memory deliberately reopened."""
-    occurrence = read_occurrence(store.backend.correction_events(event.metadata['correction_id']))
+    occurrence = read_occurrence(store.database.correction_events(event.metadata['correction_id']))
     if occurrence.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}:
         return occurrence.winner_id
     return None
@@ -114,7 +114,7 @@ def _refuse_undo_dependencies(store: Any, correction_id: str, event: MemoryEvent
         visited.add(current_id)
         pending.append((current_id, current_event, True))
         if winner_id := _inverse_retirement_winner(store, current_event):
-            for dependent in store.backend.correction_dependents(current_id, winner_id):
+            for dependent in store.database.correction_dependents(current_id, winner_id):
                 pending.append((dependent.metadata['correction_id'], dependent, False))
     if ordered:
         raise CorrectionDependencyError(
@@ -126,7 +126,7 @@ def _refuse_undo_dependencies(store: Any, correction_id: str, event: MemoryEvent
 
 def _read_correction(store, correction_id):
     try:
-        occurrence = read_occurrence(store.backend.correction_events(correction_id))
+        occurrence = read_occurrence(store.database.correction_events(correction_id))
     except (ValueError, TypeError, KeyError) as exc:
         raise CorrectionDependencyError('The retained correction history cannot prove a safe inverse; inspect it.') from exc
     if occurrence.canceled:
@@ -152,7 +152,7 @@ def _canceled_provenance_basis(store, winner, before, history, assertions, first
         else:
             # Undos completed before durable cancellation retain their original
             # header as the only supported restoration basis.
-            earlier = read_occurrence(store.backend.correction_events(identity))
+            earlier = read_occurrence(store.database.correction_events(identity))
             before = earlier.winner_before
             effects = (owned_winner_effects(earlier, history)
                        if earlier.header is not None and earlier.winner_incarnation_id == winner.incarnation_id else [])
@@ -204,7 +204,7 @@ def _cancellation_targets(store, decision, participants, exclusions, *, recovery
         record = participants.get(part.commitment)
         if record is None:
             if part.commitment not in exclusions.instances:
-                if recovery and not store.backend.correction_events(decision.correction_id):
+                if recovery and not store.database.correction_events(decision.correction_id):
                     unexplained.append(part.commitment)
                     continue
                 raise CorrectionDependencyError('This correction no longer owns every target; a target is unavailable without an exclusion proof.')
@@ -333,7 +333,7 @@ def prepare_cancellation_inverse(
 
     def get_record(identity):
         if identity not in record_cache:
-            record_cache[identity] = store.backend.get_record(identity)
+            record_cache[identity] = store.database.get_record(identity)
         return record_cache[identity]
 
     targets, unexplained = _cancellation_targets(store, decision, participants, exclusions, recovery=recovery)
@@ -347,7 +347,7 @@ def prepare_cancellation_inverse(
     if unexplained and (targets or applied or removal and winner is not None):
         raise CorrectionDependencyError('A cancellation target is missing from a snapshot that contains its correction.')
     closing_winner = removal or decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED
-    operation_history = store.backend.correction_events(decision.correction_id)
+    operation_history = store.database.correction_events(decision.correction_id)
     inverse_ids = {decision.inverse_event_id(part) for part in decision.participants}
     already_canceled = any(event.event_id in inverse_ids for event in operation_history)
     if recovery and already_canceled:
@@ -423,7 +423,7 @@ def revert_correction(
 
     prepared = _read_correction(store, correction_id)
     closing_winner = prepared.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
-    invocation = current_invocation(store.backend)
+    invocation = current_invocation(store.database)
     at = now or utc_now()
     with ExitStack() as resources:
         publication = exclusive_publication(timeout_seconds=store.lock_timeout_seconds)
@@ -444,7 +444,7 @@ def revert_correction(
             pending = authority.pending_cancellations()
             if pending:
                 raise CancellationRecoveryPending(pending[0], authority.generation())
-            if store.backend.erasure_generation_floor() < authority.generation():
+            if store.database.erasure_generation_floor() < authority.generation():
                 raise CorrectionDependencyError('Apply pending exclusion recovery before canceling another correction.')
             before = authority.exclusions()
             sealed = None
@@ -464,7 +464,7 @@ def revert_correction(
                     occurrence, canceled_at=at, incoming_before=prior,
                     retry_digest=invocation.request_digest if invocation else None, actor=(runtime, model, session),
                 )
-                participants = {ref.commitment: store.backend.get_record(ref.record_id) for ref in decision.references}
+                participants = {ref.commitment: store.database.get_record(ref.record_id) for ref in decision.references}
                 authority.require_available(ErasureTarget(ref.record_id, ref.incarnation_id)
                                             for ref in decision.references)
                 records, events, result, dependencies = prepare_cancellation_inverse(
@@ -476,7 +476,7 @@ def revert_correction(
                 for event in events:
                     if 'cancellation_commitment' in event.metadata:
                         event.metadata['cancellation_commitment'] = sealed.commitment
-                store.backend.require_write_time((record.id for record in records), at)
+                store.database.require_write_time((record.id for record in records), at)
                 for record in records:
                     validate_record(record)
                 if deadline is not None:
@@ -500,4 +500,4 @@ def revert_correction(
                     context.note_content_commit(str(store._access_home.resolve()), admitted_generation)
                 authority.complete_cancellation(sealed.correction_id, at=at)
 
-            return store.backend.commit_cancellation(prepare, admit, complete)
+            return store.database.commit_cancellation(prepare, admit, complete)

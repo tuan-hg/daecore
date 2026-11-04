@@ -1,1 +1,1 @@
-"""The canonical memory store: its SQL backend, locks, errors, location and durable ledgers."""
+"""The canonical memory store: its SQL database, locks, errors, location and durable ledgers."""

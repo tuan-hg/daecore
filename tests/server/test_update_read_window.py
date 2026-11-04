@@ -243,7 +243,7 @@ def test_http_routes_only_the_approved_reads_through_the_frozen_view(window, mon
 
     assert open_window(window)['state'] == 'open'
     app = application.create_application(application.AgentFeatures(classifier_installed=True)).streamable_http_app()
-    before = (window.world.store.backend.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
+    before = (window.world.store.database.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
     monkeypatch.setenv('DAECORE_PROFILE_RECALL', '1')
 
     async def call(client, method, params):
@@ -286,7 +286,7 @@ def test_http_routes_only_the_approved_reads_through_the_frozen_view(window, mon
 
     asyncio.run(exercise())
     assert drain.get_controller().state is drain.DrainState.DRAINED
-    assert before == (window.world.store.backend.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
+    assert before == (window.world.store.database.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
 
 
 def test_close_waits_for_the_actual_http_reply_to_finish(window):

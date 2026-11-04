@@ -215,7 +215,7 @@ def reviewed_targets(store, target_ids, values, *, replacement_id=None, replacem
                 ) from exc
     elif replacement_revision is not None:
         raise MemoryRevisionError('memory_revision_targets', 'A retirement has no replacement to review.')
-    invocation = current_invocation(store.backend)
+    invocation = current_invocation(store.database)
     if invocation is None:
         raise RuntimeError('reviewed tool targets require the mutation transaction owner')
     invocation.expect_revisions(expected, absent=absent)
@@ -240,7 +240,7 @@ def check_replacement(store, *, citations, source, reason_citations, reason, cor
 
     with store._locked():
         now = utc_now()
-        store.backend.require_write_time((*retired, source.id), now)
+        store.database.require_write_time((*retired, source.id), now)
     if citations:
         refuse_retired_targets(resolve_citation_entries(
             citations, source_record=source, store=store,

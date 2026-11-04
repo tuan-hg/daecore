@@ -17,8 +17,8 @@ def test_child_cannot_select_the_real_os_credential_store():
 import keyring
 from keyring.backends.null import Keyring
 
-backend = keyring.get_keyring()
-assert isinstance(backend, Keyring), type(backend).__module__
+database = keyring.get_keyring()
+assert isinstance(database, Keyring), type(database).__module__
 
 from daecore.security import key_material
 

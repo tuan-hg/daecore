@@ -363,7 +363,7 @@ def converge_projection(
     expected = {record.id: record for record in records if record.is_current and imported_record_is_eligible(record, consent)}
     dimensions = model_policy.infer_embed_dim(config.embedder_model)
     if not index_exists(config.index_path):
-        if expected or (store is not None and store.backend.pending_projection(limit=1)):
+        if expected or (store is not None and store.database.pending_projection(limit=1)):
             raise RuntimeError('memory projection requires a serving index')
         return {'memory_records': 0, 'completed_obligations': 0, 'vector_sha256': hashlib.sha256(b'').hexdigest()}
 
@@ -434,9 +434,9 @@ def converge_projection(
             record, indexed.get(record_id), links.get(record_id, {}), statuses.get(record_id, {}),
             dimensions=dimensions, citation_roots=citation_roots,
         ):
-            store.backend.enqueue_projection(record_id)
+            store.database.enqueue_projection(record_id)
     for record_id in projected_ids - expected.keys():
-        store.backend.enqueue_projection(record_id, 'delete')
+        store.database.enqueue_projection(record_id, 'delete')
 
     def project(record):
         if not record.is_current or not imported_record_is_eligible(record, consent):
@@ -486,12 +486,12 @@ def converge_projection(
 
     withdrawals = IndexQueryWithdrawalJournal(config.index_path)
     drainer = OutboxDrainer(
-        store.backend, project=project, remove=remove,
-        withdrawal_journal=withdrawals, withdraw_results=store.backend.commit_query_result_link_removal,
+        store.database, project=project, remove=remove,
+        withdrawal_journal=withdrawals, withdraw_results=store.database.commit_query_result_link_removal,
         project_links=refresh_links,
     )
     completed = 0
-    while store.backend.pending_projection(limit=1) or withdrawals.pending(limit=1):
+    while store.database.pending_projection(limit=1) or withdrawals.pending(limit=1):
         step = drainer.drain_once(max_attempts=None)
         completed += step
         if on_progress is not None and step:
@@ -500,7 +500,7 @@ def converge_projection(
             except Exception:  # noqa: BLE001 - a display error cannot abort recovery
                 pass
         if step == 0:
-            pending = store.backend.pending_projection(limit=1)
+            pending = store.database.pending_projection(limit=1)
             detail = pending[0].last_error if pending else 'query withdrawal remains pending'
             raise RuntimeError(f'memory projection did not converge: {detail or "no progress"}')
     # Read the canonical rows back independently rather than treating a

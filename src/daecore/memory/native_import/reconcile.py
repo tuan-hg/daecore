@@ -69,8 +69,8 @@ def _reconcile_native_records(
     withdrawal_events: list[MemoryEvent] = []
     state_updates: dict[str, Any | None] = {}
     with store._locked():
-        records = store._backend.read_records()
-        prior_states = store._backend.read_mirror_presence_states()
+        records = store._database.read_records()
+        prior_states = store._database.read_mirror_presence_states()
         for record in records.values():
             if not _record_belongs_to_native_source(record, source):
                 continue
@@ -133,7 +133,7 @@ def _reconcile_native_records(
                 if reproject_unchanged:
                     # Reconnect must also restore records retained by the
                     # missing-file grace period, which parsing never visits.
-                    store._backend.enqueue_projection(record.id)
+                    store._database.enqueue_projection(record.id)
             if not should_withdraw or not record.is_current:
                 continue
             record.invalid_at = reconciliation.observed_at
@@ -160,7 +160,7 @@ def _reconcile_native_records(
                 },
             ))
         if state_updates or changed_records:
-            store._backend.commit_mirror_reconciliation(
+            store._database.commit_mirror_reconciliation(
                 records=changed_records,
                 events=withdrawal_events,
                 states=state_updates,

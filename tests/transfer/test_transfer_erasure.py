@@ -30,7 +30,7 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
             reason=f'The retained decision referred to {erased.id}.',
             metadata={'decision_reference': erased.id},
         )
-        store.backend.commit_record_events([store.get(survivor.id)], [event])
+        store.database.commit_record_events([store.get(survivor.id)], [event])
     generation = homes.seal_destination_erasure(erased.id, erased.incarnation_id)
     assert generation >= 1
 
@@ -147,12 +147,12 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
             # their historical hints do not establish current-state authority.
             event = MemoryEvent(record_id=a.id, event_type=MemoryEventType.SUPERSEDED, created_at=at,
                                 metadata={ERASURE_SUCCESSION_KEY: hint.to_dict()})
-            store.backend.commit_record_events([a], [event])
+            store.database.commit_record_events([a], [event])
         else:
             b = store.remember('Intermediate absent from the transferred source.', now=at).record
             supersede_record(store, a.id, winner=b, reason='First correction.', now=at + timedelta(minutes=1),
                              expected_revisions=reviewed_revisions(store, a.id, winner=b))
-            store.backend.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0,
+            store.database.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0,
                                         retained_successions={b.id: hint.as_proof()})
             assert store.get(a.id).succession == hint
         new = store.remember(old.content, now=at + timedelta(minutes=2)).record if new_incarnation_present else None

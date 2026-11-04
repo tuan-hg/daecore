@@ -33,6 +33,6 @@ def _memory_health_block() -> MemoryHealth:
         with get_context().inspection_store() as store:
             if store is None:
                 return MemoryHealth(posture='unavailable', error='Generated memory has not been initialized.')
-            return MemoryHealth(posture='ready', counts=store.backend.health_counts())
+            return MemoryHealth(posture='ready', counts=store.database.health_counts())
     except Exception as exc:  # noqa: BLE001 - health reports an unavailable store instead of failing
         return MemoryHealth(posture='unavailable', error=exception_text.reason(exc))

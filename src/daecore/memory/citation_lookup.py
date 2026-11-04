@@ -58,7 +58,7 @@ def _entries(store, candidates, consent, history):
                 entries[owner_key] = {str(entry['edge_id']): (owner, entry)
                                       for owner, entry in record_citations(holder)}
             else:
-                event = store.backend.get_event(candidate.owner_id)
+                event = store.database.get_event(candidate.owner_id)
                 subject = record(candidate.subject_id)
                 stands = event is not None and subject is not None and (
                     event.record_id == candidate.subject_id
@@ -76,7 +76,7 @@ def reason_citation_page(store, holder_id: str, *, consent: dict, history: bool,
     """One page of current correction evidence, without loading whole histories."""
     if examine < 1:
         raise ValueError('a reason page must examine at least one citation')
-    candidates = store.backend.reason_citation_candidates(
+    candidates = store.database.reason_citation_candidates(
         holder_id, after=after, limit=examine + 1, consent=consent, history=history,
     )
     found = tuple(IncomingCitation(candidate.holder_id, *entry)
@@ -125,7 +125,7 @@ def incoming_citations(
             moved = str(row[0]), bytes(row[1])
         else:
             return (), None, 0
-    candidates = store.backend.incoming_citation_candidates(
+    candidates = store.database.incoming_citation_candidates(
         target, document=document, moved=moved, after=after, limit=examine + 1, consent=dict(consent), history=history,
     )
     found = []

@@ -122,7 +122,7 @@ def test_workspace_filter_argument_is_retired(tmp_path):
 @pytest.fixture(autouse=True)
 def _ambient_operation_authority(canonical_store_authority):
     """Run every test in this module under the registered production
-    capability for the surfaces it drives; direct backend and protocol
+    capability for the surfaces it drives; direct database and protocol
     writes are guarded and refuse without an admitted operation."""
     yield
     while _OPEN_STORES:

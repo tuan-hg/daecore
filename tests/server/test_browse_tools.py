@@ -344,7 +344,7 @@ def test_continuations_survive_sync_bookkeeping_but_restart_when_access_changes(
 @pytest.mark.parametrize('contains', [None, 'retry budget'])
 def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(population, monkeypatch, contains):
     statements = []
-    original = population.store.backend.query_snapshot
+    original = population.store.database.query_snapshot
 
     @contextmanager
     def tracked(**kwargs):
@@ -355,7 +355,7 @@ def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(popu
             finally:
                 reader._connection().set_trace_callback(None)
 
-    monkeypatch.setattr(population.store.backend, 'query_snapshot', tracked)
+    monkeypatch.setattr(population.store.database, 'query_snapshot', tracked)
     filters = {**MEMORY_ONLY, **({'contains': contains} if contains is not None else {})}
     packet = _call(population.tools['browse'], filters=filters, workspaces='all')
     expected = {population.b} if contains is not None else {population.a, population.b, population.d, population.e}
@@ -363,7 +363,7 @@ def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(popu
     assert all(item['content'] for item in packet['items'])
     assert not any(statement.startswith('SELECT id, payload FROM records WHERE id =') for statement in statements)
     page_sql = next(statement for statement in statements if ' AS recorded_key' in statement)
-    with population.store.backend.query_snapshot() as reader:
+    with population.store.database.query_snapshot() as reader:
         plan = [row['detail'] for row in reader._connection().execute('EXPLAIN QUERY PLAN ' + page_sql)]
     if contains is None:
         assert any('idx_records_timeline' in step for step in plan)
@@ -375,7 +375,7 @@ def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(popu
 
 @pytest.mark.parametrize('tool_name', ['browse', 'fetch_stats'])
 def test_corrupt_stored_metadata_is_not_reported_as_an_invalid_request(population, tool_name, caplog):
-    conn = population.store.backend._connection()
+    conn = population.store.database._connection()
     record = population.store.get(stored(population.store, population.a))
     put_label(population.store, record, label('decision'))
     conn.execute('PRAGMA ignore_check_constraints=ON')
@@ -401,12 +401,12 @@ def test_browse_cursor_refuses_after_label_arrival_changes_its_population(popula
     browse = population.tools['browse']
     first = _call(browse, filters=filters, workspaces='all')
     assert len(first['items']) == PAGE_SIZE and first['cursor']
-    backend = population.store.backend
-    query_revision, record_revision, label_revision = (backend.query_revision(), backend.record_revision(),
-                                                      backend.label_revision())
+    database = population.store.database
+    query_revision, record_revision, label_revision = (database.query_revision(), database.record_revision(),
+                                                      database.label_revision())
     put_label(population.store, records[0], label('decision'))
-    assert backend.query_revision() == query_revision and backend.record_revision() == record_revision
-    assert backend.label_revision() > label_revision
+    assert database.query_revision() == query_revision and database.record_revision() == record_revision
+    assert database.label_revision() > label_revision
     stale = _call(browse, filters=filters, workspaces='all', cursor=first['cursor'])
     assert stale['code'] == 'cursor_stale' and stale['items'] == []
 
@@ -450,7 +450,7 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
 
     retained = []
     clock = [0.0]
-    original = population.store.backend.query_snapshot
+    original = population.store.database.query_snapshot
 
     class Connection:
         def __init__(self, connection):
@@ -487,7 +487,7 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
         with original() as reader:
             yield Reader(reader)
 
-    monkeypatch.setattr(population.store.backend, 'query_snapshot', snapshot)
+    monkeypatch.setattr(population.store.database, 'query_snapshot', snapshot)
     limits = exact.StatsLimits(memory_records=2) if stop == 'record_cap' else exact.DEFAULT_STATS_LIMITS
     monkeypatch.setattr(exact, 'fetch_stats', partial(exact.fetch_stats, limits=limits, clock=lambda: clock[0]))
     packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all',

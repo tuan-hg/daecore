@@ -135,36 +135,36 @@ def _record(record_id: str, content: str):
 
 
 def _seed_project(home, record_id: str, content: str) -> None:
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.security.key_material import derive_project_key
     from tests._helpers.records import make_created_event
 
-    backend = SqlcipherBackend(
+    database = CanonicalDatabase(
         home / "projects" / "default",
         derive_project_key(MASTER_KEY, "default"),
     )
     try:
         record = _record(seeded_reference(content), content)
-        backend.commit_remember(
+        database.commit_remember(
             record, make_created_event(record.id, at=record.created_at),
         )
     finally:
-        backend.close()
+        database.close()
 
 
 def _read_project(home):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.security.key_material import derive_project_key
 
-    backend = SqlcipherBackend(
+    database = CanonicalDatabase(
         home / "projects" / "default",
         derive_project_key(MASTER_KEY, "default"),
         mode="recovery-ro",
     )
     try:
-        return backend.read_records()
+        return database.read_records()
     finally:
-        backend.close()
+        database.close()
 
 
 def _seed_governed_state(home) -> None:

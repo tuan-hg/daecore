@@ -1,4 +1,4 @@
-"""Active filesystem guard coverage for both MemoryStore backends."""
+"""Active filesystem guard coverage for both MemoryStore databases."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,7 +8,7 @@ import pytest
 from tests._helpers.memory_store import store_config
 
 
-def test_memory_store_refuses_unsafe_home_before_backend_use(
+def test_memory_store_refuses_unsafe_home_before_database_use(
     monkeypatch,
     tmp_path,
 ):

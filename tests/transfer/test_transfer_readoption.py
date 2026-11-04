@@ -25,9 +25,9 @@ def test_transfer_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
                          expected_revisions=reviewed_revisions(store, a.id, winner=b))
         supersede_record(store, b.id, reason='No current policy remains.',
                          expected_revisions=reviewed_revisions(store, b.id))
-        review = review_retirement(store.backend, a.id)
+        review = review_retirement(store.database, a.id)
         adopted = store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies again.'))
-        source_event = store.backend.get_event(adopted.adoption_event_id)
+        source_event = store.database.get_event(adopted.adoption_event_id)
         assert is_qualifying_event(source_event)
         source = {record.id: record for record in store.list_records(include_inactive=True)}
         assert correction_state_conflicts(source, store.list_events()) == set()
@@ -65,13 +65,13 @@ def test_transfer_preserves_partial_paths_after_an_earlier_adoption_is_erased(ho
             retire(target, winner)
         retire(records[-1])
         for index, target in enumerate(records[:3]):
-            review = review_retirement(store.backend, target.id)
+            review = review_retirement(store.database, target.id)
             store.remember(target.content, readopt=ReadoptionIntent(review.token, 'The policy applies again.'))
             if index < 2:
                 retire(target)
         erased = records[0]
         with store._locked():
-            store.backend.commit_erasure({erased.id: erased.incarnation_id})
+            store.database.commit_erasure({erased.id: erased.incarnation_id})
         assert correction_state_conflicts(
             {record.id: record for record in store.list_records(include_inactive=True)}, store.list_events(),
         ) == set()

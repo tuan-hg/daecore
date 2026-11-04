@@ -50,7 +50,7 @@ def test_restore_preserves_surviving_succession_without_recreating_a_missing_bod
         if route_unproved:
             from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 
-            connection = store.backend._connection()
+            connection = store.database._connection()
             connection.execute("UPDATE records SET payload='{' WHERE id=?", (b.id,))
             create_hold(connection, record_id=b.id, raw_payload='{',
                         failure=PayloadFailure('payload_json_invalid', None), current_runtime_identity='test')
@@ -114,7 +114,7 @@ def test_warm_open_and_restore_remove_excluded_hints_without_removing_a_new_save
             a, b = [store.remember(text, now=now).record for text in ('Retained predecessor.', 'Removed intermediary.')]
             supersede_record(store, a.id, winner=b, reason='The configuration changed.', now=now,
                              expected_revisions=reviewed_revisions(store, a.id, winner=b))
-            store.backend.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0,
+            store.database.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0,
                                          retained_successions={b.id: hint.as_proof()})
             assert store.get(a.id).succession == hint
             new = store.remember(old.content).record if new_incarnation_present else None

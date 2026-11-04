@@ -121,7 +121,7 @@ class TestProducer:
 
         @contextmanager
         def inspection_store():
-            yield SimpleNamespace(backend=SimpleNamespace(health_counts=counts))
+            yield SimpleNamespace(database=SimpleNamespace(health_counts=counts))
 
         monkeypatch.setattr(get_context(), 'inspection_store', inspection_store)
         return server_tools_admin.health(), calls

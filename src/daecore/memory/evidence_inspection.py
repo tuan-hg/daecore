@@ -150,7 +150,7 @@ class _Lanes:
     def memory(self, memory_id: str) -> dict[str, Any] | None:
         if self.store is None:
             return None
-        with self.store.backend.query_snapshot() as reader:
+        with self.store.database.query_snapshot() as reader:
             observation = reader.observe_record(memory_id)
             if observation is None:
                 return None

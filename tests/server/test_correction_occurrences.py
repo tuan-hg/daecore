@@ -60,8 +60,8 @@ def test_reopening_keeps_dated_context_and_restores_unchanged_citation_resolutio
     assert citation_state(citing.citations[0], None, store.get, lambda _record: True) == 'current'
     assert first['correction_id'] != second['correction_id']
     assert second['id'] == shown(original.id) and current.memory_revision != retired.memory_revision
-    assert store.backend.correction_events(stored(store, first['correction_id']))
-    assert store.backend.correction_events(stored(store, second['correction_id']))
+    assert store.database.correction_events(stored(store, first['correction_id']))
+    assert store.database.correction_events(stored(store, second['correction_id']))
 
 
 def test_undo_of_reopening_restores_prior_states_without_deleting_either_record(served):

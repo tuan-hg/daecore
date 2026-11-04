@@ -66,7 +66,7 @@ def seed(state, *, present=True):
 
 def names(state, record_id=None, *, registry=None, policies=None, boot='boot', index=True):
     with closing(connections.open_db_readonly(state.path, encryption_key=KEY, allow_wal=True,
-                 metadata_only=True)) as connection, state.store.backend.query_snapshot() as reader:
+                 metadata_only=True)) as connection, state.store.database.query_snapshot() as reader:
         connection.execute('BEGIN')
         try:
             view = NameSupportRead(reader, connection if index else None,
@@ -116,9 +116,9 @@ def test_unknown_or_obsolete_coverage_cannot_reuse_a_flag(observed, change):
 def test_presence_anywhere_clears_flags_without_changing_query_revision(observed):
     seed(observed)
     assert names(observed)
-    revision = observed.store.backend.query_revision()
+    revision = observed.store.database.query_revision()
     round_(observed, NOW.timestamp() + 200 + ABSENCE_SECONDS, {'ws-left': False, 'ws-right': True})
-    assert observed.store.backend.query_revision() == revision
+    assert observed.store.database.query_revision() == revision
     assert names(observed) == ()
 
 
@@ -127,7 +127,7 @@ def test_unseen_and_removed_workspaces_do_not_supply_missing_names(observed):
     assert all([item.workspace for item in name.workspaces] == ['Left'] for name in names(observed))
     assert names(observed, registry=Registry((observed.registry.workspaces[1],))) == ()
     with closing(connections.open_db_readonly(observed.path, encryption_key=KEY, allow_wal=True,
-                 metadata_only=True)) as index, observed.store.backend.query_snapshot() as reader:
+                 metadata_only=True)) as index, observed.store.database.query_snapshot() as reader:
         index.execute('BEGIN')
         view = NameSupportRead(reader, index, registry=Registry((observed.registry.workspaces[1],)),
                                policy_hashes=observed.policies, boot_id='boot')

@@ -103,7 +103,7 @@ def test_reopening_inverse_survives_later_privacy_erasure_without_inventing_hist
     forgotten = original if erased == 'original' else replacement
 
     with store._locked():
-        store.backend.commit_erasure({forgotten.id: forgotten.incarnation_id})
+        store.database.commit_erasure({forgotten.id: forgotten.incarnation_id})
 
     assert store.get(forgotten.id) is None
     _healthy(store)
@@ -119,11 +119,11 @@ def test_readoption_history_survives_erasure_of_any_participant(store, erased):
     _replace(store, records[1], records[2])
     supersede_record(store, records[2].id, reason='No current policy.', now=NOW,
                      expected_revisions=reviewed_revisions(store, records[2].id))
-    review = review_retirement(store.backend, records[0].id)
+    review = review_retirement(store.database, records[0].id)
     store.remember(records[0].content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies again.'), now=NOW)
     _healthy(store)
     with store._locked():
-        store.backend.commit_erasure({records[index].id: records[index].incarnation_id for index in erased})
+        store.database.commit_erasure({records[index].id: records[index].incarnation_id for index in erased})
     assert all(store.get(records[index].id) is None for index in erased)
     _healthy(store)
 
@@ -141,7 +141,7 @@ def test_undo_of_reuse_preserves_later_readoption_provenance_and_citations(store
                              expected_revisions=reviewed_revisions(store, original.id, winner=winner))
     supersede_record(store, winner.id, reason='Temporarily inapplicable.', now=NOW,
                      expected_revisions=reviewed_revisions(store, winner.id))
-    review = review_retirement(store.backend, winner.id)
+    review = review_retirement(store.database, winner.id)
     store.remember(winner.content, readopt=ReadoptionIntent(review.token, 'The independent policy applies again.'),
                    workspace_id='ws-readoption', now=NOW,
                    citations=(CitationInput(source.id), CitationInput(later_source.id)))
@@ -163,10 +163,10 @@ def test_readoption_retains_honest_partial_history_when_an_inner_successor_is_er
         _replace(store, target, winner)
     supersede_record(store, d.id, reason='No policy remains current.', now=NOW,
                      expected_revisions=reviewed_revisions(store, d.id))
-    review = review_retirement(store.backend, a.id)
+    review = review_retirement(store.database, a.id)
     store.remember(a.content, readopt=ReadoptionIntent(review.token, 'Adopt the first policy again.'), now=NOW)
     with store._locked():
-        store.backend.commit_erasure({c.id: c.incarnation_id})
+        store.database.commit_erasure({c.id: c.incarnation_id})
     assert store.get(a.id).is_current and store.get(d.id).superseded_by == a.id
     _healthy(store)
 
@@ -183,7 +183,7 @@ def test_readopting_old_linked_wording_is_new_work_that_blocks_undo_of_its_targe
                      expected_revisions=reviewed_revisions(store, referring.id))
     _replace(store, original, replacement)
     accidental = _replace(store, replacement, original)
-    review = review_retirement(store.backend, referring.id)
+    review = review_retirement(store.database, referring.id)
     store.remember(referring.content, readopt=ReadoptionIntent(review.token, 'The procedure applies again.'), now=NOW)
     before = [record.to_dict() for record in store.list_records(include_inactive=True)]
     with pytest.raises(CorrectionDependencyError):
@@ -293,7 +293,7 @@ def test_assertion_origin_is_attribution_even_when_it_looks_like_an_erased_id(st
     store.remember(winner.content, workspace_id=unrelated.id, now=NOW)
 
     with store._locked():
-        store.backend.commit_erasure({unrelated.id: unrelated.incarnation_id})
+        store.database.commit_erasure({unrelated.id: unrelated.incarnation_id})
 
     assertions = [event for event in store.subject_events_for_record(winner.id)
                   if event.event_type is MemoryEventType.REAFFIRMED]

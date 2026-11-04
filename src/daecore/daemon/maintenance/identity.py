@@ -157,8 +157,8 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
     try:
         raw = store.read_identity_snapshot()
     except Exception as exc:
-        backend = store.backend
-        store_path = getattr(backend, "store_path", None)
+        database = store.database
+        store_path = getattr(database, "store_path", None)
         from daecore.daemon.maintenance.events import emit_maintenance_event
 
         if isinstance(store_path, Path) and file_probe.path_is_file(store_path):

@@ -28,7 +28,7 @@ from tests._helpers.recall_packet import packaged, with_recording_dates
 from tests._helpers.records import make_record
 
 # Every test runs under the registered production capability for the surfaces
-# it drives; direct backend and protocol writes refuse without an admitted
+# it drives; direct database and protocol writes refuse without an admitted
 # operation.
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 

@@ -273,7 +273,7 @@ def test_correction_reports_unpublished_memory_as_pending_referrers(served):
     target = store.remember('The old installer constraint.').record
     source = store.remember(f'The new installer note refers to {target.id}.').record
     assert any(item.record_id == source.id and item.op == 'upsert'
-               for item in store.backend.pending_projection())
+               for item in store.database.pending_projection())
     result = shown_packet(tools['correct_memory'](
         operation='retire', correction_reason='The constraint no longer applies.', model='test-model',
         **correction_arguments(target.id),
@@ -348,7 +348,7 @@ def test_recall_reads_cached_document_support_in_one_batch(served, monkeypatch):
 
 
 def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, monkeypatch):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from tests._helpers.chunks import make_chunk, project_chunks
 
     tools, base, _store = served
@@ -360,15 +360,15 @@ def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, mon
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
         conn.commit()
     snapshots = []
-    read = SqlcipherBackend.query_snapshot
+    read = CanonicalDatabase.query_snapshot
 
     @contextmanager
-    def traced(backend, **kwargs):
+    def traced(database, **kwargs):
         snapshots.append(True)
-        with read(backend, **kwargs) as reader:
+        with read(database, **kwargs) as reader:
             yield reader
 
-    monkeypatch.setattr(SqlcipherBackend, 'query_snapshot', traced)
+    monkeypatch.setattr(CanonicalDatabase, 'query_snapshot', traced)
     packet = _recall(recall)
     assert packet['outcome'] == 'served' and len(packet['items']) == 1
     assert packet['items'][0]['id'].startswith('corp_')

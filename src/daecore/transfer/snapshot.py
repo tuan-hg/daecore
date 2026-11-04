@@ -699,7 +699,7 @@ def refuse_erasure_after_snapshot(
             ) from exc
         store = None
     try:
-        floor = store.backend.erasure_generation_floor() if store is not None else snapshot.erasure_generation
+        floor = store.database.erasure_generation_floor() if store is not None else snapshot.erasure_generation
         admission = _source_erasure_admission(config, store, master_key)
         refused = [
             record_id
@@ -730,7 +730,7 @@ def _source_erasure_admission(config: Any, store: Any, master_key: bytes) -> Any
     try:
         return erasure_admission(
             daecore_home_for(config),
-            generation_floor=store.backend.erasure_generation_floor() if store is not None else 0,
+            generation_floor=store.database.erasure_generation_floor() if store is not None else 0,
             master_key=master_key,
         )
     except ErasureAuthorityError as exc:
@@ -776,11 +776,11 @@ def _stage_body_members(
         )
         admission_finalized = True
 
-    for sequence, (kind, item) in enumerate(store.backend.iter_transfer_snapshot()):
+    for sequence, (kind, item) in enumerate(store.database.iter_transfer_snapshot()):
         if kind == 'meta':
             continue
         if kind != 'record':
-            # The backend emits all records before their events.
+            # The database emits all records before their events.
             # Resolve the owned/native overlap and erasure fence before an
             # event is interpreted, because a withheld native's event does not
             # need (and must not be allowed) to veto the rest of the transfer.

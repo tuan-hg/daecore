@@ -97,12 +97,15 @@ def _snapshot(*, probe_models, verify_vectors):
     try:
         records = [] if store is None else store.list_records(include_inactive=True)
         events = [] if store is None else store.list_events()
-        pending = len(store.backend.pending_projection(limit=1000000)) if store else 0
+        # This probe also runs under the predecessor. Until the predecessor wheel
+        # postdates the store's `database` name, it still calls this `backend`.
+        database = None if store is None else getattr(store, 'database', None) or store.backend
+        pending = len(database.pending_projection(limit=1000000)) if store else 0
         # The stored rows themselves, held records included, in history order
         # for events: what a rollback restores, before loading normalizes it.
         stored_records, stored_events, holds = {}, [], []
         if store is not None:
-            raw = store.backend._connection()
+            raw = database._connection()
             stored_records = {
                 row[0]: _raw_digest(row[1]) for row in raw.execute("SELECT id, payload FROM records")
             }

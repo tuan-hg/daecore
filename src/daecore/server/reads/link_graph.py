@@ -147,7 +147,7 @@ class IndexGraph:
         from daecore.memory.read_facts import MemoryRead
         from daecore.retrieval.name_history import current_name_support
 
-        self._memory_read = MemoryRead(store.backend, citations=self._citations, admit=self._admit, names=current_name_support(store.backend, conn))
+        self._memory_read = MemoryRead(store.database, citations=self._citations, admit=self._admit, names=current_name_support(store.database, conn))
         self._observations = {}
         self._documents: dict[str, _Document | None] = {}
         self._stored: dict[str, StoredDocument | None] = {}
@@ -250,7 +250,7 @@ class IndexGraph:
         if self._links_revision is None:
             self._links_revision = (
                 links_revision(self._conn, self._scopes, self._view.visibility)
-                + self._store.backend.links_revision(self._scopes)
+                + self._store.database.links_revision(self._scopes)
             )
         return self._links_revision
 
@@ -542,7 +542,7 @@ class IndexGraph:
 
     def _replaced_in(self, record: MemoryRecord, start: str, examine: int) -> Expanded:
         """The memories this one replaced, in id order."""
-        replaced = self._store.backend.predecessor_ids(record.id, after=start, limit=examine + 1, consent=self._consent)
+        replaced = self._store.database.predecessor_ids(record.id, after=start, limit=examine + 1, consent=self._consent)
         steps = tuple(self._replaced(predecessor, record.id, predecessor, predecessor) for predecessor in replaced[:examine])
         return Expanded(steps, len(steps), replaced[examine - 1] if len(replaced) > examine else None)
 
@@ -556,7 +556,7 @@ class IndexGraph:
         subject = self._record(retired)
         if not successor_matches(subject, self._record(winner)):
             return Step(position)
-        detail = self._store.backend.replacement_details(
+        detail = self._store.database.replacement_details(
             retired, winner, subject.closed_by,
         )
         return Step(position, (Link('replaced_by', retired, winner, detail),), reaches)

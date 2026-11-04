@@ -204,7 +204,7 @@ class TransferHomes:
             try:
                 if records:
                     with canonical_mutation():
-                        store.backend.commit_record_events(records, events)
+                        store.database.commit_record_events(records, events)
             finally:
                 store.close()
             imported_ids: list[str] = []
@@ -472,7 +472,7 @@ class TransferHomes:
                     ))
                     created.append(record_id)
                 with canonical_mutation():
-                    store.backend.commit_record_events(records, events)
+                    store.database.commit_record_events(records, events)
             finally:
                 store.close()
         seeded['native_contents'] = sorted(seeded['native_contents'] + list(contents))
@@ -512,7 +512,7 @@ class TransferHomes:
                     created_at=record.updated_at, reason='native external memory refreshed',
                 )
                 with canonical_mutation():
-                    store.backend.commit_record_events([record], [event])
+                    store.database.commit_record_events([record], [event])
             finally:
                 store.close()
 
@@ -538,7 +538,7 @@ class TransferHomes:
                     for index in range(count)
                 ]
                 with canonical_mutation():
-                    store.backend.commit_record_events([record], events)
+                    store.database.commit_record_events([record], events)
             finally:
                 store.close()
         return count
@@ -586,7 +586,7 @@ class TransferHomes:
                     record, events=history, now=events[-1].created_at,
                 )
                 with canonical_mutation():
-                    store.backend.commit_record_events([record], events)
+                    store.database.commit_record_events([record], events)
             finally:
                 store.close()
         return days
@@ -654,7 +654,7 @@ class TransferHomes:
                 record = store.get(record_id)
                 assert record is not None
                 with canonical_mutation():
-                    store.backend.commit_record_events([record], [MemoryEvent(
+                    store.database.commit_record_events([record], [MemoryEvent(
                         record_id=record_id,
                         event_type=MemoryEventType(event_type),
                         created_at=record.updated_at,
@@ -701,7 +701,7 @@ class TransferHomes:
                     },
                 )
                 with canonical_mutation():
-                    store.backend.commit_record_events([record], [event])
+                    store.database.commit_record_events([record], [event])
             finally:
                 store.close()
 
@@ -722,7 +722,7 @@ class TransferHomes:
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
-                    store.backend.commit_record_events(
+                    store.database.commit_record_events(
                         [record], [make_created_event(record.id, at=record.created_at)],
                     )
             finally:
@@ -820,7 +820,7 @@ class TransferHomes:
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
-                    store.backend.commit_record_events(
+                    store.database.commit_record_events(
                         [record], [make_created_event(record.id, at=record.created_at)],
                     )
             finally:
@@ -899,7 +899,7 @@ class TransferHomes:
         store = MemoryStore(load_config())
         try:
             with canonical_mutation():
-                conn = store.backend._connection()
+                conn = store.database._connection()
                 conn.execute('BEGIN IMMEDIATE')
                 created = create_hold(
                     conn,
@@ -922,7 +922,7 @@ class TransferHomes:
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
-                    conn = store.backend._connection()
+                    conn = store.database._connection()
                     conn.execute('BEGIN IMMEDIATE')
                     conn.execute(
                         'UPDATE records SET payload = ? WHERE id = ?',
@@ -944,7 +944,7 @@ class TransferHomes:
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
-                    outcome = store.backend.commit_return(
+                    outcome = store.database.commit_return(
                         response_id='receipt-corpus-only',
                         committed_at=now,
                         occurrence={
@@ -987,7 +987,7 @@ class TransferHomes:
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
-                    store.backend.commit_record_events(
+                    store.database.commit_record_events(
                         [record], [make_created_event(record.id, at=record.created_at)],
                     )
             finally:
@@ -1309,7 +1309,7 @@ class TransferHomes:
             events: list[Any] = []
             meta: dict[str, Any] = {}
             try:
-                for kind, item in store.backend.iter_transfer_snapshot():
+                for kind, item in store.database.iter_transfer_snapshot():
                     if kind == 'meta':
                         meta = item
                     elif kind == 'record':

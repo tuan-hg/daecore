@@ -342,7 +342,7 @@ def _hydrated_memory(run: _SearchRun, ranked: _RankedChannels, *, query_embeddin
         return _memory_unavailable('memory_store_unavailable', 'the store could not be opened; see the daemon log',
                                    cause=exc)
     try:
-        if ranked.memory_hits is None and not store.backend.has_records():
+        if ranked.memory_hits is None and not store.database.has_records():
             return _no_memory(attempted=False, pending=[])
         context = _prepared_memory(run, store, ranked, dates=dates)
     except Exception as exc:  # noqa: BLE001 - corpus can still answer

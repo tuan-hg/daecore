@@ -79,12 +79,12 @@ def test_restore_drops_the_checkpoints_labels_and_leaves_the_checkpoint_unchange
 ) -> None:
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.classifier_inputs import input_digest, memory_input
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.security.key_material import derive_project_key
     from tests._helpers.labels import CONTRACT, label, put_label
 
     def project(home, **kwargs):
-        return SqlcipherBackend(home / "projects" / "default", derive_project_key(MASTER_KEY, "default"), **kwargs)
+        return CanonicalDatabase(home / "projects" / "default", derive_project_key(MASTER_KEY, "default"), **kwargs)
 
     source_home = tmp_path / "source"
     destination_home = tmp_path / "destination"
@@ -586,7 +586,7 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
     monkeypatch,
 ) -> None:
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.security import key_material as km
     from daecore.security.key_material import _dpapi
     from tests._helpers.records import make_created_event, make_record
@@ -612,15 +612,15 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
     master = km.bootstrap_master(home=source)
     checkpoint = tmp_path / 'checkpoint'
     with _canonical_mutation():
-        backend = SqlcipherBackend(
+        database = CanonicalDatabase(
             source / 'projects' / 'default',
             km.derive_memory_key(master.key),
         )
         record = make_record('checkpoint custody recovery')
         try:
-            backend.commit_remember(record, make_created_event(record.id))
+            database.commit_remember(record, make_created_event(record.id))
         finally:
-            backend.close()
+            database.close()
         CanonicalCheckpointEngine(source, master.key).create_explicit(checkpoint)
 
     destination = tmp_path / 'restored-home'
@@ -811,18 +811,18 @@ def test_checkpoint_restore_cannot_resurrect_completed_erasures(
     # the enforcement pass must re-arm the monotone floor from the ledger —
     # otherwise deleting the ledger afterwards would read as a fresh
     # installation and disarm the rollback detector.
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.security.key_material import derive_project_key
 
-    backend = SqlcipherBackend(
+    database = CanonicalDatabase(
         destination_home / "projects" / "default",
         derive_project_key(MASTER_KEY, "default"),
         mode="recovery-ro",
     )
     try:
-        assert backend.erasure_generation_floor() == 2
+        assert database.erasure_generation_floor() == 2
     finally:
-        backend.close()
+        database.close()
 
 
 @pytest.mark.parametrize('ledger_damage', ['missing', 'older'])
@@ -860,7 +860,7 @@ def test_empty_restore_preserves_erasure_floor_for_later_restores(
                 request_id='fg_' + 'd' * 32, at=datetime(2026, 8, 20, tzinfo=UTC),
             )
         with closing(MemoryStore(config, encryption_key=derive_memory_key(master_key))) as store:
-            store.backend.commit_erasure(
+            store.database.commit_erasure(
                 {record.id: record.incarnation_id}, erasure_generation=generation,
             )
 
@@ -885,7 +885,7 @@ def test_restore_uses_incarnation_identity_not_creation_time(
     from datetime import UTC, datetime
 
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
     from daecore.security.key_material import derive_project_key
     from tests._helpers.erasure import seal_erasure
@@ -897,19 +897,19 @@ def test_restore_uses_incarnation_identity_not_creation_time(
         _seed_project(home, "blank", "blank creation time")
         _seed_project(home, "kept", "unmarked stays regardless")
         marked = _read_project(home)[blank_time]
-        backend = SqlcipherBackend(
+        database = CanonicalDatabase(
             home / "projects" / "default",
             derive_project_key(MASTER_KEY, "default"),
         )
         try:
-            conn = backend._connection()
+            conn = database._connection()
             conn.execute(
                 "UPDATE records SET created_at = '' WHERE id = ?",
                 (blank_time,),
             )
             conn.commit()
         finally:
-            backend.close()
+            database.close()
         engine = CanonicalCheckpointEngine(home, MASTER_KEY)
         engine.create_explicit(checkpoint)
         with ErasureAuthority.open(
@@ -968,7 +968,7 @@ def test_restore_refuses_authority_older_than_the_live_store_floor(tmp_path, led
     from daecore.backup.checkpoint.contracts import CheckpointError
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.backup.checkpoint.restore import plan_restore
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority
     from daecore.security.key_material import derive_project_key
 
@@ -976,11 +976,11 @@ def test_restore_refuses_authority_older_than_the_live_store_floor(tmp_path, led
     with _canonical_mutation():
         _seed_project(home, 'old', 'historical memory')
         CanonicalCheckpointEngine(home, MASTER_KEY).create_explicit(checkpoint)
-        backend = SqlcipherBackend(home / 'projects' / 'default', derive_project_key(MASTER_KEY, 'default'))
+        database = CanonicalDatabase(home / 'projects' / 'default', derive_project_key(MASTER_KEY, 'default'))
         try:
-            backend.commit_erasure({}, erasure_generation=2)
+            database.commit_erasure({}, erasure_generation=2)
         finally:
-            backend.close()
+            database.close()
         if ledger_present:
             with ErasureAuthority.open(home, master_key=MASTER_KEY, create=True):
                 pass

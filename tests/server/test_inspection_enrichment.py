@@ -63,7 +63,7 @@ def test_memory_enrichment_uses_the_shared_read_and_refuses_changed_evidence(cha
 
         @contextmanager
         def inspection_store():
-            yield SimpleNamespace(backend=SimpleNamespace(query_snapshot=snapshot))
+            yield SimpleNamespace(database=SimpleNamespace(query_snapshot=snapshot))
 
         result = read_inspection_extras(payload, serving=SimpleNamespace(inspection_store=inspection_store))
         assert result == (InspectionExtras() if changed else InspectionExtras(creator_client='Codex'))
@@ -150,7 +150,7 @@ def test_real_store_enrichment_preserves_the_shared_inspection(tmp_path, canonic
             yield store
 
         extras = read_inspection_extras(payload, serving=SimpleNamespace(inspection_store=inspection_store))
-        with store.backend.query_snapshot() as reader:
+        with store.database.query_snapshot() as reader:
             expected = read_creators(reader, [record.id])[record.id]
         assert extras.creator_client == expected['client']
         assert extras.creator_model == expected['model']

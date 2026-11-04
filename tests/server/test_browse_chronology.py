@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.filtering import FilterError, compile_filters
 from daecore.server.reads.exact import PageLimits
 from daecore.server.reads.pagination import PageError
@@ -26,16 +26,16 @@ def read_words(text, *, match='all', recorded_from=None, recorded_to=None, order
 
 @pytest.fixture
 def chronology(native_text_searcher, tmp_path):
-    backend = SqlcipherBackend(tmp_path / 'memory', b't' * 32)
+    database = CanonicalDatabase(tmp_path / 'memory', b't' * 32)
     policy = {'consent': {}, 'workspaces': ['a']}
 
     def page(**kwargs):
-        return read_words('anchor', searcher=native_text_searcher, memory_backend=backend,
+        return read_words('anchor', searcher=native_text_searcher, memory_database=database,
                           selection=CorpusWorkspaceSelection.pinned('a'),
                           policy_snapshot=lambda: dict(policy), **kwargs)
 
-    yield native_text_searcher, backend, policy, page
-    backend.close()
+    yield native_text_searcher, database, policy, page
+    database.close()
 
 
 def _dated(searcher, path, text, day, *, workspace='a'):
@@ -46,9 +46,9 @@ def _dated(searcher, path, text, day, *, workspace='a'):
 
 
 def test_excess_words_are_refused_without_silently_dropping_any(chronology):
-    searcher, backend, policy, _ = chronology
+    searcher, database, policy, _ = chronology
     _dated(searcher, 'single.md', 'x marks this source', '2026-09-01')
-    kwargs = dict(searcher=searcher, memory_backend=backend,
+    kwargs = dict(searcher=searcher, memory_database=database,
                   selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: dict(policy))
     with pytest.raises(FilterError, match='32') as error:
         read_words(' '.join(f'term{i}' for i in range(33)), **kwargs)
@@ -58,12 +58,12 @@ def test_excess_words_are_refused_without_silently_dropping_any(chronology):
 
 
 def test_every_match_is_pageable_in_both_orders_without_model_calls(chronology):
-    searcher, backend, _, page = chronology
+    searcher, database, _, page = chronology
     for i in range(61):
         _dated(searcher, f'{i}.md', f'ANCHOR source {i}', f'2026-09-{i % 20 + 1:02}')
     records = [make_record(f'anchor canonical only {i}', created_at=datetime(2026, 9, 1, tzinfo=UTC)
                            + timedelta(days=i)) for i in range(23)]
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     _dated(searcher, 'other.md', 'anchor other workspace', '2026-09-01', workspace='b')
     _dated(searcher, 'miss.md', 'unrelated text', '2026-09-01')
     _put(searcher, 'undated.md', 'anchor undated')
@@ -117,12 +117,12 @@ def test_pages_that_end_among_undated_passages_continue_in_both_orders(chronolog
 
 
 def test_date_bounds_include_the_whole_day_and_report_the_date_basis(chronology):
-    searcher, backend, _, page = chronology
+    searcher, database, _, page = chronology
     _dated(searcher, 'source.md', 'anchor dated source', '2026-09-02')
     records = [make_record(f'anchor instant {hour}', created_at=datetime(2026, 9, 2, hour, tzinfo=UTC))
                for hour in (0, 23)]
     records.append(make_record('anchor outside', created_at=datetime(2026, 9, 3, tzinfo=UTC)))
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     # Known only by when it was first indexed: no date for a bound to admit.
     _put(searcher, 'undated.md', 'anchor undated')
     result = page(recorded_from='2026-09-02', recorded_to='2026-09-02')
@@ -144,11 +144,11 @@ class _Gap(Calendar):
 
 
 def _gap_dependencies(chronology):
-    searcher, backend, policy, _ = chronology
-    commit_test_records(backend, [make_record(f'anchor memory at {hour}', created_at=datetime(2026, 9, 2, hour,
+    searcher, database, policy, _ = chronology
+    commit_test_records(database, [make_record(f'anchor memory at {hour}', created_at=datetime(2026, 9, 2, hour,
                                                                                                tzinfo=UTC))
                                   for hour in (1, 5, 9)])
-    return dict(searcher=searcher, memory_backend=backend, selection=CorpusWorkspaceSelection.pinned('a'),
+    return dict(searcher=searcher, memory_database=database, selection=CorpusWorkspaceSelection.pinned('a'),
                 policy_snapshot=lambda: dict(policy))
 
 
@@ -209,11 +209,11 @@ def test_a_source_written_late_west_of_utc_is_found_by_its_instant_not_its_writt
 
 
 def test_one_unreadable_memory_does_not_hide_other_dated_evidence(chronology):
-    searcher, backend, _, page = chronology
+    searcher, database, _, page = chronology
     _dated(searcher, 'source.md', 'anchor healthy source', '2026-09-02')
     records = [make_record(f'anchor canonical {i}', created_at=datetime(2026, 9, 2, tzinfo=UTC)) for i in range(2)]
-    commit_test_records(backend, records)
-    conn = backend._connection()
+    commit_test_records(database, records)
+    conn = database._connection()
     conn.execute('UPDATE records SET payload=? WHERE id=?', ('{"content": false}', records[0].id))
     conn.commit()
     result = page()
@@ -224,12 +224,12 @@ def test_one_unreadable_memory_does_not_hide_other_dated_evidence(chronology):
 
 
 def test_damaged_runs_keep_bounded_pages_and_a_continuation_to_healthy_evidence(chronology, monkeypatch):
-    searcher, backend, _, page = chronology
+    searcher, database, _, page = chronology
     at = datetime(2026, 9, 1, tzinfo=UTC)
     damaged = [make_record(f'anchor damaged {i}', created_at=at + timedelta(seconds=i)) for i in range(45)]
     healthy = make_record('anchor later healthy memory', created_at=at + timedelta(days=2))
-    commit_test_records(backend, [*damaged, healthy])
-    conn = backend._connection()
+    commit_test_records(database, [*damaged, healthy])
+    conn = database._connection()
     conn.executemany("UPDATE records SET payload='{}' WHERE id=?", [(r.id,) for r in damaged])
     conn.commit()
     _dated(searcher, 'healthy.md', 'anchor later corpus', '2026-09-02')
@@ -281,7 +281,7 @@ def test_unrelated_workspace_writes_and_vector_work_do_not_stale_a_cursor(chrono
 
 @pytest.mark.parametrize('mutation', ['date', 'memory', 'access'])
 def test_same_generation_changes_invalidate_continuation(chronology, mutation):
-    searcher, backend, policy, page = chronology
+    searcher, database, policy, page = chronology
     for i in range(22):
         rowid = _dated(searcher, f'{i}.md', f'anchor source {i}', '2026-09-01')
     cursor = page()['cursor']
@@ -289,7 +289,7 @@ def test_same_generation_changes_invalidate_continuation(chronology, mutation):
         searcher.conn.execute('UPDATE chunks SET corpus_date=? WHERE rowid=?', ('2026-09-04', rowid))
         searcher.conn.commit()
     elif mutation == 'memory':
-        commit_test_records(backend, [make_record('anchor new canonical record')])
+        commit_test_records(database, [make_record('anchor new canonical record')])
     else:
         # A newly eligible import source changes what the reader may see.
         policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': 'src_' + '1' * 32}}
@@ -312,17 +312,17 @@ def test_cursor_rejects_changed_request_and_tampering(chronology):
 
 
 def test_reader_does_not_provision_an_absent_canonical_store(chronology):
-    _, backend, _, page = chronology
-    assert not backend.store_path.exists()
+    _, database, _, page = chronology
+    assert not database.store_path.exists()
     assert page()['items'] == []
-    assert not backend.store_path.exists()
+    assert not database.store_path.exists()
 
 
 def test_missing_index_still_serves_canonical_word_matches(chronology):
-    _, backend, policy, _ = chronology
+    _, database, policy, _ = chronology
     record = make_record('anchor canonical chronology')
-    commit_test_records(backend, [record])
-    result = read_words('anchor', searcher=None, memory_backend=backend,
+    commit_test_records(database, [record])
+    result = read_words('anchor', searcher=None, memory_database=database,
                         selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
     assert [item['id'] for item in result['items']] == [record.id]
     assert result['degradations'] == ['corpus_index_unavailable']
@@ -331,14 +331,14 @@ def test_missing_index_still_serves_canonical_word_matches(chronology):
 def test_revoked_population_is_scanned_once_and_does_not_hide_later_matches(chronology, monkeypatch):
     from contextlib import contextmanager
 
-    _, backend, policy, _ = chronology
+    _, database, policy, _ = chronology
     at = datetime(2026, 9, 1, tzinfo=UTC)
     revoked = [make_record(f'anchor revoked {i}', origin='imported', origin_subtype='codex',
                            created_at=at, updated_at=at) for i in range(257)]
     wanted = make_record('anchor allowed after revoked population', created_at=at + timedelta(days=1))
-    commit_test_records(backend, [*revoked, wanted])
+    commit_test_records(database, [*revoked, wanted])
     statements = []
-    original = backend.query_snapshot
+    original = database.query_snapshot
 
     @contextmanager
     def traced():
@@ -350,8 +350,8 @@ def test_revoked_population_is_scanned_once_and_does_not_hide_later_matches(chro
             finally:
                 conn.set_trace_callback(None)
 
-    monkeypatch.setattr(backend, 'query_snapshot', traced)
-    result = read_words('anchor', searcher=None, memory_backend=backend,
+    monkeypatch.setattr(database, 'query_snapshot', traced)
+    result = read_words('anchor', searcher=None, memory_database=database,
                         selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
     assert [item['id'] for item in result['items']] == [wanted.id]
     population_reads = [sql for sql in statements if 'FROM main.records_fts CROSS JOIN' in sql]
@@ -372,7 +372,7 @@ def test_a_date_bound_never_moves_a_word_lookup_onto_the_timeline_index(chronolo
     read by date alone keeps its seek on that index."""
     from contextlib import contextmanager
 
-    searcher, backend, policy, _ = chronology
+    searcher, database, policy, _ = chronology
     for day in range(1, 6):
         _dated(searcher, f'{day}.md', f'anchor passage {day}', f'2026-09-0{day}')
     raw = {'recorded_from': '2026-09-02', 'id_prefix': ['corp_'],
@@ -392,7 +392,7 @@ def test_a_date_bound_never_moves_a_word_lookup_onto_the_timeline_index(chronolo
 
     monkeypatch.setattr(searcher, 'read_snapshot', traced)
     result = read_browse(compile_filters(raw, resolve_workspace=lambda value: value), order='oldest_first',
-                         searcher=searcher, memory_backend=backend,
+                         searcher=searcher, memory_database=database,
                          selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: dict(policy))
     assert len(result['items']) == 4
     page_sql = next(sql for sql in statements if ' AS recorded_key' in sql and 'search_occurrences c' in sql)
@@ -406,11 +406,11 @@ def test_a_date_bound_never_moves_a_word_lookup_onto_the_timeline_index(chronolo
 
 @pytest.mark.parametrize(('query', 'text'), [('resume', 'résumé'), ('A', 'a'), ('beta delta', 'beta delta')])
 def test_word_rules_agree_across_corpus_and_canonical_memory(chronology, query, text):
-    searcher, backend, policy, _ = chronology
+    searcher, database, policy, _ = chronology
     _dated(searcher, 'words.md', text, '2026-09-02')
     record = make_record(text, created_at=datetime(2026, 9, 2, tzinfo=UTC))
-    commit_test_records(backend, [record])
-    result = read_words(query, searcher=searcher, memory_backend=backend,
+    commit_test_records(database, [record])
+    result = read_words(query, searcher=searcher, memory_database=database,
                         selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
     assert len(result['items']) == 2
     assert {item['content'] for item in result['items']} == {text}
@@ -432,8 +432,8 @@ def test_an_unknown_order_is_refused(chronology):
     assert exc.value.code == 'invalid_request'
 
 
-def _modes(searcher, backend, policy, query, match):
-    return read_words(query, searcher=searcher, memory_backend=backend,
+def _modes(searcher, database, policy, query, match):
+    return read_words(query, searcher=searcher, memory_database=database,
                       selection=CorpusWorkspaceSelection.pinned('a'),
                       policy_snapshot=lambda: dict(policy), match=match)
 
@@ -445,7 +445,7 @@ def test_match_modes_mean_the_same_thing_on_sources_and_on_memory(chronology):
     order, so a phrase is confirmed against the passage text through the
     index's own tokenizer and must agree with memory exactly.
     """
-    searcher, backend, policy, _ = chronology
+    searcher, database, policy, _ = chronology
     at = datetime(2026, 9, 1, tzinfo=UTC)
     _dated(searcher, 'ordered.md', 'the retry limit is three', '2026-09-01')
     _dated(searcher, 'reversed.md', 'the limit on every retry attempt', '2026-09-02')
@@ -453,10 +453,10 @@ def test_match_modes_mean_the_same_thing_on_sources_and_on_memory(chronology):
     ordered = make_record('the retry limit is three', created_at=at, updated_at=at)
     reversed_words = make_record('the limit on every retry attempt', created_at=at, updated_at=at)
     partial = make_record('the limit is unchanged', created_at=at, updated_at=at)
-    commit_test_records(backend, [ordered, reversed_words, partial])
+    commit_test_records(database, [ordered, reversed_words, partial])
 
     def lanes(match):
-        items = _modes(searcher, backend, policy, 'retry limit', match)['items']
+        items = _modes(searcher, database, policy, 'retry limit', match)['items']
         sources = {item['source_path'] for item in items if item['id'].startswith('corp_')}
         memories = {item['id'] for item in items if not item['id'].startswith('corp_')}
         return sources, memories
@@ -466,25 +466,25 @@ def test_match_modes_mean_the_same_thing_on_sources_and_on_memory(chronology):
     every = lanes('any')
     assert every == ({'ordered.md', 'reversed.md', 'partial.md'},
                      {ordered.id, reversed_words.id, partial.id})
-    assert _modes(searcher, backend, policy, 'retry limit', 'all')['population']['filters']['match'] == 'all'
+    assert _modes(searcher, database, policy, 'retry limit', 'all')['population']['filters']['match'] == 'all'
 
 
 def test_a_phrase_ignores_case_accents_and_the_punctuation_between_words(chronology):
-    searcher, backend, policy, _ = chronology
+    searcher, database, policy, _ = chronology
     at = datetime(2026, 9, 1, tzinfo=UTC)
     _dated(searcher, 'accented.md', 'the Naive  Résumé, reviewed', '2026-09-01')
     record = make_record('the Naive  Résumé, reviewed', created_at=at, updated_at=at)
-    commit_test_records(backend, [record])
+    commit_test_records(database, [record])
     for query in ('naive resume', 'NAIVE, RESUME', 'naive résumé'):
-        items = _modes(searcher, backend, policy, query, 'phrase')['items']
+        items = _modes(searcher, database, policy, query, 'phrase')['items']
         assert len(items) == 2, query
-    assert _modes(searcher, backend, policy, 'resume naive', 'phrase')['items'] == []
+    assert _modes(searcher, database, policy, 'resume naive', 'phrase')['items'] == []
 
 
 def test_a_short_final_phrase_batch_needs_no_exhaustion_query(chronology, monkeypatch):
     from contextlib import contextmanager
 
-    searcher, backend, policy, _ = chronology
+    searcher, database, policy, _ = chronology
     _dated(searcher, 'match.md', 'the retry limit is three', '2026-09-01')
     _dated(searcher, 'nonmatch.md', 'the limit for each retry', '2026-09-02')
     statements = []
@@ -500,7 +500,7 @@ def test_a_short_final_phrase_batch_needs_no_exhaustion_query(chronology, monkey
                 searcher.conn.set_trace_callback(None)
 
     monkeypatch.setattr(searcher, 'read_snapshot', traced)
-    result = _modes(searcher, backend, policy, 'retry limit', 'phrase')
+    result = _modes(searcher, database, policy, 'retry limit', 'phrase')
     assert [item['source_path'] for item in result['items']] == ['match.md']
     assert result['cursor'] is None
     assert len([sql for sql in statements if 'WITH page AS MATERIALIZED' in sql]) == 1
@@ -509,7 +509,7 @@ def test_a_short_final_phrase_batch_needs_no_exhaustion_query(chronology, monkey
 def test_phrase_batches_share_one_posting_intersection(chronology, monkeypatch):
     from daecore.retrieval import lexical
 
-    searcher, backend, policy, _ = chronology
+    searcher, database, policy, _ = chronology
     for number in range(90):
         _dated(searcher, f'noise-{number}.md', f'limit then retry separately {number}', '2026-09-01')
     _dated(searcher, 'wanted.md', 'the retry limit', '2026-08-01')
@@ -521,7 +521,7 @@ def test_phrase_batches_share_one_posting_intersection(chronology, monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(lexical, 'matching_query', observed)
-    result = _modes(searcher, backend, policy, 'retry limit', 'phrase')
+    result = _modes(searcher, database, policy, 'retry limit', 'phrase')
     assert [item['source_path'] for item in result['items']] == ['wanted.md']
     assert result['cursor'] is None and len(calls) == 1
 
@@ -533,8 +533,8 @@ def test_phrase_batches_share_one_posting_intersection(chronology, monkeypatch):
 def test_source_and_memory_word_matching_agree(chronology, text, mode):
     from daecore.storage.index.text_match import TextMatcher
 
-    searcher, backend, policy, _ = chronology
-    conn = backend._connection()
+    searcher, database, policy, _ = chronology
+    conn = database._connection()
     conn.execute("CREATE VIRTUAL TABLE temp.phrase_tokens USING fts5(content, tokenize='unicode61')")
     conn.execute("CREATE VIRTUAL TABLE temp.phrase_vocab USING fts5vocab('temp', 'phrase_tokens', 'instance')")
     conn.execute('INSERT INTO phrase_tokens(content) VALUES (?)', (text,))
@@ -545,28 +545,28 @@ def test_source_and_memory_word_matching_agree(chronology, text, mode):
     _dated(searcher, 'words.md', text, '2026-09-01')
     at = datetime(2026, 9, 1, tzinfo=UTC)
     record = make_record(text, created_at=at, updated_at=at)
-    commit_test_records(backend, [record])
-    items = _modes(searcher, backend, policy, text, mode)['items']
+    commit_test_records(database, [record])
+    items = _modes(searcher, database, policy, text, mode)['items']
     assert len(items) == 2
     assert record.id in {item['id'] for item in items}
     assert any(item.get('source_path') == 'words.md' for item in items)
 
 
 def test_an_unknown_match_mode_is_refused_before_any_read(chronology):
-    searcher, backend, policy, _ = chronology
+    searcher, database, policy, _ = chronology
     with pytest.raises(FilterError, match='match must be'):
-        _modes(searcher, backend, policy, 'anchor', 'substring')
+        _modes(searcher, database, policy, 'anchor', 'substring')
 
 
 def test_a_phrase_page_that_spends_its_budget_continues_where_it_looked(chronology, monkeypatch):
     """A phrase of common words examines candidates; a short page still pages on."""
 
-    searcher, backend, policy, _ = chronology
+    searcher, database, policy, _ = chronology
     for index in range(12):
         _dated(searcher, f'noise-{index}.md', 'limit then retry separately', f'2026-09-{index + 1:02d}')
     _dated(searcher, 'wanted.md', 'the retry limit is three', '2026-09-20')
 
-    dependencies = dict(searcher=searcher, memory_backend=backend,
+    dependencies = dict(searcher=searcher, memory_database=database,
                         selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: dict(policy),
                         match='phrase', limits=PageLimits(ordinary_confirmations=4))
     seen, page, guard = [], read_words('retry limit', **dependencies), 0
@@ -584,14 +584,14 @@ def test_a_phrase_page_that_spends_its_budget_continues_where_it_looked(chronolo
 @pytest.mark.parametrize('order', ['oldest_first', 'newest_first'])
 def test_a_phrase_budget_spent_among_undated_passages_continues_where_it_looked(chronology, monkeypatch, order):
 
-    searcher, backend, policy, _ = chronology
+    searcher, database, policy, _ = chronology
     for index in range(12):
         _put(searcher, f'noise-{index}.md', 'limit then retry separately')
     _put(searcher, 'wanted.md', 'the retry limit is three')
 
     seen, cursor, guard = [], None, 0
     while True:
-        page = read_words('retry limit', searcher=searcher, memory_backend=backend,
+        page = read_words('retry limit', searcher=searcher, memory_database=database,
                           selection=CorpusWorkspaceSelection.pinned('a'),
                           policy_snapshot=lambda: dict(policy), match='phrase',
                           order=order, cursor=cursor, limits=PageLimits(ordinary_confirmations=4))
@@ -605,14 +605,14 @@ def test_a_phrase_budget_spent_among_undated_passages_continues_where_it_looked(
 
 
 def test_backdated_independent_creation_invalidates_a_live_cursor(chronology):
-    _, backend, _, page = chronology
+    _, database, _, page = chronology
     at = datetime(2026, 9, 2, tzinfo=UTC)
     records = [make_record(f'anchor recorded {i}', created_at=at, updated_at=at) for i in range(22)]
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     cursor = page()['cursor']
     earlier = make_record('anchor after a backward clock step', created_at=at - timedelta(days=1),
                           updated_at=at - timedelta(days=1))
-    commit_test_records(backend, [earlier])
+    commit_test_records(database, [earlier])
     with pytest.raises(PageError) as exc:
         page(cursor=cursor)
     assert exc.value.code == 'cursor_stale'

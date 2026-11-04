@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
@@ -20,18 +20,18 @@ BASE = datetime(2026, 9, 1, tzinfo=UTC)
 @pytest.fixture
 def recent(native_text_searcher, tmp_path, monkeypatch):
     monkeypatch.setattr(candidate_cache, "ACTIVITY_BODIES", type(candidate_cache.ACTIVITY_BODIES)(candidate_cache.ACTIVITY_BODIES.capacity))
-    backend = SqlcipherBackend(tmp_path / 'activity-memory', b'a' * 32)
+    database = CanonicalDatabase(tmp_path / 'activity-memory', b'a' * 32)
     policy = {'consent': {}, 'workspaces': ['a']}
 
     def snapshot(selection=None, cursor=None):
         return activity.recent_context_snapshot(
-            searcher=native_text_searcher, memory_backend=backend,
+            searcher=native_text_searcher, memory_database=database,
             selection=selection or CorpusWorkspaceSelection.pinned('a'),
             policy_snapshot=lambda: dict(policy), cursor=cursor,
         )
 
-    yield native_text_searcher, backend, policy, snapshot
-    backend.close()
+    yield native_text_searcher, database, policy, snapshot
+    database.close()
 
 
 def _source(searcher, path, text, at, *, workspace='a'):
@@ -92,23 +92,23 @@ def test_a_changed_document_shows_its_title_and_bounded_outline_not_a_passage(re
 def test_an_added_or_edited_note_shows_its_memory_with_that_note_and_a_withdrawal_none(recent):
     from tests._helpers.annotations import make_annotation
 
-    _, backend, _, snapshot = recent
+    _, database, _, snapshot = recent
     body = 'The memory body is the creation activity.'
     record = _record(body, BASE)
-    commit_test_records(backend, [record])
+    commit_test_records(database, [record])
     note = make_annotation('A later confirmation of the claim.', at='2026-09-01T01:00:00Z')
     record.metadata['annotations'] = [note]
-    backend.commit_correction([record], [], enqueue_projection=False)
+    database.commit_correction([record], [], enqueue_projection=False)
     (item,) = snapshot()['items']
     assert (item['reference'], item['activity_kind'], item['excerpt']) == (record.id, 'annotated', note['content'])
     assert item['activity_at'] == '2026-09-01T01:00:00.000000Z' and body not in str(item)
     edited = make_annotation('Confirmed again.', note_id=note['note_id'], at='2026-09-01T02:00:00Z')
     record.metadata['annotations'] = [edited]
-    backend.commit_correction([record], [], enqueue_projection=False)
+    database.commit_correction([record], [], enqueue_projection=False)
     (item,) = snapshot()['items']
     assert (item['activity_at'], item['excerpt']) == ('2026-09-01T02:00:00.000000Z', 'Confirmed again.')
     record.metadata['annotations'] = []
-    backend.commit_correction([record], [], enqueue_projection=False)
+    database.commit_correction([record], [], enqueue_projection=False)
     (item,) = snapshot()['items']
     assert (item['activity_kind'], item['excerpt']) == ('created', body)
     assert 'Confirmed again.' not in str(item)
@@ -117,22 +117,22 @@ def test_an_added_or_edited_note_shows_its_memory_with_that_note_and_a_withdrawa
 def test_a_memory_appears_once_at_its_newest_change_whether_note_or_event(recent):
     from tests._helpers.annotations import make_annotation
 
-    _, backend, _, snapshot = recent
+    _, database, _, snapshot = recent
     head = _record('existing current winner', BASE)
     loser = _record('merged old', BASE)
-    commit_test_records(backend, [head, loser])
+    commit_test_records(database, [head, loser])
     head.metadata['annotations'] = [make_annotation('Noted before the merge.', at='2026-09-01T01:00:00Z')]
-    backend.commit_correction([head], [], enqueue_projection=False)
+    database.commit_correction([head], [], enqueue_projection=False)
     at = BASE + timedelta(days=2)
     loser.superseded_by = head.id
     loser.succession = SuccessionEndpoint('successor', head.id, head.incarnation_id)
     loser.invalid_at = at
-    backend.commit_correction([loser], [MemoryEvent(record_id=loser.id, event_type=MemoryEventType.SUPERSEDED,
+    database.commit_correction([loser], [MemoryEvent(record_id=loser.id, event_type=MemoryEventType.SUPERSEDED,
                                                     created_at=at, metadata={'winner_id': head.id, 'merge': True})])
     (item,) = snapshot()['items']
     assert (item['reference'], item['activity_kind']) == (head.id, 'merged')
     head.metadata['annotations'] = [*head.metadata['annotations'], make_annotation('Noted after the merge.', at='2026-09-04T00:00:00Z')]
-    backend.commit_correction([head], [], enqueue_projection=False)
+    database.commit_correction([head], [], enqueue_projection=False)
     (item,) = snapshot()['items']
     assert (item['reference'], item['activity_kind'], item['excerpt']) == (head.id, 'annotated', 'Noted after the merge.')
 
@@ -140,15 +140,15 @@ def test_a_memory_appears_once_at_its_newest_change_whether_note_or_event(recent
 def test_a_noted_imported_section_represents_its_file_once_across_pages(recent):
     from tests._helpers.annotations import make_annotation
 
-    _, backend, policy, snapshot = recent
+    _, database, policy, snapshot = recent
     sections = [_record(f'imported section {index}', BASE + timedelta(minutes=index), origin='imported',
                         origin_subtype='codex', metadata={'_daecore_source_path': 'notes/MEMORY.md'})
                 for index in range(3)]
     owned = [_record(f'an owned memory {index}', BASE + timedelta(hours=1, minutes=index)) for index in range(12)]
-    commit_test_records(backend, [*sections, *owned])
+    commit_test_records(database, [*sections, *owned])
     policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     sections[0].metadata['annotations'] = [make_annotation('Noted on the oldest section.', at='2026-09-01T00:30:00Z')]
-    backend.commit_correction([sections[0]], [], enqueue_projection=False)
+    database.commit_correction([sections[0]], [], enqueue_projection=False)
     first = snapshot()
     second = snapshot(cursor=first['cursor'])
     assert not second['cursor']
@@ -160,7 +160,7 @@ def test_a_noted_imported_section_represents_its_file_once_across_pages(recent):
 
 
 def test_observed_source_changes_collapse_and_merge_with_global_memory(recent):
-    searcher, backend, _, snapshot = recent
+    searcher, database, _, snapshot = recent
     for i in range(12):
         _source(searcher, 'large.md', f'passage {i}', BASE + timedelta(hours=1))
     _source(searcher, 'old.md', 'old source with a future authored date', BASE)
@@ -168,7 +168,7 @@ def test_observed_source_changes_collapse_and_merge_with_global_memory(recent):
     searcher.conn.commit()
     _source(searcher, 'foreign.md', 'foreign workspace private', BASE + timedelta(days=10), workspace='b')
     memory = _record('global owned memory', BASE + timedelta(hours=2), workspace_id='b')
-    commit_test_records(backend, [memory])
+    commit_test_records(database, [memory])
     result = snapshot()
     assert len(result['items']) == 3
     assert result['items'][0]['reference'] == memory.id
@@ -179,9 +179,9 @@ def test_observed_source_changes_collapse_and_merge_with_global_memory(recent):
 
 
 def test_ten_logical_entries_and_bounded_bodies(recent):
-    _, backend, _, snapshot = recent
+    _, database, _, snapshot = recent
     records = [_record(f'activity {i} ' + 'x' * 1000, BASE + timedelta(minutes=i)) for i in range(13)]
-    commit_test_records(backend, records)
+    commit_test_records(database, records)
     items = snapshot()['items']
     assert [item['reference'] for item in items] == [record.id for record in reversed(records[-10:])]
     # The next unbroken word is longer than the allowance and no word ends near
@@ -192,10 +192,10 @@ def test_ten_logical_entries_and_bounded_bodies(recent):
 
 
 def test_merge_into_existing_head_uses_transition_time_once(recent):
-    _, backend, _, snapshot = recent
+    _, database, _, snapshot = recent
     head = _record('existing current winner', BASE)
     losers = [_record(f'merged old {i}', BASE) for i in range(2)]
-    commit_test_records(backend, [head, *losers])
+    commit_test_records(database, [head, *losers])
     at = BASE + timedelta(days=2)
     events = []
     for loser in losers:
@@ -204,7 +204,7 @@ def test_merge_into_existing_head_uses_transition_time_once(recent):
         loser.invalid_at = at
         events.append(MemoryEvent(record_id=loser.id, event_type=MemoryEventType.SUPERSEDED,
                                   created_at=at, metadata={'winner_id': head.id, 'merge': True}))
-    backend.commit_correction(losers, events)
+    database.commit_correction(losers, events)
     result = snapshot()
     assert len(result['items']) == 1
     item = result['items'][0]
@@ -214,44 +214,44 @@ def test_merge_into_existing_head_uses_transition_time_once(recent):
 
 
 def test_maintenance_does_not_create_activity_or_change_snapshot(recent):
-    searcher, backend, _, snapshot = recent
+    searcher, database, _, snapshot = recent
     _source(searcher, 'guide.md', 'source unchanged by rebuild', BASE)
     record = _record('memory unchanged by classification', BASE)
-    commit_test_records(backend, [record])
+    commit_test_records(database, [record])
     before = snapshot()
     record.updated_at = BASE + timedelta(days=3)
-    backend.commit_correction([record], [MemoryEvent(
+    database.commit_correction([record], [MemoryEvent(
         record_id=record.id, event_type=MemoryEventType.RESTAMPED, created_at=record.updated_at,
     )], enqueue_projection=False)
     assert snapshot() == before
 
 
 def test_unresolved_workspace_keeps_only_global_memory_and_names_the_gap(recent):
-    searcher, backend, _, snapshot = recent
+    searcher, database, _, snapshot = recent
     _source(searcher, 'private.md', 'must not widen scope', BASE)
     record = _record('global remains available', BASE)
-    commit_test_records(backend, [record])
+    commit_test_records(database, [record])
     result = snapshot(CorpusWorkspaceSelection.unresolved('outside', None))
     assert [item['reference'] for item in result['items']] == [record.id]
     assert result['degradations'] == ['corpus_workspace_unresolved']
 
 
 def test_absent_memory_is_not_provisioned(recent):
-    _, backend, _, snapshot = recent
-    assert not backend.store_path.exists()
+    _, database, _, snapshot = recent
+    assert not database.store_path.exists()
     assert snapshot()['items'] == []
-    assert not backend.store_path.exists()
+    assert not database.store_path.exists()
 
 
 def test_held_or_unreadable_memory_cannot_hide_healthy_source_activity(recent):
     from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 
-    searcher, backend, _, snapshot = recent
+    searcher, database, _, snapshot = recent
     _source(searcher, 'healthy.md', 'healthy source', BASE)
     held = _record('held body stays hidden', BASE)
     malformed = _record('malformed body stays hidden', BASE)
-    commit_test_records(backend, [held, malformed])
-    writer = backend._connection()
+    commit_test_records(database, [held, malformed])
+    writer = database._connection()
     create_hold(writer, record_id=held.id, raw_payload='{}',
                 failure=PayloadFailure('payload_schema_invalid', None), current_runtime_identity='test')
     writer.execute("UPDATE records SET payload='{}' WHERE id=?", (malformed.id,))
@@ -263,21 +263,21 @@ def test_held_or_unreadable_memory_cannot_hide_healthy_source_activity(recent):
 
 
 def test_unreadable_activity_is_bounded_and_advances_to_older_records(recent, monkeypatch):
-    _, backend, _, snapshot = recent
+    _, database, _, snapshot = recent
     damaged = [_record(f'damaged activity {i}', BASE + timedelta(minutes=i)) for i in range(25)]
     healthy = _record('older healthy activity', BASE - timedelta(days=1))
-    commit_test_records(backend, [healthy, *damaged])
-    writer = backend._connection()
+    commit_test_records(database, [healthy, *damaged])
+    writer = database._connection()
     writer.executemany("UPDATE records SET payload='{}' WHERE id=?", [(record.id,) for record in damaged])
     writer.commit()
     reads = []
-    original = SqlcipherBackend.observe_record
+    original = CanonicalDatabase.observe_record
 
     def observed(owner, identity):
         reads.append(identity)
         return original(owner, identity)
 
-    monkeypatch.setattr(SqlcipherBackend, 'observe_record', observed)
+    monkeypatch.setattr(CanonicalDatabase, 'observe_record', observed)
     cursor, found, pages = None, [], 0
     while True:
         reads.clear()
@@ -297,11 +297,11 @@ def test_unreadable_activity_is_bounded_and_advances_to_older_records(recent, mo
 def test_ineligible_imports_do_not_starve_the_bounded_read(recent, disconnected):
     from daecore.memory.consent import imported_record_is_eligible
 
-    _, backend, policy, snapshot = recent
+    _, database, policy, snapshot = recent
     imported = [_record(f'import {i}', BASE + timedelta(minutes=i), origin='imported', origin_subtype='codex')
                 for i in range(80)]
     owned = _record('older owned still eligible', BASE - timedelta(days=1))
-    commit_test_records(backend, [owned, *imported])
+    commit_test_records(database, [owned, *imported])
     policy['consent'] = {'imported:codex': {'enabled': not disconnected, 'source_id': 'src_' + '0' * 32}}
     assert not imported_record_is_eligible(imported[0], policy['consent'])
     result = snapshot()
@@ -313,12 +313,12 @@ def test_ineligible_imports_do_not_starve_the_bounded_read(recent, disconnected)
 
 
 def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear(recent):
-    searcher, backend, policy, snapshot = recent
+    searcher, database, policy, snapshot = recent
     rowid = _source(searcher, 'removed.md', 'removed source', BASE)
     imported = [_record(f'imported section {i}', BASE, origin='imported', origin_subtype='codex',
                         metadata={'_daecore_source_path': 'notes/MEMORY.md'}) for i in range(70)]
     owned = _record('current until retired', BASE)
-    commit_test_records(backend, [owned, *imported])
+    commit_test_records(database, [owned, *imported])
     policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     result = snapshot()
     assert len(result['items']) == 3
@@ -326,7 +326,7 @@ def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear
     assert len([item for item in result['items'] if item['reference'] == owned.id]) == 1
     owned.invalid_at = BASE + timedelta(days=1)
     owned.succession = TERMINAL_SUCCESSION
-    backend.commit_correction([owned], [])
+    database.commit_correction([owned], [])
     policy['consent'] = {'imported:codex': {'enabled': False}}
     searcher.conn.execute('DELETE FROM chunks WHERE rowid=?', (rowid,))
     searcher.conn.commit()
@@ -336,25 +336,25 @@ def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear
 
 
 def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent, monkeypatch):
-    searcher, backend, policy, snapshot = recent
+    searcher, database, policy, snapshot = recent
     for i in range(25):
         _source(searcher, f'{i}.md', f'source {i}', BASE + timedelta(minutes=i))
     imports = [_record(f'imported section {i}', BASE, origin='imported', origin_subtype='codex',
                        metadata={'_daecore_source_path': 'notes/MEMORY.md'}) for i in range(70)]
-    commit_test_records(backend, imports)
+    commit_test_records(database, imports)
     policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     reads = []
-    read = SqlcipherBackend.observe_record
+    read = CanonicalDatabase.observe_record
 
     def record_read(owner, identity):
         reads.append(identity)
         return read(owner, identity)
 
-    monkeypatch.setattr(SqlcipherBackend, 'observe_record', record_read)
+    monkeypatch.setattr(CanonicalDatabase, 'observe_record', record_read)
     from contextlib import contextmanager
 
     memory_statements, corpus_statements, memory_plan, note_plan = [], [], [], []
-    query_snapshot = backend.query_snapshot
+    query_snapshot = database.query_snapshot
 
     @contextmanager
     def traced_snapshot(**kwargs):
@@ -386,7 +386,7 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
             finally:
                 conn.set_trace_callback(None)
 
-    monkeypatch.setattr(backend, 'query_snapshot', traced_snapshot)
+    monkeypatch.setattr(database, 'query_snapshot', traced_snapshot)
     monkeypatch.setattr(searcher, 'read_snapshot', traced_corpus)
     page = snapshot()
     assert len(page['items']) == 10 and page['cursor']
@@ -406,13 +406,13 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
 
 @pytest.mark.parametrize('change', ['content_event', 'maintenance', 'access', 'sync_bookkeeping'])
 def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(recent, monkeypatch, change):
-    _, backend, policy, snapshot = recent
+    _, database, policy, snapshot = recent
     record = _record('activity remains exact', BASE)
-    commit_test_records(backend, [record])
+    commit_test_records(database, [record])
     source = {'enabled': True, 'lifecycle': 'current', 'source_id': source_id_fixture(),
               'last_indexed_at': '2026-09-01T00:00:00Z', 'updated_at': '2026-09-01T00:00:00Z', 'imported_count': 1}
     policy['consent'] = {'imported:codex': dict(source)}
-    original = SqlcipherBackend.observe_record
+    original = CanonicalDatabase.observe_record
 
     def mutate(reader, identity):
         result = original(reader, identity)
@@ -427,11 +427,11 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
             }}
         else:
             event_type = MemoryEventType.CORRECTION_REVERTED if change == 'content_event' else MemoryEventType.RESTAMPED
-            backend.commit_correction([], [MemoryEvent(record_id=record.id, event_type=event_type,
+            database.commit_correction([], [MemoryEvent(record_id=record.id, event_type=event_type,
                                                        created_at=BASE + timedelta(days=1))], enqueue_projection=False)
         return result
 
-    monkeypatch.setattr(SqlcipherBackend, 'observe_record', mutate)
+    monkeypatch.setattr(CanonicalDatabase, 'observe_record', mutate)
     if change in ('maintenance', 'sync_bookkeeping'):
         assert snapshot()['items'][0]['reference'] == record.id
     else:
@@ -440,9 +440,9 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
 
 
 def test_snapshot_bodies_are_reused_until_a_watermark_moves(recent):
-    searcher, backend, _, snapshot = recent
+    searcher, database, _, snapshot = recent
     _source(searcher, 'guide.md', 'source body reused', BASE)
-    commit_test_records(backend, [_record('memory body reused', BASE + timedelta(hours=1))])
+    commit_test_records(database, [_record('memory body reused', BASE + timedelta(hours=1))])
     first = snapshot()
     before = candidate_cache.ACTIVITY_BODIES.snapshot()
     second = snapshot()
@@ -450,7 +450,7 @@ def test_snapshot_bodies_are_reused_until_a_watermark_moves(recent):
     assert candidate_cache.ACTIVITY_BODIES.snapshot()['hits'] == before['hits'] + 1
     second['items'][0]['excerpt'] = 'mutated by a caller'
     assert snapshot() == first
-    commit_test_records(backend, [_record('new memory activity', BASE + timedelta(hours=2))])
+    commit_test_records(database, [_record('new memory activity', BASE + timedelta(hours=2))])
     third = snapshot()
     assert third != first and third['items'][0]['excerpt'] == 'new memory activity'
     assert candidate_cache.ACTIVITY_BODIES.snapshot()['misses'] == before['misses'], 'memory activity never invalidates the corpus page'
@@ -461,11 +461,11 @@ def test_snapshot_bodies_are_reused_until_a_watermark_moves(recent):
 
 
 def test_an_unreadable_record_is_reported_on_every_read_beside_the_cached_corpus_page(recent):
-    searcher, backend, _, snapshot = recent
+    searcher, database, _, snapshot = recent
     _source(searcher, 'healthy.md', 'healthy source', BASE)
     malformed = _record('malformed body stays hidden', BASE)
-    commit_test_records(backend, [malformed])
-    writer = backend._connection()
+    commit_test_records(database, [malformed])
+    writer = database._connection()
     writer.execute("UPDATE records SET payload='{}' WHERE id=?", (malformed.id,))
     writer.commit()
     assert snapshot()['degradations'] == ['memory_record_unreadable']
@@ -474,13 +474,13 @@ def test_an_unreadable_record_is_reported_on_every_read_beside_the_cached_corpus
 
 
 def test_a_record_that_becomes_unreadable_after_a_cached_read_is_reported(recent):
-    searcher, backend, _, snapshot = recent
+    searcher, database, _, snapshot = recent
     _source(searcher, 'healthy.md', 'healthy source', BASE)
     record = _record('readable at first', BASE + timedelta(hours=1))
-    commit_test_records(backend, [record])
+    commit_test_records(database, [record])
     healthy = snapshot()
     assert healthy['degradations'] == [] and healthy['items'][0]['excerpt'] == 'readable at first'
-    writer = backend._connection()
+    writer = database._connection()
     writer.execute("UPDATE records SET payload='{}' WHERE id=?", (record.id,))
     writer.commit()
     result = snapshot()
@@ -489,7 +489,7 @@ def test_a_record_that_becomes_unreadable_after_a_cached_read_is_reported(recent
 
 
 def test_body_cache_keys_include_the_workspace_scope(recent):
-    searcher, backend, _, snapshot = recent
+    searcher, database, _, snapshot = recent
     _source(searcher, 'a.md', 'workspace a activity', BASE)
     _source(searcher, 'b.md', 'workspace b activity', BASE + timedelta(hours=1), workspace='b')
     scoped_a = snapshot(CorpusWorkspaceSelection.pinned('a'))
@@ -500,7 +500,7 @@ def test_body_cache_keys_include_the_workspace_scope(recent):
 
 
 def test_memory_policy_is_checked_without_invalidating_the_corpus_cache(recent):
-    searcher, backend, policy, snapshot = recent
+    searcher, database, policy, snapshot = recent
     _source(searcher, 'a.md', 'first', BASE)
     snapshot()
     snapshot()
@@ -528,15 +528,15 @@ def test_a_continuation_reaches_older_changes_and_keeps_one_entry_per_file(recen
     has to hold across pages too, otherwise a second page re-reports what
     the first already showed under a different record.
     """
-    searcher, backend, policy, snapshot = recent
+    searcher, database, policy, snapshot = recent
     for index in range(12):
         _source(searcher, f'doc-{index}.md', f'source body {index}', BASE + timedelta(minutes=index))
-    commit_test_records(backend, [
+    commit_test_records(database, [
         _record(f'imported section {index}', BASE + timedelta(minutes=30 + index), origin='imported',
                 origin_subtype='codex', metadata={'_daecore_source_path': 'notes/MEMORY.md'})
         for index in range(4)
     ])
-    commit_test_records(backend, [_record(f'an owned memory {index}', BASE + timedelta(minutes=50 + index))
+    commit_test_records(database, [_record(f'an owned memory {index}', BASE + timedelta(minutes=50 + index))
                                  for index in range(3)])
     policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
 
@@ -561,13 +561,13 @@ def test_a_continuation_reaches_older_changes_and_keeps_one_entry_per_file(recen
 
 
 def test_a_continuation_retires_when_the_activity_behind_it_changes(recent):
-    searcher, backend, policy, snapshot = recent
+    searcher, database, policy, snapshot = recent
     for index in range(12):
         _source(searcher, f'doc-{index}.md', f'source body {index}', BASE + timedelta(minutes=index))
     first = snapshot()
     assert first['cursor']
 
-    commit_test_records(backend, [_record('a memory written between pages', BASE + timedelta(hours=2))])
+    commit_test_records(database, [_record('a memory written between pages', BASE + timedelta(hours=2))])
     with pytest.raises(activity.PageError) as stale:
         snapshot(cursor=first['cursor'])
     assert stale.value.code == 'cursor_stale'
@@ -588,11 +588,11 @@ def test_a_representative_dropped_after_hydration_never_leaves_the_feed_silent(r
     """
     import json
 
-    searcher, backend, _, snapshot = recent
+    searcher, database, _, snapshot = recent
     _source(searcher, 'healthy.md', 'healthy source', BASE)
     retired = _record('canonical row moved ahead of its projection', BASE)
-    commit_test_records(backend, [retired])
-    writer = backend._connection()
+    commit_test_records(database, [retired])
+    writer = database._connection()
     payload = json.loads(writer.execute(
         'SELECT payload FROM records WHERE id=?', (retired.id,),
     ).fetchone()[0])

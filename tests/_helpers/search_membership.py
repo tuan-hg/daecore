@@ -38,7 +38,7 @@ def memory_store_stub(*, reader=None, **kwargs):
     """A store with records and no erasures, read through ``reader``."""
     reader = StoreReaderStub() if reader is None else reader
     return SimpleNamespace(
-        backend=SimpleNamespace(
+        database=SimpleNamespace(
             has_records=lambda: True, erasure_generation_floor=lambda: 0,
             publication_generation_floor=lambda: 0, query_snapshot=lambda: nullcontext(reader),
         ),

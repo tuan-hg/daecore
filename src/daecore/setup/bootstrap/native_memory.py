@@ -121,7 +121,7 @@ def _finalize_orphaned_bundle(
         config = load_config()
         store = MemoryStore(config)
         try:
-            floor = store.backend.erasure_generation_floor()
+            floor = store.database.erasure_generation_floor()
             snapshot = erasure_admission(
                 daecore_home_for(config),
                 generation_floor=floor,

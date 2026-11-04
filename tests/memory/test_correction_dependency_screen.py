@@ -93,6 +93,6 @@ def test_the_proof_under_the_writer_lock_gets_its_own_budget(tmp_path, monkeypat
         return lambda _target: set()
 
     monkeypatch.setattr(dependencies, 'source_dependencies', slow_read)
-    store = SimpleNamespace(correction_index_path=tmp_path / 'index.db', lock_timeout_seconds=5.0, backend=object())
+    store = SimpleNamespace(correction_index_path=tmp_path / 'index.db', lock_timeout_seconds=5.0, database=object())
     with dependencies.dependency_scope(store) as (_references, deadline):
         assert deadline == pytest.approx(104.9 + 5.0)

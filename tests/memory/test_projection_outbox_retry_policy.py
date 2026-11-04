@@ -7,8 +7,8 @@ import pytest
 from daecore.storage.database import DB_OPERATIONAL_ERRORS, open_encrypted_db
 from daecore.storage.index.errors import SchemaMismatchError
 from tests.memory.test_projection_outbox import (  # noqa: F401 -- fixture closes shared helpers
-    _backend,
-    _close_backends,
+    _close_databases,
+    _database,
     _event,
     _record,
 )
@@ -26,9 +26,9 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
 ) -> None:
     from daecore.memory import projection_outbox as outbox
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
+    database.commit_remember(record, _event(record))
     now = [100.0]
     monkeypatch.setattr(outbox.time, 'monotonic', lambda: now[0])
     projections = []
@@ -38,14 +38,14 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
         raise error
 
     drainer = outbox.OutboxDrainer(
-        backend,
+        database,
         project=project,
         remove=lambda _record_id: None,
 
     )
 
     assert drainer.drain_once() == 0
-    (pending,) = backend.pending_projection()
+    (pending,) = database.pending_projection()
     assert pending.attempts == 0
     assert pending.last_error == str(error)
 
@@ -63,7 +63,7 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
     now[0] += outbox._DATABASE_RETRY_SECONDS
     assert drainer.drain_once() == 0
     assert projections == [pending.record_id, pending.record_id]
-    (retried,) = backend.pending_projection()
+    (retried,) = database.pending_projection()
     assert retried.attempts == 0
     assert retried.last_error == pending.last_error
 
@@ -75,9 +75,9 @@ def test_a_store_lock_fault_keeps_the_record_budget_and_waits(tmp_path, monkeypa
     from daecore.memory import projection_outbox as outbox
     from daecore.memory.canonical.errors import MemoryStoreLockError
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
+    database.commit_remember(record, _event(record))
     now = [100.0]
     monkeypatch.setattr(outbox.time, 'monotonic', lambda: now[0])
     projections = []
@@ -86,10 +86,10 @@ def test_a_store_lock_fault_keeps_the_record_budget_and_waits(tmp_path, monkeypa
         projections.append(record.id)
         raise MemoryStoreLockError(errno.EIO, 'the memory store lock failed')
 
-    drainer = outbox.OutboxDrainer(backend, project=project, remove=lambda _record_id: None)
+    drainer = outbox.OutboxDrainer(database, project=project, remove=lambda _record_id: None)
 
     assert drainer.drain_once() == 0
-    (pending,) = backend.pending_projection()
+    (pending,) = database.pending_projection()
     assert pending.attempts == 0 and 'the memory store lock failed' in pending.last_error
     assert drainer.drain_once() == 0
     assert projections == [pending.record_id]
@@ -97,7 +97,7 @@ def test_a_store_lock_fault_keeps_the_record_budget_and_waits(tmp_path, monkeypa
     now[0] += outbox._DATABASE_RETRY_SECONDS
     assert drainer.drain_once() == 0
     assert projections == [pending.record_id, pending.record_id]
-    assert backend.pending_projection()[0].attempts == 0
+    assert database.pending_projection()[0].attempts == 0
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -106,9 +106,9 @@ def test_schema_retry_succeeds_after_the_index_is_rebuilt(
 ) -> None:
     from daecore.memory import projection_outbox as outbox
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
+    database.commit_remember(record, _event(record))
     now = [200.0]
     monkeypatch.setattr(outbox.time, 'monotonic', lambda: now[0])
     stale = [True]
@@ -118,7 +118,7 @@ def test_schema_retry_succeeds_after_the_index_is_rebuilt(
             raise sqlite3.OperationalError('no such column: chunks.memory_id')
 
     drainer = outbox.OutboxDrainer(
-        backend,
+        database,
         project=project,
         remove=lambda _record_id: None,
 
@@ -130,7 +130,7 @@ def test_schema_retry_succeeds_after_the_index_is_rebuilt(
 
     now[0] += outbox._DATABASE_RETRY_SECONDS
     assert drainer.drain_once() == 1
-    assert backend.pending_projection() == []
+    assert database.pending_projection() == []
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -138,11 +138,11 @@ def test_record_error_that_quotes_schema_text_still_spends_a_retry(tmp_path) -> 
     from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
     from daecore.memory.projection_outbox import OutboxDrainer
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
+    database.commit_remember(record, _event(record))
     drainer = OutboxDrainer(
-        backend,
+        database,
         project=lambda _record: (_ for _ in ()).throw(
             RuntimeError(
                 "cannot serialize record body: 'no such table: users'"
@@ -154,7 +154,7 @@ def test_record_error_that_quotes_schema_text_still_spends_a_retry(tmp_path) -> 
 
     for _ in range(MAX_PROJECTION_ATTEMPTS + 1):
         assert drainer.drain_once() == 0
-    (pending,) = backend.pending_projection()
+    (pending,) = database.pending_projection()
     assert pending.attempts == MAX_PROJECTION_ATTEMPTS
     assert 'cannot serialize record body' in str(pending.last_error)
 
@@ -167,9 +167,9 @@ def test_native_contention_retries_after_release_without_aging_record(
     from daecore.memory import projection_outbox as outbox
     from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
+    database.commit_remember(record, _event(record))
     now = [100.0]
     monkeypatch.setattr(outbox.time, 'monotonic', lambda: now[0])
     path = tmp_path / 'contended.enc'
@@ -195,7 +195,7 @@ def test_native_contention_retries_after_release_without_aging_record(
                     attempts.append(error.sqlite_errorcode)
                     raise
 
-            drainer = outbox.OutboxDrainer(backend, project=project, remove=lambda _id: None)
+            drainer = outbox.OutboxDrainer(database, project=project, remove=lambda _id: None)
             for _ in range(MAX_PROJECTION_ATTEMPTS + 1):
                 assert drainer.drain_once() == 0
                 count = len(attempts)
@@ -203,10 +203,10 @@ def test_native_contention_retries_after_release_without_aging_record(
                 assert len(attempts) == count, 'contention was retried without backoff'
                 now[0] += drainer.poll_seconds
             assert attempts == [5 if blocker == 'busy' else 6] * 6
-            (pending,) = backend.pending_projection()
+            (pending,) = database.pending_projection()
             assert pending.attempts == 0 and 'locked' in pending.last_error
             if cursor is not None:
                 cursor.close()
             writer.rollback()
             assert drainer.drain_once() == 1
-            assert not backend.pending_projection()
+            assert not database.pending_projection()

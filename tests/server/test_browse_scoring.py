@@ -7,7 +7,7 @@ import pytest
 
 from daecore.classifier_inputs import input_digest
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.filtering import compile_filters
 from daecore.retrieval.presentation import strong_facets
 from daecore.server.reads.exact import fetch_stats
@@ -36,7 +36,7 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
         ('empty-threshold', {**base, 'tau_version': ''}, False),
         ('other-model', {**base, 'classifier_version': 'other-model'}, False),
     ])
-    backend = SqlcipherBackend(tmp_path / 'memory', b's' * 32)
+    database = CanonicalDatabase(tmp_path / 'memory', b's' * 32)
     ids = {}
     try:
         for name, stamp, qualified in cases:
@@ -44,7 +44,7 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
             text = f'Score fixture {name}'
             if lane == 'mem_':
                 record = make_record(text)
-                commit_test_records(backend, [record])
+                commit_test_records(database, [record])
                 ids[name], digest = record.id, input_digest(text)
             else:
                 rowid = _put(native_text_searcher, f'{name}.md', text)
@@ -54,14 +54,14 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
                 ids[name], digest = row['id'], bytes(row['classifier_input_digest'])
             # Deliberately damage the derived label, never its record or passage.
             # The raw insert exercises SQL numeric qualification independently of the labeler.
-            conn = backend._connection()
+            conn = database._connection()
             conn.execute('INSERT INTO facet_labels VALUES (?,?,?,?,?,?,?)', (
                 digest, CONTRACT, '["decision"]', json.dumps(stamp['facet_posteriors']).replace('Infinity', '1e999'),
                 stamp['classifier_version'], stamp['tau_version'], '2026-10-23T00:00:00Z',
             ))
             conn.commit()
 
-        args = dict(searcher=native_text_searcher, memory_backend=backend,
+        args = dict(searcher=native_text_searcher, memory_database=database,
                     selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
 
         def filters(**extra):
@@ -81,4 +81,4 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
         assert fetch_stats(filters(scored=True), **args, include=frozenset(['labels']))['labels']['unscored'] == 0
         assert {item['id'] for item in read_browse(filters(scored=False), **args)['items']} == set(ids.values()) - qualified_ids
     finally:
-        backend.close()
+        database.close()

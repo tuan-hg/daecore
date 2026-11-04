@@ -41,8 +41,8 @@ def test_projection_ack_does_not_change_the_record_revision(
     del canonical_store_authority
     store = _store(tmp_path)
     store.remember('record with a pending projection')
-    before = store.backend.record_revision()
-    worker = store.backend.projection_worker_backend()
+    before = store.database.record_revision()
+    worker = store.database.projection_worker_database()
     try:
         pending = worker.pending_projection()
         assert len(pending) == 1
@@ -50,6 +50,6 @@ def test_projection_ack_does_not_change_the_record_revision(
     finally:
         worker.close()
     try:
-        assert store.backend.record_revision() == before
+        assert store.database.record_revision() == before
     finally:
         store.close()

@@ -53,7 +53,7 @@ def frozen_world(monkeypatch):
         store.list_events()
     store = serving.memory_store(prepare=False)
     record = make_record('Keep the cache coherent nightly.', created_at=at - timedelta(days=1))
-    commit_test_records(store.backend, [record])
+    commit_test_records(store.database, [record])
     # Published as a build publishes it: one generation its pointer names.
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
         target = generations.begin_generation(serving.config().index_path)
@@ -294,7 +294,7 @@ def test_frozen_reads_have_no_telemetry_history_credit_or_persistent_effects(fro
     monkeypatch.setattr(profile_io, 'append_with_rotation', lambda *_a, **_k: writes.append('profile'))
     monkeypatch.setattr(query_log, 'telemetry_key', lambda: writes.append('query-key'))
     monkeypatch.setattr(return_credit, 'record_written', lambda *_a: writes.append('credit'))
-    before = (world.store.backend.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
+    before = (world.store.database.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
     write = ResponseWrite()
     ctx = SimpleNamespace(request_context=SimpleNamespace(
         request=SimpleNamespace(scope={RESPONSE_WRITE_SCOPE_KEY: write}), request_id=7))
@@ -309,7 +309,7 @@ def test_frozen_reads_have_no_telemetry_history_credit_or_persistent_effects(fro
         assert 'Rebuild the cache nightly.' in reply.content[0].text
         assert 'selection' not in packet  # Confident is the default packet shape.
     assert writes == []
-    assert before == (world.store.backend.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
+    assert before == (world.store.database.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
 
 
 @pytest.mark.parametrize('tool', ['recall', 'browse', 'browse_words', 'inspect', 'health'])
@@ -392,7 +392,7 @@ def test_snapshot_keeps_memory_body_and_index_passage_after_live_changes(frozen_
     first = rendered(world.view.call('inspect', id=world.record.id, include=['provenance']))
     reviewed = world.store.observe(world.record.id).memory_revision
     assert first['memory_revision'] == reviewed
-    commit_test_records(world.store.backend, [replace(world.record, metadata={'later': 'replacement'})])
+    commit_test_records(world.store.database, [replace(world.record, metadata={'later': 'replacement'})])
     assert world.store.observe(world.record.id).memory_revision != reviewed
     assert _without_durations(rendered(world.view.call('inspect', id=world.record.id, include=['provenance']))) == _without_durations(first)
     with closing(connections.open_db(world.serving.config().index_path)) as connection:

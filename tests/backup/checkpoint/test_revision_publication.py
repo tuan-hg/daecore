@@ -5,7 +5,7 @@ import pytest
 
 from daecore.backup.checkpoint.contracts import CheckpointError
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.security.key_material import derive_project_key
 from tests.backup.checkpoint._restore_fixtures import (
     MASTER_KEY,
@@ -21,7 +21,7 @@ from tests.backup.checkpoint._restore_fixtures import (
 
 
 def _observe(home, body):
-    with closing(SqlcipherBackend(home / 'projects' / 'default', derive_project_key(MASTER_KEY, 'default'),
+    with closing(CanonicalDatabase(home / 'projects' / 'default', derive_project_key(MASTER_KEY, 'default'),
                                   mode='recovery-ro')) as reader:
         return reader.observe_record(seeded_reference(body))
 

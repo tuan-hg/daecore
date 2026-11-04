@@ -260,7 +260,7 @@ def change_name_reviews(
                                           reason, reviewed_at, client, model)
                    for name in requested}
         withdrawn = []
-    store.backend.change_name_reviews(record_id, memory_revision=memory_revision, assertion_id=basis.identity,
+    store.database.change_name_reviews(record_id, memory_revision=memory_revision, assertion_id=basis.identity,
                                       entries=entries, withdraw=withdrawn)
     still_flagged = set(flagged) | set(requested) if withdraw else set(flagged) - set(requested)
     return {'names': requested, 'still_flagged': sorted(still_flagged)}

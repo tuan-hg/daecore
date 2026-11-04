@@ -79,7 +79,7 @@ def test_rebuild_fails_closed_when_the_ledger_is_rolled_back(tmp_path):
     ):
         # A completed erasure recorded its floor in the store, then the
         # ledger disappeared: the build must refuse rather than republish.
-        store.backend.commit_erasure(
+        store.database.commit_erasure(
             {record.id: record.incarnation_id}, erasure_generation=1,
         )
 
@@ -108,13 +108,13 @@ def test_project_memories_reraises_authority_errors_instead_of_degrading(
     from daecore.memory import store as memory_store
     from daecore.retrieval.build import pipeline
 
-    class _Backend:
+    class _Database:
         @staticmethod
         def erasure_generation_floor() -> int:
             return 1
 
     class _Store:
-        backend = _Backend()
+        database = _Database()
 
         def iter_record_batches(self, **_kwargs):
             return iter([])

@@ -81,11 +81,11 @@ def test_source_dates_project_on_import_and_on_section_refresh(imported):
     config, sync = imported
     _, before = sync()
     with closing(MemoryStore(config)) as store:
-        rows = dict(store.backend._connection().execute('SELECT id, timeline_at FROM record_queries'))
+        rows = dict(store.database._connection().execute('SELECT id, timeline_at FROM record_queries'))
     assert rows == dict.fromkeys(before, sortable_time(format_time(FIRST)))
     _, after = sync(TEXT.replace('uses a queue', 'uses two queues'), SECOND)
     with closing(MemoryStore(config)) as store:
-        rows = dict(store.backend._connection().execute('SELECT id, timeline_at FROM record_queries'))
+        rows = dict(store.database._connection().execute('SELECT id, timeline_at FROM record_queries'))
     assert rows == {key: sortable_time(format_time(FIRST if 'Alpha uses' in record.content else SECOND))
                     for key, record in after.items()}
 
@@ -107,9 +107,9 @@ def test_a_future_source_clock_does_not_become_a_local_write_floor(imported):
     _, records = sync(at=future)
     with closing(MemoryStore(config)) as store:
         for record in records.values():
-            store.backend.require_write_time([record.id], datetime.now(tz=UTC))
+            store.database.require_write_time([record.id], datetime.now(tz=UTC))
             assert record.created_at < future
-        assert set(dict(store.backend._connection().execute('SELECT id, timeline_at FROM record_queries')).values()) == {
+        assert set(dict(store.database._connection().execute('SELECT id, timeline_at FROM record_queries')).values()) == {
             sortable_time(format_time(future))}
 
 
@@ -119,7 +119,7 @@ def test_reprojection_dates_existing_rows_from_their_stored_source_stamp(importe
     config, sync = imported
     _, records = sync()
     with closing(MemoryStore(config)) as store:
-        conn = store.backend._connection()
+        conn = store.database._connection()
         before = {record.id: record.to_dict() for record in store.list_records()}
         conn.execute('UPDATE record_queries SET timeline_at=(SELECT created_at FROM records WHERE records.id=record_queries.id)')
         for row in conn.execute('SELECT rowid, id FROM records').fetchall():
@@ -138,8 +138,8 @@ def test_sync_stamps_an_undated_section_without_changing_its_bytes_or_first_impo
     record.metadata.pop(SOURCE_WRITTEN_AT_KEY)
     with closing(MemoryStore(config)) as store:
         set_exact_record_state(store, [record])
-        before_revision = store.backend.query_revision()
-        row = store.backend._connection().execute('SELECT timeline_at FROM record_queries WHERE id=?', (record.id,)).fetchone()
+        before_revision = store.database.query_revision()
+        row = store.database._connection().execute('SELECT timeline_at FROM record_queries WHERE id=?', (record.id,)).fetchone()
         assert row[0] == sortable_time(format_time(record.created_at))
     report, after = sync()
     assert report.records_updated == 1 and report.skipped_unchanged == 1
@@ -148,6 +148,6 @@ def test_sync_stamps_an_undated_section_without_changing_its_bytes_or_first_impo
     assert refreshed.created_at == record.created_at
     assert refreshed.metadata[SOURCE_WRITTEN_AT_KEY] == format_time(FIRST)
     with closing(MemoryStore(config)) as store:
-        assert store.backend.query_revision() > before_revision
-        row = store.backend._connection().execute('SELECT timeline_at FROM record_queries WHERE id=?', (record.id,)).fetchone()
+        assert store.database.query_revision() > before_revision
+        row = store.database._connection().execute('SELECT timeline_at FROM record_queries WHERE id=?', (record.id,)).fetchone()
         assert row[0] == sortable_time(format_time(FIRST))

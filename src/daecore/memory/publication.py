@@ -92,13 +92,13 @@ def _coordinated(*, exclusive, timeout_seconds=5.0):
 @contextmanager
 def preparation_scope(config, store):
     frozen = read_posture.current()
-    observed = store.backend.erasure_generation_floor() if store is not None else 0
+    observed = store.database.erasure_generation_floor() if store is not None else 0
     if frozen is not None or store is None:
         # Snapshot SQL belongs to its worker; FrozenReads owns its live proof.
         def floor():
             return observed
     else:
-        floor = store.backend.publication_generation_floor
+        floor = store.database.publication_generation_floor
     home = daecore_home_for(config).resolve()
     stamp = PublicationStamp(config, home, _generation(config, home, floor), floor,
                              frozen.check_response if frozen is not None else None)
@@ -142,7 +142,7 @@ def exclusive_publication(*, timeout_seconds=5.0):
 
 
 @contextmanager
-def mutation_publication(config, backend, *, timeout_seconds):
+def mutation_publication(config, database, *, timeout_seconds):
     """Keep ordinary writers outside an admitted but unfinished exclusion.
 
     The shared lease spans the canonical writer, closing the gap after an
@@ -158,7 +158,7 @@ def mutation_publication(config, backend, *, timeout_seconds):
             raise MemoryStoreLockTimeout('timed out waiting for memory exclusion recovery') from exc
         if not recovering:
             try:
-                exclusion_generation(daecore_home_for(config), backend.erasure_generation_floor(), key_config=config)
+                exclusion_generation(daecore_home_for(config), database.erasure_generation_floor(), key_config=config)
             except RuntimeError as exc:
                 raise MemoryRecoveryRequired() from exc
         yield

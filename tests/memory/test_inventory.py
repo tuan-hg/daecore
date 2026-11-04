@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.consent import imported_record_is_eligible
 from daecore.memory.records.schema import MemoryRecord
 from tests._helpers.crypto import TEST_KEY
@@ -30,9 +30,9 @@ def test_counts_match_recall_eligibility_and_keep_history_separate(tmp_path, can
         record for record in records
         if record.is_current and imported_record_is_eligible(record, consent)
     ]
-    with closing(SqlcipherBackend(tmp_path / 'store', TEST_KEY)) as writer:
+    with closing(CanonicalDatabase(tmp_path / 'store', TEST_KEY)) as writer:
         commit_test_records(writer, records)
-        with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
+        with closing(CanonicalDatabase(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
             def no_hydration(*args, **kwargs):
                 pytest.fail('counting must not hydrate a memory record')
 
@@ -58,7 +58,7 @@ def test_inventory_is_one_read_only_snapshot_and_reuses_admission(tmp_path, cano
     from daecore.storage.database import DB_OPERATIONAL_ERRORS
     from daecore.time_utils import utc_now
 
-    with closing(SqlcipherBackend(tmp_path / 'store', TEST_KEY)) as writer:
+    with closing(CanonicalDatabase(tmp_path / 'store', TEST_KEY)) as writer:
         commit_test_records(writer, [make_record('before')])
         original = sqlite_identity.require_database_integrity
         admissions = []
@@ -71,7 +71,7 @@ def test_inventory_is_one_read_only_snapshot_and_reuses_admission(tmp_path, cano
             commit_test_records(writer, [make_record('during the pinned read')])
 
         monkeypatch.setattr(sqlite_identity, 'require_database_integrity', admitted)
-        with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
+        with closing(CanonicalDatabase(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
             first = reader.inventory_counts(consent={}, now=utc_now())
             second = reader.inventory_counts(consent={}, now=utc_now())
         assert first['usable'] == 1
@@ -82,9 +82,9 @@ def test_inventory_is_one_read_only_snapshot_and_reuses_admission(tmp_path, cano
 def test_inventory_deadline_refuses_instead_of_returning_partial_counts(tmp_path, canonical_store_authority):
     from daecore.time_utils import utc_now
 
-    with closing(SqlcipherBackend(tmp_path / 'store', TEST_KEY)) as writer:
+    with closing(CanonicalDatabase(tmp_path / 'store', TEST_KEY)) as writer:
         commit_test_records(writer, [make_record(f'memory {n}') for n in range(100)])
-        with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
+        with closing(CanonicalDatabase(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
             with pytest.raises(TimeoutError, match='encrypted database deadline expired'):
                 reader.inventory_counts(consent={}, now=utc_now(), timeout_seconds=0)
             assert reader.inventory_counts(consent={}, now=utc_now())['usable'] == 100
@@ -98,9 +98,9 @@ def test_missing_query_metadata_is_unavailable_then_recovers(tmp_path, canonical
     record = make_record('retained import', origin='imported', origin_subtype='codex')
     consent = {'imported:codex': {'enabled': True, 'kind': 'codex', 'lifecycle': 'current',
                                  'source_id': source_id_fixture()}}
-    with closing(SqlcipherBackend(tmp_path / 'store', TEST_KEY)) as writer:
+    with closing(CanonicalDatabase(tmp_path / 'store', TEST_KEY)) as writer:
         commit_test_records(writer, [record])
-        with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
+        with closing(CanonicalDatabase(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
             assert reader.inventory_counts(consent=consent, now=utc_now())['usable'] == 1
             conn = writer._connection()
             conn.execute('DELETE FROM record_queries WHERE id = ?', (record.id,))
@@ -131,9 +131,9 @@ def test_held_memory_stays_retained_without_becoming_usable_or_fictitious_histor
     older = make_record('another retired memory', invalid_at=now)
     consent = {'imported:codex': {'enabled': True, 'kind': 'codex', 'lifecycle': 'current',
                                  'source_id': source_id_fixture()}}
-    with closing(SqlcipherBackend(tmp_path / 'store', TEST_KEY)) as writer:
+    with closing(CanonicalDatabase(tmp_path / 'store', TEST_KEY)) as writer:
         commit_test_records(writer, [record, older])
-        with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
+        with closing(CanonicalDatabase(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
             before = reader.inventory_counts(consent=consent, now=now)
             assert before['usable'] == before['retired'] == 1
             conn = writer._connection()
@@ -174,9 +174,9 @@ def test_counts_split_saved_memory_by_tier_and_count_the_last_days_saves(tmp_pat
         make_record('saved long ago', created_at=now - timedelta(days=3), updated_at=now - timedelta(days=3),
                     metadata={'annotations': notes}),
     ]
-    with closing(SqlcipherBackend(tmp_path / 'store', TEST_KEY)) as writer:
+    with closing(CanonicalDatabase(tmp_path / 'store', TEST_KEY)) as writer:
         commit_test_records(writer, records)
-        with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
+        with closing(CanonicalDatabase(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
             result = reader.inventory_counts(consent={}, now=now)
     assert (result['saved']['long_term'], result['saved']['short_term']) == (1, 3)
     assert result['changes_24h'] == {'saved': 3, 'corrected': 0, 'annotated': 1, 'readopted': 0}

@@ -109,7 +109,7 @@ def test_public_observations_never_issue_a_token_for_an_uncommitted_change(store
 def test_recreated_identical_content_cannot_accept_the_removed_instances_token(store):
     saved = store.remember('A later independent save of identical words.')
     with store._locked():
-        store.backend.commit_erasure({saved.record.id: saved.record.incarnation_id})
+        store.database.commit_erasure({saved.record.id: saved.record.incarnation_id})
     later = store.remember(saved.record.content)
     assert later.record.id == saved.record.id
     assert later.record.incarnation_id != saved.record.incarnation_id
@@ -158,7 +158,7 @@ def test_correction_and_undo_each_retire_the_preceding_token(store):
 def test_new_publication_invalidates_handles_without_changing_record_payload(store):
     record = store.remember('A retained body in a newly published store.').record
     before = store.observe(record.id)
-    store.backend.rotate_publication_epoch()
+    store.database.rotate_publication_epoch()
     after = store.observe(record.id)
 
     assert after.record.to_dict() == before.record.to_dict()

@@ -48,7 +48,7 @@ def call(manager, name, **arguments):
 
 
 def counts(store):
-    return tuple(store.backend._connection().execute(f'SELECT count(*) FROM {table}').fetchone()[0]
+    return tuple(store.database._connection().execute(f'SELECT count(*) FROM {table}').fetchone()[0]
                  for table in ('records', 'events', 'stamp_ledger', 'projection_outbox'))
 
 
@@ -88,7 +88,7 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
     operation = case.split()[0]
     original = call(manager, operation, **arguments)
     assert original['ok'] and not original['retry']['replayed'], original
-    saved_rows = store.backend._connection().execute(
+    saved_rows = store.database._connection().execute(
         'SELECT result_json FROM mutation_invocations WHERE operation=?', (TOOL_OPERATIONS[operation],)).fetchall()
     (saved,) = [json.loads(row[0]) for row in saved_rows]
     # The replay ledger keeps full identities; only the delivered response is compact.
@@ -112,7 +112,7 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
 
 
 def domain_rows(store):
-    return {table: [tuple(row) for row in store.backend._connection().execute(f'SELECT * FROM {table} ORDER BY rowid')]
+    return {table: [tuple(row) for row in store.database._connection().execute(f'SELECT * FROM {table} ORDER BY rowid')]
             for table in ('records', 'events', 'stamp_ledger', 'projection_outbox')}
 
 
@@ -280,7 +280,7 @@ def test_invalid_json_values_refuse_without_reserving_a_request(harness, content
     result = call(manager, 'remember', content=content, model=None)
     assert not result['ok'] and result['code'] == 'invalid_request'
     assert counts(store) == before
-    assert store.backend._connection().execute('SELECT count(*) FROM mutation_invocations').fetchone()[0] == 0
+    assert store.database._connection().execute('SELECT count(*) FROM mutation_invocations').fetchone()[0] == 0
 
 
 def test_retry_matches_the_same_agent_across_sessions_and_nothing_else(harness, monkeypatch):
@@ -457,10 +457,10 @@ def test_erasure_cleans_saved_identifiers_and_recreation_cannot_revive_them(harn
     original = call(manager, 'remember', content=BODY, model=None)
     record = store.get(stored(store, original['id']))
     with store._locked():
-        store.backend.commit_erasure({record.id: record.incarnation_id})
-    saved = store.backend._connection().execute('SELECT result_json FROM mutation_invocations').fetchall()
+        store.database.commit_erasure({record.id: record.incarnation_id})
+    saved = store.database._connection().execute('SELECT result_json FROM mutation_invocations').fetchall()
     assert [row[0] for row in saved] == [None]
-    assert store.backend._connection().execute('SELECT count(*) FROM mutation_invocation_references').fetchone()[0] == 0
+    assert store.database._connection().execute('SELECT count(*) FROM mutation_invocation_references').fetchone()[0] == 0
     recreated = store.remember(BODY).record
     assert recreated.incarnation_id != record.incarnation_id
     before = counts(store)

@@ -25,7 +25,7 @@ class Sources:
     """Declared read inputs, distinct from the handles a snapshot can open."""
 
     searcher: Any
-    memory_backend: Any
+    memory_database: Any
     selection: Any
     policy_snapshot: Callable[[], dict]
 
@@ -80,15 +80,15 @@ class Snapshot:
         self.degradations: list[str] = []
         index_state = self._open_index(stack, needs)
         reads_store = needs.memory or self.contract is not None
-        backend = sources.memory_backend
-        present = reads_store and backend is not None and file_probe.path_exists(backend.store_path)
+        database = sources.memory_database
+        present = reads_store and database is not None and file_probe.path_exists(database.store_path)
         self._open_memory(stack, needs, present)
         # Record revisions bind annotations/attribution; labels bind separately,
         # including for a population that reads corpus passages alone.
         self.memory_store_revision = self.reader.record_revision() if self.reader and needs.memory else None
         self.state = digest([index_state, self.memory_store_revision, self.contract, self.label_revision, self._access])
         self.index_revision = index_state[2] if index_state else None
-        self._memory_backend = backend if reads_store else None
+        self._memory_database = database if reads_store else None
         self._policy_snapshot = sources.policy_snapshot
         self._present = present
 
@@ -152,7 +152,7 @@ class Snapshot:
         self.reader = None
         try:
             if present:
-                self.reader = stack.enter_context(self.sources.memory_backend.query_snapshot())
+                self.reader = stack.enter_context(self.sources.memory_database.query_snapshot())
             self._attach_labels()
         except MemoryQueryChanged:
             raise
@@ -193,7 +193,7 @@ class Snapshot:
         if (binding is not None and binding != (self.contract, self._access)) or (
             current_contract() != self.contract or access_binding(self._policy_snapshot()) != self._access
         ) or (
-            (self._memory_backend is not None and file_probe.path_exists(self._memory_backend.store_path)) != self._present
+            (self._memory_database is not None and file_probe.path_exists(self._memory_database.store_path)) != self._present
         ):
             raise PageError('cursor_stale', 'metadata or access changed; restart without a cursor')
 

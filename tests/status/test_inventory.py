@@ -9,7 +9,7 @@ from daecore.status.inventory import InventoryReader
 
 def test_inventory_refresh_is_cached_then_recovers_from_a_real_store_failure(tmp_path, monkeypatch, canonical_store_authority):
     from daecore.config import load_config, packaged_authority_template_bytes
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.store import MemoryStore
     from tests._helpers.records import commit_test_records, make_record
 
@@ -22,19 +22,19 @@ def test_inventory_refresh_is_cached_then_recovers_from_a_real_store_failure(tmp
     # the deadlines it compares.
     monkeypatch.setattr(inventory, 'time', SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0]))
     calls = []
-    count = SqlcipherBackend.inventory_counts
+    count = CanonicalDatabase.inventory_counts
 
-    def counted(backend, **kwargs):
+    def counted(database, **kwargs):
         calls.append(True)
-        return count(backend, **kwargs)
+        return count(database, **kwargs)
 
-    monkeypatch.setattr(SqlcipherBackend, 'inventory_counts', counted)
+    monkeypatch.setattr(CanonicalDatabase, 'inventory_counts', counted)
     with closing(MemoryStore(load_config())) as writer, closing(InventoryReader()) as observer:
-        commit_test_records(writer.backend, [make_record('first memory')])
+        commit_test_records(writer.database, [make_record('first memory')])
         first = observer.sample()
         assert first['memory']['state'] == 'available', first['memory']
         assert first['memory']['data']['usable'] == 1
-        commit_test_records(writer.backend, [make_record('later memory')])
+        commit_test_records(writer.database, [make_record('later memory')])
         for _ in range(10):
             offset[0] += 1
             assert observer.sample() == first
@@ -61,7 +61,7 @@ def test_inventory_refresh_is_cached_then_recovers_from_a_real_store_failure(tmp
 
 def test_a_count_that_runs_out_of_time_is_marked_for_a_rerun(tmp_path, monkeypatch, canonical_store_authority):
     from daecore.config import load_config, packaged_authority_template_bytes
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.store import MemoryStore
     from tests._helpers.records import commit_test_records, make_record
 
@@ -69,12 +69,12 @@ def test_a_count_that_runs_out_of_time_is_marked_for_a_rerun(tmp_path, monkeypat
     home.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(home))
     (home / 'daecore.toml').write_bytes(packaged_authority_template_bytes())
-    count = SqlcipherBackend.inventory_counts
+    count = CanonicalDatabase.inventory_counts
     # The real deadline, already spent: the snapshot's own time limit stops the count.
-    monkeypatch.setattr(SqlcipherBackend, 'inventory_counts',
-                        lambda backend, **kwargs: count(backend, **{**kwargs, 'timeout_seconds': 0}))
+    monkeypatch.setattr(CanonicalDatabase, 'inventory_counts',
+                        lambda database, **kwargs: count(database, **{**kwargs, 'timeout_seconds': 0}))
     with closing(MemoryStore(load_config())) as writer, closing(InventoryReader()) as observer:
-        commit_test_records(writer.backend, [make_record('first memory')])
+        commit_test_records(writer.database, [make_record('first memory')])
         memory = observer.sample()['memory']
     assert memory['state'] == 'unavailable' and memory['data'] is None
     assert memory['interrupted'] is True, memory['error']
@@ -99,7 +99,7 @@ def test_a_first_count_outlasts_the_store_proof_that_later_reads_skip(tmp_path, 
         validate(connection)
 
     with closing(MemoryStore(load_config())) as writer, closing(InventoryReader()) as observer:
-        commit_test_records(writer.backend, [make_record('first memory')])
+        commit_test_records(writer.database, [make_record('first memory')])
         monkeypatch.setattr(store_schema, 'validate_encrypted_schema', slow_proof)
         memory = observer.sample()['memory']
     assert memory['state'] == 'available', memory

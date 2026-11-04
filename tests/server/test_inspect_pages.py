@@ -255,9 +255,9 @@ def test_bodies_keyset_survives_erasure_and_skips_unavailable_bodies(served):
     assert list(first['bodies']) == [shown(record.id) for record in targets[:32]]
     erased = [targets[31], targets[34]]
     with store._locked():
-        store.backend.commit_erasure({record.id: record.incarnation_id for record in erased})
+        store.database.commit_erasure({record.id: record.incarnation_id for record in erased})
     held = targets[35]
-    conn = store.backend._connection()
+    conn = store.database._connection()
     raw = conn.execute('SELECT payload FROM records WHERE id=?', (held.id,)).fetchone()[0]
     create_hold(conn, record_id=held.id, raw_payload=raw,
                 failure=PayloadFailure('payload_schema_invalid', held.schema_version), current_runtime_identity='test-held')
@@ -274,7 +274,7 @@ def test_bodies_cursor_refuses_a_recreated_root(served):
     winner, _targets = _family(store, [f'Prior statement {index}.' for index in range(35)])
     first = rendered(tools['inspect'](id=winner.id, include=['bodies']))
     with store._locked():
-        store.backend.commit_erasure({winner.id: winner.incarnation_id})
+        store.database.commit_erasure({winner.id: winner.incarnation_id})
     recreated = store.remember(winner.content).record
     assert recreated.id == winner.id and recreated.incarnation_id != winner.incarnation_id
     refused = rendered(tools['inspect'](id=winner.id, include=['bodies'], cursor=first['cursor']))

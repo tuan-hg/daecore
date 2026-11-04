@@ -124,13 +124,13 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
     remember(served, 'The installer also uses `OtherInstaller`.')
     flag(served)
     before = rendered(tools['recall'](query='installer', workspaces='all'))
-    revisions = (store.backend.query_revision(), store.observe(first.id).memory_revision)
+    revisions = (store.database.query_revision(), store.observe(first.id).memory_revision)
     assert all(item['support']['names'] for name, item in _views(tools, first.id) if name != 'recall')
     observe(served, present=True)
     after = rendered(tools['recall'](query='installer', workspaces='all'))
     assert [(item['id'], item['rank']) for item in before['items']] == [
         (item['id'], item['rank']) for item in after['items']]
-    assert revisions == (store.backend.query_revision(), store.observe(first.id).memory_revision)
+    assert revisions == (store.database.query_revision(), store.observe(first.id).memory_revision)
     for name, item in _views(tools, first.id):
         assert 'names' not in item.get('support', {}), name
     assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'unknown_memories': 0}
@@ -307,7 +307,7 @@ def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monk
 
 
 def test_unreadable_canonical_history_is_still_an_inspection_failure(served, monkeypatch):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     tools, _, _ = served
@@ -317,7 +317,7 @@ def test_unreadable_canonical_history_is_still_an_inspection_failure(served, mon
     def unreadable(*_args, **_kwargs):
         raise MemoryStoreIntegrityError('canonical history is damaged')
 
-    monkeypatch.setattr(SqlcipherBackend, 'name_histories', unreadable)
+    monkeypatch.setattr(CanonicalDatabase, 'name_histories', unreadable)
     page = rendered(tools['inspect'](id=record.id))
     assert page['outcome'] == 'error' and page['error']['code'] == 'memory_store_integrity'
 
@@ -364,9 +364,9 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
     reply = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
     assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 1), reply
     # An acknowledgment of an earlier sighting does not cover the current disappearance.
-    events = store.backend.subject_events_for_record(record.id)
+    events = store.database.subject_events_for_record(record.id)
     [target] = current_targets(store.get(record.id), events)
-    store.backend.change_name_reviews(
+    store.database.change_name_reviews(
         record.id, memory_revision=store.observe(record.id).memory_revision,
         assertion_id=assertion_basis(store.get(record.id), events).identity,
         entries={target.key: NameReview(1.0, 'An older disappearance.', 2.0, None, None)})

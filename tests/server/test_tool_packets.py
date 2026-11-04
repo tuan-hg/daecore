@@ -617,7 +617,7 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
         ), tool='correct_memory')
         kwargs[operation] = dict(model='claude-test', correction_id=retired['correction_id'])
     def domain_state():
-        return {table: [tuple(row) for row in store.backend._connection().execute(f'SELECT * FROM {table} ORDER BY rowid')]
+        return {table: [tuple(row) for row in store.database._connection().execute(f'SELECT * FROM {table} ORDER BY rowid')]
                 for table in ('records', 'events', 'projection_outbox')}
 
     before = domain_state()

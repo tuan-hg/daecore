@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from daecore.evidence_identity import EvidenceKind, derive
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.memory.records.contracts import (
     MemoryEventType,
@@ -62,22 +62,22 @@ def _imported_record(content: str) -> MemoryRecord:
     )
 
 
-def _backend(tmp_path) -> SqlcipherBackend:
-    backend = SqlcipherBackend(tmp_path / 'memory', b'q' * 32)
-    _OPEN_BACKENDS.append(backend)
-    return backend
+def _database(tmp_path) -> CanonicalDatabase:
+    database = CanonicalDatabase(tmp_path / 'memory', b'q' * 32)
+    _OPEN_DATABASES.append(database)
+    return database
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_stopping_a_busy_drainer_keeps_its_backend_until_the_worker_finishes(tmp_path, monkeypatch):
+def test_stopping_a_busy_drainer_keeps_its_database_until_the_worker_finishes(tmp_path, monkeypatch):
     from daecore.memory.projection_outbox import OutboxDrainer
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
-    worker_backend = backend.projection_worker_backend()
+    database.commit_remember(record, _event(record))
+    worker_database = database.projection_worker_database()
     entered, release, closed = threading.Event(), threading.Event(), threading.Event()
-    close = worker_backend.close
+    close = worker_database.close
 
     def observed_close():
         closed.set()
@@ -87,8 +87,8 @@ def test_stopping_a_busy_drainer_keeps_its_backend_until_the_worker_finishes(tmp
         entered.set()
         assert release.wait(5), 'test did not release the active projection'
 
-    monkeypatch.setattr(worker_backend, 'close', observed_close)
-    drainer = OutboxDrainer(worker_backend, project=project, remove=lambda _id: None, poll_seconds=0.01)
+    monkeypatch.setattr(worker_database, 'close', observed_close)
+    drainer = OutboxDrainer(worker_database, project=project, remove=lambda _id: None, poll_seconds=0.01)
     drainer.start()
     try:
         assert entered.wait(5), 'real projection worker did not start'
@@ -99,18 +99,18 @@ def test_stopping_a_busy_drainer_keeps_its_backend_until_the_worker_finishes(tmp
         release.set()
         drainer.stop(timeout=5)
     assert closed.is_set()
-    assert backend.pending_projection() == []
+    assert database.pending_projection() == []
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_background_projection_retries_a_transient_store_read_failure(tmp_path, monkeypatch, capsys):
     from daecore.memory.projection_outbox import OutboxDrainer
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
-    worker_backend = backend.projection_worker_backend()
-    pending = worker_backend.pending_projection
+    database.commit_remember(record, _event(record))
+    worker_database = database.projection_worker_database()
+    pending = worker_database.pending_projection
     calls = 0
     projected = threading.Event()
 
@@ -121,26 +121,26 @@ def test_background_projection_retries_a_transient_store_read_failure(tmp_path, 
             raise OSError('temporary projection read failure')
         return pending(**kwargs)
 
-    monkeypatch.setattr(worker_backend, 'pending_projection', interrupted_read)
-    drainer = OutboxDrainer(worker_backend, project=lambda _record: projected.set(),
+    monkeypatch.setattr(worker_database, 'pending_projection', interrupted_read)
+    drainer = OutboxDrainer(worker_database, project=lambda _record: projected.set(),
                            remove=lambda _id: None, poll_seconds=0.01)
     drainer.start()
     try:
         assert projected.wait(5), 'a transient store error permanently stopped projection'
     finally:
         drainer.stop(timeout=5)
-    assert backend.pending_projection() == []
+    assert database.pending_projection() == []
     assert 'temporary projection read failure' in capsys.readouterr().err
 
 
-_OPEN_BACKENDS: list[SqlcipherBackend] = []
+_OPEN_DATABASES: list[CanonicalDatabase] = []
 
 
 @pytest.fixture(autouse=True)
-def _close_backends():
+def _close_databases():
     yield
-    while _OPEN_BACKENDS:
-        _OPEN_BACKENDS.pop().close()
+    while _OPEN_DATABASES:
+        _OPEN_DATABASES.pop().close()
 
 
 def _run_abrupt_writer(memory_dir: Path, mode: str) -> subprocess.CompletedProcess[str]:
@@ -160,7 +160,7 @@ from pathlib import Path
 
 from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord, TierMode
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
@@ -174,7 +174,7 @@ record = MemoryRecord(
     created_at=now,
     updated_at=now,
 )
-backend = SqlcipherBackend(memory_dir, b'q' * 32)
+database = CanonicalDatabase(memory_dir, b'q' * 32)
 if mode == 'commit':
     event = MemoryEvent(
         record_id=record.id,
@@ -186,9 +186,9 @@ if mode == 'commit':
         INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
         initiator=Initiator.INTERNAL,
     ):
-        backend.commit_remember(record, event)
+        database.commit_remember(record, event)
 elif mode == 'uncommitted':
-    conn = backend._connection()
+    conn = database._connection()
     conn.execute('BEGIN IMMEDIATE')
     from daecore.memory.canonical.store_schema import RECORD_COLUMNS
     from tests._helpers.memory_state import raw_record_values
@@ -213,8 +213,8 @@ os._exit(0)
 
 
 def test_current_schema_includes_encrypted_outbox_and_stamp_ledger(tmp_path) -> None:
-    backend = _backend(tmp_path)
-    conn = backend._connection()
+    database = _database(tmp_path)
+    conn = database._connection()
     tables = {
         row[0]
         for row in conn.execute(
@@ -233,34 +233,34 @@ def test_current_schema_includes_encrypted_outbox_and_stamp_ledger(tmp_path) -> 
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_commit_remember_is_one_record_event_outbox_transaction(tmp_path) -> None:
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
 
-    backend.commit_remember(record, _event(record))
+    database.commit_remember(record, _event(record))
 
-    assert backend.get_record(record.id).content == record.content
-    assert [event.event_type for event in backend.list_events()] == [
+    assert database.get_record(record.id).content == record.content
+    assert [event.event_type for event in database.list_events()] == [
         MemoryEventType.CREATED,
     ]
-    pending = backend.pending_projection()
+    pending = database.pending_projection()
     assert [(item.record_id, item.op) for item in pending] == [
         (record.id, 'upsert'),
     ]
-    assert backend._connection().execute('PRAGMA synchronous').fetchone()[0] == 2
+    assert database._connection().execute('PRAGMA synchronous').fetchone()[0] == 2
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_backend_refuses_an_underived_record_before_any_row_commits(tmp_path) -> None:
+def test_database_refuses_an_underived_record_before_any_row_commits(tmp_path) -> None:
     from daecore.memory.records.validation import RecordIdentityMismatchError
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
     record.content = 'different content under the original identity'
 
     with pytest.raises(RecordIdentityMismatchError, match='must derive'):
-        backend.commit_remember(record, _event(record))
+        database.commit_remember(record, _event(record))
 
-    conn = backend._connection()
+    conn = database._connection()
     assert conn.execute('SELECT COUNT(*) FROM records').fetchone()[0] == 0
     assert conn.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0
     assert conn.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0] == 0
@@ -270,15 +270,15 @@ def test_backend_refuses_an_underived_record_before_any_row_commits(tmp_path) ->
 def test_record_event_commit_refuses_an_underived_record_atomically(tmp_path) -> None:
     from daecore.memory.records.validation import RecordIdentityMismatchError
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
     event = _event(record)
     record.content = 'different content under the original identity'
 
     with pytest.raises(RecordIdentityMismatchError, match='must derive'):
-        backend.commit_record_events([record], [event])
+        database.commit_record_events([record], [event])
 
-    conn = backend._connection()
+    conn = database._connection()
     assert conn.execute('SELECT COUNT(*) FROM records').fetchone()[0] == 0
     assert conn.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0
     assert conn.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0] == 0
@@ -287,18 +287,18 @@ def test_record_event_commit_refuses_an_underived_record_atomically(tmp_path) ->
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('writer', ['annotation', 'delivery'])
 def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer) -> None:
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
-    original = backend.pending_projection()[0]
-    backend.complete_projection(original.seq)
-    revision = backend.query_revision()
+    database.commit_remember(record, _event(record))
+    original = database.pending_projection()[0]
+    database.complete_projection(original.seq)
+    revision = database.query_revision()
 
     def commit(response_id):
         if writer == 'annotation':
-            backend.commit_correction([record], [], enqueue_projection=False)
+            database.commit_correction([record], [], enqueue_projection=False)
         else:
-            backend.commit_return(
+            database.commit_return(
                 response_id=response_id, committed_at='2026-07-15T00:00:00Z',
                 occurrence={}, links=[], records=[record], events=[],
             )
@@ -306,8 +306,8 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer
     # A retrieval-neutral update incurs no embedding or index write.
     record.updated_at = datetime(2026, 7, 16, tzinfo=UTC)
     commit('neutral')
-    assert backend.pending_projection() == []
-    assert backend.query_revision() == revision
+    assert database.pending_projection() == []
+    assert database.query_revision() == revision
 
     # These same admitted APIs must not leave a retired record searchable.
     from daecore.memory.records.succession import TERMINAL_SUCCESSION
@@ -315,15 +315,15 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer
     record.invalid_at = record.updated_at
     record.succession = TERMINAL_SUCCESSION
     commit('withdrawn')
-    pending = backend.pending_projection()
+    pending = database.pending_projection()
     assert [(item.record_id, item.op) for item in pending] == [(record.id, 'upsert')]
     assert pending[0].seq > original.seq
-    assert backend.query_revision() == revision + 1
-    assert not backend.get_record(record.id).is_current
+    assert database.query_revision() == revision + 1
+    assert not database.get_record(record.id).is_current
 
     # A later neutral write preserves the worker's acknowledgement token.
     commit('unchanged')
-    assert backend.pending_projection() == pending
+    assert database.pending_projection() == pending
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -331,22 +331,22 @@ def test_successor_instance_changes_invalidate_query_and_link_views(tmp_path):
     from daecore.memory.records.succession import SuccessionEndpoint
     from tests._helpers.records import commit_test_records
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     prior, winner = _record('Previous wording.'), _record('Chosen wording.')
     prior.invalid_at = prior.created_at
     prior.superseded_by = winner.id
     prior.succession = SuccessionEndpoint('unavailable', winner.id, '0' * 64)
-    commit_test_records(backend, [prior, winner])
-    query_revision, links_revision = backend.query_revision(), backend.links_revision(())
-    assert backend.predecessors_of(winner.id) == []
+    commit_test_records(database, [prior, winner])
+    query_revision, links_revision = database.query_revision(), database.links_revision(())
+    assert database.predecessors_of(winner.id) == []
 
     # The content ID is unchanged, but this bound relation reaches a different
     # saved instance. Readers must restart even if a writer suppresses projection.
     prior.succession = SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
-    backend.commit_correction([prior], [], enqueue_projection=False)
-    assert [record.id for record in backend.predecessors_of(winner.id)] == [prior.id]
-    assert backend.query_revision() == query_revision + 1
-    assert backend.links_revision(()) == links_revision + 1
+    database.commit_correction([prior], [], enqueue_projection=False)
+    assert [record.id for record in database.predecessors_of(winner.id)] == [prior.id]
+    assert database.query_revision() == query_revision + 1
+    assert database.links_revision(()) == links_revision + 1
 
 
 def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:
@@ -356,7 +356,7 @@ def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:
 
     assert child.returncode == 0, child.stderr
     assert child.stdout.strip() == 'ACK'
-    reopened = SqlcipherBackend(memory_dir, b'q' * 32)
+    reopened = CanonicalDatabase(memory_dir, b'q' * 32)
     record_id = memory_id('acknowledged durable body')
     assert reopened.get_record(record_id).content == 'acknowledged durable body'
     assert [event.event_type for event in reopened.list_events()] == [
@@ -377,7 +377,7 @@ def test_abrupt_exit_cannot_publish_an_uncommitted_partial_write(tmp_path) -> No
 
     assert child.returncode == 0, child.stderr
     assert child.stdout.strip() == 'ACK'
-    reopened = SqlcipherBackend(memory_dir, b'q' * 32)
+    reopened = CanonicalDatabase(memory_dir, b'q' * 32)
     assert reopened.get_record(memory_id('acknowledged durable body')) is None
     assert reopened.pending_projection() == []
 
@@ -386,41 +386,41 @@ def test_abrupt_exit_cannot_publish_an_uncommitted_partial_write(tmp_path) -> No
 def test_commit_remember_rolls_back_everything_on_fault(tmp_path, monkeypatch):
     from tests._helpers.sql_faults import fail_after_write
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    fault = fail_after_write(monkeypatch, backend,
+    fault = fail_after_write(monkeypatch, database,
         matches=lambda sql, _args: sql.startswith('INSERT INTO projection_outbox'),
         error=RuntimeError('fault after record and obligation'))
     with pytest.raises(RuntimeError, match='fault after record'):
-        backend.commit_remember(record, _event(record))
+        database.commit_remember(record, _event(record))
     assert fault.matches == 1
-    assert backend.get_record(record.id) is None
-    assert backend.list_events() == []
-    assert backend.pending_projection() == []
+    assert database.get_record(record.id) is None
+    assert database.list_events() == []
+    assert database.pending_projection() == []
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_outbox_coalesces_latest_operation_and_tracks_failure(tmp_path) -> None:
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
-    first = backend.pending_projection()[0]
+    database.commit_remember(record, _event(record))
+    first = database.pending_projection()[0]
 
-    backend.enqueue_projection(record.id, 'delete')
-    pending = backend.pending_projection()
+    database.enqueue_projection(record.id, 'delete')
+    pending = database.pending_projection()
     assert len(pending) == 1
     assert pending[0].seq > first.seq
     assert pending[0].op == 'delete'
     # Completion/failure of work read before the replacement must not consume
     # or poison the newer obligation.
-    backend.record_projection_failure(first.seq, 'index busy')
-    failed = backend.pending_projection()[0]
+    database.record_projection_failure(first.seq, 'index busy')
+    failed = database.pending_projection()[0]
     assert failed.attempts == 0
     assert failed.last_error is None
-    backend.complete_projection(first.seq)
-    assert backend.pending_projection() == [failed]
-    backend.complete_projection(failed.seq)
-    assert backend.pending_projection() == []
+    database.complete_projection(first.seq)
+    assert database.pending_projection() == [failed]
+    database.complete_projection(failed.seq)
+    assert database.pending_projection() == []
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -429,32 +429,32 @@ def test_new_write_during_projection_cannot_be_acknowledged_as_old_work(
 ) -> None:
     from daecore.memory.projection_outbox import OutboxDrainer
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     old = _imported_record('old body')
     new = _imported_record('new body')
-    backend.commit_remember(old, _event(old))
+    database.commit_remember(old, _event(old))
     projected: list[str] = []
 
     def project(record) -> None:
         projected.append(record.content)
         if record.content == 'old body':
-            backend.commit_remember(new, _event(new))
+            database.commit_remember(new, _event(new))
 
     drainer = OutboxDrainer(
-        backend,
+        database,
         project=project,
         remove=lambda _record_id: None,
 
     )
 
     assert drainer.drain_once() == 1
-    pending = backend.pending_projection()
+    pending = database.pending_projection()
     assert len(pending) == 1
     assert pending[0].record_id == old.id
 
     assert drainer.drain_once() == 1
     assert projected == ['old body', 'new body']
-    assert backend.pending_projection() == []
+    assert database.pending_projection() == []
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
@@ -466,17 +466,17 @@ def test_outbox_drainer_replay_after_completion_crash_is_idempotent(
     now = [100.0]
     monkeypatch.setattr('daecore.memory.projection_outbox.time.monotonic', lambda: now[0])
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
+    database.commit_remember(record, _event(record))
     projected: dict[str, str] = {}
     drainer = OutboxDrainer(
-        backend,
+        database,
         project=lambda rec: projected.__setitem__(rec.id, rec.content),
         remove=lambda record_id: projected.pop(record_id, None),
 
     )
-    real_complete = backend.complete_projection
+    real_complete = database.complete_projection
     calls = {'n': 0}
 
     def crash_once(seq: int) -> None:
@@ -485,27 +485,27 @@ def test_outbox_drainer_replay_after_completion_crash_is_idempotent(
             raise RuntimeError('crash after index commit')
         real_complete(seq)
 
-    monkeypatch.setattr(backend, 'complete_projection', crash_once)
+    monkeypatch.setattr(database, 'complete_projection', crash_once)
     assert drainer.drain_once() == 0
     assert projected == {record.id: record.content}
-    assert backend.pending_projection()[0].attempts == 0
-    assert backend.pending_projection()[0].last_error == 'crash after index commit'
+    assert database.pending_projection()[0].attempts == 0
+    assert database.pending_projection()[0].last_error == 'crash after index commit'
     assert drainer.drain_once() == 0
     now[0] += drainer.poll_seconds
     assert drainer.drain_once() == 1
     assert projected == {record.id: record.content}
-    assert backend.pending_projection() == []
+    assert database.pending_projection() == []
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
     from daecore.memory.projection_outbox import OutboxDrainer, ProjectionDeferred
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
+    database.commit_remember(record, _event(record))
     drainer = OutboxDrainer(
-        backend,
+        database,
         project=lambda _record: (_ for _ in ()).throw(
             ProjectionDeferred('generation build owns publication')
         ),
@@ -514,7 +514,7 @@ def test_expected_generation_busy_does_not_age_the_obligation(tmp_path) -> None:
     )
 
     assert drainer.drain_once() == 0
-    pending = backend.pending_projection()
+    pending = database.pending_projection()
     assert len(pending) == 1
     assert pending[0].attempts == 0
     assert pending[0].last_error is None
@@ -527,9 +527,9 @@ def test_missing_native_index_lane_keeps_the_record_and_retries_after_rebuild(tm
     from daecore.memory.projection_outbox import OutboxDrainer
     from daecore.storage.index import chunk_projection, connections
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
+    database.commit_remember(record, _event(record))
     conn = connections.open_db(tmp_path / 'broken.db')
     try:
         chunk_projection.init_schema(conn, embed_dim=3)
@@ -544,21 +544,21 @@ def test_missing_native_index_lane_keeps_the_record_and_retries_after_rebuild(tm
                 conn.rollback()
                 raise
 
-        drainer = OutboxDrainer(backend, project=project, remove=lambda _id: None)
+        drainer = OutboxDrainer(database, project=project, remove=lambda _id: None)
         assert drainer.drain_once() == 0
-        obligation, = backend.pending_projection()
+        obligation, = database.pending_projection()
         assert obligation.attempts == 0
         assert lane in obligation.last_error
-        assert backend.get_record(record.id).content == record.content
+        assert database.get_record(record.id).content == record.content
         # Publication supplies a complete replacement; the worker's next start
         # must finish the original durable obligation without another remember.
         conn.close()
         conn = connections.open_db(tmp_path / 'rebuilt.db')
         chunk_projection.init_schema(conn, embed_dim=3)
         conn.commit()
-        restarted = OutboxDrainer(backend, project=project, remove=lambda _id: None)
+        restarted = OutboxDrainer(database, project=project, remove=lambda _id: None)
         assert restarted.drain_once() == 1
-        assert not backend.pending_projection()
+        assert not database.pending_projection()
         reference = conn.execute('SELECT content_ref FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0]
         assert conn.payloads.read([bytes.fromhex(reference)])[0].decode('utf-8') == record.content
     finally:
@@ -576,11 +576,11 @@ def test_model_staging_does_not_age_the_obligation(tmp_path) -> None:
     from daecore.inference.model.registry import ModelStagingInProgress
     from daecore.memory.projection_outbox import OutboxDrainer
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     record = _record()
-    backend.commit_remember(record, _event(record))
+    database.commit_remember(record, _event(record))
     drainer = OutboxDrainer(
-        backend,
+        database,
         project=lambda _record: (_ for _ in ()).throw(
             ModelStagingInProgress('embedder bundle is staging')
         ),
@@ -589,7 +589,7 @@ def test_model_staging_does_not_age_the_obligation(tmp_path) -> None:
     )
 
     assert drainer.drain_once() == 0
-    pending = backend.pending_projection()
+    pending = database.pending_projection()
     assert len(pending) == 1
     assert pending[0].attempts == 0
     assert pending[0].last_error is None
@@ -599,14 +599,14 @@ def test_idle_outbox_poll_does_not_admit_or_trace_an_operation(monkeypatch) -> N
     """An empty 300ms poll is not a background execution."""
     from daecore.memory.projection_outbox import OutboxDrainer
 
-    class EmptyBackend:
+    class EmptyDatabase:
         def pending_projection(self, *, limit=None, max_attempts=None):
             assert limit == 1
             assert max_attempts is not None
             return []
 
     drainer = OutboxDrainer(
-        EmptyBackend(),
+        EmptyDatabase(),
         project=lambda _record: None,
         remove=lambda _record_id: None,
 
@@ -693,7 +693,7 @@ def test_query_withdrawal_replays_after_cleanup_commit_before_ack() -> None:
 
     result_id = corp_ref('withdrawal-replay')
 
-    class EmptyBackend:
+    class EmptyDatabase:
         def pending_projection(self, *, limit=None, max_attempts=None):
             return []
 
@@ -718,7 +718,7 @@ def test_query_withdrawal_replays_after_cleanup_commit_before_ack() -> None:
     journal = CrashOnceJournal()
     withdrawn: set[str] = set()
     drainer = OutboxDrainer(
-        EmptyBackend(),
+        EmptyDatabase(),
         project=lambda _record: None,
         remove=lambda _record_id: None,
         withdrawal_journal=journal,
@@ -784,7 +784,7 @@ def test_query_withdrawal_replay_preserves_a_reappeared_result(tmp_path) -> None
 def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
     from daecore.memory.projection_outbox import OutboxDrainer
 
-    class EmptyBackend:
+    class EmptyDatabase:
         def pending_projection(self, *, limit=None, max_attempts=None):
             return []
 
@@ -800,7 +800,7 @@ def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
 
     journal = EmptyJournal()
     drainer = OutboxDrainer(
-        EmptyBackend(),
+        EmptyDatabase(),
         project=lambda _record: None,
         remove=lambda _record_id: None,
         withdrawal_journal=journal,
@@ -886,10 +886,10 @@ def test_withdrawal_backpressure_retries_without_reporting_unavailability(
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_transfer_publication_commits_every_family_and_its_obligations_once(tmp_path) -> None:
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     first = _record('first transferred body')
     second = _record('second transferred body')
-    counts = backend.publish_transfer(
+    counts = database.publish_transfer(
         [
             ('record', first), ('record', second),
             ('event', _event(first)), ('event', _event(second)),
@@ -898,30 +898,30 @@ def test_transfer_publication_commits_every_family_and_its_obligations_once(tmp_
     )
 
     assert counts == {'records': 2, 'events': 2}
-    assert backend.get_record(first.id).content == first.content
-    assert [event.record_id for event in backend.list_events()] == [first.id, second.id]
-    assert [(item.record_id, item.op) for item in backend.pending_projection()] == [
+    assert database.get_record(first.id).content == first.content
+    assert [event.record_id for event in database.list_events()] == [first.id, second.id]
+    assert [(item.record_id, item.op) for item in database.pending_projection()] == [
         (first.id, 'upsert'),
         (second.id, 'upsert'),
     ]
-    assert backend.erasure_generation_floor() == 3
+    assert database.erasure_generation_floor() == 3
 
 
 @pytest.mark.usefixtures('offline_store_replacement_authority')
 def test_transfer_publication_refuses_a_populated_store_before_writing(tmp_path) -> None:
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     existing = _record('already here')
-    backend.commit_remember(existing, _event(existing))
+    database.commit_remember(existing, _event(existing))
     incoming = _record('transferred body')
 
     with pytest.raises(MemoryStoreIntegrityError, match='not empty'):
-        backend.publish_transfer([('record', incoming), ('event', _event(incoming))], erasure_generation=0)
+        database.publish_transfer([('record', incoming), ('event', _event(incoming))], erasure_generation=0)
 
-    assert backend.get_record(incoming.id) is None
-    assert [event.record_id for event in backend.list_events()] == [existing.id]
-    assert [(item.record_id, item.op) for item in backend.pending_projection()] == [
+    assert database.get_record(incoming.id) is None
+    assert [event.record_id for event in database.list_events()] == [existing.id]
+    assert [(item.record_id, item.op) for item in database.pending_projection()] == [
         (existing.id, 'upsert'),
     ]
 
@@ -930,18 +930,18 @@ def test_transfer_publication_refuses_a_populated_store_before_writing(tmp_path)
 def test_transfer_publication_rolls_back_everything_on_fault(tmp_path, monkeypatch):
     from tests._helpers.sql_faults import fail_after_write
 
-    backend = _backend(tmp_path)
+    database = _database(tmp_path)
     first = _record('first transferred body')
     second = _record('second transferred body')
-    fault = fail_after_write(monkeypatch, backend,
+    fault = fail_after_write(monkeypatch, database,
         matches=lambda sql, args: sql.startswith('INSERT INTO projection_outbox') and args[0] == second.id,
         error=RuntimeError('fault after the first record'))
     with pytest.raises(RuntimeError, match='fault after the first record'):
-        backend.publish_transfer(
+        database.publish_transfer(
             [('record', first), ('record', second), ('event', _event(first))], erasure_generation=0)
     assert fault.matches == 1
-    assert backend.get_record(first.id) is None
-    assert backend.get_record(second.id) is None
-    assert backend.list_events() == []
-    assert backend.pending_projection() == []
-    assert backend.erasure_generation_floor() == 0
+    assert database.get_record(first.id) is None
+    assert database.get_record(second.id) is None
+    assert database.list_events() == []
+    assert database.pending_projection() == []
+    assert database.erasure_generation_floor() == 0

@@ -129,7 +129,7 @@ def test_a_missing_stored_column_date_is_an_integrity_error_not_clock_skew(store
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     parent = store.remember('A record with damaged query columns.', now=EARLY).record
-    conn = store.backend._connection()
+    conn = store.database._connection()
     conn.execute('UPDATE records SET updated_at=? WHERE id=?', ('', parent.id))
     conn.commit()
     with pytest.raises(MemoryStoreIntegrityError, match='invalid stored timestamp'):
@@ -142,7 +142,7 @@ def test_an_empty_latest_event_date_is_not_replaced_with_the_current_clock(store
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
     parent = store.remember('A record with a damaged event date.', now=EARLY).record
-    conn = store.backend._connection()
+    conn = store.database._connection()
     conn.execute('UPDATE events SET created_at=? WHERE record_id=?', ('', parent.id))
     conn.commit()
     before = conn.total_changes

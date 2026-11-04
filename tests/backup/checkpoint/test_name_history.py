@@ -2,7 +2,7 @@
 from contextlib import closing
 
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.name_state import (
     ABSENCE_SECONDS,
     NameObservation,
@@ -28,28 +28,28 @@ def test_checkpoint_keeps_history_and_still_requires_the_new_process_check(tmp_p
     record_id = record.id
 
     def project(home, **options):
-        return SqlcipherBackend(home / 'projects' / 'default', derive_memory_key(master.key), **options)
+        return CanonicalDatabase(home / 'projects' / 'default', derive_memory_key(master.key), **options)
 
     with _canonical_mutation():
-        with closing(project(home)) as backend:
-            backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
-            targets = current_targets(record, backend.subject_events_for_record(record_id))
+        with closing(project(home)) as database:
+            database.commit_remember(record, make_created_event(record.id, at=record.created_at))
+            targets = current_targets(record, database.subject_events_for_record(record_id))
             at = record.created_at.timestamp()
             for offset, present in ((1, True), (100, False), (101 + ABSENCE_SECONDS, False)):
                 observed = NameObservation('workspace', f'scan-{offset}', 'previous-process',
                                            at + offset, at + offset + 1, 'a' * 64, present)
-                backend.commit_name_observations(targets, {target: (observed,) for target in targets},
-                                                 history_revision=backend.name_history_revision(), erasure_generation=0)
-            before = backend.name_histories((record_id,))
+                database.commit_name_observations(targets, {target: (observed,) for target in targets},
+                                                 history_revision=database.name_history_revision(), erasure_generation=0)
+            before = database.name_histories((record_id,))
             assert before
         CanonicalCheckpointEngine(home, master.key).create_explicit(checkpoint)
-        with closing(project(home)) as backend:
-            backend.invalidate_name_observations(history_revision=backend.name_history_revision())
-            assert backend.name_histories((record_id,)) != before
+        with closing(project(home)) as database:
+            database.invalidate_name_observations(history_revision=database.name_history_revision())
+            assert database.name_histories((record_id,)) != before
     _project_with(monkeypatch, tmp_path, lambda config: 1)
     _restore(CanonicalCheckpointEngine(home, master.key), _config(home), checkpoint)
-    with closing(project(home, mode='recovery-ro')) as backend:
-        assert backend.name_histories((record_id,)) == before
+    with closing(project(home, mode='recovery-ro')) as database:
+        assert database.name_histories((record_id,)) == before
         for rows in before.values():
             assert missing_workspaces(rows.values(), workspace_ids=('workspace',),
                                       boot_id='previous-process', recheck_after=at)

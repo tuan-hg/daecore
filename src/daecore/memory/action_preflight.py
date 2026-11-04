@@ -83,7 +83,7 @@ def _memory_given_as_correction(store: Any, reference: str) -> str | None:
             store, parsed.text, expected=EvidenceKind.MEMORY, operation='correction reversion')
     except (EvidenceIdentityError, UnknownEvidenceReference):
         return None
-    latest = store.backend.latest_transition_for_record(memory_id)
+    latest = store.database.latest_transition_for_record(memory_id)
     if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
         return (f'{memory_id} is a memory id. The latest change involving it deliberately readopted '
                 f'{latest[1].record_id}. Readoption is not a correction to undo; '
@@ -272,7 +272,7 @@ def prepare_memory_action(
                 'action_preflight.invalid_correction',
                 _memory_given_as_correction(store, correction_id.strip()) or f'correction_id: {exc}',
             )
-        history = store.backend.correction_events(normalized_correction_id)
+        history = store.database.correction_events(normalized_correction_id)
         events = [event for event in history if event.event_type in CORRECTION_HISTORY_TYPES]
         if not events:
             return _refuse(

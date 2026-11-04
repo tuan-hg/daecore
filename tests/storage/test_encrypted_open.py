@@ -16,7 +16,7 @@ pytestmark = pytest.mark.ci
 
 @pytest.fixture(params=['canonical', 'assurance', 'erasure'])
 def authoritative_store(request, tmp_path, canonical_store_authority):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureAuthorityError
     from daecore.memory.canonical.store_schema import EncryptedSchemaMismatchError
     from daecore.security.key_material import derive_erasure_ledger_key
@@ -42,7 +42,7 @@ def authoritative_store(request, tmp_path, canonical_store_authority):
     @contextmanager
     def opened():
         if kind == 'canonical':
-            owner = SqlcipherBackend(tmp_path, key)
+            owner = CanonicalDatabase(tmp_path, key)
         elif kind == 'assurance':
             owner = MetaStore(tmp_path, key)
         else:
@@ -132,7 +132,7 @@ def test_interrupted_authority_creation_retries_atomically(authoritative_store):
 import os, sys
 from pathlib import Path
 from daecore.memory.canonical.erasure_ledger import ErasureAuthority
-from daecore.memory.canonical.backend import SqlcipherBackend
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
@@ -153,7 +153,7 @@ def opened(*args, **kwargs):
 sqlcipher.connect = opened
 with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
     if path.name == 'store.enc':
-        SqlcipherBackend(path.parent, b'a' * 32)._connection()
+        CanonicalDatabase(path.parent, b'a' * 32)._connection()
     elif path.name == 'meta.enc':
         MetaStore(path.parent, b'a' * 32)._connection()
     else:

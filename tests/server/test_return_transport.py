@@ -204,7 +204,7 @@ async def drive(*, fail=False):
         if fail and message['type']=='http.response.body' and message.get('body'):
             raise BrokenPipeError('client pipe failed')
         if message['type']=='http.response.body':
-            assert store.backend._connection().execute('SELECT count(*) FROM response_writes').fetchone()[0] == 0
+            assert store.database._connection().execute('SELECT count(*) FROM response_writes').fetchone()[0] == 0
         messages.append(message)
     scope={'type':'http','http_version':'1.1','method':'POST','path':ROUTE,'raw_path':ROUTE.encode(),
         'query_string':b'','scheme':'http','server':('127.0.0.1',7424),'client':('127.0.0.1',1234),'root_path':'',
@@ -237,13 +237,13 @@ async def main():
     assert (await results.get())['type']=='lifespan.startup.complete'
     try:
         await drive(fail=True)
-        assert store.backend._connection().execute('SELECT count(*) FROM response_writes').fetchone()[0] == 0
+        assert store.database._connection().execute('SELECT count(*) FROM response_writes').fetchone()[0] == 0
         await drive()
     finally:
         await requests.put({'type':'lifespan.shutdown'})
         await task
 asyncio.run(main())
-conn=store.backend._connection()
+conn=store.database._connection()
 assert conn.execute('SELECT count(*) FROM response_writes').fetchone()[0]==1
 assert conn.execute('SELECT count(*) FROM query_occurrences').fetchone()[0]==1
 assert not any('which gate' in str(value) for row in conn.execute('SELECT * FROM query_occurrences') for value in tuple(row))

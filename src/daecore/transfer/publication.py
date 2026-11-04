@@ -261,7 +261,7 @@ def _candidate_members(store, published, arrival, *, arrival_ids=None):
     from daecore.transfer.convert import arrival_is_due
 
     published.counts = {'records': 0, 'converted_records': 0, 'events': 0}
-    for kind, item in store.backend.iter_transfer_snapshot():
+    for kind, item in store.database.iter_transfer_snapshot():
         if kind == 'meta':
             continue
         if kind == MEMBER_RECORD:
@@ -278,7 +278,7 @@ def _candidate_members(store, published, arrival, *, arrival_ids=None):
         yield kind, item
     # The candidate is immutable for this scope; re-read just its record prefix
     # to avoid retaining bodies while carrying the ordered event history.
-    with closing(store.backend.iter_transfer_snapshot()) as members:
+    with closing(store.database.iter_transfer_snapshot()) as members:
         for kind, record in members:
             if kind == MEMBER_EVENT:
                 break
@@ -381,7 +381,7 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
                                   reference=state.request().request_id) as work,
           closing(MemoryStore(replace(config, memory_root=work.payload / 'memory'),
                               encryption_key=derive_memory_key(master_key))) as candidate):
-        candidate.backend.publish_transfer(_raw_members(state), erasure_generation=0)
+        candidate.database.publish_transfer(_raw_members(state), erasure_generation=0)
         converged = combined
 
         def checked(result):
@@ -540,7 +540,7 @@ def _destination_erasure(config: Any, *, home: Path, master_key: bytes) -> Any:
         floor = 0
     else:
         with closing(store):
-            floor = store.backend.erasure_generation_floor()
+            floor = store.database.erasure_generation_floor()
     try:
         return erasure_admission(home, generation_floor=floor, master_key=master_key)
     except ErasureAuthorityError as exc:
@@ -552,14 +552,14 @@ def _destination_erasure(config: Any, *, home: Path, master_key: bytes) -> Any:
 
 
 def _publish_store(config, *, master_key, prepared, generation):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.security.key_material import derive_memory_key
 
     location = resolve_memory_store_location(config)
-    with closing(SqlcipherBackend(location.store_dir, derive_memory_key(master_key), repo_root=location.repo_root)) as backend:
+    with closing(CanonicalDatabase(location.store_dir, derive_memory_key(master_key), repo_root=location.repo_root)) as database:
         published = _Published(record_ids=[], current_ids=[], counts={})
-        counts = backend.publish_transfer(_candidate_members(prepared.candidate, published, prepared.arrival),
+        counts = database.publish_transfer(_candidate_members(prepared.candidate, published, prepared.arrival),
                                            erasure_generation=generation)
         if (counts != {key: published.counts[key] for key in ('records', 'events')}
                 or published.counts != prepared.expected.counts

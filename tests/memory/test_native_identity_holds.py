@@ -331,10 +331,10 @@ def test_prior_mirror_lookup_uses_the_source_file_index(mirror):
 
     (record,) = mirror.sync('Use Decimal for money.\n')
     with closing(MemoryStore(mirror.config)) as store:
-        connection = store.backend._connection()
+        connection = store.database._connection()
         statements = []
         connection.set_trace_callback(statements.append)
-        records = store.backend.read_native_file_records('imported:codex', str(mirror.memories / mirror.FILE))
+        records = store.database.read_native_file_records('imported:codex', str(mirror.memories / mirror.FILE))
         connection.set_trace_callback(None)
         assert [item.id for item in records] == [record.id]
         query = next(sql for sql in statements if 'FROM record_queries q' in sql)
@@ -350,7 +350,7 @@ def test_a_held_mirror_refuses_refresh_without_replacing_its_record(mirror) -> N
     (record,) = mirror.sync('Use Decimal for money.\n')
     store = MemoryStore(mirror.config)
     try:
-        conn = store.backend._connection()
+        conn = store.database._connection()
         raw = conn.execute('SELECT payload FROM records WHERE id = ?', (record.id,)).fetchone()['payload']
         payload = json.loads(raw)
         payload['schema_version'] = -1
@@ -367,7 +367,7 @@ def test_a_held_mirror_refuses_refresh_without_replacing_its_record(mirror) -> N
     assert mirror.sync('Use Decimal for money, never a binary float.\n') == []
     store = MemoryStore(mirror.config)
     try:
-        conn = store.backend._connection()
+        conn = store.database._connection()
         assert conn.execute('SELECT payload FROM records WHERE id = ?', (record.id,)).fetchone()['payload'] == raw
     finally:
         store.close()

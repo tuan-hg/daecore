@@ -57,7 +57,7 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
         MemoryEvent(record_id=records['b'].id, event_type='created', created_at=_NOW,
                     metadata={'client': 'cursor', 'model': 'different'}),
     ]
-    store.backend.commit_record_events(list(records.values()), events)
+    store.database.commit_record_events(list(records.values()), events)
     from daecore.memory.correction import annotate_record
 
     annotate_record(store, records['b'].id, content='Matched note.', runtime='cursor', model='Example Model', now=_NOW,
@@ -71,7 +71,7 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
         expected_revisions=reviewed_revisions(store, records['a'].id),
     )
     compiled = compile_filters({'id_prefix': ['mem_'], **filters}, resolve_workspace=lambda value: value)
-    deps = dict(searcher=None, memory_backend=store.backend, selection=CorpusWorkspaceSelection.pinned(),
+    deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
     expected_ids = {records[key].id for key in expected}
     assert {match.id for match in read_exact_page(browse_request(compiled), **deps).matches} == expected_ids
@@ -95,12 +95,12 @@ def test_a_forget_date_filter_selects_local_days_as_browse_does(population, monk
     saved = datetime(2026, 8, 29, 2, 30, tzinfo=UTC)
     evening = make_record('saved in the evening there', created_at=saved, updated_at=saved,
                           dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
-    store.backend.commit_record_events([evening], [MemoryEvent(record_id=evening.id, event_type='created',
+    store.database.commit_record_events([evening], [MemoryEvent(record_id=evening.id, event_type='created',
                                                                created_at=saved, metadata={})])
     filters = {'recorded_from': '2026-08-28', 'recorded_to': '2026-08-28'}
     compiled = compile_filters({'id_prefix': ['mem_'], **filters}, resolve_workspace=lambda value: value,
                                calendar=local)
-    deps = dict(searcher=None, memory_backend=store.backend, selection=CorpusWorkspaceSelection.pinned(),
+    deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
     assert {match.id for match in read_exact_page(browse_request(compiled), **deps).matches} == {evening.id}
     assert set(plan_forget(config, filters=filters, now=_NOW).record_ids) == {evening.id}
@@ -113,11 +113,11 @@ def test_a_stored_tier_this_version_cannot_read_belongs_to_neither_tier(populati
     config, store = population
     pinned = make_record('pinned before pins were retired', dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
     ordinary = make_record('ordinary short memory', dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
-    commit_test_records(store.backend, [pinned, ordinary])
-    conn = store.backend._connection()
+    commit_test_records(store.database, [pinned, ordinary])
+    conn = store.database._connection()
     conn.execute("UPDATE records SET tier_mode='pinned_long' WHERE id=?", (pinned.id,))
     conn.commit()
-    deps = dict(searcher=None, memory_backend=store.backend, selection=CorpusWorkspaceSelection.pinned(),
+    deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
     for tier, expected in (('short', {ordinary.id}), ('long', set())):
         compiled = compile_filters({'id_prefix': ['mem_'], 'tier': tier}, resolve_workspace=lambda value: value)
@@ -138,8 +138,8 @@ def test_a_stored_pin_event_is_an_integrity_failure_of_that_record(population):
     _config, store = population
     pinned = make_record('pinned before pins were retired')
     other = make_record('unrelated memory')
-    commit_test_records(store.backend, [pinned, other])
-    conn = store.backend._connection()
+    commit_test_records(store.database, [pinned, other])
+    conn = store.database._connection()
     columns = [row[1] for row in conn.execute('PRAGMA table_info(events)') if row[1] != 'rowid']
     row = dict(conn.execute("SELECT * FROM events WHERE record_id=? AND event_type='created'", (pinned.id,)).fetchone())
     payload = json.loads(row['payload'])
@@ -150,8 +150,8 @@ def test_a_stored_pin_event_is_an_integrity_failure_of_that_record(population):
     conn.commit()
 
     with pytest.raises(MemoryStoreIntegrityError, match='event history'):
-        store.backend.subject_events_for_record(pinned.id)
-    assert [event.event_type.value for event in store.backend.subject_events_for_record(other.id)] == ['created']
+        store.database.subject_events_for_record(pinned.id)
+    assert [event.event_type.value for event in store.database.subject_events_for_record(other.id)] == ['created']
 
 
 def test_revision_selection_adds_predecessors_but_never_successors(population):
@@ -161,7 +161,7 @@ def test_revision_selection_adds_predecessors_but_never_successors(population):
     first = make_record('oldest wording', successor=middle, invalid_at=_NOW)
     branch = make_record('merged wording', successor=middle, invalid_at=_NOW)
     pending = make_record('unpublished correction', pending_winner_for=latest.id)
-    commit_test_records(store.backend, [latest, middle, first, branch, pending])
+    commit_test_records(store.database, [latest, middle, first, branch, pending])
     plan = plan_forget(config, filters={'contains': 'correction'}, now=_NOW)
     assert set(plan.record_ids) == {latest.id, middle.id, first.id, branch.id}
     assert (plan.direct_match_count, plan.historical_count) == (1, 3)
@@ -176,23 +176,23 @@ def test_revision_selection_adds_predecessors_but_never_successors(population):
 
 
 def test_predecessor_closure_uses_one_query_for_a_long_chain(population, monkeypatch):
-    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.canonical.database import CanonicalDatabase
 
     config, store = population
     records = [make_record('last revision')]
     for index in range(49):
         records.append(make_record(f'older revision {index}', successor=records[-1], invalid_at=_NOW))
-    commit_test_records(store.backend, records)
-    actual_snapshot = SqlcipherBackend.metadata_snapshot
+    commit_test_records(store.database, records)
+    actual_snapshot = CanonicalDatabase.metadata_snapshot
     statements = []
 
     @contextmanager
-    def traced(backend, **kwargs):
-        with actual_snapshot(backend, **kwargs) as connection:
+    def traced(database, **kwargs):
+        with actual_snapshot(database, **kwargs) as connection:
             connection.set_trace_callback(statements.append)
             yield connection
 
-    monkeypatch.setattr(SqlcipherBackend, 'metadata_snapshot', traced)
+    monkeypatch.setattr(CanonicalDatabase, 'metadata_snapshot', traced)
     plan = plan_forget(config, reference=records[0].id)
     assert set(plan.record_ids) == {record.id for record in records}
     assert (plan.direct_match_count, plan.historical_count) == (1, 49)
@@ -208,7 +208,7 @@ def test_removed_workspace_uses_retained_provenance_and_discloses_shared_origins
     monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: Registry())
     shared = make_record('shared workspace note', workspace_id=other_id,
                          metadata={'corroboration_origins': [old_id, old_id]})
-    commit_test_records(store.backend, [shared])
+    commit_test_records(store.database, [shared])
     plan = plan_forget(config, workspace=old_id, now=_NOW)
     assert plan.record_ids == (shared.id,) and plan.shared_origin_count == 1
     assert plan_forget(config, filters={'origin_workspace': old_id}, now=_NOW).record_ids == plan.record_ids
@@ -224,8 +224,8 @@ def test_held_membership_is_explicit_and_exact_erasure_remains_possible(populati
 
     config, store = population
     record = make_record('held owned content', workspace_id='held-origin')
-    commit_test_records(store.backend, [record])
-    conn = store.backend._connection()
+    commit_test_records(store.database, [record])
+    conn = store.database._connection()
     payload = '{' if damaged else json.dumps({**record.to_dict(), 'schema_version': -1})
     conn.execute('UPDATE records SET payload=? WHERE id=?', (payload, record.id))
     assert create_hold(conn, record_id=record.id, raw_payload=payload,
@@ -273,8 +273,8 @@ def test_filter_cannot_silently_exclude_a_hold_with_unknown_time(population, col
 
     config, store = population
     damaged, healthy = make_record('uncertain revision'), make_record('known current revision')
-    commit_test_records(store.backend, [damaged, healthy])
-    conn = store.backend._connection()
+    commit_test_records(store.database, [damaged, healthy])
+    conn = store.database._connection()
     payload = json.dumps(damaged.to_dict())
     conn.execute(f'UPDATE records SET {column}=? WHERE id=?', (value, damaged.id))
     assert create_hold(conn, record_id=damaged.id, raw_payload=payload,
@@ -301,8 +301,8 @@ def test_held_attribution_must_be_known_before_filter_selection(population, pred
     damaged, healthy = make_record('held contributor', created_at=_NOW), make_record('known contributor', created_at=_NOW)
     events = [MemoryEvent(record_id=r.id, event_type='created', created_at=_NOW,
                          metadata={'client': 'cursor'}) for r in (damaged, healthy)]
-    store.backend.commit_record_events([damaged, healthy], events)
-    conn = store.backend._connection()
+    store.database.commit_record_events([damaged, healthy], events)
+    conn = store.database._connection()
     original_event = tuple(conn.execute('SELECT * FROM events WHERE event_id=?', (events[0].event_id,)).fetchone())
     payload = json.dumps({**damaged.to_dict(), 'schema_version': -1})
     conn.execute('UPDATE records SET payload=? WHERE id=?', (payload, damaged.id))
@@ -348,12 +348,12 @@ def test_held_notes_must_be_known_before_a_note_filter_selects(population, predi
 
     config, store = population
     held = make_record('held noted memory', created_at=_NOW)
-    commit_test_records(store.backend, [held])
+    commit_test_records(store.database, [held])
     note = make_annotation('A held note.', client='cursor', model='Example Model', at='2026-08-29T12:00:00Z')
     stored = damage if isinstance(damage, str) else {**note, **(damage or {})}
     payload = json.dumps({**held.to_dict(), 'schema_version': -1,
                           'metadata': {**held.metadata, 'annotations': [stored]}})
-    conn = store.backend._connection()
+    conn = store.database._connection()
     conn.execute('UPDATE records SET payload=? WHERE id=?', (payload, held.id))
     assert create_hold(conn, record_id=held.id, raw_payload=payload,
                        failure=PayloadFailure('note-damaged', MEMORY_SCHEMA_VERSION), current_runtime_identity='test')
@@ -377,8 +377,8 @@ def test_workspace_excluded_hold_count_uses_final_predecessor_closure(population
     winner = make_record('workspace winner', created_at=_NOW, workspace_id=origin)
     predecessor = make_record('old wording', created_at=_NOW, successor=winner, invalid_at=_NOW)
     unrelated = make_record('unrelated held memory', created_at=_NOW)
-    commit_test_records(store.backend, [winner, predecessor, unrelated])
-    conn = store.backend._connection()
+    commit_test_records(store.database, [winner, predecessor, unrelated])
+    conn = store.database._connection()
     for record in (predecessor, unrelated):
         conn.execute('UPDATE records SET payload=? WHERE id=?', ('{', record.id))
         assert create_hold(conn, record_id=record.id, raw_payload='{',

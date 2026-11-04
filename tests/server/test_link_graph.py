@@ -275,7 +275,7 @@ def test_history_walk_preserves_an_erased_intermediates_route_without_inventing_
     for prior, winner in ((a, b), (b, c)):
         supersede_record(store, prior.id, winner=winner, reason='Configuration changed.',
                          expected_revisions=reviewed_revisions(store, prior.id, winner=winner))
-    store.backend.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0)
+    store.database.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0)
     for root, direction, reached in ((a.id, 'outgoing', c.id), (c.id, 'incoming', a.id)):
         items = _items(_walk(conn, store, root, direction=direction, history=True))
         assert set(items) == {a.id, c.id}
@@ -292,7 +292,7 @@ def test_an_unavailable_successor_hint_never_links_a_later_save_with_identical_w
     now = store.remember(old.content).record
     a = make_record('A retained historical route.', successor=old)
     a.succession = SuccessionEndpoint('unavailable', old.id, old.incarnation_id)
-    commit_test_records(store.backend, [a])
+    commit_test_records(store.database, [a])
     assert store.predecessors_of(now.id) == []
     for root, direction in ((a.id, 'outgoing'), (now.id, 'incoming')):
         assert set(_items(_walk(conn, store, root, direction=direction, history=True))) == {root}
@@ -308,7 +308,7 @@ def test_a_readoption_link_is_distinct_from_the_original_retirement(world, store
                      expected_revisions=reviewed_revisions(store, a.id, winner=b))
     supersede_record(store, b.id, reason='Neither policy applies now.',
                      expected_revisions=reviewed_revisions(store, b.id))
-    review = review_retirement(store.backend, a.id)
+    review = review_retirement(store.database, a.id)
     result = store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The original policy applies again.'))
     for root, direction, reached in ((b.id, 'outgoing', a.id), (a.id, 'incoming', b.id)):
         items = _items(_walk(conn, store, root, direction=direction, history=True))
@@ -579,13 +579,13 @@ def test_imported_local_annotation_links_follow_consent_and_current_revision(wor
         **record.metadata, '_daecore_source_consent_key': source.consent_key, '_daecore_source_id': source_id,
     })
     set_exact_record_state(store, [record])
-    hidden_revision = store.backend.links_revision(())
-    visible_revision = store.backend.links_revision((source_id,))
+    hidden_revision = store.database.links_revision(())
+    visible_revision = store.database.links_revision((source_id,))
     note = annotate_record(store, record.id, content='See [usage](docs/guide.md#usage).',
         expected_revisions=reviewed_revisions(store, record.id),
     )
-    assert store.backend.links_revision(()) == hidden_revision
-    assert store.backend.links_revision((source_id,)) > visible_revision
+    assert store.database.links_revision(()) == hidden_revision
+    assert store.database.links_revision((source_id,)) > visible_revision
     record = store.get(record.id)
     index_projection.project_record(conn, record, [0.25] * DIMENSIONS, consent=consent)
     conn.commit()
@@ -766,7 +766,7 @@ def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_pat
         elif withdrawal == 'hold':
             from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 
-            canonical = store.backend._connection()
+            canonical = store.database._connection()
             payload = canonical.execute('SELECT payload FROM records WHERE id=?', (withdrawn.id,)).fetchone()[0]
             create_hold(canonical, record_id=withdrawn.id, raw_payload=payload,
                         failure=PayloadFailure('payload_schema_invalid', withdrawn.schema_version),
@@ -774,7 +774,7 @@ def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_pat
             canonical.commit()
         else:
             with store._locked():
-                store.backend.commit_erasure({withdrawn.id: withdrawn.incarnation_id})
+                store.database.commit_erasure({withdrawn.id: withdrawn.incarnation_id})
         with pytest.raises(WalkRestart) as restart:
             walk_page(request, cursor=first.cursor, open_graph=open_graph, epoch='e', generation='g', cache=cache)
         assert restart.value.code == 'path_changed'

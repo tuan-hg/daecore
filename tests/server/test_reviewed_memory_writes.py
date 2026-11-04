@@ -124,7 +124,7 @@ def test_replay_preserves_original_handle_and_reports_its_new_publication_state(
     arguments = dict(content='A receipt whose record is published again.', model=None)
     original = rendered(tools['remember'](**arguments))
     identity = memory_id(arguments['content'])
-    store.backend.rotate_publication_epoch()
+    store.database.rotate_publication_epoch()
     observed = store.observe(identity)
 
     replay = rendered(tools['remember'](**arguments))

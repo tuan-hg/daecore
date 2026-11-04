@@ -188,7 +188,7 @@ def lifecycle_events_for(records: list[MemoryRecord]) -> list[MemoryEvent]:
     return events
 
 
-def commit_test_records(backend, records, events=()) -> None:
+def commit_test_records(database, records, events=()) -> None:
     """Persist test records, with the history they imply, in one transaction."""
     from dataclasses import replace
 
@@ -199,7 +199,7 @@ def commit_test_records(backend, records, events=()) -> None:
         and record.succession is None else record
         for record in (records.values() if isinstance(records, dict) else records)
     ]
-    backend.commit_record_events(values, [*lifecycle_events_for(values), *events])
+    database.commit_record_events(values, [*lifecycle_events_for(values), *events])
 
 
 __all__ = [
