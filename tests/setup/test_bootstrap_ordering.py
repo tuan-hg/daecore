@@ -6,13 +6,14 @@ at a daemon still initialising its embedder.
 """
 from __future__ import annotations
 
-import json
 import os
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from daecore.daemon.pidfile import read_pidfile
 
 
 def _find_free_port() -> int:
@@ -119,8 +120,13 @@ def test_pidfile_written_after_bind(tmp_path):
                 "post-bind ordering violated"
             )
 
-        # Validate pidfile contents
-        data = json.loads(pidfile.read_text(encoding="utf-8"))
+        # Validate pidfile contents. A read can collide with a publish on
+        # Windows; the product's reader calls that no record.
+        deadline = time.monotonic() + 5
+        while (record := read_pidfile(pidfile)) is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert record is not None, "pidfile was not readable after the daemon started"
+        data = record.fields
         assert data["port"] == port
         assert data["host"] == "127.0.0.1"
         assert "pid" in data

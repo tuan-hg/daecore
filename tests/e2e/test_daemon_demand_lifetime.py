@@ -23,6 +23,7 @@ pytestmark = pytest.mark.e2e
 _DRIVER = r'''
 import json, os, socket, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
+from daecore.daemon.pidfile import read_pidfile
 from daecore.relay_support.identity import urlopen
 
 home = Path(sys.argv[1])
@@ -56,6 +57,13 @@ def wait_until(predicate, budget, interval=0.1):
             return True
         time.sleep(interval)
     return False
+
+
+def read_record():
+    # A read can collide with a publish on Windows; the product's reader calls that no record.
+    reads = []
+    assert wait_until(lambda: reads.append(read_pidfile(pidfile)) or reads[-1], 60), "pidfile never published"
+    return reads[-1].fields
 
 
 def http(path, payload=None, headers=None, method="POST", timeout=65.0):
@@ -133,8 +141,7 @@ proc = subprocess.Popen(
     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
 )
 try:
-    assert wait_until(lambda: pidfile.exists(), 60), "pidfile never published"
-    record = json.loads(pidfile.read_text(encoding="utf-8"))
+    record = read_record()
     out["pidfile_schema"] = record.get("schema")
     out["pidfile_state"] = record.get("state")
     out['tls_certificate_present'] = bool(record.get('tls_certificate'))
@@ -299,7 +306,7 @@ try:
         status, drained, _ = http("/admin/replace", {}, headers=auth())
         out["replace_status"] = status
         out["drain_state"] = drained.get("state")
-        record = json.loads(pidfile.read_text(encoding="utf-8"))
+        record = read_record()
         out["pidfile_state_after_drain"] = record.get("state")
         out["pidfile_port_after_drain"] = record.get("port")
 

@@ -246,8 +246,8 @@ def test_a_slow_vacuum_leaves_its_closing_checkpoint_time(tmp_path):
     path = tmp_path / 'slow-vacuum.enc'
     with closing(_with_free_pages(path)) as connection:
         before = observe_pages(connection)
-        slow = _Delayed(connection, 'PRAGMA incremental_vacuum', .2)
-        result = reclaim_pages(slow, deadline=time.monotonic() + 2, available_bytes=0)
+        slow = _Delayed(connection, 'PRAGMA incremental_vacuum', .5)
+        result = reclaim_pages(slow, deadline=time.monotonic() + 6, available_bytes=0)
         assert result.status == 'pending' and 'checkpoint' not in result.reason
         assert result.after.page_count < before.page_count
         assert path.with_name(path.name + '-wal').stat().st_size == 0

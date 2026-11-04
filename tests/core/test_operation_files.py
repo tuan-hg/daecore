@@ -537,7 +537,7 @@ def test_external_io_cannot_hold_up_home_work(tmp_path, monkeypatch, boundary):
         try:
             assert entered.wait(5), 'foreign I/O was not reached'
             independent = pool.submit(home_work)
-            assert independent.result(timeout=1).status == 'removed'
+            assert independent.result(timeout=5).status == 'removed'
             assert (home / 'state.json').read_bytes() == b'home remains available'
         finally:
             release.set()

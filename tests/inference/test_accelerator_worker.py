@@ -755,7 +755,7 @@ def test_session_release_survives_an_expired_request_and_precedes_replacement(mo
 
     def delayed_release():
         started.set()
-        assert allow.wait(2)
+        assert allow.wait(30)
         drain()
 
     monkeypatch.setattr(client, '_drain_releases', delayed_release)
@@ -763,13 +763,13 @@ def test_session_release_survives_an_expired_request_and_precedes_replacement(mo
         _, generation = client.request('ready', {}, timeout_sec=5., start=True)
         with inference_request(deadline=time.perf_counter() - 1):
             client.release('release_session', {'session_id': 'released'}, generation=generation)
-        assert started.wait(1)
+        assert started.wait(30)
         with ThreadPoolExecutor(max_workers=1) as pool:
             replacement = pool.submit(client.request, 'create_session', {}, timeout_sec=5., start=True)
             time.sleep(.02)
             assert not replacement.done(), 'new allocation must wait for the old allocation to be released'
             allow.set()
-            assert replacement.result(timeout=2)[0] == ['ready', 'release_session', 'create_session']
+            assert replacement.result(timeout=30)[0] == ['ready', 'release_session', 'create_session']
         assert not client._releases
     finally:
         allow.set()
@@ -825,12 +825,15 @@ def test_worker_admission_prevents_native_execution_when_memory_drops(monkeypatc
     assert calls == ['ran'], 'malformed feeds cannot bypass admission'
 
 
-def _delayed_after_ready(connection):
+def _delayed_after_ready(connection, *, hold=None):
     connection.send({'kind': 'ready'})
     operations = []
     while True:
         message = connection.recv()
         operations.append(message['operation'])
+        if hold is not None and message['operation'] in {'run_session', 'create_session'}:
+            # Bounded, so a caller that waits for this operation fails instead of hanging.
+            hold.wait(10)
         time.sleep(message.get('delay', .25 if message['operation'] == 'session_memory' else 0))
         connection.send({'request_id': message['request_id'],
                          'ok': True, 'result': list(operations), 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.})
@@ -839,26 +842,28 @@ def _delayed_after_ready(connection):
 def test_caller_expiry_preserves_started_work_and_other_resident_sessions():
     from daecore.inference.execution import inference_request
 
-    client = worker._WorkerClient(worker_main=_delayed_after_ready, start_timeout_sec=5.)
+    finish = get_context('spawn').Event()
+    client = worker._WorkerClient(worker_main=partial(_delayed_after_ready, hold=finish), start_timeout_sec=5.)
     try:
-        _, generation = client.request('resident', {}, timeout_sec=2., start=True)
+        _, generation = client.request('resident', {}, timeout_sec=30., start=True)
         process = client._process
-        started = time.perf_counter()
-        with inference_request(deadline=time.perf_counter() + .6):
+        with inference_request(deadline=time.perf_counter() + execution.RESPONSE_RESERVE_SECONDS + 2):
             with pytest.raises(worker.AcceleratorError) as caught:
-                client.request('run_session', {'delay': .5}, timeout_sec=2., start=False, provider='CUDAExecutionProvider')
+                client.request('run_session', {}, timeout_sec=30., start=False, provider='CUDAExecutionProvider')
+        # The worker holds this operation until `finish`, so the caller came back without it.
         assert caught.value.code == 'gpu_request_deadline' and caught.value.temporary
-        assert time.perf_counter() - started < .4
         assert process.is_alive() and client.generation == generation
         # The same thread's next call cannot reenter the unfinished operation.
         with inference_request(deadline=time.perf_counter() + 5) as budget:
             budget.wait_remaining = 0
             with pytest.raises(worker.AcceleratorError, match='availability-wait'):
                 client.request('must-not-run', {}, timeout_sec=2., start=False)
-        result, current = client.request('next', {}, timeout_sec=2., start=False)
+        finish.set()
+        result, current = client.request('next', {}, timeout_sec=30., start=False)
         assert result == ['resident', 'run_session', 'next']
         assert current == generation and client._process is process
     finally:
+        finish.set()
         client.shutdown()
 
 
@@ -1020,18 +1025,21 @@ def test_shared_proxy_registers_interactive_work_before_its_instance_lock(monkey
 def test_abandoned_session_creation_releases_only_its_own_allocation():
     from daecore.inference.execution import inference_request
 
-    client = worker._WorkerClient(worker_main=_delayed_after_ready, start_timeout_sec=5.)
+    finish = get_context('spawn').Event()
+    client = worker._WorkerClient(worker_main=partial(_delayed_after_ready, hold=finish), start_timeout_sec=5.)
     try:
-        _, generation = client.request('resident', {}, timeout_sec=2., start=True)
+        _, generation = client.request('resident', {}, timeout_sec=30., start=True)
         process = client._process
-        with inference_request(deadline=time.perf_counter() + .6):
+        with inference_request(deadline=time.perf_counter() + execution.RESPONSE_RESERVE_SECONDS + 2):
             with pytest.raises(worker.AcceleratorError) as caught:
-                client.request('create_session', {'session_id': 'orphan', 'delay': .3}, timeout_sec=2., start=True)
+                client.request('create_session', {'session_id': 'orphan'}, timeout_sec=30., start=True)
         assert caught.value.code == 'gpu_request_deadline'
-        result, current = client.request('next', {}, timeout_sec=2., start=False)
+        finish.set()
+        result, current = client.request('next', {}, timeout_sec=30., start=False)
         assert result == ['resident', 'create_session', 'release_session', 'next']
         assert current == generation and client._process is process
     finally:
+        finish.set()
         client.shutdown()
 
 

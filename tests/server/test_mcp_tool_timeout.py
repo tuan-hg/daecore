@@ -13,6 +13,7 @@ import pytest
 from mcp.shared.exceptions import MCPError
 
 from daecore.relay_support import protocol
+from daecore.request_deadline import RequestDeadline
 from daecore.server import tool_audit, tool_runtime
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.packets import PendingToolResult, RememberPacket, envelope
@@ -25,6 +26,27 @@ from daecore.server.tool_codes import (
     MCP_TOOL_WARMING_ERROR_CODE,
 )
 from tests._helpers.search_membership import memory_store_stub
+
+#: How long a test waits on a paused worker before its deadline counts from arrival again.
+PAUSED_WORKER_SECONDS = 30.0
+_REAL_REMAINING = RequestDeadline.remaining
+
+
+@pytest.fixture(autouse=True)
+def _deadlines_count_from_the_body(monkeypatch):
+    """Keep a paused worker from deciding a test before its code has run.
+
+    These deadlines are short, and a body that starts after its deadline is
+    refused, which has its own test here. The body's own time stays real, and
+    a body that never starts still fails once the allowance has passed.
+    """
+    def remaining_from_the_body(call):
+        began = getattr(call, 'execution_started_at', None)
+        if began is None or time.perf_counter() - call.started > PAUSED_WORKER_SECONDS:
+            return _REAL_REMAINING(call)
+        return max(0.0, began[0] + call.timeout_sec - time.perf_counter()) if began else call.timeout_sec
+
+    monkeypatch.setattr(RequestDeadline, 'remaining', remaining_from_the_body)
 
 
 def _events(tmp_path):
@@ -109,7 +131,7 @@ def _wait_for_worker_entry(monkeypatch, entered):
     class EnteredExecutor(ThreadPoolExecutor):
         def submit(self, fn, /, *args, **kwargs):
             future = super().submit(fn, *args, **kwargs)
-            assert entered.wait(timeout=2), 'worker never entered its native mutation unit'
+            assert entered.wait(timeout=PAUSED_WORKER_SECONDS), 'worker never entered its native mutation unit'
             return future
 
     monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', EnteredExecutor)
@@ -972,6 +994,36 @@ def test_a_body_that_ends_before_its_watchdog_starts_never_exits_the_daemon(monk
         tool_runtime.run_mcp_tool('health', None, body)
 
     assert exits == [] and releases == [1] and tool_runtime._active_worker_count() == 0
+
+
+def test_a_body_that_reaches_its_start_after_the_deadline_never_runs(monkeypatch):
+    """The timeout reply promises nothing changed, so a body past its deadline must not start."""
+    from contextlib import contextmanager
+
+    from daecore.operations import runtime as operations
+
+    monkeypatch.setattr(RequestDeadline, 'remaining', _REAL_REMAINING)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 0.05)
+    monkeypatch.setattr(serving_context().tool_limits, 'check', lambda *_args, **_kwargs: None)
+    scope, wait, ran = operations.operation_scope, tool_runtime.wait, []
+
+    @contextmanager
+    def late_scope(*args, **kwargs):
+        with scope(*args, **kwargs) as context:
+            time.sleep(0.2)
+            yield context
+
+    def worker_decides_first(futures, **_kwargs):
+        return wait(futures)
+
+    monkeypatch.setattr(operations, 'operation_scope', late_scope)
+    monkeypatch.setattr(tool_runtime, 'wait', worker_decides_first)
+
+    with pytest.raises(MCPError) as caught:
+        tool_runtime.run_mcp_tool('health', None, lambda: ran.append('body'))
+    assert caught.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
+    _await_released_slots()
+    assert ran == []
 
 
 def test_a_wait_that_fails_after_the_body_ends_releases_its_slot(monkeypatch):

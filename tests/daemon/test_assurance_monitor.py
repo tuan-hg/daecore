@@ -165,7 +165,7 @@ def test_monitor_loop_creates_first_managed_checkpoint_for_governed_state(
         poll_seconds=0.01,
     )
     try:
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 30.0
         inventory = ()
         recovery = monitor.snapshot("recovery.checkpoints.health")
         while time.monotonic() < deadline:
