@@ -8,7 +8,6 @@ from installation_verifier import (
     runner,
 )
 from installation_verifier.receipt import (
-    STATUS_FAILED,
     STATUS_NOT_RUN,
     STATUS_PASSED,
     STATUS_UNDRIVEN,
@@ -163,13 +162,9 @@ def measure_envelope(
         row.get('name') for row in drive.receipt.payload.get('measurements', [])
     }
     missing = sorted(set(args.measurement_obligations) - measured)
-    drive.record(
-        'measurement_driver_coverage',
-        status=STATUS_PASSED if not missing else STATUS_FAILED,
-        detail=(
-            'every release measurement obligation was driven'
-            if not missing
-            else f'measurement drivers missing for {missing}'
-        ),
+    runner.check(
+        drive, 'measurement_driver_coverage', not missing,
+        passed='every release measurement obligation was driven',
+        failed=f'measurement drivers missing for {missing}',
         data={'missing_count': len(missing)},
     )

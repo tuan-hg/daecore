@@ -17,7 +17,6 @@ from installation_verifier import (
 from installation_verifier.receipt import (
     STATUS_FAILED,
     STATUS_NOT_RUN,
-    STATUS_PASSED,
 )
 
 
@@ -49,10 +48,13 @@ def exercise_removal(drive: runner.Runner) -> bool:
     retained = removed.ok and all(evidence.values())
     if not retained:
         drive.retain_for_diagnosis(removed)
-    drive.record('uninstall_retains_memory_bundle', status=STATUS_PASSED if retained else STATUS_FAILED,
-                 detail='uninstall left the encrypted bundle and unrelated host content' if retained
-                 else 'uninstall did not establish the required retained bundle and removal state',
-                 data={**evidence, **removed.receipt_evidence()}, duration_ms=removed.duration_ms)
+    runner.check(
+        drive, 'uninstall_retains_memory_bundle', retained,
+        passed='uninstall left the encrypted bundle and unrelated host content',
+        failed='uninstall did not establish the required retained bundle and removal state',
+        data={**evidence, **removed.receipt_evidence()},
+        duration_ms=removed.duration_ms,
+    )
     if not retained:
         return False
 
@@ -70,12 +72,15 @@ def exercise_removal(drive: runner.Runner) -> bool:
     adopted_ok = (host_ready and body_matches and not manifest.exists() and host_wiring.foreign_host_content_survived(drive))
     if not adopted_ok:
         drive.retain_for_diagnosis(inspected)
-    drive.record('setup_adopts_retained_memory', status=STATUS_PASSED if adopted_ok else STATUS_FAILED,
-                 detail='setup adopted the bundle and exact inspection decrypted the original memory' if adopted_ok
-                 else 'the retained memory or host content did not survive normal re-setup',
-                 data={'exact_body_returned': body_matches, 'orphan_manifest_consumed': not manifest.exists(),
+    runner.check(
+        drive, 'setup_adopts_retained_memory', adopted_ok,
+        passed='setup adopted the bundle and exact inspection decrypted the original memory',
+        failed='the retained memory or host content did not survive normal re-setup',
+        data={'exact_body_returned': body_matches, 'orphan_manifest_consumed': not manifest.exists(),
                        'foreign_host_content_retained': host_wiring.foreign_host_content_survived(drive),
-                       **inspected.receipt_evidence()}, duration_ms=inspected.duration_ms)
+                       **inspected.receipt_evidence()},
+        duration_ms=inspected.duration_ms,
+    )
     return adopted_ok
 
 
@@ -196,11 +201,13 @@ def exercise_full_removal(drive: runner.Runner, *, installer_python: Path) -> bo
     purge_ok = purged.ok and all(evidence.values())
     if not purge_ok:
         drive.retain_for_diagnosis(purged)
-    drive.record(purge_scenario, status=STATUS_PASSED if purge_ok else STATUS_FAILED,
-                 detail='the purge removed the home, the host wiring and every process, and recorded itself'
-                 if purge_ok else 'the purge did not remove the installation completely',
-                 data={**evidence, 'processes': quiet['processes'], **purged.receipt_evidence()},
-                 duration_ms=purged.duration_ms)
+    runner.check(
+        drive, purge_scenario, purge_ok,
+        passed='the purge removed the home, the host wiring and every process, and recorded itself',
+        failed='the purge did not remove the installation completely',
+        data={**evidence, 'processes': quiet['processes'], **purged.receipt_evidence()},
+        duration_ms=purged.duration_ms,
+    )
     if not purge_ok:
         for scenario in (package_scenario, residue_scenario):
             drive.receipt.open_claim(name=scenario, status=STATUS_NOT_RUN,
@@ -218,10 +225,13 @@ def exercise_full_removal(drive: runner.Runner, *, installer_python: Path) -> bo
     package_ok = removed.ok and all(package_evidence.values())
     if not package_ok:
         drive.retain_for_diagnosis(removed)
-    drive.record(package_scenario, status=STATUS_PASSED if package_ok else STATUS_FAILED,
-                 detail=f'{box.installer} removed both launchers and the tool environment' if package_ok
-                 else f'{box.installer} did not remove the package completely',
-                 data={**package_evidence, **removed.receipt_evidence()}, duration_ms=removed.duration_ms)
+    runner.check(
+        drive, package_scenario, package_ok,
+        passed=f'{box.installer} removed both launchers and the tool environment',
+        failed=f'{box.installer} did not remove the package completely',
+        data={**package_evidence, **removed.receipt_evidence()},
+        duration_ms=removed.duration_ms,
+    )
 
     control = record_path.parent if record_path is not None else None
     marked, unreadable = _files_with_setup_markers(box.profile, skip=control)
@@ -233,13 +243,15 @@ def exercise_full_removal(drive: runner.Runner, *, installer_python: Path) -> bo
     user_content_kept = host_wiring.foreign_host_content_survived(drive)
     clean = (control is not None and not marked and not unreadable and not unreadable_control
              and not lock_files and user_content_kept and not os.path.lexists(box.home))
-    drive.record(residue_scenario, status=STATUS_PASSED if clean else STATUS_FAILED,
-                 detail='no host file carries setup content, user content is kept, the home and the released '
-                 'lock files are gone; the control directory keeps the purge record' if clean
-                 else 'setup content, a lock file or the home outlived the removal, a path could not be read, '
+    runner.check(
+        drive, residue_scenario, clean,
+        passed='no host file carries setup content, user content is kept, the home and the released '
+                 'lock files are gone; the control directory keeps the purge record',
+        failed='setup content, a lock file or the home outlived the removal, a path could not be read, '
                  'or user content did not',
-                 data={'host_files_with_setup_content': marked, 'unreadable_host_paths': unreadable,
+        data={'host_files_with_setup_content': marked, 'unreadable_host_paths': unreadable,
                        'lock_files_left': lock_files, 'foreign_host_content_retained': user_content_kept,
                        'control_directory_located': control is not None, 'control_entries': entries,
-                       'unreadable_control_paths': unreadable_control})
+                       'unreadable_control_paths': unreadable_control},
+    )
     return package_ok and clean

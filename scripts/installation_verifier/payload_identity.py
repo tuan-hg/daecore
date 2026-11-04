@@ -10,10 +10,6 @@ from installation_verifier import (
     equivalence,
     runner,
 )
-from installation_verifier.receipt import (
-    STATUS_FAILED,
-    STATUS_PASSED,
-)
 
 
 def _payload_identity(members: dict[str, str]) -> str:
@@ -124,12 +120,10 @@ def record_baseline_matches_installed_runtime(drive, installed_runtime: Path) ->
     matches = bool(
         baseline and core and not only_baseline and not only_installed and not differing
     )
-    drive.record(
-        name, status=STATUS_PASSED if matches else STATUS_FAILED,
-        detail=(
-            'the rebuilt baseline and the installed runtime hold the same files and compiled core'
-            if matches else 'the rebuilt baseline differs from the installed runtime'
-        ),
+    runner.check(
+        drive, name, matches,
+        passed='the rebuilt baseline and the installed runtime hold the same files and compiled core',
+        failed='the rebuilt baseline differs from the installed runtime',
         data={
             'installed_runtime': Path(installed_runtime).name,
             'files': len(baseline),

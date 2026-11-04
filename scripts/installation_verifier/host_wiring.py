@@ -7,10 +7,6 @@ from pathlib import Path
 from installation_verifier import (
     runner,
 )
-from installation_verifier.receipt import (
-    STATUS_FAILED,
-    STATUS_PASSED,
-)
 
 
 def _codex_mcp_server(drive) -> dict:
@@ -100,14 +96,10 @@ def record_host_setup(
     passed = installed.accepted and host_ok
     if not passed:
         drive.retain_for_diagnosis(installed)
-    drive.record(
-        name,
-        status=STATUS_PASSED if passed else STATUS_FAILED,
-        detail=(
-            proof
-            if passed
-            else "install did not leave a parseable, correctly targeted Codex host"
-        ),
+    runner.check(
+        drive, name, passed,
+        passed=proof,
+        failed="install did not leave a parseable, correctly targeted Codex host",
         data={**installed.receipt_evidence(), **host_evidence},
         duration_ms=installed.duration_ms,
     )

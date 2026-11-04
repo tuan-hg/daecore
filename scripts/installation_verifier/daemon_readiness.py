@@ -12,10 +12,6 @@ from installation_verifier import (
     runner,
     sandbox,
 )
-from installation_verifier.receipt import (
-    STATUS_FAILED,
-    STATUS_PASSED,
-)
 
 #: These steps stop, restart or replace the daemon, which can take longer to
 #: settle than one lifecycle verb.
@@ -240,14 +236,10 @@ def record_cold_mcp_recall(
     warm recall of the same run.
     """
     down = not port_settles(drive.box.port, expected=False)
-    drive.record(
-        "daemon_absent_before_first_mcp_call",
-        status=STATUS_PASSED if down else STATUS_FAILED,
-        detail=(
-            "the prior daemon exited through normal demand lifetime"
-            if down
-            else "a daemon remained resident, so cold MCP startup was not proven"
-        ),
+    runner.check(
+        drive, "daemon_absent_before_first_mcp_call", down,
+        passed="the prior daemon exited through normal demand lifetime",
+        failed="a daemon remained resident, so cold MCP startup was not proven",
     )
     if not down:
         return False, None
@@ -258,14 +250,10 @@ def record_cold_mcp_recall(
         drive.retain_for_diagnosis(outcome)
     if bank_cold:
         _bank_recall_cold(drive, exact=exact, payload=payload)
-    drive.record(
-        "first_mcp_recall",
-        status=STATUS_PASSED if exact else STATUS_FAILED,
-        detail=(
-            "the cold launcher initialized and its first recall tool call passed once"
-            if exact
-            else "the cold launcher or its single first recall call did not pass"
-        ),
+    runner.check(
+        drive, "first_mcp_recall", exact,
+        passed="the cold launcher initialized and its first recall tool call passed once",
+        failed="the cold launcher or its single first recall call did not pass",
         data={
             **outcome.receipt_evidence(operation="mcp_probe"),
             **{
@@ -311,19 +299,15 @@ def record_unauthenticated_route_sweep(
         and (payload or {}).get("mcp_refusal_kind") == expected_kind
     )
     passed = not mismatched and keys_match and kind_matches
-    drive.record(
-        "unauthenticated_routes_refused",
-        status=STATUS_PASSED if passed else STATUS_FAILED,
-        detail=(
-            "every route without a credential answered as the installed contract "
-            "requires and the public health tier published exactly its declared fields"
-            if passed
-            else "a route without a credential did not answer as the installed "
+    runner.check(
+        drive, "unauthenticated_routes_refused", passed,
+        passed="every route without a credential answered as the installed contract "
+            "requires and the public health tier published exactly its declared fields",
+        failed="a route without a credential did not answer as the installed "
                  f"contract requires; mismatched={mismatched or 'none'}, "
                  f"public_health_leaked={leaked or 'none'}, "
                  f"public_health_absent={absent or 'none'}, "
-                 f"mcp_refusal_kind_matches={kind_matches}"
-        ),
+                 f"mcp_refusal_kind_matches={kind_matches}",
         data={
             "route_count": len(runner.UNAUTHENTICATED_ROUTE_SWEEP),
             "mismatched": mismatched,

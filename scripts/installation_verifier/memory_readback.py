@@ -10,7 +10,6 @@ from installation_verifier import (
 )
 from installation_verifier.receipt import (
     STATUS_FAILED,
-    STATUS_PASSED,
 )
 
 # A memory write commits the canonical record and its projection obligation;
@@ -180,9 +179,13 @@ def record_memory_readback(drive: runner.Runner, *, name: str, token: str, failu
     outcome, found, evidence = memory_search_readback(drive, token=token)
     if not found:
         drive.retain_for_diagnosis(outcome)
-    drive.record(name, status=STATUS_PASSED if found else STATUS_FAILED,
-                 detail='indexed search delivered the committed memory marker' if found else failure_detail,
-                 data=evidence, duration_ms=evidence['waited_ms'])
+    runner.check(
+        drive, name, found,
+        passed='indexed search delivered the committed memory marker',
+        failed=failure_detail,
+        data=evidence,
+        duration_ms=evidence['waited_ms'],
+    )
     return found
 
 
@@ -233,11 +236,14 @@ def record_relevance_mapping(
     if not passed:
         drive.retain_for_diagnosis(outcome)
     payload = search_payload(outcome) or {}
-    drive.record('qualified_relevance_mapping', status=STATUS_PASSED if passed else STATUS_FAILED,
-                 detail='indexed search consumed the installed runtime-specific relevance mapping' if passed
-                 else 'indexed search did not consume its installed measured mapping',
-                 data={**expected, 'selection': payload.get('selection'), **waited,
-                       **outcome.receipt_evidence()}, duration_ms=waited['waited_ms'])
+    runner.check(
+        drive, 'qualified_relevance_mapping', passed,
+        passed='indexed search consumed the installed runtime-specific relevance mapping',
+        failed='indexed search did not consume its installed measured mapping',
+        data={**expected, 'selection': payload.get('selection'), **waited,
+                       **outcome.receipt_evidence()},
+        duration_ms=waited['waited_ms'],
+    )
     return passed
 
 

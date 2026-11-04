@@ -5,7 +5,9 @@ import hashlib
 import json
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from installation_verifier import (
     daemon_readiness,
@@ -18,7 +20,6 @@ from installation_verifier import (
 )
 from installation_verifier.receipt import (
     STATUS_FAILED,
-    STATUS_PASSED,
 )
 
 _LOWER_HEX_32 = re.compile(r"[0-9a-f]{32}")
@@ -324,6 +325,276 @@ def _host_request_evidence(outcome: runner.Outcome, payload: dict | None) -> dic
     }
 
 
+@dataclass(frozen=True)
+class _ChangedConfiguration:
+    """What a host request and any remedy did while the configuration differed."""
+
+    outcome: Any
+    payload: Any
+    served: bool
+    quiet: dict
+    restart: Any
+    decision: Any
+    result: Any
+
+
+@dataclass(frozen=True)
+class _ExactConfiguration:
+    """What recovery did once the exact configuration bytes were back."""
+
+    outcome: Any
+    payload: Any
+    restart: Any
+    served_outcome: Any
+    served_payload: Any
+    served: bool
+    ended: bool
+    result: dict
+
+
+@dataclass(frozen=True)
+class _RestoredPredecessor:
+    """The predecessor as read back after a drill."""
+
+    selected: Path | None
+    payload: Any
+    state_probe: Any
+    state: Any
+    problems: list
+    fingerprint_outcome: Any
+    fingerprint: Any
+    identity: Any
+    daemon_is_predecessor: bool
+    relay_current: bool
+    relay_evidence: dict
+
+
+def _while_configuration_changed(drive, host, predecessor: Path, journal_id, boundary: str) -> _ChangedConfiguration:
+    """Change the configuration, send one host request, and always put the exact bytes back."""
+    config = drive.box.home / 'daecore.toml'
+    original = config.read_bytes()
+    config.write_bytes(original + f'\n# changed after the update was interrupted at {boundary}\n'.encode())
+    try:
+        outcome, payload = _host_request(drive, host)
+        served = daemon_readiness.mcp_probe_passed(outcome, payload)
+        # The change stands until whatever the request started has exited;
+        # a request already served has failed the drill without waiting.
+        quiet = (
+            {'quiet': False, 'processes': None} if served
+            else await_quiet(drive, predecessor)
+        )
+        restart = None
+        # Where the relay could not recover, follow the remedy it printed;
+        # a relay that failed some other way gets no restart to hide it.
+        if (
+            quiet['quiet']
+            and (_update_journal(drive, journal_id, 'state') or {}).get('decision') != 'rollback'
+            and _update_journal(drive, journal_id, 'result') is None
+            and _relay_named_restart_remedy(outcome)
+        ):
+            restart = drive.run('restart', timeout=_RECOVERY_SPAWN_TIMEOUT_SEC, accept=(1,))
+            quiet = await_quiet(drive, predecessor)
+        decision = (_update_journal(drive, journal_id, 'state') or {}).get('decision')
+        result = _update_journal(drive, journal_id, 'result')
+    finally:
+        config.write_bytes(original)
+    return _ChangedConfiguration(outcome, payload, served, quiet, restart, decision, result)
+
+
+def _after_configuration_restored(drive, host, predecessor: Path, journal_id) -> _ExactConfiguration:
+    """Let recovery finish, then ask the predecessor to serve."""
+    outcome, payload = _host_request(drive, host)
+    wait = _await_recovery(drive, predecessor, journal_id)
+    restart = None
+    if not wait['reached'] and _relay_named_restart_remedy(outcome):
+        restart = drive.run('restart', timeout=_RECOVERY_SPAWN_TIMEOUT_SEC)
+    if not wait['ended']:
+        # A remedy's recovery, or a server that took the lock after the
+        # first look, ends before the predecessor is asked to serve.
+        _await_recovery(drive, predecessor, journal_id)
+    served_outcome, served_payload = _host_request(drive, host)
+    served = daemon_readiness.mcp_probe_passed(served_outcome, served_payload)
+    # The restore is judged by a look taken after the last request, which
+    # may itself have started the server that recovers.
+    ended = _await_recovery(drive, predecessor, journal_id)['ended']
+    result = _update_journal(drive, journal_id, 'result') or {}
+    return _ExactConfiguration(outcome, payload, restart, served_outcome, served_payload, served, ended, result)
+
+
+def _recovery_facts(result: dict, crash_state: dict) -> dict:
+    """The result must answer this request, for the injected cause: the
+    candidate's own check failing on the changed configuration."""
+    detail = result.get('detail')
+    return {
+        'status': result.get('status'),
+        'daemon_restarted': result.get('daemon_restarted'),
+        'bound_to_request': bool(
+            result.get('id') == crash_state.get('id')
+            and result.get('request_sha256') == crash_state.get('request_sha256')
+        ),
+        'names_configuration_change': isinstance(detail, str)
+        and 'configuration changed during update; candidate cannot be certified' in detail,
+        'detail_sha256': hashlib.sha256(detail.encode()).hexdigest() if isinstance(detail, str) else None,
+    }
+
+
+def _read_restored_predecessor(drive, predecessor: Path, before_state: dict) -> _RestoredPredecessor:
+    # The rollback must re-select the predecessor's own runtime; a
+    # deleted pointer would leave the pipx seed serving the same payload.
+    selected = drive.active_runtime_python()
+    payload = payload_identity.installed_payload_identity(selected) if selected is not None else None
+    state_probe, state = update_pipeline.update_pipeline_readback(
+        drive, python=predecessor, verify_vectors=False,
+    )
+    problems = update_pipeline.pipeline_problems(before_state, state, candidate=False)
+    fingerprint_outcome, fingerprint = payload_identity.runtime_fingerprint_readback(drive, predecessor)
+    identity = sandbox.wait_for_owned_daemon(drive.box)
+    daemon_is_predecessor = bool(
+        fingerprint and identity and identity.get('runtime_fingerprint') == fingerprint
+    )
+    relay_current, relay_evidence = daemon_readiness.stable_relay_readback(drive, predecessor)
+    return _RestoredPredecessor(selected, payload, state_probe, state, problems, fingerprint_outcome, fingerprint,
+                                identity, daemon_is_predecessor, relay_current, relay_evidence)
+
+
+def _rollback_evidence(boundary, interrupted, changed, held_closed, recovered, restored, recovery, predecessor,
+                       expected_payload, after) -> dict:
+    decided_rollback = changed.decision == 'rollback'
+    return {
+        'boundary': boundary,
+        'interrupted': interrupted,
+        'decision_with_changed_configuration': {
+            'host_request': _host_request_evidence(changed.outcome, changed.payload),
+            'restart': changed.restart.receipt_evidence() if changed.restart else None,
+            'decided_through': (
+                ('restart' if changed.restart else 'host_relay') if decided_rollback else None
+            ),
+            'decision': changed.decision,
+            'update_status': (changed.result or {}).get('status'),
+            'sandbox_quiet': changed.quiet['quiet'],
+            'still_running': changed.quiet['processes'],
+            'held_closed': held_closed,
+        },
+        'recovery_with_exact_configuration': {
+            'host_request': _host_request_evidence(recovered.outcome, recovered.payload),
+            'restart': recovered.restart.receipt_evidence() if recovered.restart else None,
+            'recovery_ended': recovered.ended,
+            'recovered_through': (
+                ('restart' if recovered.restart else 'host_relay') if restored else None
+            ),
+        },
+        'host_request_after_recovery': _host_request_evidence(recovered.served_outcome, recovered.served_payload),
+        # Product error text can quote stored values: only its digest.
+        'update_result': recovery,
+        'predecessor_runtime': predecessor.parent.parent.name,
+        'selected_runtime': after.selected.parent.parent.name if after.selected is not None else None,
+        'expected_payload_sha256': expected_payload,
+        'active_payload_sha256': after.payload,
+        'state': update_pipeline.pipeline_evidence(after.state),
+        'problems': after.problems,
+        'daemon_identity': after.identity,
+        'predecessor_runtime_fingerprint': after.fingerprint,
+        'relay': after.relay_evidence,
+    }
+
+
+def _rollback_drill(drive, boundary: str, *, source: Path, predecessor: Path, before_state: dict,
+                    expected_payload) -> bool:
+    """One forced rollback at one boundary, as :func:`exercise_forced_rollbacks` describes."""
+    name = f'candidate_rollback_restores_predecessor:{boundary}'
+    crashed, crash_state, proven = interrupt_update(drive, source, boundary, predecessor=predecessor)
+    interrupted = {**crashed.receipt_evidence(), **crash_state}
+    # Before the decision the transaction is still undecided.
+    if not (proven and crash_state.get('decided') is False):
+        drive.retain_for_diagnosis(crashed)
+        drive.record(
+            name, status=STATUS_FAILED,
+            detail='the candidate did not die undecided at the selected boundary',
+            data=interrupted,
+        )
+        return False
+    host = host_wiring.host_mcp_command(drive)
+    if host is None:
+        drive.record(
+            name, status=STATUS_FAILED,
+            detail="the host's configured MCP command could not be read",
+            data=interrupted,
+        )
+        return False
+    journal_id = crash_state.get('id')
+    changed = _while_configuration_changed(drive, host, predecessor, journal_id, boundary)
+    # Recovery can finish neither direction while the change stands.
+    held_closed = bool(
+        changed.decision == 'rollback' and changed.quiet['quiet'] and changed.result is None
+        and not changed.served
+        and (changed.restart is None or changed.restart.returncode == 1)
+    )
+    recovered = _after_configuration_restored(drive, host, predecessor, journal_id)
+    recovery = _recovery_facts(recovered.result, crash_state)
+    restored = bool(
+        held_closed and recovered.ended and recovery['status'] == 'failed-restored'
+        and recovery['bound_to_request'] and recovery['names_configuration_change']
+        and (recovered.restart is None or recovered.restart.ok)
+    )
+    after = _read_restored_predecessor(drive, predecessor, before_state)
+    passed = bool(
+        recovered.served and restored and after.selected == predecessor and expected_payload is not None
+        and after.payload == expected_payload and not after.problems
+        and after.daemon_is_predecessor and after.relay_current
+    )
+    recovery_steps = [
+        outcome for outcome in (
+            changed.outcome, changed.restart, recovered.outcome, recovered.restart, recovered.served_outcome,
+        ) if outcome is not None
+    ]
+    if not passed:
+        for outcome in (*recovery_steps, after.state_probe, after.fingerprint_outcome):
+            drive.retain_for_diagnosis(outcome)
+    return runner.check(
+        drive, name, passed,
+        passed='the candidate restored and verified the predecessor, which serves unchanged state',
+        failed='the predecessor was not restored with unchanged state and service',
+        data=_rollback_evidence(boundary, interrupted, changed, held_closed, recovered, restored, recovery, predecessor,
+                                expected_payload, after),
+        duration_ms=crashed.duration_ms + sum(outcome.duration_ms for outcome in recovery_steps),
+    )
+
+
+def _locks_exclude_each_other(drive, candidate_manifest: Path, predecessor: Path) -> bool:
+    candidate = _runtime_python_with_payload(drive, candidate_manifest)
+    outcome, excluded, evidence = (
+        _lock_exclusion_readback(drive, candidate=candidate, predecessor=predecessor)
+        if candidate is not None else (None, False, {'candidate_runtime': None})
+    )
+    if not excluded and outcome is not None:
+        drive.retain_for_diagnosis(outcome)
+    return runner.check(
+        drive, 'predecessor_candidate_lock_exclusion', excluded,
+        passed='the candidate cannot take the daemon or update lock the predecessor holds',
+        failed='the candidate and predecessor do not exclude each other',
+        data=evidence,
+    )
+
+
+def _memory_after_rollbacks(drive, predecessor: Path) -> dict | None:
+    memory, memory_ok, memory_evidence = memory_readback.memory_search_readback(drive, token='promotaris')
+    state_probe, state = update_pipeline.update_pipeline_readback(
+        drive, python=predecessor, verify_vectors=False,
+    )
+    served = bool(memory_ok and state is not None)
+    if not served:
+        drive.retain_for_diagnosis(memory)
+        drive.retain_for_diagnosis(state_probe)
+    runner.check(
+        drive, 'predecessor_memory_after_rollbacks', served,
+        passed='the restored predecessor returned the baseline memory through search',
+        failed='the restored predecessor did not return and report its memory',
+        data={**memory_evidence, 'state': update_pipeline.pipeline_evidence(state)},
+        duration_ms=memory_evidence['waited_ms'],
+    )
+    return state if served else None
+
+
 def exercise_forced_rollbacks(
     drive, *, source: Path, baseline_manifest: Path, candidate_manifest: Path,
     predecessor: Path, before_state: dict,
@@ -357,203 +628,10 @@ def exercise_forced_rollbacks(
     final memory read, or ``None`` when a drill failed.
     """
     expected_payload = payload_identity.manifest_payload_identity(baseline_manifest)
-    config = drive.box.home / 'daecore.toml'
     for index, boundary in enumerate(ROLLBACK_BOUNDARIES):
-        name = f'candidate_rollback_restores_predecessor:{boundary}'
-        crashed, crash_state, proven = interrupt_update(drive, source, boundary, predecessor=predecessor)
-        # Before the decision the transaction is still undecided.
-        if not (proven and crash_state.get('decided') is False):
-            drive.retain_for_diagnosis(crashed)
-            drive.record(
-                name, status=STATUS_FAILED,
-                detail='the candidate did not die undecided at the selected boundary',
-                data={**crashed.receipt_evidence(), **crash_state},
-            )
+        if not _rollback_drill(drive, boundary, source=source, predecessor=predecessor, before_state=before_state,
+                               expected_payload=expected_payload):
             return None
-        host = host_wiring.host_mcp_command(drive)
-        if host is None:
-            drive.record(
-                name, status=STATUS_FAILED,
-                detail="the host's configured MCP command could not be read",
-                data={**crashed.receipt_evidence(), **crash_state},
-            )
+        if index == 0 and not _locks_exclude_each_other(drive, candidate_manifest, predecessor):
             return None
-        journal_id = crash_state.get('id')
-        original = config.read_bytes()
-        config.write_bytes(original + f'\n# changed after the update was interrupted at {boundary}\n'.encode())
-        try:
-            changed_outcome, changed_payload = _host_request(drive, host)
-            served_while_changed = daemon_readiness.mcp_probe_passed(changed_outcome, changed_payload)
-            # The change stands until whatever the request started has exited;
-            # a request already served has failed the drill without waiting.
-            changed_quiet = (
-                {'quiet': False, 'processes': None} if served_while_changed
-                else await_quiet(drive, predecessor)
-            )
-            changed_restart = None
-            # Where the relay could not recover, follow the remedy it printed;
-            # a relay that failed some other way gets no restart to hide it.
-            if (
-                changed_quiet['quiet']
-                and (_update_journal(drive, journal_id, 'state') or {}).get('decision') != 'rollback'
-                and _update_journal(drive, journal_id, 'result') is None
-                and _relay_named_restart_remedy(changed_outcome)
-            ):
-                changed_restart = drive.run('restart', timeout=_RECOVERY_SPAWN_TIMEOUT_SEC, accept=(1,))
-                changed_quiet = await_quiet(drive, predecessor)
-            decision = (_update_journal(drive, journal_id, 'state') or {}).get('decision')
-            while_changed = _update_journal(drive, journal_id, 'result')
-        finally:
-            config.write_bytes(original)
-        decided_rollback = decision == 'rollback'
-        # Recovery can finish neither direction while the change stands.
-        held_closed = bool(
-            decided_rollback and changed_quiet['quiet'] and while_changed is None
-            and not served_while_changed
-            and (changed_restart is None or changed_restart.returncode == 1)
-        )
-        restore_outcome, restore_payload = _host_request(drive, host)
-        restore_wait = _await_recovery(drive, predecessor, journal_id)
-        restore_restart = None
-        if not restore_wait['reached'] and _relay_named_restart_remedy(restore_outcome):
-            restore_restart = drive.run('restart', timeout=_RECOVERY_SPAWN_TIMEOUT_SEC)
-        if not restore_wait['ended']:
-            # A remedy's recovery, or a server that took the lock after the
-            # first look, ends before the predecessor is asked to serve.
-            _await_recovery(drive, predecessor, journal_id)
-        served_outcome, served_payload = _host_request(drive, host)
-        served = daemon_readiness.mcp_probe_passed(served_outcome, served_payload)
-        # The restore is judged by a look taken after the last request, which
-        # may itself have started the server that recovers.
-        recovery_ended = _await_recovery(drive, predecessor, journal_id)['ended']
-        result = _update_journal(drive, journal_id, 'result') or {}
-        detail = result.get('detail')
-        # The result must answer this request, for the injected cause: the
-        # candidate's own check failing on the changed configuration.
-        recovery = {
-            'status': result.get('status'),
-            'daemon_restarted': result.get('daemon_restarted'),
-            'bound_to_request': bool(
-                result.get('id') == crash_state.get('id')
-                and result.get('request_sha256') == crash_state.get('request_sha256')
-            ),
-            'names_configuration_change': isinstance(detail, str)
-            and 'configuration changed during update; candidate cannot be certified' in detail,
-            'detail_sha256': hashlib.sha256(detail.encode()).hexdigest() if isinstance(detail, str) else None,
-        }
-        restored = bool(
-            held_closed and recovery_ended and recovery['status'] == 'failed-restored'
-            and recovery['bound_to_request'] and recovery['names_configuration_change']
-            and (restore_restart is None or restore_restart.ok)
-        )
-        # The rollback must re-select the predecessor's own runtime; a
-        # deleted pointer would leave the pipx seed serving the same payload.
-        selected = drive.active_runtime_python()
-        payload = payload_identity.installed_payload_identity(selected) if selected is not None else None
-        state_probe, state = update_pipeline.update_pipeline_readback(
-            drive, python=predecessor, verify_vectors=False,
-        )
-        problems = update_pipeline.pipeline_problems(before_state, state, candidate=False)
-        fingerprint_outcome, fingerprint = payload_identity.runtime_fingerprint_readback(drive, predecessor)
-        identity = sandbox.wait_for_owned_daemon(drive.box)
-        daemon_is_predecessor = bool(
-            fingerprint and identity and identity.get('runtime_fingerprint') == fingerprint
-        )
-        relay_current, relay_evidence = daemon_readiness.stable_relay_readback(drive, predecessor)
-        passed = bool(
-            served and restored and selected == predecessor and expected_payload is not None
-            and payload == expected_payload and not problems
-            and daemon_is_predecessor and relay_current
-        )
-        recovery_steps = [
-            outcome for outcome in (
-                changed_outcome, changed_restart, restore_outcome, restore_restart, served_outcome,
-            ) if outcome is not None
-        ]
-        if not passed:
-            for outcome in (*recovery_steps, state_probe, fingerprint_outcome):
-                drive.retain_for_diagnosis(outcome)
-        drive.record(
-            name, status=STATUS_PASSED if passed else STATUS_FAILED,
-            detail=(
-                'the candidate restored and verified the predecessor, which serves unchanged state'
-                if passed else 'the predecessor was not restored with unchanged state and service'
-            ),
-            data={
-                'boundary': boundary,
-                'interrupted': {**crashed.receipt_evidence(), **crash_state},
-                'decision_with_changed_configuration': {
-                    'host_request': _host_request_evidence(changed_outcome, changed_payload),
-                    'restart': changed_restart.receipt_evidence() if changed_restart else None,
-                    'decided_through': (
-                        ('restart' if changed_restart else 'host_relay') if decided_rollback else None
-                    ),
-                    'decision': decision,
-                    'update_status': (while_changed or {}).get('status'),
-                    'sandbox_quiet': changed_quiet['quiet'],
-                    'still_running': changed_quiet['processes'],
-                    'held_closed': held_closed,
-                },
-                'recovery_with_exact_configuration': {
-                    'host_request': _host_request_evidence(restore_outcome, restore_payload),
-                    'restart': restore_restart.receipt_evidence() if restore_restart else None,
-                    'recovery_ended': recovery_ended,
-                    'recovered_through': (
-                        ('restart' if restore_restart else 'host_relay') if restored else None
-                    ),
-                },
-                'host_request_after_recovery': _host_request_evidence(served_outcome, served_payload),
-                # Product error text can quote stored values: only its digest.
-                'update_result': recovery,
-                'predecessor_runtime': predecessor.parent.parent.name,
-                'selected_runtime': selected.parent.parent.name if selected is not None else None,
-                'expected_payload_sha256': expected_payload,
-                'active_payload_sha256': payload,
-                'state': update_pipeline.pipeline_evidence(state),
-                'problems': problems,
-                'daemon_identity': identity,
-                'predecessor_runtime_fingerprint': fingerprint,
-                'relay': relay_evidence,
-            },
-            duration_ms=crashed.duration_ms + sum(outcome.duration_ms for outcome in recovery_steps),
-        )
-        if not passed:
-            return None
-        if index == 0:
-            candidate = _runtime_python_with_payload(drive, candidate_manifest)
-            outcome, excluded, evidence = (
-                _lock_exclusion_readback(drive, candidate=candidate, predecessor=predecessor)
-                if candidate is not None else (None, False, {'candidate_runtime': None})
-            )
-            if not excluded and outcome is not None:
-                drive.retain_for_diagnosis(outcome)
-            drive.record(
-                'predecessor_candidate_lock_exclusion',
-                status=STATUS_PASSED if excluded else STATUS_FAILED,
-                detail=(
-                    'the candidate cannot take the daemon or update lock the predecessor holds'
-                    if excluded else 'the candidate and predecessor do not exclude each other'
-                ),
-                data=evidence,
-            )
-            if not excluded:
-                return None
-    memory, memory_ok, memory_evidence = memory_readback.memory_search_readback(drive, token='promotaris')
-    state_probe, state = update_pipeline.update_pipeline_readback(
-        drive, python=predecessor, verify_vectors=False,
-    )
-    served = bool(memory_ok and state is not None)
-    if not served:
-        drive.retain_for_diagnosis(memory)
-        drive.retain_for_diagnosis(state_probe)
-    drive.record(
-        'predecessor_memory_after_rollbacks',
-        status=STATUS_PASSED if served else STATUS_FAILED,
-        detail=(
-            'the restored predecessor returned the baseline memory through search'
-            if served else 'the restored predecessor did not return and report its memory'
-        ),
-        data={**memory_evidence, 'state': update_pipeline.pipeline_evidence(state)},
-        duration_ms=memory_evidence['waited_ms'],
-    )
-    return state if served else None
+    return _memory_after_rollbacks(drive, predecessor)

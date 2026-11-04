@@ -164,6 +164,13 @@ class Outcome:
         )
 
 
+def check(drive, name: str, holds: object, *, passed: str, failed: str, **evidence) -> bool:
+    """Record one verdict with its sentence for each outcome; returns whether it held."""
+    holds = bool(holds)
+    drive.record(name, status=STATUS_PASSED if holds else STATUS_FAILED, detail=passed if holds else failed, **evidence)
+    return holds
+
+
 class Runner:
     """Drive one installed Daecore and record what it proved."""
 

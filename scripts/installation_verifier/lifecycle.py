@@ -109,14 +109,10 @@ def exercise_quick(drive: runner.Runner) -> bool:
     memory_ok = remembered.ok and memory_found
     if not memory_ok:
         drive.retain_for_diagnosis(memory)
-    drive.record(
-        "durable_memory_readback",
-        status=STATUS_PASSED if memory_ok else STATUS_FAILED,
-        detail=(
-            "daemon-backed inspection returned the exact synthetic body"
-            if memory_ok
-            else "the synthetic memory was not returned by daemon-backed inspection"
-        ),
+    runner.check(
+        drive, "durable_memory_readback", memory_ok,
+        passed="daemon-backed inspection returned the exact synthetic body",
+        failed="the synthetic memory was not returned by daemon-backed inspection",
         data=memory_evidence,
         duration_ms=memory.duration_ms,
     )
@@ -124,14 +120,10 @@ def exercise_quick(drive: runner.Runner) -> bool:
     doctor, doctor_completed, doctor_evidence = doctor_readback.doctor_campaign_readback(drive)
     if not doctor_completed:
         drive.retain_for_diagnosis(doctor)
-    drive.record(
-        "doctor_campaign",
-        status=STATUS_PASSED if doctor_completed else STATUS_FAILED,
-        detail=(
-            "Doctor sealed a complete evidence campaign"
-            if doctor_completed
-            else "Doctor did not seal a complete evidence campaign"
-        ),
+    runner.check(
+        drive, "doctor_campaign", doctor_completed,
+        passed="Doctor sealed a complete evidence campaign",
+        failed="Doctor did not seal a complete evidence campaign",
         data=doctor_evidence,
         duration_ms=doctor.duration_ms,
     )
@@ -338,12 +330,13 @@ def _record_metal_selection(drive: runner.Runner, requested: str) -> bool:
     payload = _json_object(status)
     observed = ((payload.get('daemon') or {}).get('execution_profile') or {}) if isinstance(payload, dict) else {}
     passed = status.ok and observed.get('mode') == 'metal' and observed.get('requested_mode') == requested
-    drive.record('metal_auto_selection' if requested == 'auto' else 'metal_explicit_selection',
-                 status=STATUS_PASSED if passed else STATUS_FAILED,
-                 detail='public status confirms Metal and its requested mode' if passed
-                 else 'public status did not confirm the selected Metal mode',
-                 data={'mode': observed.get('mode'), 'requested_mode': observed.get('requested_mode'),
-                       **status.receipt_evidence(operation='profile_status')})
+    runner.check(
+        drive, 'metal_auto_selection' if requested == 'auto' else 'metal_explicit_selection', passed,
+        passed='public status confirms Metal and its requested mode',
+        failed='public status did not confirm the selected Metal mode',
+        data={'mode': observed.get('mode'), 'requested_mode': observed.get('requested_mode'),
+                       **status.receipt_evidence(operation='profile_status')},
+    )
     return passed
 
 
@@ -365,14 +358,10 @@ def _exercise_platform_key_storage(drive: runner.Runner) -> bool:
     passed = bool(outcome.ok and key_present and platform_proof)
     if not passed:
         drive.retain_for_diagnosis(outcome)
-    drive.record(
-        'platform_key_storage',
-        status=STATUS_PASSED if passed else STATUS_FAILED,
-        detail=(
-            'the existing store key resolves from the isolated strong backend'
-            if passed
-            else 'no isolated strong backend could read the existing store key'
-        ),
+    runner.check(
+        drive, 'platform_key_storage', passed,
+        passed='the existing store key resolves from the isolated strong backend',
+        failed='no isolated strong backend could read the existing store key',
         data={
             **outcome.receipt_evidence(operation='key_storage_probe'),
             'backend': backend,
@@ -408,16 +397,12 @@ def _exercise_update_provenance(drive: runner.Runner) -> bool:
     provenance_refusal = attempted.returncode == 2 and (recorded_origin or direct_origin)
     if not provenance_refusal:
         drive.retain_for_diagnosis(attempted)
-    drive.record(
-        'update_refuses_to_replace_the_verified_artifact',
-        status=STATUS_PASSED if provenance_refusal else STATUS_FAILED,
-        detail=(
-            'the installed runtime refused a registry replacement and named '
-            'the source flag'
-            if provenance_refusal
-            else 'expected the direct-artifact provenance refusal naming '
-                 f'--source; {attempted.failure_summary()}'
-        ),
+    runner.check(
+        drive, 'update_refuses_to_replace_the_verified_artifact', provenance_refusal,
+        passed='the installed runtime refused a registry replacement and named '
+            'the source flag',
+        failed='expected the direct-artifact provenance refusal naming '
+                 f'--source; {attempted.failure_summary()}',
         data=attempted.receipt_evidence(),
     )
     # Only the exact planning-time refusal establishes that update stopped
@@ -610,15 +595,11 @@ def _exercise_sync(drive: runner.Runner) -> None:
     rendered = 'automatic sync' in (reported.stdout + reported.stderr)
     if not (reported.accepted and rendered):
         drive.retain_for_diagnosis(reported)
-    drive.record(
-        'sync_status',
-        status=STATUS_PASSED if reported.accepted and rendered else STATUS_FAILED,
-        detail=(
-            'the sources report rendered its automatic-sync summary'
-            if reported.accepted and rendered
-            else 'expected a sources report naming the automatic-sync policy; '
-                 f'{reported.failure_summary()}'
-        ),
+    runner.check(
+        drive, 'sync_status', reported.accepted and rendered,
+        passed='the sources report rendered its automatic-sync summary',
+        failed='expected a sources report naming the automatic-sync policy; '
+                 f'{reported.failure_summary()}',
         data=reported.receipt_evidence(),
     )
     caught_up = drive.run('sync', timeout=1800)
@@ -647,15 +628,11 @@ def _exercise_forget(drive: runner.Runner) -> None:
     ).lower()
     if not (listed.accepted and answered):
         drive.retain_for_diagnosis(listed)
-    drive.record(
-        'forget_status_is_readable',
-        status=STATUS_PASSED if listed.accepted and answered else STATUS_FAILED,
-        detail=(
-            'the forget status surface returned an empty request list'
-            if listed.accepted and answered
-            else 'expected an empty forget request list; '
-                 f'{listed.failure_summary()}'
-        ),
+    runner.check(
+        drive, 'forget_status_is_readable', listed.accepted and answered,
+        passed='the forget status surface returned an empty request list',
+        failed='expected an empty forget request list; '
+                 f'{listed.failure_summary()}',
         data=listed.receipt_evidence(),
     )
     attempted = drive.run('forget', '--all', '--json', accept=(1,))
@@ -669,15 +646,11 @@ def _exercise_forget(drive: runner.Runner) -> None:
     )
     if not refused:
         drive.retain_for_diagnosis(attempted)
-    drive.record(
-        'forget_refuses_without_a_typed_confirmation',
-        status=STATUS_PASSED if refused else STATUS_FAILED,
-        detail=(
-            'an unattended destruction request was refused'
-            if refused
-            else 'the destruction request did not end in a refusal; '
-                 f'{attempted.failure_summary()}'
-        ),
+    runner.check(
+        drive, 'forget_refuses_without_a_typed_confirmation', refused,
+        passed='an unattended destruction request was refused',
+        failed='the destruction request did not end in a refusal; '
+                 f'{attempted.failure_summary()}',
         data=attempted.receipt_evidence(),
     )
     memory_readback.record_memory_readback(drive, name='memory_survives_a_refused_forget', token='zarvintel',
@@ -691,15 +664,11 @@ def _exercise_forget(drive: runner.Runner) -> None:
     )
     if not no_request:
         drive.retain_for_diagnosis(after_refusal)
-    drive.record(
-        'a_refused_forget_schedules_nothing',
-        status=STATUS_PASSED if no_request else STATUS_FAILED,
-        detail=(
-            'the refused request left no pending erasure operation'
-            if no_request
-            else 'a refused forget left an operation pending or returned '
-                 'an invalid status payload'
-        ),
+    runner.check(
+        drive, 'a_refused_forget_schedules_nothing', no_request,
+        passed='the refused request left no pending erasure operation',
+        failed='a refused forget left an operation pending or returned '
+                 'an invalid status payload',
         data=after_refusal.receipt_evidence(operation='forget_status'),
         duration_ms=after_refusal.duration_ms,
     )
@@ -777,14 +746,10 @@ def _exercise_custody(drive: runner.Runner) -> bool:
         )
         if not projected_ok:
             drive.retain_for_diagnosis(projected)
-        drive.record(
-            'post_checkpoint_memory_is_live',
-            status=STATUS_PASSED if projected_ok else STATUS_FAILED,
-            detail=(
-                'the memory written after the checkpoint is readable in the live home'
-                if projected_ok
-                else 'the memory written after the checkpoint is not in the live home'
-            ),
+        runner.check(
+            drive, 'post_checkpoint_memory_is_live', projected_ok,
+            passed='the memory written after the checkpoint is readable in the live home',
+            failed='the memory written after the checkpoint is not in the live home',
             data=projected_evidence,
             duration_ms=projected_evidence['waited_ms'],
         )
@@ -859,14 +824,10 @@ def _exercise_interrupted_restore(
     )
     if not reported:
         drive.retain_for_diagnosis(fenced)
-    drive.record(
-        'torn_home_is_fenced_not_reported_done',
-        status=STATUS_PASSED if reported else STATUS_FAILED,
-        detail=(
-            'status reports the armed restore barrier and its owner action'
-            if reported
-            else 'status did not name the interrupted restore and its action'
-        ),
+    runner.check(
+        drive, 'torn_home_is_fenced_not_reported_done', reported,
+        passed='status reports the armed restore barrier and its owner action',
+        failed='status did not name the interrupted restore and its action',
         data=fenced.receipt_evidence(),
     )
     # The next admitted write must first converge the exact journal-proven
@@ -879,14 +840,10 @@ def _exercise_interrupted_restore(
     recovered = trigger.accepted
     if not recovered:
         drive.retain_for_diagnosis(trigger)
-    drive.record(
-        'recovery_applied_on_next_admitted_write',
-        status=STATUS_PASSED if recovered else STATUS_FAILED,
-        detail=(
-            'the next write converged recovery before committing'
-            if recovered
-            else 'the next write could not converge interrupted restore recovery'
-        ),
+    runner.check(
+        drive, 'recovery_applied_on_next_admitted_write', recovered,
+        passed='the next write converged recovery before committing',
+        failed='the next write could not converge interrupted restore recovery',
         data=trigger.receipt_evidence(),
         duration_ms=trigger.duration_ms,
     )
@@ -918,14 +875,10 @@ def _exercise_interrupted_restore(
     )
     if not cleared:
         drive.retain_for_diagnosis(settled)
-    drive.record(
-        'maintenance_barrier_cleared',
-        status=STATUS_PASSED if cleared else STATUS_FAILED,
-        detail=(
-            'the reported maintenance posture is inactive with nothing owed'
-            if cleared
-            else 'a maintenance barrier is still reported after recovery'
-        ),
+    runner.check(
+        drive, 'maintenance_barrier_cleared', cleared,
+        passed='the reported maintenance posture is inactive with nothing owed',
+        failed='a maintenance barrier is still reported after recovery',
         data=settled.receipt_evidence(),
     )
     return cleared

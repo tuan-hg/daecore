@@ -216,7 +216,7 @@ def _artifact_digests(
     return digests
 
 
-def main(argv: list[str] | None = None) -> int:
+def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         '--manifest',
@@ -301,9 +301,10 @@ def main(argv: list[str] | None = None) -> int:
         default=5,
         help='Samples per warm measurement.',
     )
-    args = parser.parse_args(argv)
-    explicit_receipt = args.receipt is not None
-    profile = profiles.resolve(args.profile)
+    return parser
+
+
+def _refuse_incoherent_options(parser, args, profile) -> None:
     if args.update_crash_at and not profile.accepts_crash_boundary:
         parser.error(f'--update-crash-at requires --profile {profiles.choices("accepts_crash_boundary")}')
     if args.accelerator != 'cpu' and not profile.accepts_accelerator:
@@ -313,7 +314,6 @@ def main(argv: list[str] | None = None) -> int:
         from installation_verifier.keychain import require_disposable_mac
 
         require_disposable_mac()
-    args.measurement_obligations = profile.measurements
     baseline_profiles = profiles.choices('requires_baseline')
     if profile.requires_baseline and args.baseline_manifest is None:
         parser.error(f'--profile {profile.name} requires --baseline-manifest')
@@ -332,27 +332,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.installed_runtime is not None and not args.installed_runtime.is_dir():
         parser.error(f'no installed runtime directory at {args.installed_runtime}')
 
+
+def _artifacts_under_test(args) -> tuple[Path, tuple[Path, Path, dict], tuple[Path, Path, dict] | None]:
+    """The candidate manifest, its artifacts, and the baseline artifacts when the profile has one."""
     manifest = args.manifest.resolve()
     if not manifest.is_file():
         raise SystemExit(f'no custody manifest at {manifest}')
-    wheel, sdist, payload = _resolve_artifacts(manifest)
+    candidate = _resolve_artifacts(manifest)
     baseline: tuple[Path, Path, dict] | None = None
     if args.baseline_manifest is not None:
         baseline_manifest = args.baseline_manifest.resolve()
         if not baseline_manifest.is_file():
             raise SystemExit(f'no baseline custody manifest at {baseline_manifest}')
         baseline = _resolve_artifacts(baseline_manifest, baseline=True)
+    return manifest, candidate, baseline
 
-    tooling_root = _tooling_root(args.tooling_root)
-    box = sandbox.create(retained=args.keep_sandbox, installer=args.installer)
-    sandbox.write_product_authority(
-        box,
-        keep_daemon_running=profile.keeps_daemon_running,
-    )
-    if args.receipt is None:
-        args.receipt = Path('dist') / (
-            f'installation-verification-{profile.name}-{box.run_id}.json'
-        )
+
+def _operator_roots(args, manifest: Path) -> list[str]:
     operator_roots = [
         str(Path(sys.prefix).resolve()),
         str(manifest.parent),
@@ -366,33 +362,37 @@ def main(argv: list[str] | None = None) -> int:
         operator_roots.append(str(launcher_path.parent.parent))
     if args.pipx_python is not None:
         operator_roots.append(str(args.pipx_python.resolve().parent.parent))
-    try:
-        receipt = Receipt(
-            path=args.receipt.resolve(),
-            profile=args.profile,
-            required_scenarios=profile.required_scenarios(
-                crash_at=args.update_crash_at,
-                macos_keychain=args.macos_keychain,
-                accelerator=args.accelerator,
-            ),
-            run_id=box.run_id,
-            started_at=runner.utc_stamp(),
-            roles={
-                **box.roles(),
-                str(tooling_root): 'verifier_tooling',
-            },
-            operator_roots=tuple(operator_roots),
-            trusted_roots=(str(tooling_root), str(box.root)),
-            lock_path=(
-                tooling.receipt_lock_path(tooling_root, args.receipt.resolve())
-                if explicit_receipt
-                else None
-            ),
-            path_is_unique=not explicit_receipt,
-        )
-    except BaseException:
-        sandbox.remove(box)
-        raise
+    return operator_roots
+
+
+def _open_receipt(args, profile, box, tooling_root: Path, operator_roots: list[str], *, explicit: bool) -> Receipt:
+    return Receipt(
+        path=args.receipt.resolve(),
+        profile=args.profile,
+        required_scenarios=profile.required_scenarios(
+            crash_at=args.update_crash_at,
+            macos_keychain=args.macos_keychain,
+            accelerator=args.accelerator,
+        ),
+        run_id=box.run_id,
+        started_at=runner.utc_stamp(),
+        roles={
+            **box.roles(),
+            str(tooling_root): 'verifier_tooling',
+        },
+        operator_roots=tuple(operator_roots),
+        trusted_roots=(str(tooling_root), str(box.root)),
+        lock_path=(
+            tooling.receipt_lock_path(tooling_root, args.receipt.resolve())
+            if explicit
+            else None
+        ),
+        path_is_unique=not explicit,
+    )
+
+
+def _record_artifacts(receipt, args, manifest: Path, candidate, baseline) -> None:
+    wheel, sdist, payload = candidate
     receipt.artifact(
         verifier_closure_sha256=verifier_closure_sha256(),
         update_crash_boundary=args.update_crash_at,
@@ -424,6 +424,192 @@ def main(argv: list[str] | None = None) -> int:
             },
         )
 
+
+def _admit_test_support(drive, test_launch: ExitStack, box, args) -> None:
+    # Only this supervisor imports source test support. Measured children
+    # retain their allow-listed environment and installed entry points.
+    from daecore.testing import launch
+
+    expected_support = Path(__file__).resolve().parents[1] / 'src/daecore/testing/launch.py'
+    if Path(launch.__file__).resolve() != expected_support:
+        raise RuntimeError('test support was imported from a different source tree')
+    drive.test_admission = test_launch.enter_context(launch.activate(box.root.parent))
+    if args.macos_keychain:
+        from installation_verifier.keychain import DisposableKeychain
+
+        drive.macos_keychain = DisposableKeychain(box.root, environment=drive.child_environment())
+        test_launch.callback(drive.macos_keychain.close)
+        drive.record('macos_keychain_isolated', status=STATUS_PASSED,
+                     detail='owned keychain is the exclusive sandbox default and search list')
+
+
+def _record_environment_policy(receipt, args, profile, box, installer_runtime, leaked) -> None:
+    receipt.environment_policy(
+        ambient_daecore_variables_dropped=leaked,
+        key_storage=(
+            'strong backend required; disposable macOS keychain'
+            if args.macos_keychain else
+            'strong backend required; operator keychain blocked'
+            if not profile.allow_weak_encryption
+            else 'weak fallback allowed; operator keychain blocked'
+        ),
+        model_cache=(
+            'verifier-owned content-addressed warm cache'
+            if profile.use_model_blob_cache
+            else 'cold sandbox-owned'
+        ),
+        package_cache='cold sandbox-owned and removed with the run',
+        installer=args.installer,
+        installer_version=installer_runtime.version,
+        installer_python=installer_runtime.python_version,
+        installer_managed=installer_runtime.managed,
+        requested_python=args.python_version,
+        daemon_port=box.port,
+        control_root_is_home_sibling=box.control.parent == box.home.parent,
+    )
+
+
+def _install_under_test(drive, receipt, args, profile, box, tooling_root: Path, candidate, baseline):
+    """Install the baseline, or the candidate where the profile has none; returns the step, payload and role."""
+    with tooling.ensure_installer(args.installer, tooling_root, args.pipx_python) as installer_runtime:
+        leaked = sandbox.assert_no_ambient_leak()
+        _record_environment_policy(receipt, args, profile, box, installer_runtime, leaked)
+        if profile.use_model_blob_cache:
+            seeded = tooling.seed_model_blobs(tooling_root, box.models_home)
+            drive.record(
+                'model_blob_cache_seeded',
+                status=(
+                    STATUS_PASSED if seeded.rejected == 0 else STATUS_FAILED
+                ),
+                detail=(
+                    f'{seeded.files} digest-checked model blobs transferred; '
+                    'the candidate must hash them and mint fresh receipts'
+                ),
+                data=seeded.as_dict(),
+            )
+        install_wheel = baseline[0] if baseline is not None else candidate[0]
+        install_payload = baseline[2] if baseline is not None else candidate[2]
+        installed_role = 'baseline' if baseline is not None else 'candidate'
+        installed = drive.install_exact_wheel(
+            install_wheel,
+            installer_runtime.python,
+            artifact_role=installed_role,
+            python_request=args.python_version,
+        )
+    return installed, install_payload, installed_role
+
+
+def _macos_keychain_roundtrip(drive) -> None:
+    # Distinguish native keychain access from later daemon/relay
+    # startup. This synthetic credential never provisions a product key.
+    probe = (
+        "import keyring, secrets\n"
+        "service = 'daecore-installation-verifier'\n"
+        "account = secrets.token_hex(16)\n"
+        "value = secrets.token_hex(32)\n"
+        "keyring.set_password(service, account, value)\n"
+        "assert keyring.get_password(service, account) == value\n"
+        "keyring.delete_password(service, account)\n"
+        "assert keyring.get_password(service, account) is None\n"
+        "print('native macOS keychain roundtrip passed')\n"
+    )
+    checked = drive.probe_python(probe, timeout=20)
+    drive.step('macos_keychain_roundtrip', checked,
+               proof='installed Python stored, read and removed an isolated native credential')
+    if not checked.ok:
+        raise RuntimeError('installed Python could not use the isolated native keychain')
+
+
+def _prove_installed(drive, args, manifest: Path, baseline, *, expected_version: str, role: str) -> None:
+    drive.verify_installed_distribution(artifact_role=role, expected_version=expected_version)
+    drive.prove_not_shadowed(artifact_role=role, expected_python=args.python_version)
+    if args.macos_keychain:
+        _macos_keychain_roundtrip(drive)
+    # Prove the artifact this run installed came from its custody manifest.
+    if baseline is None:
+        drive.prove_payload_equivalence(
+            manifest,
+            artifact_role='candidate',
+            source_root=args.candidate_source,
+        )
+    else:
+        drive.prove_payload_equivalence(
+            args.baseline_manifest.resolve(),
+            artifact_role='baseline',
+            compare_source=False,
+        )
+        payload_identity.record_baseline_matches_installed_runtime(
+            drive, args.installed_runtime,
+        )
+
+
+def _record_abort(drive, box, args, exc: BaseException) -> None:
+    # The traceback goes to a console nobody keeps. Without this the
+    # receipt — the only durable record — would seal whatever verdict the
+    # steps completed so far implied, which for an early abort is `passed`.
+    try:
+        sandbox.retain(box)
+        args.keep_sandbox = True
+    except sandbox.SandboxError as retain_exc:
+        drive.record(
+            'sandbox_auto_retain_failed',
+            status=STATUS_FAILED,
+            detail=_exception_summary(retain_exc),
+        )
+    drive.record(
+        'run_aborted',
+        status=STATUS_FAILED,
+        detail=_exception_summary(exc),
+    )
+
+
+def _record_finish_failure(receipt, drive, box, args, exc: BaseException) -> None:
+    # Finalization itself is evidence. Preserve the original failure
+    # class, seal whatever was recorded, and retain any run root that
+    # still exists instead of losing the state needed to diagnose it.
+    if box.root.exists():
+        try:
+            sandbox.retain(box)
+            args.keep_sandbox = True
+        except sandbox.SandboxError:
+            pass
+    try:
+        drive.record(
+            'finalization_aborted',
+            status=STATUS_FAILED,
+            detail=_exception_summary(exc),
+        )
+    finally:
+        if receipt.payload.get('finished_at') is None:
+            receipt.finish(finished_at=runner.utc_stamp())
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _argument_parser()
+    args = parser.parse_args(argv)
+    explicit_receipt = args.receipt is not None
+    profile = profiles.resolve(args.profile)
+    _refuse_incoherent_options(parser, args, profile)
+    args.measurement_obligations = profile.measurements
+    manifest, candidate, baseline = _artifacts_under_test(args)
+    tooling_root = _tooling_root(args.tooling_root)
+    box = sandbox.create(retained=args.keep_sandbox, installer=args.installer)
+    sandbox.write_product_authority(
+        box,
+        keep_daemon_running=profile.keeps_daemon_running,
+    )
+    if args.receipt is None:
+        args.receipt = Path('dist') / (
+            f'installation-verification-{profile.name}-{box.run_id}.json'
+        )
+    operator_roots = _operator_roots(args, manifest)
+    try:
+        receipt = _open_receipt(args, profile, box, tooling_root, operator_roots, explicit=explicit_receipt)
+    except BaseException:
+        sandbox.remove(box)
+        raise
+    _record_artifacts(receipt, args, manifest, candidate, baseline)
+
     test_launch = ExitStack()
     drive = runner.Runner(
         box,
@@ -436,72 +622,14 @@ def main(argv: list[str] | None = None) -> int:
 
     exercised = _ExerciseResult()
     try:
-        # Only this supervisor imports source test support. Measured children
-        # retain their allow-listed environment and installed entry points.
-        from daecore.testing import launch
-
-        expected_support = Path(__file__).resolve().parents[1] / 'src/daecore/testing/launch.py'
-        if Path(launch.__file__).resolve() != expected_support:
-            raise RuntimeError('test support was imported from a different source tree')
-        drive.test_admission = test_launch.enter_context(launch.activate(box.root.parent))
-        if args.macos_keychain:
-            from installation_verifier.keychain import DisposableKeychain
-
-            drive.macos_keychain = DisposableKeychain(box.root, environment=drive.child_environment())
-            test_launch.callback(drive.macos_keychain.close)
-            drive.record('macos_keychain_isolated', status=STATUS_PASSED,
-                         detail='owned keychain is the exclusive sandbox default and search list')
+        _admit_test_support(drive, test_launch, box, args)
         drive.bind_dependency_wheels(
             args.baseline_dependency_wheel or args.dependency_wheel,
             artifact_role='baseline' if args.baseline_dependency_wheel else 'candidate',
         )
-        with tooling.ensure_installer(args.installer, tooling_root, args.pipx_python) as installer_runtime:
-            leaked = sandbox.assert_no_ambient_leak()
-            receipt.environment_policy(
-                ambient_daecore_variables_dropped=leaked,
-                key_storage=(
-                    'strong backend required; disposable macOS keychain'
-                    if args.macos_keychain else
-                    'strong backend required; operator keychain blocked'
-                    if not profile.allow_weak_encryption
-                    else 'weak fallback allowed; operator keychain blocked'
-                ),
-                model_cache=(
-                    'verifier-owned content-addressed warm cache'
-                    if profile.use_model_blob_cache
-                    else 'cold sandbox-owned'
-                ),
-                package_cache='cold sandbox-owned and removed with the run',
-                installer=args.installer,
-                installer_version=installer_runtime.version,
-                installer_python=installer_runtime.python_version,
-                installer_managed=installer_runtime.managed,
-                requested_python=args.python_version,
-                daemon_port=box.port,
-                control_root_is_home_sibling=box.control.parent == box.home.parent,
-            )
-            if profile.use_model_blob_cache:
-                seeded = tooling.seed_model_blobs(tooling_root, box.models_home)
-                drive.record(
-                    'model_blob_cache_seeded',
-                    status=(
-                        STATUS_PASSED if seeded.rejected == 0 else STATUS_FAILED
-                    ),
-                    detail=(
-                        f'{seeded.files} digest-checked model blobs transferred; '
-                        'the candidate must hash them and mint fresh receipts'
-                    ),
-                    data=seeded.as_dict(),
-                )
-            install_wheel = baseline[0] if baseline is not None else wheel
-            install_payload = baseline[2] if baseline is not None else payload
-            installed_role = 'baseline' if baseline is not None else 'candidate'
-            installed = drive.install_exact_wheel(
-                install_wheel,
-                installer_runtime.python,
-                artifact_role=installed_role,
-                python_request=args.python_version,
-            )
+        installed, install_payload, installed_role = _install_under_test(
+            drive, receipt, args, profile, box, tooling_root, candidate, baseline,
+        )
         if installed.status != STATUS_PASSED:
             # Everything downstream needs the installed console script, so the
             # remaining obligations are declared open rather than attempted and
@@ -512,68 +640,14 @@ def main(argv: list[str] | None = None) -> int:
                 reason='the exact wheel could not be installed',
             )
         else:
-            drive.verify_installed_distribution(
-                artifact_role=installed_role,
-                expected_version=str(install_payload['package']['version'])
-            )
-            drive.prove_not_shadowed(artifact_role=installed_role, expected_python=args.python_version)
-            if args.macos_keychain:
-                # Distinguish native keychain access from later daemon/relay
-                # startup. This synthetic credential never provisions a product key.
-                probe = (
-                    "import keyring, secrets\n"
-                    "service = 'daecore-installation-verifier'\n"
-                    "account = secrets.token_hex(16)\n"
-                    "value = secrets.token_hex(32)\n"
-                    "keyring.set_password(service, account, value)\n"
-                    "assert keyring.get_password(service, account) == value\n"
-                    "keyring.delete_password(service, account)\n"
-                    "assert keyring.get_password(service, account) is None\n"
-                    "print('native macOS keychain roundtrip passed')\n"
-                )
-                checked = drive.probe_python(probe, timeout=20)
-                drive.step('macos_keychain_roundtrip', checked,
-                           proof='installed Python stored, read and removed an isolated native credential')
-                if not checked.ok:
-                    raise RuntimeError('installed Python could not use the isolated native keychain')
-            # Prove the artifact this run installed came from its custody manifest.
-            if baseline is None:
-                drive.prove_payload_equivalence(
-                    manifest,
-                    artifact_role='candidate',
-                    source_root=args.candidate_source,
-                )
-            else:
-                drive.prove_payload_equivalence(
-                    args.baseline_manifest.resolve(),
-                    artifact_role='baseline',
-                    compare_source=False,
-                )
-                payload_identity.record_baseline_matches_installed_runtime(
-                    drive, args.installed_runtime,
-                )
+            _prove_installed(drive, args, manifest, baseline, role=installed_role,
+                             expected_version=str(install_payload['package']['version']))
             _EXERCISES[profile.name](
-                drive, args, exercised, manifest=manifest, payload=payload, baseline=baseline,
+                drive, args, exercised, manifest=manifest, payload=candidate[2], baseline=baseline,
                 tooling_root=tooling_root,
             )
     except BaseException as exc:
-        # The traceback goes to a console nobody keeps. Without this the
-        # receipt — the only durable record — would seal whatever verdict the
-        # steps completed so far implied, which for an early abort is `passed`.
-        try:
-            sandbox.retain(box)
-            args.keep_sandbox = True
-        except sandbox.SandboxError as retain_exc:
-            drive.record(
-                'sandbox_auto_retain_failed',
-                status=STATUS_FAILED,
-                detail=_exception_summary(retain_exc),
-            )
-        drive.record(
-            'run_aborted',
-            status=STATUS_FAILED,
-            detail=_exception_summary(exc),
-        )
+        _record_abort(drive, box, args, exc)
         raise
     finally:
         # One finish, always: a run killed part-way still leaves a receipt whose
@@ -589,24 +663,7 @@ def main(argv: list[str] | None = None) -> int:
                 model_blobs=exercised.model_blobs,
             )
         except BaseException as exc:
-            # Finalization itself is evidence. Preserve the original failure
-            # class, seal whatever was recorded, and retain any run root that
-            # still exists instead of losing the state needed to diagnose it.
-            if box.root.exists():
-                try:
-                    sandbox.retain(box)
-                    args.keep_sandbox = True
-                except sandbox.SandboxError:
-                    pass
-            try:
-                drive.record(
-                    'finalization_aborted',
-                    status=STATUS_FAILED,
-                    detail=_exception_summary(exc),
-                )
-            finally:
-                if receipt.payload.get('finished_at') is None:
-                    receipt.finish(finished_at=runner.utc_stamp())
+            _record_finish_failure(receipt, drive, box, args, exc)
             raise
         finally:
             try:
@@ -723,20 +780,8 @@ _EXERCISES = {
 }
 
 
-def _finish(
-    receipt: Receipt,
-    drive: runner.Runner,
-    box: sandbox.Sandbox,
-    args,
-    *,
-    tooling_root: Path | None = None,
-    publish_model_cache: bool = False,
-    model_blobs: Path | None = None,
-) -> int:
-    # Closed here rather than at the end of the measurement phase, because the
-    # phase is skipped entirely when the install fails or a step raises — the
-    # two runs whose obligations most need naming.
-    measurements.close_profile_measurements(drive, args)
+def _stop_sandbox_daemon(drive, box) -> bool:
+    """Stop the daemon; returns whether anything still listens on the run port."""
     # `install` readiness can start a daemon. Stop it through the installed
     # public lifecycle command, whose sandboxed home/control roots identify the
     # owned process. Never infer process ownership from the port and kill it.
@@ -752,16 +797,16 @@ def _finish(
     # that the listener is gone. A survivor also makes removal partial on
     # Windows, so it remains a hard failure.
     listening = lifecycle.port_settles(box.port, expected=False)
-    drive.record(
-        'no_daemon_left_listening',
-        status=STATUS_PASSED if not listening else STATUS_FAILED,
-        detail=(
-            f'nothing is listening on the run port {box.port}'
-            if not listening
-            else f'a process is still listening on the run port {box.port}; '
-                 'stop it before reusing this host'
-        ),
+    runner.check(
+        drive, 'no_daemon_left_listening', not listening,
+        passed=f'nothing is listening on the run port {box.port}',
+        failed=f'a process is still listening on the run port {box.port}; '
+                 'stop it before reusing this host',
     )
+    return listening
+
+
+def _restore_macos_keychain(drive, box, args) -> None:
     if getattr(drive, 'macos_keychain', None) is not None:
         try:
             drive.macos_keychain.close()
@@ -772,41 +817,46 @@ def _finish(
         else:
             drive.record('macos_keychain_restored', status=STATUS_PASSED,
                          detail='original default and search list restored; owned keychain removed')
-    if publish_model_cache:
-        if listening or tooling_root is None:
+
+
+def _publish_model_cache(drive, box, *, listening: bool, tooling_root: Path | None, model_blobs: Path | None) -> None:
+    if listening or tooling_root is None:
+        drive.record(
+            'model_blob_cache_published',
+            status=STATUS_FAILED,
+            detail=(
+                'model cache publication refused because daemon shutdown '
+                'or tooling ownership was not proven'
+            ),
+        )
+    else:
+        try:
+            published = tooling.publish_model_blobs(
+                tooling_root, model_blobs or box.models_home,
+            )
+        except tooling.ToolingError as exc:
             drive.record(
                 'model_blob_cache_published',
                 status=STATUS_FAILED,
-                detail=(
-                    'model cache publication refused because daemon shutdown '
-                    'or tooling ownership was not proven'
-                ),
+                detail=_exception_summary(exc),
             )
         else:
-            try:
-                published = tooling.publish_model_blobs(
-                    tooling_root, model_blobs or box.models_home,
-                )
-            except tooling.ToolingError as exc:
-                drive.record(
-                    'model_blob_cache_published',
-                    status=STATUS_FAILED,
-                    detail=_exception_summary(exc),
-                )
-            else:
-                drive.record(
-                    'model_blob_cache_published',
-                    status=(
-                        STATUS_PASSED
-                        if published.rejected == 0
-                        else STATUS_FAILED
-                    ),
-                    detail=(
-                        f'{published.files} digest-verified model blobs '
-                        'published after daemon shutdown'
-                    ),
-                    data=published.as_dict(),
-                )
+            drive.record(
+                'model_blob_cache_published',
+                status=(
+                    STATUS_PASSED
+                    if published.rejected == 0
+                    else STATUS_FAILED
+                ),
+                detail=(
+                    f'{published.files} digest-verified model blobs '
+                    'published after daemon shutdown'
+                ),
+                data=published.as_dict(),
+            )
+
+
+def _remove_or_retain_sandbox(drive, box, args) -> None:
     if args.keep_sandbox:
         _say(f'sandbox retained at {box.root}')
         drive.record(
@@ -831,6 +881,8 @@ def _finish(
                 detail='the sentinel-owned sandbox was fully removed',
             )
 
+
+def _write_failure_transcript(drive, box, args, tooling_root: Path | None) -> tuple[Path | None, str | None]:
     # Written before the seal so the receipt can name it, and after teardown so
     # a shutdown or cleanup failure is in it too.
     transcript: Path | None = None
@@ -866,11 +918,10 @@ def _finish(
         )
         transcript = None
         digest = None
+    return transcript, digest
 
-    # Sealed last, so teardown — the phase that can strand a live daemon or
-    # leave debris on the operator's machine — is inside the verdict rather
-    # than after it.
-    verdict = receipt.finish(finished_at=runner.utc_stamp())
+
+def _report_verdict(receipt, verdict: str, *, transcript: Path | None, digest: str | None) -> None:
     leaks = receipt.payload.get('leaked_operator_paths') or []
     if leaks:
         print(
@@ -886,6 +937,34 @@ def _finish(
         _say(f'what failed, in full: {transcript}')
     for claim in receipt.payload['open_claims']:
         _say(f"  open: {claim['name']} -- {claim['reason'][:160]}")
+
+
+def _finish(
+    receipt: Receipt,
+    drive: runner.Runner,
+    box: sandbox.Sandbox,
+    args,
+    *,
+    tooling_root: Path | None = None,
+    publish_model_cache: bool = False,
+    model_blobs: Path | None = None,
+) -> int:
+    # Closed here rather than at the end of the measurement phase, because the
+    # phase is skipped entirely when the install fails or a step raises — the
+    # two runs whose obligations most need naming.
+    measurements.close_profile_measurements(drive, args)
+    listening = _stop_sandbox_daemon(drive, box)
+    _restore_macos_keychain(drive, box, args)
+    if publish_model_cache:
+        _publish_model_cache(drive, box, listening=listening, tooling_root=tooling_root, model_blobs=model_blobs)
+    _remove_or_retain_sandbox(drive, box, args)
+    transcript, digest = _write_failure_transcript(drive, box, args, tooling_root)
+
+    # Sealed last, so teardown — the phase that can strand a live daemon or
+    # leave debris on the operator's machine — is inside the verdict rather
+    # than after it.
+    verdict = receipt.finish(finished_at=runner.utc_stamp())
+    _report_verdict(receipt, verdict, transcript=transcript, digest=digest)
     # Only a clean run exits zero. A degraded run is one where something the
     # profile drives did not work, and an exit status that cannot express that
     # is the same silent-success problem the receipt exists to prevent.

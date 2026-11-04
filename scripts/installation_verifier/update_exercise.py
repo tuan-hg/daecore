@@ -23,18 +23,7 @@ from installation_verifier.receipt import (
 )
 
 
-def _seed_update_baseline(
-    drive: runner.Runner, *, token: str, baseline_manifest: Path,
-    accelerator: str = 'cpu',
-) -> Path | None:
-    """Create the supported predecessor with durable state.
-
-    Returns the predecessor's managed runtime interpreter, or ``None`` when
-    the predecessor could not be established. Its setup takes an accelerator
-    or hosts in one call, not both, so prepare the requested execution profile
-    before connecting the host. Update preserves that profile.
-    """
-    runner.workspace_seed(drive.box.workspace)
+def _baseline_key_and_host(drive: runner.Runner, accelerator: str) -> bool:
     # Reconstruct an initialized predecessor before a profile transaction can
     # seal a checkpoint. Resolving the test-only fallback first, then letting
     # setup provision a real key, leaves those early checkpoints unverifiable.
@@ -51,12 +40,12 @@ def _seed_update_baseline(
     )
     drive.step('baseline_key_custody', custody, proof='the predecessor initialized and resolved its key before checkpoints')
     if not custody.ok:
-        return None
+        return False
     profiled = host_wiring.setup_installed(drive, '--accelerator', accelerator)
     drive.step('baseline_execution_profile', profiled,
                proof=f'the predecessor prepared and verified its {accelerator} runtime')
     if not profiled.ok:
-        return None
+        return False
     installed = host_wiring.setup_installed(
         drive, '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor',
         timeout=2400,
@@ -70,9 +59,10 @@ def _seed_update_baseline(
             "baseline setup converged models and the isolated Codex host"
         ),
     )
-    if not host_ready:
-        return None
+    return host_ready
 
+
+def _select_managed_baseline(drive: runner.Runner, baseline_manifest: Path, accelerator: str) -> Path | None:
     # An installed runtime is a managed one that ``runtime/current`` selects,
     # and an update's rollback restores that selection. A locally installed
     # wheel is only the pipx seed, and it cannot rebuild a provider overlay
@@ -104,12 +94,10 @@ def _seed_update_baseline(
     )
     if not selected:
         drive.retain_for_diagnosis(activated)
-    drive.record(
-        'baseline_managed_runtime', status=STATUS_PASSED if selected else STATUS_FAILED,
-        detail=(
-            'the predecessor updated itself into a managed runtime holding its exact payload'
-            if selected else 'the predecessor did not select a managed runtime holding its exact payload'
-        ),
+    runner.check(
+        drive, 'baseline_managed_runtime', selected,
+        passed='the predecessor updated itself into a managed runtime holding its exact payload',
+        failed='the predecessor did not select a managed runtime holding its exact payload',
         data={
             **activated.receipt_evidence(operation='update'),
             'accelerator': accelerator,
@@ -121,9 +109,11 @@ def _seed_update_baseline(
         },
         duration_ms=activated.duration_ms,
     )
-    if not selected:
-        return None
+    return managed if selected else None
 
+
+def _absorb_baseline_workspace(drive: runner.Runner) -> bool | None:
+    """Whether intake asked for a repair refresh, or ``None`` when intake was refused."""
     absorbed = drive.run(
         'add',
         str(drive.box.workspace),
@@ -151,9 +141,10 @@ def _seed_update_baseline(
         },
         duration_ms=absorbed.duration_ms,
     )
-    if not intake_accepted:
-        return None
+    return repair_required if intake_accepted else None
 
+
+def _publish_baseline_index(drive: runner.Runner, token: str, *, repair_required: bool) -> bool:
     # Seed the continuity record before a repair refresh. Supported
     # predecessors provision their encrypted memory store on the first public
     # write; older offline refresh implementations expect that store to exist
@@ -168,7 +159,7 @@ def _seed_update_baseline(
         proof="synthetic memory was accepted by the baseline runtime",
     )
     if not remembered.ok:
-        return None
+        return False
     repaired = None
     if repair_required:
         repaired = drive.run("refresh", timeout=2400)
@@ -181,16 +172,12 @@ def _seed_update_baseline(
     )
     if not index_ready:
         drive.retain_for_diagnosis(stats)
-    drive.record(
-        "baseline_index_ready",
-        status=STATUS_PASSED if index_ready else STATUS_FAILED,
-        detail=(
-            f"the predecessor serves {chunk_count} indexed chunks"
-            if index_ready
-            else "the predecessor repair refresh failed"
+    runner.check(
+        drive, "baseline_index_ready", index_ready,
+        passed=f"the predecessor serves {chunk_count} indexed chunks",
+        failed="the predecessor repair refresh failed"
             if repaired is not None and not repaired.ok
-            else "the predecessor did not publish a readable served index"
-        ),
+            else "the predecessor did not publish a readable served index",
         data={
             **stats.receipt_evidence(operation='status'),
             "published_chunks": chunk_count,
@@ -202,9 +189,10 @@ def _seed_update_baseline(
         },
         duration_ms=stats.duration_ms,
     )
-    if not index_ready:
-        return None
+    return index_ready
 
+
+def _baseline_memory_reads_back(drive: runner.Runner, token: str) -> bool:
     # A partial absorb can leave daemon demand-start behind an offline-
     # maintenance barrier. The direct remember write above does not need the
     # daemon; this daemon-backed read waits until refresh converges the barrier.
@@ -213,20 +201,17 @@ def _seed_update_baseline(
     )
     if not memory_ok:
         drive.retain_for_diagnosis(memory)
-    drive.record(
-        "baseline_memory_readback",
-        status=STATUS_PASSED if memory_ok else STATUS_FAILED,
-        detail=(
-            "the baseline returned the exact synthetic memory through search"
-            if memory_ok
-            else "the synthetic memory was not readable from the baseline"
-        ),
+    runner.check(
+        drive, "baseline_memory_readback", memory_ok,
+        passed="the baseline returned the exact synthetic memory through search",
+        failed="the synthetic memory was not readable from the baseline",
         data=memory_evidence,
         duration_ms=memory_evidence["waited_ms"],
     )
-    if not memory_ok:
-        return None
+    return memory_ok
 
+
+def _baseline_daemon_ready(drive: runner.Runner, managed: Path) -> bool:
     # The update profile's isolated authority sets keep_running=true. Start and
     # read back that predecessor immediately before promotion so candidate
     # staging, daemon replacement, and relay continuity are exercised instead
@@ -245,14 +230,10 @@ def _seed_update_baseline(
         fingerprint and identity and identity.get('runtime_fingerprint') == fingerprint
     )
     daemon_running = restarted.ok and ready and port_bound and daemon_is_managed
-    drive.record(
-        'baseline_daemon_running_for_update',
-        status=STATUS_PASSED if daemon_running else STATUS_FAILED,
-        detail=(
-            'the isolated predecessor is resident and ready for an ordinary live update'
-            if daemon_running
-            else 'the isolated predecessor was not resident and ready before update'
-        ),
+    runner.check(
+        drive, 'baseline_daemon_running_for_update', daemon_running,
+        passed='the isolated predecessor is resident and ready for an ordinary live update',
+        failed='the isolated predecessor was not resident and ready before update',
         data={
             'settled_before_restart': settled,
             'restart': restarted.receipt_evidence(),
@@ -262,7 +243,33 @@ def _seed_update_baseline(
             'managed_runtime_fingerprint': fingerprint,
         },
     )
-    return managed if daemon_running else None
+    return daemon_running
+
+
+def _seed_update_baseline(
+    drive: runner.Runner, *, token: str, baseline_manifest: Path,
+    accelerator: str = 'cpu',
+) -> Path | None:
+    """Create the supported predecessor with durable state.
+
+    Returns the predecessor's managed runtime interpreter, or ``None`` when
+    the predecessor could not be established. Its setup takes an accelerator
+    or hosts in one call, not both, so prepare the requested execution profile
+    before connecting the host. Update preserves that profile.
+    """
+    runner.workspace_seed(drive.box.workspace)
+    if not _baseline_key_and_host(drive, accelerator):
+        return None
+    managed = _select_managed_baseline(drive, baseline_manifest, accelerator)
+    if managed is None:
+        return None
+    repair_required = _absorb_baseline_workspace(drive)
+    if repair_required is None:
+        return None
+    if not (_publish_baseline_index(drive, token, repair_required=repair_required)
+            and _baseline_memory_reads_back(drive, token)):
+        return None
+    return managed if _baseline_daemon_ready(drive, managed) else None
 
 
 def exercise_update(
@@ -295,24 +302,18 @@ def exercise_update(
         and handoff.ok
         and handoff.stdout.strip() == 'UPDATE-HANDOFF-OK'
     )
-    drive.record(
-        "baseline_update_capability",
-        status=STATUS_PASSED if supported else STATUS_FAILED,
-        detail=(
-            "the explicit baseline supports the candidate-owned update protocol"
-            if supported
-            else "the explicit baseline lacks the required update handoff protocol"
-        ),
+    runner.check(
+        drive, "baseline_update_capability", supported,
+        passed="the explicit baseline supports the candidate-owned update protocol",
+        failed="the explicit baseline lacks the required update handoff protocol",
         data={
             'source_update': capability.receipt_evidence(),
             'admission_handoff': (
                 handoff.receipt_evidence() if handoff is not None else None
             ),
         },
-        duration_ms=(
-            capability.duration_ms
-            + (handoff.duration_ms if handoff is not None else 0.0)
-        ),
+        duration_ms=capability.duration_ms
+            + (handoff.duration_ms if handoff is not None else 0.0),
     )
     if not supported:
         return False
@@ -340,13 +341,10 @@ def exercise_update(
         and before_state['pending_projection'] == 0
         and before_state.get('profile_mode') == accelerator
     )
-    drive.record(
-        'baseline_pipeline_snapshot', status=STATUS_PASSED if baseline_complete else STATUS_FAILED,
-        detail=(
-            'baseline content, projection, and requested profile were verified before update'
-            if baseline_complete
-            else 'baseline content, projection, or requested profile did not match'
-        ),
+    runner.check(
+        drive, 'baseline_pipeline_snapshot', baseline_complete,
+        passed='baseline content, projection, and requested profile were verified before update',
+        failed='baseline content, projection, or requested profile did not match',
         data={**before_probe.receipt_evidence(), **update_pipeline.pipeline_evidence(before_state)},
     )
     if not baseline_complete:
@@ -400,22 +398,20 @@ def exercise_update(
         return False
 
 
-def _exercise_forward_update(
-    drive, *, source, predecessor, candidate_manifest, candidate_version,
-    before_state, crash_at, accelerator,
-) -> bool:
-    """The forward proof runs while a predecessor process still owns its pin."""
-    if crash_at is not None:
-        crashed, crash_state, proven_crash = update_drills.interrupt_update(
-            drive, source, crash_at, predecessor=predecessor,
-        )
-        drive.record(
-            'candidate_update_interrupted', status=STATUS_PASSED if proven_crash else STATUS_FAILED,
-            detail='the exact candidate process died at the selected durable boundary',
-            data={'boundary': crash_at, **crashed.receipt_evidence(), **crash_state},
-        )
-        if not proven_crash:
-            return False
+def _interrupt_candidate_update(drive, source, crash_at: str, predecessor) -> bool:
+    crashed, crash_state, proven_crash = update_drills.interrupt_update(
+        drive, source, crash_at, predecessor=predecessor,
+    )
+    drive.record(
+        'candidate_update_interrupted', status=STATUS_PASSED if proven_crash else STATUS_FAILED,
+        detail='the exact candidate process died at the selected durable boundary',
+        data={'boundary': crash_at, **crashed.receipt_evidence(), **crash_state},
+    )
+    return proven_crash
+
+
+def _promote_candidate(drive, source, candidate_manifest) -> Path | None:
+    """The active runtime once it resolves to the exact candidate, else ``None``."""
     promoted = drive.run("update", "--source", str(source), timeout=3600)
     drive.step(
         "candidate_source_update",
@@ -423,7 +419,7 @@ def _exercise_forward_update(
         proof="the baseline promoted the exact candidate source through normal update",
     )
     if not promoted.ok:
-        return False
+        return None
 
     active_python = drive.active_runtime_python()
     expected_payload = payload_identity.manifest_payload_identity(candidate_manifest)
@@ -431,57 +427,37 @@ def _exercise_forward_update(
     payload_matches = bool(
         expected_payload is not None and active_payload == expected_payload
     )
-    drive.record(
-        "candidate_runtime_resolved",
-        status=(
-            STATUS_PASSED
-            if active_python is not None and payload_matches
-            else STATUS_FAILED
-        ),
-        detail=(
-            "the managed runtime pointer resolves to the exact candidate payload"
-            if active_python is not None and payload_matches
-            else "the promoted runtime does not resolve to the exact candidate payload"
-        ),
+    runner.check(
+        drive, "candidate_runtime_resolved", active_python is not None and payload_matches,
+        passed="the managed runtime pointer resolves to the exact candidate payload",
+        failed="the promoted runtime does not resolve to the exact candidate payload",
         data={
             "expected_payload_sha256": expected_payload,
             "active_payload_sha256": active_payload,
         },
     )
-    if active_python is None or not payload_matches:
-        return False
+    return active_python if active_python is not None and payload_matches else None
 
+
+def _candidate_pipelines_match(drive, active_python: Path, before_state: dict, accelerator: str) -> bool:
     after_probe, after_state = update_pipeline.update_pipeline_readback(drive, python=active_python, probe_models=True)
     convergence_problems = update_pipeline.pipeline_problems(before_state, after_state, candidate=True)
     if after_state is not None and after_state.get('profile_mode') != accelerator:
         convergence_problems.append(f"profile mode is {after_state.get('profile_mode')}, not {accelerator}")
     pipelines_match = not convergence_problems
-    drive.record(
-        'candidate_pipeline_convergence', status=STATUS_PASSED if pipelines_match else STATUS_FAILED,
-        detail=('the candidate preserved every canonical record and event and verified classifier placement, projection, and vector identity'
-                if pipelines_match else 'candidate content, provider, or projection readback did not match'),
+    runner.check(
+        drive, 'candidate_pipeline_convergence', pipelines_match,
+        passed='the candidate preserved every canonical record and event and verified classifier placement, projection, and vector identity',
+        failed='candidate content, provider, or projection readback did not match',
         data={
             **after_probe.receipt_evidence(), **update_pipeline.pipeline_evidence(after_state),
             'problems': convergence_problems,
         },
     )
-    if not pipelines_match:
-        return False
+    return pipelines_match
 
-    relay_current, relay_evidence = daemon_readiness.stable_relay_readback(drive, active_python)
-    drive.record(
-        "candidate_relay_stable_path",
-        status=STATUS_PASSED if relay_current else STATUS_FAILED,
-        detail=(
-            "the stable relay outside the runtime directory is the promoted runtime's copy"
-            if relay_current
-            else "the stable relay is missing, stale, or lives inside a collectable runtime"
-        ),
-        data=relay_evidence,
-    )
-    if not relay_current:
-        return False
 
+def _candidate_daemon_continues(drive, active_python: Path) -> bool:
     candidate_port_bound = daemon_readiness.port_settles(drive.box.port, expected=True)
     fingerprint_outcome, expected_fingerprint = payload_identity.runtime_fingerprint_readback(
         drive,
@@ -536,14 +512,10 @@ def _exercise_forward_update(
         drive.retain_for_diagnosis(status_after)
         if not same_candidate_daemon:
             drive.retain_for_diagnosis(fingerprint_outcome)
-    drive.record(
-        "candidate_daemon_continuity",
-        status=STATUS_PASSED if candidate_continuity else STATUS_FAILED,
-        detail=(
-            "the first post-update MCP call reached a ready candidate daemon"
-            if candidate_continuity
-            else "the post-update MCP path did not reach a ready candidate daemon"
-        ),
+    runner.check(
+        drive, "candidate_daemon_continuity", candidate_continuity,
+        passed="the first post-update MCP call reached a ready candidate daemon",
+        failed="the post-update MCP path did not reach a ready candidate daemon",
         data={
             "mcp": {
                 **mcp_outcome.receipt_evidence(operation="mcp_probe"),
@@ -557,14 +529,98 @@ def _exercise_forward_update(
             "candidate_runtime_fingerprint": expected_fingerprint,
             "daemon_matches_candidate": same_candidate_daemon,
         },
-        duration_ms=(
-            mcp_outcome.duration_ms
+        duration_ms=mcp_outcome.duration_ms
             + status_before.duration_ms
             + status_after.duration_ms
-            + fingerprint_outcome.duration_ms
-        ),
+            + fingerprint_outcome.duration_ms,
     )
-    if not candidate_continuity:
+    return candidate_continuity
+
+
+def _identical_update_is_a_noop(drive, source) -> bool:
+    before = drive.active_runtime_python()
+    before_payload = payload_identity.installed_payload_identity(before)
+    repeated = drive.run("update", "--source", str(source), timeout=1800)
+    after = drive.active_runtime_python()
+    after_payload = payload_identity.installed_payload_identity(after)
+    no_op = bool(
+        repeated.ok
+        and "already up to date" in (repeated.stdout + repeated.stderr).casefold()
+        and before is not None
+        and after == before
+        and before_payload is not None
+        and after_payload == before_payload
+    )
+    if not no_op:
+        drive.retain_for_diagnosis(repeated)
+    runner.check(
+        drive, "candidate_update_noop", no_op,
+        passed="the identical candidate update was a truthful no-op",
+        failed="the identical candidate update changed state or did not report a no-op",
+        data={
+            **repeated.receipt_evidence(),
+            "runtime_payload_before": before_payload,
+            "runtime_payload_after": after_payload,
+        },
+        duration_ms=repeated.duration_ms,
+    )
+    return no_op
+
+
+def _candidate_memory_and_doctor(drive) -> bool:
+    memory, memory_ok, memory_evidence = memory_readback.memory_search_readback(
+        drive, token="promotaris",
+    )
+    if not memory_ok:
+        drive.retain_for_diagnosis(memory)
+    runner.check(
+        drive, "post_update_memory_readback", memory_ok,
+        passed="the candidate returned the baseline memory through search",
+        failed="candidate promotion lost the baseline memory",
+        data=memory_evidence,
+        duration_ms=memory_evidence["waited_ms"],
+    )
+
+    doctor_readback.await_planned_retries(drive)
+    doctor, doctor_completed, doctor_evidence = doctor_readback.doctor_campaign_readback(
+        drive, require_no_failures=True,
+    )
+    if not doctor_completed:
+        drive.retain_for_diagnosis(doctor)
+    runner.check(
+        drive, "candidate_doctor_campaign", doctor_completed,
+        passed="the candidate sealed complete Doctor evidence without a failed check",
+        failed="the candidate did not seal complete Doctor evidence without failures",
+        data=doctor_evidence,
+        duration_ms=doctor.duration_ms,
+    )
+
+    return bool(memory_ok and doctor_completed)
+
+
+def _exercise_forward_update(
+    drive, *, source, predecessor, candidate_manifest, candidate_version,
+    before_state, crash_at, accelerator,
+) -> bool:
+    """The forward proof runs while a predecessor process still owns its pin."""
+    if crash_at is not None and not _interrupt_candidate_update(drive, source, crash_at, predecessor):
+        return False
+    active_python = _promote_candidate(drive, source, candidate_manifest)
+    if active_python is None:
+        return False
+    if not _candidate_pipelines_match(drive, active_python, before_state, accelerator):
+        return False
+    relay_current, relay_evidence = daemon_readiness.stable_relay_readback(drive, active_python)
+    runner.check(
+        drive, "candidate_relay_stable_path", relay_current,
+        passed="the stable relay outside the runtime directory is the promoted runtime's copy",
+        failed="the stable relay is missing, stale, or lives inside a collectable runtime",
+        data=relay_evidence,
+    )
+    if not relay_current:
+        return False
+
+    if not _candidate_daemon_continues(drive, active_python):
         return False
 
     drive.verify_installed_distribution(
@@ -581,72 +637,6 @@ def _exercise_forward_update(
         source_root=source,
     )
 
-    before = drive.active_runtime_python()
-    before_payload = payload_identity.installed_payload_identity(before)
-    repeated = drive.run("update", "--source", str(source), timeout=1800)
-    after = drive.active_runtime_python()
-    after_payload = payload_identity.installed_payload_identity(after)
-    no_op = bool(
-        repeated.ok
-        and "already up to date" in (repeated.stdout + repeated.stderr).casefold()
-        and before is not None
-        and after == before
-        and before_payload is not None
-        and after_payload == before_payload
-    )
-    if not no_op:
-        drive.retain_for_diagnosis(repeated)
-    drive.record(
-        "candidate_update_noop",
-        status=STATUS_PASSED if no_op else STATUS_FAILED,
-        detail=(
-            "the identical candidate update was a truthful no-op"
-            if no_op
-            else "the identical candidate update changed state or did not report a no-op"
-        ),
-        data={
-            **repeated.receipt_evidence(),
-            "runtime_payload_before": before_payload,
-            "runtime_payload_after": after_payload,
-        },
-        duration_ms=repeated.duration_ms,
-    )
-    if not no_op:
+    if not _identical_update_is_a_noop(drive, source):
         return False
-
-    memory, memory_ok, memory_evidence = memory_readback.memory_search_readback(
-        drive, token="promotaris",
-    )
-    if not memory_ok:
-        drive.retain_for_diagnosis(memory)
-    drive.record(
-        "post_update_memory_readback",
-        status=STATUS_PASSED if memory_ok else STATUS_FAILED,
-        detail=(
-            "the candidate returned the baseline memory through search"
-            if memory_ok
-            else "candidate promotion lost the baseline memory"
-        ),
-        data=memory_evidence,
-        duration_ms=memory_evidence["waited_ms"],
-    )
-
-    doctor_readback.await_planned_retries(drive)
-    doctor, doctor_completed, doctor_evidence = doctor_readback.doctor_campaign_readback(
-        drive, require_no_failures=True,
-    )
-    if not doctor_completed:
-        drive.retain_for_diagnosis(doctor)
-    drive.record(
-        "candidate_doctor_campaign",
-        status=STATUS_PASSED if doctor_completed else STATUS_FAILED,
-        detail=(
-            "the candidate sealed complete Doctor evidence without a failed check"
-            if doctor_completed
-            else "the candidate did not seal complete Doctor evidence without failures"
-        ),
-        data=doctor_evidence,
-        duration_ms=doctor.duration_ms,
-    )
-
-    return bool(memory_ok and doctor_completed)
+    return _candidate_memory_and_doctor(drive)
