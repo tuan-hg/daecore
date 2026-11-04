@@ -22,6 +22,7 @@ from pathlib import Path
 import psutil
 
 from daecore._exclusive_lock import ExecutionQueueLockError, lock_contended, lock_operations
+from daecore.lifecycle_gate import process_start_mark
 
 _SLOT_BYTES = 512 * 1024
 _HEADER = struct.Struct('<QII')
@@ -84,7 +85,7 @@ class ExecutionState:
         self.path = directory / 'model-execution.state'
         self.control = directory / 'model-execution-state.lock'
         self.native = directory / 'model-execution.lock'
-        self.identity = [os.getpid(), psutil.Process().create_time()]
+        self.identity = [os.getpid(), process_start_mark(psutil.Process())]
         self._threads = threading.Lock()
         self._native_thread = threading.Lock()
         self._descriptors = []
@@ -128,7 +129,7 @@ class ExecutionState:
             return True
         try:
             process = psutil.Process(identity[0])
-            return process.create_time() == identity[1] and process.status() != psutil.STATUS_ZOMBIE
+            return process_start_mark(process) == identity[1] and process.status() != psutil.STATUS_ZOMBIE
         except psutil.NoSuchProcess:
             return False
         except psutil.AccessDenied:

@@ -134,14 +134,14 @@ class MemoryBudget:
 
     def _state(self):
         from daecore.inference._memory_state import MemoryState
-        from daecore.lifecycle_gate import lifecycle_control_dir
+        from daecore.lifecycle_gate import lifecycle_control_dir, process_start_mark
 
         key = (os.getpid(), *(os.environ.get(name) for name in (
             'LOCALAPPDATA', 'XDG_RUNTIME_DIR', 'XDG_STATE_HOME', 'HOME', 'USERPROFILE',
             'DAECORE_HOME',
         )))
         if self._cached is None or self._cached[0] != key:
-            self._cached = (key, MemoryState(lifecycle_control_dir()), [os.getpid(), psutil.Process().create_time()])
+            self._cached = (key, MemoryState(lifecycle_control_dir()), [os.getpid(), process_start_mark(psutil.Process())])
         return self._cached[1], self._cached[2]
 
     def reading(self, provider):
@@ -150,6 +150,8 @@ class MemoryBudget:
         return self.probe(provider) if self.probe is not None else device_memory(provider, max_age_seconds=0)
 
     def _prune(self, state, now, identity):
+        from daecore.lifecycle_gate import process_start_mark
+
         alive = {tuple(identity): True}
         for key, device in list(state['devices'].items()):
             for owner, row in list(device['owners'].items()):
@@ -157,7 +159,7 @@ class MemoryBudget:
                 if person not in alive:
                     try:
                         process = psutil.Process(person[0])
-                        alive[person] = process.create_time() == person[1] and process.status() != psutil.STATUS_ZOMBIE
+                        alive[person] = process_start_mark(process) == person[1] and process.status() != psutil.STATUS_ZOMBIE
                     except psutil.NoSuchProcess:
                         alive[person] = False
                     except psutil.AccessDenied:
@@ -182,7 +184,7 @@ class MemoryBudget:
             if person not in alive:
                 try:
                     process = psutil.Process(person[0])
-                    alive[person] = process.create_time() == person[1] and process.status() != psutil.STATUS_ZOMBIE
+                    alive[person] = process_start_mark(process) == person[1] and process.status() != psutil.STATUS_ZOMBIE
                 except psutil.NoSuchProcess:
                     alive[person] = False
                 except psutil.AccessDenied:
@@ -365,14 +367,14 @@ def recorded_gpu_use(identities) -> dict | None:
     Every executor records its own reading after building a session and after
     each batch, so an idle worker's figure stays current; on Windows it is what
     DXGI says that process holds, and elsewhere it is unknown. ``identities``
-    are ``(pid, create_time)`` pairs. ``total_bytes`` is the adapter's capacity
+    are ``(pid, process_start_mark)`` pairs. ``total_bytes`` is the adapter's capacity
     once one adapter has recorded it. None when none of them holds GPU memory.
     """
     from daecore.inference._memory_state import read_journal
     from daecore.lifecycle_gate import lifecycle_control_dir
 
     state = read_journal(lifecycle_control_dir()) or {'devices': {}}
-    wanted = {(int(pid), float(created)) for pid, created in identities}
+    wanted = {tuple(identity) for identity in identities}
     used, totals = 0, set()
     for key, device in state['devices'].items():
         rows = [row for row in device['owners'].values() if tuple(row['identity']) in wanted]

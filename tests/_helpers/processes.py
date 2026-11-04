@@ -3,11 +3,29 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import subprocess
 import sys
+from pathlib import Path
 
 import psutil
 import pytest
+
+
+def correct_wall_clock(root: Path, monkeypatch, *pids: int) -> None:
+    """Show psutil the boot time a Linux clock correction leaves behind.
+
+    The kernel reports boot time as the wall clock minus uptime, so moving the
+    clock moves it. Nothing else in a process's record changes.
+    """
+    proc = root / 'proc'
+    for pid in pids:
+        (proc / str(pid)).mkdir(parents=True)
+        (proc / str(pid) / 'stat').write_bytes(Path(f'/proc/{pid}/stat').read_bytes())
+    moved = re.sub(rb'^btime (\d+)$', lambda found: b'btime %d' % (int(found[1]) + 5),
+                   Path('/proc/stat').read_bytes(), flags=re.MULTILINE)
+    (proc / 'stat').write_bytes(moved)
+    monkeypatch.setattr(psutil, 'PROCFS_PATH', str(proc))
 
 
 @functools.cache

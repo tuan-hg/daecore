@@ -96,9 +96,10 @@ def _measure(process) -> dict | None:
     import psutil
 
     from daecore.inference.memory_budget import private_resident_bytes
+    from daecore.lifecycle_gate import process_start_mark
 
     try:
-        identity = (process.pid, process.create_time())
+        identity = (process.pid, process_start_mark(process))
         info = process.memory_info()
     except psutil.NoSuchProcess:
         return None

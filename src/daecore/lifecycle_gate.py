@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 import uuid
@@ -132,6 +133,28 @@ def host_config_lock_path() -> Path:
     return lifecycle_control_dir() / 'host-config.lock'
 
 
+def process_start_mark(process):
+    """When a psutil process started, in a form a wall-clock correction cannot change.
+
+    psutil builds a Linux start time from the kernel's boot time, which is the
+    wall clock minus uptime, so correcting the clock makes a living process
+    look like a different one. Its boot id and start ticks never move. Other
+    platforms report a fixed moment, which durable records keep holding.
+    """
+    if sys.platform != 'linux':
+        return process.create_time()
+    import psutil
+
+    from daecore.relay_support.identity import process_start_token
+
+    token = process_start_token(process.pid)
+    if token is None:
+        raise psutil.AccessDenied(process.pid)
+    if not token:
+        raise psutil.NoSuchProcess(process.pid)
+    return token
+
+
 def process_start_identity(pid: int) -> str | None:
     """Return a PID-reuse-resistant process-start token when observable."""
     if not isinstance(pid, int) or pid <= 0:
@@ -139,9 +162,10 @@ def process_start_identity(pid: int) -> str | None:
     try:
         import psutil
 
-        return f'{psutil.Process(pid).create_time():.6f}'
+        mark = process_start_mark(psutil.Process(pid))
     except Exception:  # noqa: BLE001 - inaccessible/dead processes are unverified
         return None
+    return mark if isinstance(mark, str) else f'{mark:.6f}'
 
 
 def _write_payload(handle: BinaryIO, payload: dict[str, Any]) -> None:
@@ -625,6 +649,7 @@ __all__ = [
     'lifecycle_lock_path',
     'lifecycle_state_dir',
     'process_start_identity',
+    'process_start_mark',
     'read_host_config_decision',
     'read_lifecycle_decision',
     'remove_released_lock_files',

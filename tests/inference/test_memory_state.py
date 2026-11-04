@@ -14,8 +14,9 @@ import pytest
 
 from daecore.inference.hardware import CUDA_PROVIDER
 from daecore.inference.memory_budget import MEMORY_BUDGET, DeviceMemory
-from daecore.lifecycle_gate import lifecycle_control_dir
+from daecore.lifecycle_gate import lifecycle_control_dir, process_start_mark
 from daecore.subprocesses import no_window_kwargs
+from tests._helpers.processes import correct_wall_clock
 
 
 def publish(state, *, torn=False):
@@ -61,12 +62,47 @@ def test_reused_pid_does_not_keep_a_dead_footprint():
     assert MEMORY_BUDGET.snapshot()['devices'] == {}
 
 
+@pytest.mark.ci
+@pytest.mark.parametrize('record', ['footprint', 'estimate'])
+@pytest.mark.skipif(sys.platform != 'linux', reason='only Linux derives a start time from the boot time')
+def test_a_clock_correction_keeps_another_living_process_records(record, tmp_path, monkeypatch):
+    other = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE)
+    try:
+        identity = [other.pid, process_start_mark(psutil.Process(other.pid))]
+        state = MEMORY_BUDGET.snapshot()
+        if record == 'footprint':
+            state['devices']['vram:test'] = {'owners': {'other': {
+                'identity': identity, 'used': 1000, 'models': {}, 'observed': 0}}, 'peaks': [], 'unknown_until': 0}
+        else:
+            state['estimates']['test'] = {'bytes': 1000, 'at': time.time(), 'identity': identity}
+        publish(state)
+        correct_wall_clock(tmp_path, monkeypatch, os.getpid(), other.pid)
+        kept = MEMORY_BUDGET.snapshot()
+        assert 'vram:test' in kept['devices'] if record == 'footprint' else 'test' in kept['estimates']
+    finally:
+        other.stdin.close()
+        other.wait(timeout=10)
+
+
+@pytest.mark.ci
+def test_status_finds_the_gpu_memory_its_own_service_recorded(tmp_path):
+    from daecore.status.process_memory import measure_process_memory
+
+    state = MEMORY_BUDGET.snapshot()
+    state['devices']['vram:test'] = {'owners': {'service': {
+        'identity': [os.getpid(), process_start_mark(psutil.Process())],
+        'used': 1000, 'models': {}, 'observed': 0}}, 'peaks': [], 'unknown_until': 0, 'total': 8000}
+    publish(state)
+    memory = measure_process_memory(os.getpid(), time.time(), tmp_path)
+    assert memory['gpu'] == {'used_bytes': 1000, 'total_bytes': 8000}
+
+
 def test_status_reads_what_named_processes_recorded_without_changing_the_journal():
     from daecore.inference.memory_budget import recorded_gpu_use
 
     state = MEMORY_BUDGET.snapshot()
-    me = [os.getpid(), psutil.Process().create_time()]
-    stranger = [os.getpid(), me[1] - 1]
+    me = [os.getpid(), process_start_mark(psutil.Process())]
+    stranger = [os.getpid(), 'another process']
 
     def owner(identity, used):
         return {'identity': identity, 'used': used, 'models': {}, 'observed': 0}

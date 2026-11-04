@@ -14,7 +14,8 @@ import psutil
 import pytest
 
 from daecore.inference.execution import MODEL_SCHEDULER
-from daecore.lifecycle_gate import lifecycle_control_dir
+from daecore.lifecycle_gate import lifecycle_control_dir, process_start_mark
+from tests._helpers.processes import correct_wall_clock
 
 
 def test_exit_finalizers_leave_queue_handles_alive_for_pending_cleanup():
@@ -57,6 +58,29 @@ def test_unreferenced_queue_state_still_releases_its_handles(tmp_path):
     del state
     gc.collect()
     assert reference() is None and mapping.closed
+
+
+@pytest.mark.ci
+def test_the_queue_names_a_process_the_way_its_peers_check_it(tmp_path):
+    from daecore.inference._execution_state import ExecutionState
+
+    assert ExecutionState(tmp_path / 'queue').identity == [os.getpid(), process_start_mark(psutil.Process())]
+
+
+@pytest.mark.ci
+@pytest.mark.skipif(sys.platform != 'linux', reason='only Linux derives a start time from the boot time')
+def test_a_clock_correction_keeps_a_living_queue_owner(tmp_path, monkeypatch):
+    from daecore.inference._execution_state import ExecutionState
+
+    other = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE)
+    try:
+        state = ExecutionState(tmp_path / 'queue')
+        owner = [other.pid, process_start_mark(psutil.Process(other.pid))]
+        correct_wall_clock(tmp_path, monkeypatch, other.pid)
+        assert state._alive(owner)
+    finally:
+        other.stdin.close()
+        other.wait(timeout=10)
 
 
 def publish_queue_record(state, *, torn=False):

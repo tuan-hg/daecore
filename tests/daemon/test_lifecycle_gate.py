@@ -25,7 +25,7 @@ from daecore.lifecycle_gate import (
     read_host_config_decision,
     read_lifecycle_decision,
 )
-from tests._helpers.processes import kill_process_tree
+from tests._helpers.processes import correct_wall_clock, kill_process_tree
 
 
 @pytest.fixture
@@ -842,3 +842,12 @@ def test_cmd_serve_accepts_only_the_matching_approved_install_start(
 
     assert rc == exit_codes.OK
     assert uninstall_journal_path().exists()
+
+
+@pytest.mark.ci
+@pytest.mark.skipif(sys.platform != 'linux', reason='only Linux derives a start time from the boot time')
+def test_a_clock_correction_leaves_a_running_process_the_same(tmp_path, monkeypatch):
+    pid = os.getpid()
+    before = process_start_identity(pid)
+    correct_wall_clock(tmp_path, monkeypatch, pid)
+    assert process_start_identity(pid) == before

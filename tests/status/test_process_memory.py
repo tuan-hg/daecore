@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import psutil
 
+from daecore import lifecycle_gate
 from daecore.lifecycle_gate import lifecycle_control_dir
 from daecore.paths import relay_script_path
 from daecore.status.process_memory import measure_process_memory
@@ -91,6 +92,7 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     monkeypatch.setattr(psutil, 'Process', {fake.pid: fake for fake in (service, worker, console)}.__getitem__)
     monkeypatch.setattr(psutil, 'process_iter', lambda attrs=None: [relay, elsewhere, Fake(6, 'chrome.exe')])
     monkeypatch.setattr(budget, 'private_resident_bytes', lambda pid: pid << 20)
+    monkeypatch.setattr(lifecycle_gate, 'process_start_mark', lambda process: process.create_time())
     recorded = budget.recorded_gpu_use
     asked = []
     monkeypatch.setattr(budget, 'recorded_gpu_use',

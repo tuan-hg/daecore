@@ -469,6 +469,9 @@ CI_MARKED_MODULES = frozenset({
     'test_sqlite_identity.py',
     'test_subprocess_policies.py',
     'test_update_convergence.py',
+    'test_execution_state.py',
+    'test_lifecycle_gate.py',
+    'test_memory_state.py',
 })
 
 
