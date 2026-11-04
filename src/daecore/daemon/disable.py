@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from daecore import envconf
+from daecore.relay_support import processes
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,7 @@ def _drop_stale_pidfile(control) -> None:
             return
     except (KeyError, TypeError, ValueError, OSError):
         return
-    if control.process_alive(pid):
+    if processes.pid_is_alive(pid):
         return
     try:
         from daecore.daemon.pidfile import remove_pidfile
@@ -160,7 +161,7 @@ def stop_disabled_daemon() -> DaemonControlResult:
             # discovery and authentication. Observe absence without gaining
             # permission to signal a process or rewrite its identity record.
             if (control.wait_for_endpoint_down(host, port, _IDENTITY_SETTLE_TIMEOUT_SEC)
-                    and control.wait_for_process_exit(pid, _IDENTITY_SETTLE_TIMEOUT_SEC)):
+                    and processes.wait_for_process_exit(pid, _IDENTITY_SETTLE_TIMEOUT_SEC)):
                 return DaemonControlResult(
                     'absent',
                     f'Daecore pid {pid} exited and {host}:{port} closed '
@@ -199,7 +200,7 @@ def stop_disabled_daemon() -> DaemonControlResult:
                 'error',
                 f'{host}:{port} remained reachable after shutdown',
             )
-        if not terminated and not control.wait_for_process_exit(
+        if not terminated and not processes.wait_for_process_exit(
             pid, _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
         ):
             # The port settled but the process did not. Reporting 'stopped'

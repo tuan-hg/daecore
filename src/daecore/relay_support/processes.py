@@ -17,35 +17,62 @@ PID_MAX = 0xFFFFFFFF if os.name == "nt" else 2**31 - 1
 
 
 def pid_is_alive(pid) -> bool:
-    """Whether ``pid`` names a live process, probed with the minimal right.
+    """Whether ``pid`` names a process that has not exited, without touching it.
 
-    Windows: ``OpenProcess(SYNCHRONIZE)``; a handle means alive and is closed
-    at once. Never ``os.kill`` there: signal 0 can terminate the target instead
-    of probing it. POSIX: ``os.kill(pid, 0)``; ``ProcessLookupError`` is gone,
-    ``PermissionError`` is alive but unsignalable, a clean return is alive.
-    Non-integer, boolean, non-positive and out-of-range values are never alive.
+    The start token is the one reading of a process, so only a confirmed exit
+    counts as gone. A pid staying addressable proves less: Windows keeps a
+    process object and its pid valid while any handle to it stays open, and
+    POSIX ``os.kill(pid, 0)`` keeps succeeding for a child that exited and was
+    not yet reaped. Either would read a stopped process as running forever.
+
+    Anything undecidable reads as alive, such as a process a sandboxed client
+    may not inspect. Reading a live daemon as dead could start a second one,
+    while reading a dead one as alive only costs a wait. Non-integer, boolean,
+    non-positive and out-of-range values are never alive.
     """
     if isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid <= PID_MAX:
         return False
-    if os.name == "nt":
-        import ctypes
+    return process_start_token(pid) != ''
 
-        synchronize = 0x00100000  # SYNCHRONIZE
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        handle = kernel32.OpenProcess(synchronize, False, pid)
+
+def wait_for_process_exit(pid: int, timeout_sec: float = 3.0) -> bool:
+    """Poll until a process exits."""
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if not pid_is_alive(pid):
+            return True
+        time.sleep(0.1)
+    return not pid_is_alive(pid)
+
+
+def process_executable(pid: int) -> str | None:
+    """The program ``pid`` runs, or None where it cannot be read."""
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+        ]
+        # Reading a property needs only the query right.
+        handle = kernel.OpenProcess(0x1000, False, pid)
         if not handle:
-            return False
-        kernel32.CloseHandle(handle)
-        return True
+            return None
+        try:
+            size = wintypes.DWORD(32768)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            found = kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size))
+            return buffer.value if found else None
+        finally:
+            kernel.CloseHandle(handle)
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+        return os.readlink(Path('/proc') / str(pid) / 'exe')
     except OSError:
-        return False
-    return True
+        return None
 
 
 @contextlib.contextmanager

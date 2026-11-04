@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -78,6 +81,26 @@ def test_live_pid_without_heartbeat_still_gets_one_identity_probe(
     assert snapshot["alive"] is True
     assert snapshot["version"] == "0.2.1"
     assert snapshot["models_warm"] is True
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows process object outlives its exit")
+def test_a_daemon_that_exited_reads_stopped_while_a_handle_keeps_its_pid(tmp_path, monkeypatch) -> None:
+    daemon = subprocess.Popen([sys.executable, "-c", "pass"])
+    daemon.wait(timeout=60)
+    _pidfile(tmp_path, pid=daemon.pid)
+    # A listener answering on the old port must not bring a stopped daemon back.
+    probed = _serve_health(monkeypatch, {"pid": daemon.pid, "version": "0.2.1", "drain": {"state": "active"}})
+
+    assert build_snapshot(daecore_home=tmp_path, now=1000.0)["alive"] is False
+    assert probed == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the System process refuses inspection")
+def test_a_daemon_that_cannot_be_inspected_still_gets_its_identity_probe(tmp_path, monkeypatch) -> None:
+    _pidfile(tmp_path, pid=4)
+    _serve_health(monkeypatch, {"pid": 4, "version": "0.2.1", "drain": {"state": "active"}})
+
+    assert build_snapshot(daecore_home=tmp_path, now=1000.0)["alive"] is True
 
 
 def test_live_pid_with_stale_heartbeat_still_gets_one_identity_probe(tmp_path, monkeypatch):

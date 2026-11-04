@@ -81,7 +81,7 @@ class RestartFlowTests:
                 f'{_CONTROL}.wait_for_endpoint_down', return_value=tcp_down_ok,
             ),
             '_wait_for_process_down': mock.patch(
-                f'{_CONTROL}.wait_for_process_exit',
+                'daecore.relay_support.processes.wait_for_process_exit',
                 return_value=process_exit_ok,
             ),
             '_pidfile_path': mock.patch(

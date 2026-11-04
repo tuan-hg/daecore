@@ -16,7 +16,7 @@ import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes
 from daecore.daemon import identity, process_control, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity as relay_identity
-from daecore.relay_support import runtime_selection, spawn_tracking, startup
+from daecore.relay_support import processes, runtime_selection, spawn_tracking, startup
 from tests._helpers.daemon_tls import fixture_certificate
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._spawn import capture_spawn_commands
@@ -126,7 +126,7 @@ def test_daemon_identity_never_treats_refused_selection_as_unknown(admitted_home
         python_executable=str(python), config=str(config), attach_token='test-attachment',
     ))
     monkeypatch.setattr(relay_identity, 'tcp_alive', lambda *_a: True)
-    monkeypatch.setattr(process_control, 'process_alive', lambda _pid: True)
+    monkeypatch.setattr(processes, 'pid_is_alive', lambda _pid: True)
     monkeypatch.setattr(process_control, 'daemon_health', lambda *_a, **_k: {
         'pid': 4321, 'version': '1.0.0', 'drain': {}, 'runtime_fingerprint': fingerprint,
     })

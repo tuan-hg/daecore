@@ -241,6 +241,24 @@ def test_wmi_broker_returns_a_monitor_for_the_spawned_child(
     assert not list((tmp_path / "relay").glob(".daemon-spawn-*.json"))
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the broker is a Windows spawner")
+def test_a_brokered_child_runs_until_it_exits():
+    relay = load_relay("daecore_mcp_relay_broker_poll")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    monitor = relay._WindowsPidProcess(child.pid)
+    try:
+        assert monitor.poll() is None
+    finally:
+        child.kill()
+        child.wait(timeout=60)
+    assert monitor.poll() == 0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the System process refuses inspection")
+def test_a_brokered_child_that_cannot_be_inspected_reads_as_running():
+    assert load_relay("daecore_mcp_relay_broker_denied")._WindowsPidProcess(4).poll() is None
+
+
 def test_wmi_broker_keeps_no_monitor_for_a_pid_beyond_the_platform_range(
     monkeypatch, tmp_path,
 ):

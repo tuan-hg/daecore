@@ -22,7 +22,7 @@ import pytest
 
 from daecore.daemon import process_control as control
 from daecore.daemon.pidfile import running_record, write_pidfile
-from daecore.relay_support import identity, protocol
+from daecore.relay_support import identity, processes, protocol
 from tests._helpers.daemon_tls import fixture_certificate
 from tests._helpers.runtime_targets import make_runtime_target
 
@@ -82,7 +82,7 @@ def home(monkeypatch, tmp_path) -> Path:
     monkeypatch.setenv("DAECORE_HOME", str(home))
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
     monkeypatch.setattr(identity, "tcp_alive", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(control, "process_alive", lambda _pid: True)
+    monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: True)
     monkeypatch.setattr("daecore.daemon.identity.runtime_fingerprint", lambda: "current")
     return home
 
@@ -231,7 +231,7 @@ class OwnedProcessTests:
 
     def test_owned_pid_requires_a_live_process(self, home, monkeypatch):
         _publish_pidfile(home)
-        monkeypatch.setattr(control, "process_alive", lambda _pid: False)
+        monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: False)
 
         assert control.owned_daemon_pid(HOST, PORT) is None
 

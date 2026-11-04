@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,25 +31,34 @@ def test_pid_is_alive_false_beyond_every_platform_pid_range(relay, pid):
     assert relay.pid_is_alive(pid) is False
 
 
-def test_pid_is_alive_posix_branch(relay, monkeypatch):
-    """The three POSIX outcomes through a mocked ``os.kill``: the real syscall
-    on a Windows dev machine can terminate the target instead of probing it."""
-    monkeypatch.setattr(relay.os, "name", "posix")
+class _UnreadableProcessTable:
+    """The process table normally answers first, so it has to fail for ``os.kill`` to be asked."""
 
-    def _lookup_error(pid, sig):
-        raise ProcessLookupError()
+    def __init__(self, *_parts):
+        pass
 
-    monkeypatch.setattr(relay.os, "kill", _lookup_error)
-    assert relay.pid_is_alive(4242) is False
+    def read_text(self):
+        raise OSError('process table unavailable')
 
-    def _permission_error(pid, sig):
-        raise PermissionError()
 
-    monkeypatch.setattr(relay.os, "kill", _permission_error)
-    assert relay.pid_is_alive(4242) is True
+@pytest.mark.parametrize(('failure', 'alive'), [
+    (ProcessLookupError(), False), (PermissionError(), True), (OSError('unclassified'), True), (None, True),
+], ids=['gone', 'not ours to signal', 'undecidable', 'answered'])
+def test_pid_is_alive_posix_branch(relay, monkeypatch, failure, alive):
+    """Each POSIX outcome through a mocked ``os.kill``: the real syscall on a
+    Windows dev machine can terminate the target instead of probing it."""
+    probes = []
 
-    monkeypatch.setattr(relay.os, "kill", lambda pid, sig: None)
-    assert relay.pid_is_alive(4242) is True
+    def kill(pid, signal):
+        probes.append((pid, signal))
+        if failure is not None:
+            raise failure
+
+    monkeypatch.setattr(relay, "os", SimpleNamespace(name="posix", kill=kill))
+    monkeypatch.setattr(relay, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(relay, "Path", _UnreadableProcessTable)
+    assert relay.pid_is_alive(4242) is alive
+    assert probes == [(4242, 0)]
 
 
 def test_read_lock_state_absent_is_none(relay, tmp_path):

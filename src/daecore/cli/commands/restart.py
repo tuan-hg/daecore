@@ -15,6 +15,7 @@ from __future__ import annotations
 import sys
 
 from daecore import exit_codes, term
+from daecore.relay_support import processes
 
 #: Wait budget for the port going down after termination could not be
 #: confirmed. A host slow enough to lose the process-exit race is slow enough
@@ -177,7 +178,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             )
             if not port_down:
                 if not old_exit_confirmed:
-                    old_exit_confirmed = control.wait_for_process_exit(
+                    old_exit_confirmed = processes.wait_for_process_exit(
                         pid, _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
                     )
                 if old_exit_confirmed and peer_replaced_daemon():
@@ -192,7 +193,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                         stream=sys.stderr,
                     )
                     return exit_codes.FAILED
-            if not old_exit_confirmed and not control.wait_for_process_exit(
+            if not old_exit_confirmed and not processes.wait_for_process_exit(
                 pid, _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC,
             ):
                 # The port settled but the process did not: this is the one

@@ -14,6 +14,7 @@ import daecore.cli.commands.lifecycle as lifecycle_commands
 import daecore.daemon.disable as daemon_control
 import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes
+from daecore.relay_support import processes
 from daecore.relay_support.protocol import PIDFILE_SCHEMA
 from tests._helpers.broken_stream import full_stderr_pipe
 from tests.term.shape import terminal_screen
@@ -508,9 +509,7 @@ def _stop_helper_seams(
         "wait_for_endpoint_down",
         lambda *args: (calls['tcp_down'].append(args), tcp_down_ok)[1],
     )
-    monkeypatch.setattr(
-        control,
-        "wait_for_process_exit",
+    monkeypatch.setattr(processes, "wait_for_process_exit",
         lambda *args: (calls.setdefault('process_down', []).append(args),
                        process_exit_ok)[1],
     )
@@ -578,7 +577,6 @@ def test_stop_helper_refuses_before_drain_when_process_identity_changes(
 ):
     # The pidfile/health pair passed the first check but changed before PID
     # capture. No drain or signal is safe after that race.
-    from daecore.daemon import process_control as control
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
@@ -588,7 +586,7 @@ def test_stop_helper_refuses_before_drain_when_process_identity_changes(
     calls = _stop_helper_seams(
         monkeypatch, tmp_path, pid=None, tcp_down_ok=False,
     )
-    monkeypatch.setattr(control, "process_alive", lambda _pid: True)
+    monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: True)
 
     result = daemon_control.stop_disabled_daemon()
 
@@ -860,7 +858,6 @@ def test_stop_helper_clears_a_stale_pidfile_when_the_daemon_is_absent(
     # A pidfile outliving its daemon is poison: pids are reused, so a later
     # lifecycle command can read it, find the recycled pid alive, and treat an
     # unrelated process as the daemon.
-    from daecore.daemon import process_control as control
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
@@ -868,7 +865,7 @@ def test_stop_helper_clears_a_stale_pidfile_when_the_daemon_is_absent(
         "utf-8",
     )
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
-    monkeypatch.setattr(control, "process_alive", lambda _pid: False)
+    monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: False)
 
     result = daemon_control.stop_disabled_daemon()
 
@@ -881,7 +878,6 @@ def test_stop_helper_leaves_a_pidfile_whose_process_still_runs(
 ):
     # Only a pid PROVEN dead may be cleared. A live process behind an
     # unreachable port is a diagnosis an operator still needs.
-    from daecore.daemon import process_control as control
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text(
@@ -889,7 +885,7 @@ def test_stop_helper_leaves_a_pidfile_whose_process_still_runs(
         "utf-8",
     )
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
-    monkeypatch.setattr(control, "process_alive", lambda _pid: True)
+    monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: True)
 
     result = daemon_control.stop_disabled_daemon()
 
@@ -902,13 +898,11 @@ def test_stop_helper_leaves_a_pre_schema_pidfile_untouched(tmp_path, monkeypatch
     # record: no reader adopts its pid or endpoint, so the recycled-pid hazard
     # the clearing rule exists for cannot arise, and an unreadable document is
     # left exactly as found rather than deleted on a guess.
-    from daecore.daemon import process_control as control
 
     pidfile = tmp_path / "daemon.pid"
     pidfile.write_text('{"pid": 4242, "host": "127.0.0.1", "port": 7424}', "utf-8")
     _stop_helper_seams(monkeypatch, tmp_path, tcp_alive=False)
-    monkeypatch.setattr(
-        control, "process_alive",
+    monkeypatch.setattr(processes, "pid_is_alive",
         lambda _pid: pytest.fail("a pre-schema pidfile must not name a process"),
     )
 

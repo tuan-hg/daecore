@@ -307,6 +307,27 @@ def test_update_in_progress_active_live_pid_ignores_stale_mtime(monkeypatch, tmp
     assert lock.exists()
 
 
+def _update_owned_by(monkeypatch, tmp_path, pid):
+    relay = _load_relay()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    (home / "update.lock").write_text(json.dumps({"pid": pid, "state": "active"}), encoding="utf-8")
+    return relay
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows process object outlives its exit")
+def test_an_update_whose_owner_exited_is_over_while_a_handle_keeps_its_pid(monkeypatch, tmp_path):
+    owner = subprocess.Popen([sys.executable, "-c", "pass"])
+    owner.wait(timeout=60)
+    assert _update_owned_by(monkeypatch, tmp_path, owner.pid)._update_in_progress() is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the System process refuses inspection")
+def test_an_update_whose_owner_cannot_be_inspected_stays_in_progress(monkeypatch, tmp_path):
+    assert _update_owned_by(monkeypatch, tmp_path, 4)._update_in_progress() is True
+
+
 def test_update_in_progress_dead_pid_never_unlinks_persistent_lock(
     monkeypatch,
     tmp_path,

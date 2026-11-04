@@ -45,7 +45,7 @@ def _recoverable_daemon(home: Path, monkeypatch, *, start: str | None = None) ->
         identity, "read_daemon_health",
         lambda *_args, **_kwargs: {"pid": 4321, "version": "0.1.0", "drain": {"state": "active"}},
     )
-    monkeypatch.setattr(control, "process_alive", lambda _pid: True)
+    monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: True)
     return pidfile
 
 
@@ -90,7 +90,7 @@ class RecoverUntrustedDaemonTests:
             identity, "read_daemon_health",
             lambda *_a, **_k: {"pid": 9876, "version": "0.1.0", "drain": {"state": "active"}},
         )
-        monkeypatch.setattr(control, "process_alive", lambda _pid: True)
+        monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: True)
         monkeypatch.setattr(
             control, "terminate", lambda _pid, _start: pytest.fail("stale pidfile process was signalled"),
         )
@@ -392,7 +392,7 @@ class StopDrainedDaemonTests:
     @pytest.mark.parametrize("answer", ["accepted", "unanswered"])
     def test_a_daemon_that_exits_on_request_is_never_signalled(self, monkeypatch, answer):
         monkeypatch.setattr(control, "request_exit", lambda host, port, **_kwargs: answer)
-        monkeypatch.setattr(control, "wait_for_process_exit", lambda pid, timeout_sec: True)
+        monkeypatch.setattr(processes, "wait_for_process_exit", lambda pid, timeout_sec: True)
         monkeypatch.setattr(control, "terminate", lambda *_a: pytest.fail("a self-exiting daemon was signalled"))
 
         assert control.stop_drained_daemon(HOST, PORT, 4321, "start") is True
@@ -403,7 +403,7 @@ class StopDrainedDaemonTests:
     def test_a_daemon_that_did_not_exit_on_request_is_signalled(self, monkeypatch, answer, lingers):
         signalled = []
         monkeypatch.setattr(control, "request_exit", lambda host, port, **_kwargs: answer)
-        monkeypatch.setattr(control, "wait_for_process_exit", lambda pid, timeout_sec: not lingers)
+        monkeypatch.setattr(processes, "wait_for_process_exit", lambda pid, timeout_sec: not lingers)
         monkeypatch.setattr(control, "terminate", lambda pid, start: signalled.append((pid, start)) or True)
 
         assert control.stop_drained_daemon(HOST, PORT, 4321, "start") is True

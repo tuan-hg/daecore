@@ -14,6 +14,7 @@ from pathlib import Path
 from daecore import file_probe, paths
 from daecore.daemon import switching
 from daecore.operations.contract import Authority, Effect
+from daecore.relay_support import processes
 
 #: Every authority a runtime/index pair move exercises: the runtime pointer
 #: and the index generation are replaced, and the relay and launcher seed the
@@ -104,7 +105,7 @@ def request_daemon_stop() -> bool:
             "`daecore restart` and try again"
         )
     if not identity.tcp_alive(host, port):
-        if control.process_alive(record.pid):
+        if processes.pid_is_alive(record.pid):
             raise RuntimeError(
                 f"Daecore pid {record.pid} is still alive without its listener; "
                 "stop it and try again"

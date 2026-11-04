@@ -30,11 +30,11 @@ def _sleeping_child() -> subprocess.Popen:
 def test_process_alive_tracks_a_real_child():
     child = _sleeping_child()
     try:
-        assert control.process_alive(child.pid) is True
+        assert processes.pid_is_alive(child.pid) is True
         child.kill()
         child.wait(timeout=60)
-        assert control.wait_for_process_exit(child.pid, timeout_sec=5.0) is True
-        assert control.process_alive(child.pid) is False
+        assert processes.wait_for_process_exit(child.pid, timeout_sec=5.0) is True
+        assert processes.pid_is_alive(child.pid) is False
     finally:
         child.kill()
         child.wait(timeout=60)
@@ -52,23 +52,23 @@ def test_an_exited_child_no_one_has_waited_on_is_not_alive():
     try:
         child.kill()
         deadline = time.monotonic() + 10.0
-        while control.process_alive(child.pid) and time.monotonic() < deadline:
+        while processes.pid_is_alive(child.pid) and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert control.process_alive(child.pid) is False
+        assert processes.pid_is_alive(child.pid) is False
     finally:
         child.wait()
 
 
 def test_nonpositive_pids_are_never_alive():
-    assert control.process_alive(0) is False
-    assert control.process_alive(-1) is False
+    assert processes.pid_is_alive(0) is False
+    assert processes.pid_is_alive(-1) is False
 
 
 def test_terminate_stops_a_proven_child_and_reports_its_exit():
     child = _sleeping_child()
     try:
         assert control.terminate(child.pid, processes.process_start_token(child.pid)) is True
-        assert control.process_alive(child.pid) is False
+        assert processes.pid_is_alive(child.pid) is False
     finally:
         child.kill()
         child.wait(timeout=60)
@@ -79,7 +79,7 @@ def test_terminate_never_signals_a_process_that_now_holds_the_pid():
     child = _sleeping_child()
     try:
         assert control.terminate(child.pid, processes.process_start_token(os.getpid())) is True
-        assert control.process_alive(child.pid) is True
+        assert processes.pid_is_alive(child.pid) is True
     finally:
         child.kill()
         child.wait(timeout=60)
@@ -89,9 +89,9 @@ def test_terminate_never_signals_a_process_that_now_holds_the_pid():
 def test_terminate_without_a_published_token_only_waits(monkeypatch, start):
     child = _sleeping_child()
     try:
-        monkeypatch.setattr(control, "wait_for_process_exit", lambda pid: not control.process_alive(pid))
+        monkeypatch.setattr(processes, "wait_for_process_exit", lambda pid: not processes.pid_is_alive(pid))
         assert control.terminate(child.pid, start) is False
-        assert control.process_alive(child.pid) is True
+        assert processes.pid_is_alive(child.pid) is True
     finally:
         child.kill()
         child.wait(timeout=60)
@@ -127,22 +127,22 @@ class WindowsProcessObjectTests:
         try:
             proc.wait(timeout=60)
             assert proc.returncode is not None
-            assert control.process_alive(proc.pid) is False
+            assert processes.pid_is_alive(proc.pid) is False
         finally:
             proc.kill()
             proc.wait(timeout=60)
 
     def test_running_process_reads_alive(self):
-        assert control.process_alive(os.getpid()) is True
+        assert processes.pid_is_alive(os.getpid()) is True
 
     def test_pid_that_cannot_exist_reads_dead(self):
-        assert control.process_alive(0x7FFFFFFC) is False
+        assert processes.pid_is_alive(0x7FFFFFFC) is False
 
     def test_a_process_this_client_cannot_inspect_reads_alive(self):
         """ERROR_ACCESS_DENIED means the process exists but a sandboxed client
         cannot open it; the System process (pid 4) is such a process for an
         unelevated user and simply alive for an elevated one."""
-        assert control.process_alive(4) is True
+        assert processes.pid_is_alive(4) is True
 
 
 @pytest.fixture
@@ -154,8 +154,8 @@ def windows_kernel(monkeypatch):
 
     kernel = SimpleNamespace(
         OpenProcess=Mock(return_value=1234), CloseHandle=Mock(return_value=1),
-        WaitForSingleObject=Mock(return_value=0xFFFFFFFF),
-        TerminateProcess=Mock(return_value=1),
+        GetProcessTimes=Mock(return_value=1), WaitForSingleObject=Mock(return_value=0xFFFFFFFF),
+        TerminateProcess=Mock(return_value=1), QueryFullProcessImageNameW=Mock(return_value=0),
     )
     monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: kernel)
     monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel))
@@ -174,7 +174,7 @@ class WindowsApiFailureTests:
         payload = dict(pid=123, host="127.0.0.1", port=12345,
                        config=str(authority_config_path()))
         monkeypatch.setattr(control, "pidfile_record", lambda: SimpleNamespace(kind="current", fields=payload))
-        monkeypatch.setattr(control, "process_alive", lambda pid: True)
+        monkeypatch.setattr(processes, "pid_is_alive", lambda pid: True)
         monkeypatch.setattr(identity, "tcp_alive", lambda *a: True)
         monkeypatch.setattr(control, "daemon_health", lambda *a: dict(
             pid=123, version="test", drain={}, protocol_version=protocol.RELAY_PROTOCOL_VERSION,
@@ -182,7 +182,16 @@ class WindowsApiFailureTests:
         assert control.daemon_trusted("127.0.0.1", 12345, explicit_url=False, adopt_compatible=True)
         windows_kernel.OpenProcess.assert_called_once_with(0x1000, False, 123)
 
+    @pytest.mark.parametrize(("error", "alive"), [(87, False), (5, True), (8, True)],
+                             ids=["no such process", "access denied", "another failure"])
+    def test_only_a_pid_the_system_says_is_gone_reads_dead(self, monkeypatch, windows_kernel, error, alive):
+        import ctypes
+
+        windows_kernel.OpenProcess.return_value = 0
+        monkeypatch.setattr(ctypes, "get_last_error", lambda: error)
+        assert processes.pid_is_alive(123) is alive
+
     def test_undecidable_wait_stays_on_the_alive_side(self, windows_kernel):
-        assert control.process_alive(123) is True
+        assert processes.pid_is_alive(123) is True
         windows_kernel.WaitForSingleObject.assert_called_once_with(1234, 0)
         windows_kernel.CloseHandle.assert_called_once_with(1234)

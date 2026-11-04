@@ -135,9 +135,6 @@
   "_handle_worker_request",
   "_worker_main"
  ],
- "daecore.observability.mcp_connections": [
-  "_pid_alive"
- ],
  "daecore.operations.registry": [
   "_checked_while_disabled_policy",
   "_permits"

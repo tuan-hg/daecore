@@ -15,6 +15,15 @@ Notable changes to Daecore are recorded here. The format follows
   `DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` applies to both. A timeout record now
   names the step the call was stuck on.
 
+- **Changed: every part of Daecore agrees whether a process is running
+  (2026-11-04).** Status, the relay, index builds and the connection list each
+  had their own check, and they could disagree. A process now counts as gone
+  only when the system confirms it exited. So `daecore status` stops showing a
+  daemon that exited while another program held on to it, and an update whose
+  owner exited stops looking in progress. A process Daecore may not inspect
+  counts as running, so a restricted client waits instead of acting as if it
+  had stopped.
+
 - **Fixed: Linux keeps recognizing a running process when the clock changes
   (2026-11-04).** A Linux start time depended on the wall clock, so correcting
   the clock could make a live service or model process look like a different

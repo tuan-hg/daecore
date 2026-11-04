@@ -1,4 +1,4 @@
-"""Daemon process control: liveness, identity, replacement, and spawn.
+"""Daemon process control: identity, replacement, and spawn.
 
 One owner decides whether the process bound on the daemon endpoint is this
 installation's daemon, asks it to drain, terminates it, waits for it to
@@ -168,188 +168,10 @@ def _env_get(name: str):
     return envconf.get(name)
 
 
-# === Process liveness =========================================================
-
-
 def _paths_match(left: str | Path, right: str | Path) -> bool:
     """``paths_equal`` over user-expanded spellings: pidfiles, PYTHONPATH
     entries, and configuration identities may carry ``~``."""
     return paths_equal(Path(left).expanduser(), Path(right).expanduser())
-
-
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-_SYNCHRONIZE = 0x00100000
-_WAIT_OBJECT_0 = 0x00000000
-_WAIT_TIMEOUT = 0x00000102
-
-
-def _open_windows_process(pid: int, access: int):
-    """Best-effort Windows process handle plus the OpenProcess error code.
-
-    ``access`` is the caller's exact right set: a handle used only to read a
-    property needs less than one that will be waited on, and each caller keeps
-    the narrowest mask that answers its own question.
-    """
-    if os.name != "nt":
-        return None, None
-    try:
-        import ctypes
-    except ImportError:
-        return None, None
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    handle = kernel32.OpenProcess(access, False, pid)
-    if handle:
-        return handle, 0
-    return None, ctypes.get_last_error()
-
-
-def _windows_process_handle(pid: int):
-    """Query-only Windows process handle for executable lookup."""
-    handle, _error = _open_windows_process(pid, _PROCESS_QUERY_LIMITED_INFORMATION)
-    return handle
-
-
-def _windows_liveness_handle_with_error(pid: int):
-    """Waitable Windows process handle plus the OpenProcess error code.
-
-    SYNCHRONIZE rides along with the query right because deciding liveness
-    requires waiting on the process object, not merely opening it.
-    """
-    return _open_windows_process(
-        pid, _PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE
-    )
-
-
-def _close_windows_handle(handle) -> None:
-    if os.name == "nt" and handle:
-        import ctypes
-        ctypes.windll.kernel32.CloseHandle(handle)
-
-
-def _windows_process_object_exited(handle) -> bool | None:
-    """Whether a waitable process handle is signaled (the process exited).
-
-    Returns None when the wait itself could not decide, which the caller must
-    treat as unknown rather than as either verdict.
-    """
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    kernel32.WaitForSingleObject.restype = wintypes.DWORD
-    result = kernel32.WaitForSingleObject(handle, 0)
-    if result == _WAIT_OBJECT_0:
-        return True
-    if result == _WAIT_TIMEOUT:
-        return False
-    return None
-
-
-# The kernel's process table, shared by the two readers below.
-_PROCESS_TABLE = Path("/proc")
-
-
-def process_alive(pid: int) -> bool:
-    """Return true when ``pid`` is currently alive without killing it.
-
-    Windows keeps a process object -- and its pid -- valid while any handle to
-    it remains open, so ``OpenProcess`` succeeding proves only that the pid is
-    still addressable, not that the process still runs. The wait below is what
-    separates the two: a signaled process object has already exited.
-
-    POSIX needs the same separation for a different reason: ``os.kill(pid,
-    0)`` keeps succeeding for a child that has exited and not yet been
-    reaped, so a daemon this process spawned would read as running forever
-    once it stopped, and termination would report failure after stopping it.
-
-    Undecidable answers stay on the conservative side and report alive.
-    Reporting a live daemon as dead would let a second one spawn past the
-    pidfile ownership check; reporting a dead one as alive only costs a wait.
-    ``ERROR_ACCESS_DENIED`` means the process exists but a sandboxed client
-    cannot inspect it: treated as live so the pidfile interpreter and config
-    checks decide whether the daemon is trusted.
-    """
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        handle, error = _windows_liveness_handle_with_error(pid)
-        if not handle:
-            return error == 5
-        try:
-            exited = _windows_process_object_exited(handle)
-        finally:
-            _close_windows_handle(handle)
-        return exited is not True
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return not _exited_unreaped(pid)
-
-
-def _exited_unreaped(pid: int) -> bool:
-    """Whether the process table reports this pid as exited but not reaped.
-
-    Only a definite answer counts: where the table is unreadable, or an entry
-    is not the shape this expects, the conservative answer above stands. A
-    platform without this table keeps the previous behaviour, so a caller
-    there still waits out its timeout rather than acting on a guess. The name
-    in an entry can carry spaces and parentheses of its own, so the state code
-    is read from the last closing parenthesis rather than by counting fields.
-    """
-    try:
-        entry = (_PROCESS_TABLE / str(pid) / "stat").read_text(
-            encoding="ascii", errors="replace",
-        )
-    except OSError:
-        return False
-    # The executable name sits in parentheses and may itself contain spaces
-    # and parentheses, so the state code follows the LAST closing one.
-    _, closed, rest = entry.rpartition(")")
-    fields = rest.split()
-    return bool(closed) and bool(fields) and fields[0] == "Z"
-
-
-def _process_executable(pid: int) -> str | None:
-    """Best-effort executable path lookup for the daemon process."""
-    if os.name == "nt":
-        handle = _windows_process_handle(pid)
-        if not handle:
-            return None
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            size = wintypes.DWORD(32768)
-            buffer = ctypes.create_unicode_buffer(size.value)
-            ok = ctypes.windll.kernel32.QueryFullProcessImageNameW(
-                handle,
-                0,
-                buffer,
-                ctypes.byref(size),
-            )
-            return buffer.value if ok else None
-        finally:
-            _close_windows_handle(handle)
-
-    proc_exe = _PROCESS_TABLE / str(pid) / "exe"
-    try:
-        return os.readlink(proc_exe)
-    except OSError:
-        return None
-
-
-def wait_for_process_exit(pid: int, timeout_sec: float = 3.0) -> bool:
-    """Poll until a process exits."""
-    deadline = time.monotonic() + timeout_sec
-    while time.monotonic() < deadline:
-        if not process_alive(pid):
-            return True
-        time.sleep(0.1)
-    return not process_alive(pid)
 
 
 # === Runtime identity =========================================================
@@ -488,7 +310,7 @@ def _pidfile_claims_daemon(
         or claimed_port != port
     ):
         return False
-    if not process_alive(pid):
+    if not processes.pid_is_alive(pid):
         return False
     if health is not None:
         try:
@@ -498,7 +320,7 @@ def _pidfile_claims_daemon(
         if health_pid != pid:
             return False
 
-    executable = pidfile.get("python_executable") or _process_executable(pid)
+    executable = pidfile.get("python_executable") or processes.process_executable(pid)
     if executable and not _same_python_environment(str(executable)):
         return False
 
@@ -626,7 +448,7 @@ def owned_daemon_pid(
             return None
         if health_pid != pid:
             return None
-    if not process_alive(pid):
+    if not processes.pid_is_alive(pid):
         return None
     return pid
 
@@ -815,7 +637,7 @@ def stop_drained_daemon(host: str, port: int, pid: int, start: str | None) -> bo
     have received it; one the daemon declined is signalled at once.
     """
     if (request_exit(host, port, expected_pid=pid) in {"accepted", "unanswered"}
-            and wait_for_process_exit(pid, EXIT_REQUEST_GRACE_SEC)):
+            and processes.wait_for_process_exit(pid, EXIT_REQUEST_GRACE_SEC)):
         return True
     return terminate(pid, start)
 
@@ -829,7 +651,7 @@ def terminate(pid: int, start: str | None) -> bool:
     Without a token the PID cannot be pinned, so its exit is only awaited.
     """
     if not processes.valid_process_start_token(start):
-        return wait_for_process_exit(pid)
+        return processes.wait_for_process_exit(pid)
     return processes.stop_process(pid, start, timeout=3.0)
 
 
@@ -1438,7 +1260,6 @@ __all__ = [
     'peer_spawn_wait_timeout',
     'pidfile_path',
     'pidfile_record',
-    'process_alive',
     'recover_untrusted_daemon',
     'request_exit',
     'request_replacement',
@@ -1452,5 +1273,4 @@ __all__ = [
     'wait_for_daemon',
     'wait_for_endpoint_down',
     'wait_for_peer_daemon',
-    'wait_for_process_exit',
 ]

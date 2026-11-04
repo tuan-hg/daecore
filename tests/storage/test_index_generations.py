@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -912,6 +914,33 @@ def test_manual_build_priority_fence_lifecycle(monkeypatch, tmp_path):
         # build runs the same pipeline without self-cancelling.
         assert gens.manual_build_priority_requested_by_other() is False
     assert not gens.build_priority_path().exists()
+
+
+def _build_fence_owned_by(monkeypatch, tmp_path, pid):
+    import json as _json
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.storage.index import generations as gens
+
+    gens.build_priority_path().parent.mkdir(parents=True, exist_ok=True)
+    gens.build_priority_path().write_text(
+        _json.dumps({'schema': 1, 'pid': pid, 'reason': 'x', 'created_at': 0}), encoding='utf-8',
+    )
+    return gens
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='a Windows process object outlives its exit')
+def test_a_build_fence_whose_owner_exited_is_inactive_while_a_handle_keeps_its_pid(monkeypatch, tmp_path):
+    owner = subprocess.Popen([sys.executable, '-c', 'pass'])
+    owner.wait(timeout=60)
+    gens = _build_fence_owned_by(monkeypatch, tmp_path, owner.pid)
+    assert gens.manual_build_priority_requested_by_other() is False
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='the System process refuses inspection')
+def test_a_build_fence_whose_owner_cannot_be_inspected_stays_active(monkeypatch, tmp_path):
+    gens = _build_fence_owned_by(monkeypatch, tmp_path, 4)
+    assert gens.manual_build_priority_requested_by_other() is True
 
 
 def test_manual_build_priority_foreign_and_stale_owners(monkeypatch, tmp_path):

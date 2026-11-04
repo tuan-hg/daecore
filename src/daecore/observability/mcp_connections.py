@@ -16,9 +16,12 @@ from typing import Any
 from daecore.observability.event_log import append_mcp_event
 from daecore.path_lock import serialized_path
 from daecore.paths import home
+from daecore.relay_support import processes
 
 _STATE_FILE = 'mcp_connections.json'
 _RECENT_LIMIT = 100
+# The programs that open a connection on Windows.
+_LAUNCHER_PROGRAMS = frozenset({'daecore-mcp.exe', 'daecore.exe', 'python.exe', 'pythonw.exe'})
 
 
 class ContinuityKind(str, Enum):
@@ -225,7 +228,7 @@ def _prune_dead_active(state: dict[str, Any], *, closed_at: str | None = None) -
         pid = row.get('launcher_pid')
         if not isinstance(pid, int) or pid <= 0:
             continue
-        if _pid_alive(pid):
+        if _launcher_running(pid):
             continue
         closed_row = dict(row)
         closed_row.setdefault('connection_id', connection_id)
@@ -242,51 +245,19 @@ def _prune_dead_active(state: dict[str, Any], *, closed_at: str | None = None) -
     return changed
 
 
-def _pid_alive(pid: int) -> bool:
-    if os.name == 'nt':
-        return _pid_alive_windows(pid)
-    try:
-        os.kill(pid, 0)
-        return True
-    except PermissionError:
-        return True
-    except OSError:
+def _launcher_running(pid: int) -> bool:
+    """Whether the launcher that opened a connection may still run.
+
+    A Windows pid is soon reused, so a running one must also still be a program
+    that launches Daecore. A program that cannot be read proves neither, and
+    the connection stays open.
+    """
+    if not processes.pid_is_alive(pid):
         return False
-
-
-def _pid_alive_windows(pid: int) -> bool:
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    open_process = kernel32.OpenProcess
-    open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    open_process.restype = wintypes.HANDLE
-    close_handle = kernel32.CloseHandle
-    close_handle.argtypes = [wintypes.HANDLE]
-    close_handle.restype = wintypes.BOOL
-
-    process_query_limited_information = 0x1000
-    handle = open_process(process_query_limited_information, False, pid)
-    if not handle:
-        return False
-    try:
-        query_full_process_image_name = kernel32.QueryFullProcessImageNameW
-        query_full_process_image_name.argtypes = [
-            wintypes.HANDLE,
-            wintypes.DWORD,
-            wintypes.LPWSTR,
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        query_full_process_image_name.restype = wintypes.BOOL
-        size = wintypes.DWORD(32768)
-        buffer = ctypes.create_unicode_buffer(size.value)
-        if not query_full_process_image_name(handle, 0, buffer, ctypes.byref(size)):
-            return False
-        image_name = Path(buffer.value).name.lower()
-        return image_name in {'daecore-mcp.exe', 'daecore.exe', 'python.exe', 'pythonw.exe'}
-    finally:
-        close_handle(handle)
+    if os.name != 'nt':
+        return True
+    executable = processes.process_executable(pid)
+    return executable is None or Path(executable).name.lower() in _LAUNCHER_PROGRAMS
 
 
 def _utc_now() -> str:

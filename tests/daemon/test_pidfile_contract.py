@@ -20,6 +20,7 @@ from daecore.daemon.pidfile import (
     transition_state,
     write_pidfile,
 )
+from daecore.relay_support import processes
 from tests._helpers.daemon_tls import fixture_certificate
 
 
@@ -309,7 +310,7 @@ class CrossReaderTrustTests:
             }),
             encoding='utf-8',
         )
-        monkeypatch.setattr(control, 'process_alive', lambda _pid: True)
+        monkeypatch.setattr(processes, 'pid_is_alive', lambda _pid: True)
         monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: True)
         monkeypatch.setattr(
             identity, 'read_daemon_health',
@@ -335,7 +336,7 @@ class CrossReaderTrustTests:
         (tmp_path / 'daemon.pid').write_text(
             json.dumps(document()), encoding='utf-8',
         )
-        monkeypatch.setattr(control, 'process_alive', lambda _pid: True)
+        monkeypatch.setattr(processes, 'pid_is_alive', lambda _pid: True)
         monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: True)
         monkeypatch.setattr(
             identity, 'read_daemon_health',

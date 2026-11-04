@@ -921,7 +921,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
     from daecore.daemon import process_control as _control
     from daecore.daemon.pidfile import read_pidfile as _read_record
     from daecore.paths import paths_equal
-    from daecore.relay_support import identity
+    from daecore.relay_support import identity, processes
 
     try:
         record = _read_record(pidfile)
@@ -940,7 +940,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
 
     # Process liveness is process control's verdict, so this gate and the
     # launcher agree on whether an exited-but-still-referenced pid is dead.
-    if not _control.process_alive(pid):
+    if not processes.pid_is_alive(pid):
         return None  # stale pidfile — clean start
 
     # Check interpreter match against THIS process: a serve that reached

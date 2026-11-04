@@ -191,36 +191,8 @@ class _WindowsPidProcess:
         self.pid = pid
 
     def poll(self) -> int | None:
-        if os.name != "nt":
-            return None
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.OpenProcess.argtypes = [
-                wintypes.DWORD,
-                wintypes.BOOL,
-                wintypes.DWORD,
-            ]
-            kernel32.OpenProcess.restype = wintypes.HANDLE
-            kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-            kernel32.WaitForSingleObject.restype = wintypes.DWORD
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel32.CloseHandle.restype = wintypes.BOOL
-            handle = kernel32.OpenProcess(0x00100000, False, self.pid)
-            if not handle:
-                # ERROR_INVALID_PARAMETER means the PID no longer exists.
-                return 0 if ctypes.get_last_error() == 87 else None
-            try:
-                wait = kernel32.WaitForSingleObject(handle, 0)
-                return 0 if wait == 0 else None
-            finally:
-                kernel32.CloseHandle(handle)
-        except (AttributeError, OSError, TypeError, ValueError):
-            # An unverifiable child is treated as running: never double-spawn.
-            return None
-
+        # An unverifiable child reads as running: never double-spawn.
+        return None if os.name != "nt" or processes.pid_is_alive(self.pid) else 0
 
 
 def relay_artifact_path() -> Path:
