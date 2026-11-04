@@ -58,7 +58,7 @@ def _open_store():
 
 
 def test_converted_memory_is_searchable_and_inspectable(homes, transferred) -> None:
-    from daecore.memory.evidence_inspection import inspect_evidence
+    from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
     from daecore.memory.records.continuity_provenance import (
         CONTINUITY_PROVENANCE_KEY,
         describe_continuity_provenance,
@@ -72,7 +72,7 @@ def test_converted_memory_is_searchable_and_inspectable(homes, transferred) -> N
         try:
             hits = search_memory(store, 'cold index rebuilds verified read')
             assert target in {hit.record.id for hit in hits}
-            payload = inspect_evidence(target, store=store, include_bodies=True)
+            payload = inspect_evidence(target, store=store, options=InspectionOptions(include_bodies=True))
         finally:
             store.close()
 

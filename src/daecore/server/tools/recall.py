@@ -285,8 +285,7 @@ def recall(
         return _invalid_request(str(e), started=t0)
     # One calendar selects this request's dates and shows its times.
     calendar = process_calendar()
-    execution = execute_search(request, focus=resolved_focus, selection_calendar=calendar,
-                               display_calendar=calendar)
+    execution = execute_search(request, selection_calendar=calendar, display_calendar=calendar)
     if not execution.response.ok:
         return _recall_error(str(execution.response.code), str(execution.response.error), started=t0,
                              retryable=bool(execution.response.retryable))

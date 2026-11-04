@@ -1,0 +1,327 @@
+"""The evidence one memory retains: its record, events, lifecycle, history and bodies."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from daecore.classifier_inputs import input_digest, memory_input
+from daecore.memory._inspection_contract import events_cursor, label_payload
+from daecore.memory.correction import first_recorded_at
+from daecore.memory.correction_state import retirement_review
+from daecore.memory.records.citations import citations_revision_for
+from daecore.memory.records.continuity_provenance import (
+    CONTINUITY_PROVENANCE_KEY,
+    CONTINUITY_TRANSFER_SUBTYPE,
+    describe_continuity_provenance,
+)
+from daecore.memory.records.contracts import (
+    ANNOTATIONS_KEY,
+)
+from daecore.memory.records.coordinates import governance as _governance
+from daecore.memory.records.lifecycle import (
+    AUTO_PROMOTION_DISTINCT_DATES,
+    derive_lifecycle,
+    stamp_lifecycle,
+)
+from daecore.memory.records.origin_rights import memory_date
+from daecore.memory.records.schema import MemoryRecord
+from daecore.time_utils import format_time
+
+_EVENTS_PAGE_MAX = 200
+_MIRRORED_HISTORY = {
+    # Mirrored records (imported): the external source owns any history,
+    # and they carry no Daecore lifecycle at all. Owned annotations
+    # survive on the record itself; no revision chain is fabricated.
+    'lifecycle': None,
+    'delivered_queries': None,
+    'lineage': None,
+    'lineage_note': (
+        'mirrored record — the external source owns content history and '
+        'liveness; local notes appear in annotations'
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryView:
+    """What one memory inspection shows, and as of when."""
+
+    contract: str | None
+    classifier_installed: bool
+    now: datetime
+    events_limit: int
+    events_offset: int
+    delivered_limit: int
+    include_bodies: bool = False
+    show: Callable | None = None
+    lineage_after: int | None = None
+    citations: Any = None
+    names_factory: Callable | None = None
+
+
+def _time_text(value) -> str | None:
+    return format_time(value) if value is not None else None
+
+
+def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
+    """One memory's retained evidence, read from ``store``, a single snapshot."""
+    from daecore.memory.consent import consent_state
+    from daecore.memory.policy import record_is_consented
+    from daecore.memory.read_facts import MemoryRead
+
+    record = observation.record
+    names = view.names_factory(store) if view.names_factory is not None else None
+    # One indexed read serves the events page and detailed lifecycle history.
+    # Recall uses materialized labels and does not read these events.
+    events = store.subject_events_for_record(record.id)
+    state = None
+    if record.is_owned:
+        state = derive_lifecycle(created_at=record.created_at, events=events, now=view.now)
+        stamp_lifecycle(record, state)
+    payload: dict[str, Any] = {
+        'kind': 'evidence_inspection',
+        'id': record.id,
+        'lane': 'owned_memory' if record.is_owned else 'mirrored_memory',
+        'record': {
+            **_record_payload(record, show=view.show),
+            'memory_revision': observation.memory_revision,
+            **(label_payload(store, input_digest(memory_input(record.content)), contract=view.contract)
+               if view.classifier_installed else {}),
+        },
+        'events': _events_payload(events, record.id, view),
+    }
+    consent = consent_state()
+    read = MemoryRead(store, citations=view.citations, names=names,
+                      admit=lambda item: record_is_consented(item, consent))
+    payload['read_facts'] = read.facts(observation)
+    payload['names'] = read.names_details(record)
+    payload['read_state'] = [observation.memory_revision]
+    payload['annotations'] = _annotations_payload(record)
+    payload.update(_owned_history(store, observation, read=read, state=state, view=view, consent=consent)
+                   if record.is_owned else _MIRRORED_HISTORY)
+    return payload
+
+
+def _record_payload(record: MemoryRecord, *, show=None) -> dict[str, Any]:
+    """Exact per-revision record evidence, typed by axis; ``show`` renders times in its sentences."""
+    return {
+        **memory_date(record.origin, record.created_at, record.metadata),
+        'id': record.id,
+        'incarnation_id': record.incarnation_id,
+        'revision_identity': record.correction_revision_identity,
+        'current': record.is_current,
+        'content': record.content,
+        'origin': record.origin.value,
+        'origin_subtype': record.origin_subtype,
+        'governance': _governance(record.origin).value,
+        'workspace_id': record.workspace_id,
+        'created_at': _time_text(record.created_at),
+        # The earliest date corrections carried from the memories it replaced.
+        'first_recorded_at': _time_text(first_recorded_at(record)) if record.created_at else None,
+        'updated_at': _time_text(record.updated_at),
+        'invalid_at': _time_text(record.invalid_at),
+        'linked_memory_ids': list(record.linked_memory_ids),
+        'provenance': dict(record.evidence),
+        'citations': [dict(entry) for entry in record.citations],
+        'citations_revision': citations_revision_for(record) if record.is_owned else None,
+        'metadata': {key: value for key, value in record.metadata.items()
+                     if key != ANNOTATIONS_KEY},
+        'continuity': _continuity_payload(record, show=show),
+    }
+
+
+def _continuity_payload(record: MemoryRecord, *, show=None) -> dict[str, Any] | None:
+    """Explain a memory that came from another device, in plain words.
+
+    Owned memory converted by a continuity transfer looks exactly like memory
+    written here, because that is what it is. The description says where the
+    wording came from without implying a source anyone could still sync,
+    correct, or reconnect.
+    """
+    provenance = (record.metadata or {}).get(CONTINUITY_PROVENANCE_KEY)
+    if not isinstance(provenance, dict):
+        return None
+    converted = record.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE
+    return {
+        'converted': converted,
+        'kinds': list(provenance.get('kinds') or ()),
+        'first_seen_at': provenance.get('first_seen_at'),
+        'last_seen_at': provenance.get('last_seen_at'),
+        'combined': provenance.get('combined'),
+        'summary': describe_continuity_provenance(provenance, converted=converted, show=show),
+    }
+
+
+def _annotations_payload(record: MemoryRecord) -> dict[str, Any]:
+    """Every note in full: its ``note_id``, current ``revision``, text, and
+    who last wrote it and when. A note keeps no earlier versions."""
+    from daecore.memory.records.annotations import active_annotations
+
+    active = active_annotations(record)
+    return {'active': active, 'active_total': len(active)}
+
+
+def _events_payload(events, memory_id: str, view: MemoryView) -> dict[str, Any]:
+    """Typed events in durable append order, including received history."""
+    rows = events if view.classifier_installed else [
+        event for event in events if event.event_type not in {'classified', 'restamped'}
+    ]
+    limit = max(1, min(int(view.events_limit), _EVENTS_PAGE_MAX))
+    offset = max(0, int(view.events_offset))
+    page = rows[offset:offset + limit]
+    next_offset = offset + len(page)
+    return {
+        'total': len(rows),
+        'returned': len(page),
+        'rows': [event.to_dict() for event in page],
+        'continuation': (
+            events_cursor(memory_id, offset=next_offset, classifier_installed=view.classifier_installed)
+            if next_offset < len(rows)
+            else None
+        ),
+    }
+
+
+def _owned_history(store, observation, *, read, state, view: MemoryView, consent) -> dict[str, Any]:
+    """What only owned memory has: retirement, lifecycle, deliveries and its correction chain."""
+    record = observation.record
+    history = _retirement_sections(store, observation)
+    history['lifecycle'] = _lifecycle_payload(record, now=view.now, state=state)
+    history['delivered_queries'] = _delivered_queries_payload(store, record.id, limit=view.delivered_limit)
+    count = store.predecessor_count(record.id, consent=consent)
+    successor = _visible_successor(store, record, read)
+    history['related_bodies_total'] = count + int(successor is not None)
+    if 'retirement' in history and successor is None:
+        history['retirement'].pop('replaced_by', None)
+    if view.lineage_after is not None:
+        lineage = read.lineage(record, after=view.lineage_after)
+        # Lineage pages stay valid while this memory and its relationships are unchanged.
+        history['read_state'] = [observation.memory_revision, lineage.pop('membership')]
+        history['lineage'] = lineage
+    if view.include_bodies:
+        history.update(_related_bodies(store, record, successor, count=count, consent=consent))
+    return history
+
+
+def _retirement_sections(store, observation) -> dict[str, Any]:
+    review = retirement_review(store, observation)
+    if not observation.record.is_current:
+        return {'retirement': review.facts}
+    if review.facts.get('adoption') is not None:
+        return {'adoption': review.facts['adoption']}
+    return {}
+
+
+def _visible_successor(store, record: MemoryRecord, read):
+    """The memory that replaced ``record``, when this read may show it as such."""
+    from daecore.memory.records.succession import successor_matches
+
+    successor = store.observe_record(record.superseded_by) if record.superseded_by else None
+    if successor is not None and (not successor_matches(record, successor.record)
+                                  or not read.admit(successor.record) or successor.record.pending_winner_for):
+        return None
+    return successor
+
+
+def _related_bodies(store, record: MemoryRecord, successor, *, count: int, consent) -> dict[str, Any]:
+    """Bodies stay exact for correction and audit diffing. The CLI reads
+    them whole; the MCP adapter pages this fresh set by body identity."""
+    related = [store.observe_record(identity)
+               for identity in store.predecessor_ids(record.id, after='', limit=count, consent=consent)]
+    if successor is not None:
+        related.append(successor)
+    related = [observed for observed in related if observed is not None]
+    return {
+        'expanded_bodies': dict(sorted((observed.record.id, observed.record.content) for observed in related)),
+        'body_dates': {
+            observed.record.id: memory_date(observed.record.origin, observed.record.created_at,
+                                            observed.record.metadata)
+            for observed in related
+        },
+        'memory_revisions': {observed.record.id: observed.memory_revision for observed in related},
+    }
+
+
+def _delivered_queries_payload(store, memory_id: str, *, limit: int) -> dict[str, Any]:
+    """Bounded newest delivered queries plus their exact retained count.
+
+    An occurrence proves the daemon completed its response write, not that
+    the host received or used it. ``lifecycle_credit`` marks the top-ten
+    links that earned a qualifying return event;
+    a lower-ranked link is retained evidence without credit.
+    """
+    empty = {'total': 0, 'returned': 0, 'truncated': False, 'rows': []}
+    reader = getattr(store, 'query_occurrences_for_record', None)
+    if not callable(reader):
+        return empty
+    try:
+        rows = reader(memory_id, limit=limit)
+        counter = getattr(store, 'query_occurrence_count_for_record', None)
+        total = int(counter(memory_id)) if callable(counter) else len(rows)
+    except Exception:  # noqa: BLE001 — inspection degrades, never breaks
+        return {**empty, 'unavailable': True}
+    return {
+        'total': total,
+        'returned': len(rows),
+        'truncated': total > len(rows),
+        'rows': rows,
+    }
+
+
+def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | None:
+    """The derived lifecycle state with the exact evidence behind it.
+
+    The record is stamped from ``state``, the one event-derived lifecycle,
+    before this runs, so every value here is that derivation or computed from
+    it plus the clock — never a separate authority. ``basis_event_*`` names
+    the exact qualifying event the current deadline runs from, so the
+    derivation is inspectable rather than asserted. Its fields keep their
+    stored form, and its sentences name the fields that hold their times
+    rather than repeating them, so every reader shows each time once.
+    """
+    if record.tier_mode is None:
+        return None
+    tier = record.effective_tier(now)
+    attention = record.attention_state(now)
+    return {
+        'effective_tier': tier.value if tier else None,
+        'attention': attention.value if attention else None,
+        'dormant_at': _time_text(record.dormant_at),
+        'auto_long_until': _time_text(record.auto_long_until),
+        'basis_event_id': record.dormancy_basis_event_id,
+        'basis_event_type': record.dormancy_basis_event_type,
+        'basis_event_at': _time_text(record.dormancy_basis_event_at),
+        'policy_id': record.lifecycle_policy_id,
+        'credited_deliveries': state.credited_deliveries,
+        'last_credited_at': _time_text(state.last_credited_at),
+        'attention_reason': _attention_reason(attention),
+        'tier_reason': _tier_reason(record, attention, now=now, state=state),
+        'basis_reason': (
+            'latest qualifying lifecycle anchor is '
+            f'{record.dormancy_basis_event_type} (basis_event_at)'
+        ),
+    }
+
+
+def _attention_reason(attention) -> str:
+    if attention is None:
+        return 'no owned-memory attention lifecycle applies'
+    if attention.value == 'active':
+        return 'active: inspection time is before the stored dormancy boundary (dormant_at)'
+    return 'dormant: inspection time is on or after the stored dormancy boundary (dormant_at)'
+
+
+def _tier_reason(record: MemoryRecord, attention, *, now, state) -> str:
+    if record.auto_long_until is not None and now < record.auto_long_until:
+        return 'long-term automatically through auto_long_until, from recurring delivery evidence'
+    if attention is not None and attention.value == 'dormant':
+        return ('short-term automatically; dormant, so the next qualifying event '
+                'opens a new active period and promotion evidence starts again')
+    return ('short-term automatically; credited on '
+            f'{state.active_period_credited_days} distinct UTC day(s) in the '
+            f'current active period, {AUTO_PROMOTION_DISTINCT_DATES} promote')
+
+
+__all__ = ['MemoryView', 'inspect_memory']

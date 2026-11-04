@@ -1,6 +1,9 @@
 """Shared, fail-soft observations for retrieval serving."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any
+
 from daecore.server.lifecycle import get_context
 
 CORPUS_EMBEDDER_UNAVAILABLE = 'corpus_embedder_unavailable'
@@ -8,6 +11,55 @@ CORPUS_INDEX_UNAVAILABLE = 'corpus_index_unavailable'
 MEMORY_EMBEDDER_UNAVAILABLE = 'memory_embedder_unavailable'
 MEMORY_INDEX_UNAVAILABLE = 'memory_index_unavailable'
 RERANK_DEGRADED = 'rerank_degraded'
+
+
+@dataclass(frozen=True, slots=True)
+class SearchFaults:
+    """What reduced one search, and what each fault means for its reply."""
+
+    embedder: str | None = None
+    corpus_index: str | None = None
+    memory_index: str | None = None
+    rerank: object | None = None
+
+    @property
+    def clear(self) -> bool:
+        return all(fault is None for fault in (self.embedder, self.corpus_index, self.memory_index, self.rerank))
+
+    @property
+    def _rerank_code(self) -> str:
+        return str(getattr(self.rerank, 'code', RERANK_DEGRADED))
+
+    def notices(self, memory_context: dict[str, Any]) -> list[dict[str, Any]]:
+        from daecore.server.notices import tool_notice
+
+        notices = [tool_notice(fault) for fault in (self.embedder, self.corpus_index) if fault]
+        if self.rerank is not None:
+            notices.append({'code': self._rerank_code, 'message': str(getattr(self.rerank, 'message', RERANK_DEGRADED))})
+        if memory_context.get('degraded'):
+            notices.append(tool_notice('memory_channel_degraded', reason=memory_context.get('degradation_reason')))
+        return notices
+
+    def channels(self, items: list[dict[str, Any]], *, corpus_attempted: bool,
+                 memory_context: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """What each channel was asked for, delivered and, first of all, lost to."""
+        corpus = [fault for fault in (self.embedder, self.corpus_index)
+                  if fault in {CORPUS_EMBEDDER_UNAVAILABLE, CORPUS_INDEX_UNAVAILABLE}]
+        memory = [str(memory_context.get('degradation_reason'))] if memory_context.get('degraded') else []
+        shared = [] if self.rerank is None else [self._rerank_code]
+        return {
+            'corpus': _channel(items, 'corpus', corpus_attempted, [*corpus, *shared]),
+            'memory': _channel(items, 'memory', bool(memory_context.get('attempted')), [*memory, *shared]),
+        }
+
+
+def _channel(items: list[dict[str, Any]], name: str, attempted: bool, faults: list[str]) -> dict[str, Any]:
+    return {
+        'attempted': attempted,
+        'delivered': sum(item['channel'] == name for item in items),
+        'degraded': attempted and bool(faults),
+        'reason': faults[0] if attempted and faults else None,
+    }
 
 
 def embed_query_or_degrade(
@@ -57,6 +109,7 @@ __all__ = [
     'MEMORY_EMBEDDER_UNAVAILABLE',
     'MEMORY_INDEX_UNAVAILABLE',
     'RERANK_DEGRADED',
+    'SearchFaults',
     'embed_query_or_degrade',
     'optional_observation',
 ]

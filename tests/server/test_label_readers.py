@@ -12,6 +12,7 @@ import pytest
 
 from daecore.classifier_inputs import input_digest
 from daecore.memory.evidence_inspection import (
+    InspectionOptions,
     classification_state,
     inspect_evidence,
 )
@@ -274,18 +275,18 @@ def test_inspection_label_lookup_uses_exact_bytes_and_current_contract(rows, mon
         return SqlcipherBackend.facet_labels(rows.backend, digests, contract=contract)
 
     for index, record in enumerate(rows.records):
-        payload = inspect_evidence(record.id, store=inspection_store(record, lookup), classifier_installed=True)['record']
+        payload = inspect_evidence(record.id, store=inspection_store(record, lookup), options=InspectionOptions(classifier_installed=True))['record']
         assert payload['classification'] == ('complete' if index == 0 else 'pending')
         assert payload['content_types'] == (['decision'] if index == 0 else None)
         assert not {'content_type', 'facet_confidence', 'declared_types', 'declared_by'} & payload.keys()
     # Memory identity normalizes CRLF; the classifier's exact input does not.
     record = make_record(rows.records[0].content.replace('\r\n', '\n'))
     assert record.id == rows.records[0].id
-    payload = inspect_evidence(record.id, store=inspection_store(record, lookup), classifier_installed=True)['record']
+    payload = inspect_evidence(record.id, store=inspection_store(record, lookup), options=InspectionOptions(classifier_installed=True))['record']
     assert payload['classification'] == 'pending' and payload['facet_posteriors'] is None
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: None)
     record = rows.records[0]
-    unavailable = inspect_evidence(record.id, store=inspection_store(record, lookup), classifier_installed=True)['record']
+    unavailable = inspect_evidence(record.id, store=inspection_store(record, lookup), options=InspectionOptions(classifier_installed=True))['record']
     assert unavailable['classification'] == 'unavailable' and unavailable['content_types'] is None
 
 
@@ -300,7 +301,7 @@ def test_corpus_inspection_reads_labels_without_reading_a_memory_record(rows, re
 
     store = SimpleNamespace(get=lambda _: pytest.fail('a passage is not a canonical memory record'), facet_labels=lookup)
     for index in (0, 1):
-        payload = inspect_evidence(rows.passages[index], index_conn=rows.conn, store=store, classifier_installed=True)
+        payload = inspect_evidence(rows.passages[index], index_conn=rows.conn, store=store, options=InspectionOptions(classifier_installed=True))
         occurrence = payload['occurrence']
         assert occurrence['content'] == rows.records[index].content
         assert occurrence['content_types'] == (['decision'] if readable and index == 0 else None)
@@ -340,7 +341,7 @@ def test_unknown_label_reads_never_claim_pending_or_unavailable(monkeypatch):
         raise OSError('store unavailable')
 
     record = make_record('readable text with unreadable labels')
-    payload = inspect_evidence(record.id, store=inspection_store(record, unreadable), classifier_installed=True)['record']
+    payload = inspect_evidence(record.id, store=inspection_store(record, unreadable), options=InspectionOptions(classifier_installed=True))['record']
     assert {key: payload[key] for key in ('classification', 'content_types', 'facet_posteriors', 'classifier_version', 'tau_version')} == {'classification': None, 'content_types': None, 'facet_posteriors': None,
                        'classifier_version': None, 'tau_version': None}
 

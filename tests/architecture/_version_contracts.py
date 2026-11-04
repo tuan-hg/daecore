@@ -412,7 +412,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         test_owner=None, rows={
             'src/daecore/retrieval/contracts.py:RETRIEVAL_RESPONSE_SCHEMA_VERSION':
                 'retrieval.response',
-            'src/daecore/memory/evidence_inspection.py:_CURSOR_VERSION':
+            'src/daecore/memory/_inspection_contract.py:_CURSOR_VERSION':
                 'memory.inspection-cursor',
             'src/daecore/observability/semconv.py:QUERY_RESULT_SCHEMA_VERSION':
                 'observability.query-result',

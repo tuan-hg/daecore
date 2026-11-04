@@ -14,6 +14,7 @@ from daecore.memory.correction import (
     supersede_record,
 )
 from daecore.memory.correction_state import correction_state_conflicts, review_retirement
+from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.remember import ReadoptionIntent, RememberDisposition
@@ -68,6 +69,8 @@ def test_isolated_readoption_preserves_dated_context_and_records_a_new_adoption(
     assert adoption.metadata['path'][0]['closed_by'] == correction['correction_id']
     assert adoption.created_at == NOW + timedelta(days=3)
     assert len(adoption.metadata['path']) == 1
+    inspected = inspect_evidence(original.id, store=store, options=InspectionOptions(classifier_installed=False))
+    assert inspected['adoption']['event_id'] == result.adoption_event_id
     _consistent(store)
 
 

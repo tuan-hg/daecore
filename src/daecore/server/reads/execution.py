@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any
 
 from daecore import exception_text, read_posture
+from daecore.evidence_identity import EvidenceKind, require_kind
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from daecore.memory.records.origin_rights import recorded_time
 from daecore.relay_support.diagnostics import stderr_note
@@ -18,26 +19,23 @@ from daecore.retrieval.reranking import rerank_configured, rerank_requested
 from daecore.server.lifecycle import ServingWarming, get_context
 from daecore.server.reads.clamps import validate_query
 from daecore.server.reads.degradation import (
-    CORPUS_EMBEDDER_UNAVAILABLE as _CORPUS_EMBEDDER_DEGRADATION,
-)
-from daecore.server.reads.degradation import (
-    CORPUS_INDEX_UNAVAILABLE as _CORPUS_INDEX_DEGRADATION,
-)
-from daecore.server.reads.degradation import (
-    MEMORY_EMBEDDER_UNAVAILABLE as _MEMORY_EMBEDDER_DEGRADATION,
-)
-from daecore.server.reads.degradation import (
-    MEMORY_INDEX_UNAVAILABLE as _MEMORY_INDEX_DEGRADATION,
-)
-from daecore.server.reads.degradation import (
-    RERANK_DEGRADED as _RERANK_DEGRADED,
-)
-from daecore.server.reads.degradation import (
-    embed_query_or_degrade as _embed_query_or_degrade,
+    CORPUS_EMBEDDER_UNAVAILABLE,
+    CORPUS_INDEX_UNAVAILABLE,
+    MEMORY_EMBEDDER_UNAVAILABLE,
+    MEMORY_INDEX_UNAVAILABLE,
+    SearchFaults,
+    embed_query_or_degrade,
 )
 from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import load_registry_or_none, resolve_workspace_selection
-from daecore.time_utils import Calendar, DateSelection, sortable_time, utc_now
+from daecore.time_utils import (
+    UTC_CALENDAR,
+    Calendar,
+    DateSelection,
+    civil_date,
+    sortable_time,
+    utc_now,
+)
 
 CLI_RESULT_LIMIT = 10
 
@@ -63,126 +61,441 @@ class RetrievalExecution:
     corpus_results: list[dict[str, Any]] | None = None
     memory_context: dict[str, Any] | None = None
     corpus_selection: object | None = None
-    embedder_degradation: str | None = None
-    rerank_degradation: object | None = None
-    elapsed_ms: float = 0.0
     stages: dict[str, Any] | None = None
 
 
-def _memory_unavailable(reason: str, detail: str, exc: Exception) -> dict[str, Any]:
-    stderr_note(
-        f'daecore: retrieval memory channel {reason} '
-        f'({exception_text.reason(exc)}); corpus served when available',
+class _SearchEnded(Exception):
+    """A search stopped early with this reply."""
+
+    def __init__(self, execution: RetrievalExecution) -> None:
+        super().__init__(execution.response.code)
+        self.execution = execution
+
+
+@dataclass(frozen=True, slots=True)
+class _SearchRun:
+    """One request's question, clock and reply shape, which each step reads."""
+
+    request: RetrievalRequest
+    query: str
+    operation_now: object
+    bounded: bool
+    result_limit: int
+    selection_calendar: Calendar
+    display_calendar: Calendar
+
+    def ended(self, *, code: str, error: str, retryable: bool = False) -> _SearchEnded:
+        """The one way a search stops before it can reply with evidence."""
+        return _SearchEnded(RetrievalExecution(
+            request=self.request, query=self.query, operation_now=self.operation_now,
+            response=RetrievalResponse.failure(self.request, mode='search', code=code, error=error,
+                                               retryable=retryable),
+        ))
+
+    def query_too_long(self, exc: QueryWindowExceeded) -> _SearchEnded:
+        """Refuse a question a ranking model would read only in part, saying how far to shorten it."""
+        query = self.query
+        words = len(query.split())
+        # Writing without spaces between words (Chinese, Japanese, Thai) is measured in characters.
+        unit, size = ('words', words) if words > 1 and len(query) <= 20 * words else ('characters', len(query))
+        readable = max(1, size * exc.limit // exc.tokens)
+        return self.ended(code='query_too_long', error=(
+            f'Recall reads about {readable} {unit} of one question; this one has about {size} '
+            f'({exc.tokens} {exc.model} tokens, limit {exc.limit}). Ask one shorter question that keeps '
+            'the names, dates and conditions that matter, or split it into separate recalls.'))
+
+
+@dataclass(frozen=True, slots=True)
+class _RankedChannels:
+    """What the ranked channels returned, and which index failed them."""
+
+    corpus: list[dict[str, Any]]
+    memory_hits: Any
+    memory_ranks: dict[str, dict[str, int]]
+    corpus_index_fault: str | None = None
+    memory_index_fault: str | None = None
+
+    @property
+    def rerank_served(self) -> bool:
+        return (any(row.get('fused_rank') is not None for row in self.corpus)
+                or any(rank.get('fused_rank') is not None for rank in self.memory_ranks.values()))
+
+    def rerank_fault(self):
+        """A successful rerank is the strongest evidence about this request. A
+        sticky breaker record from an earlier request must not overwrite it,
+        and an explicit operator-off posture is not a model degradation."""
+        if self.rerank_served or not rerank_requested():
+            return None
+        return getattr(self.corpus, 'rerank_degradation', None)
+
+
+def execute_search(
+    request: RetrievalRequest, *, bounded: bool = True,
+    result_limit: int = MAX_SELECTED, selection_calendar: Calendar | None = None,
+    display_calendar: Calendar | None = None,
+) -> RetrievalExecution:
+    """Run one current-state relevance request through the fused authority.
+
+    ``selection_calendar`` resolves the request's dates and ``display_calendar``
+    shows the reply's times; each is UTC unless the caller passes one.
+    """
+    from daecore.inference.execution import inference_request
+
+    # MCP and HTTP supply their execution deadlines. Direct internal callers
+    # receive the availability allowance without a transport timeout policy.
+    with inference_request(deadline=None):
+        if request.mode != 'search':
+            raise ValueError('execute_search requires search mode')
+        run = _SearchRun(
+            request=request, query=validate_query(request.query or ''),
+            operation_now=read_posture.content_time(utc_now), bounded=bounded,
+            result_limit=result_limit, selection_calendar=selection_calendar or UTC_CALENDAR,
+            display_calendar=display_calendar or UTC_CALENDAR,
+        )
+        try:
+            return _search(run)
+        except _SearchEnded as ended:
+            return ended.execution
+
+
+def _search(run: _SearchRun) -> RetrievalExecution:
+    """Select, embed, rank, hydrate, choose and compose, then report what each step lost."""
+    config = get_context().config()
+    selection = _corpus_selection(run)
+    # A selection with no workspace searches no corpus: a memory-only setup, or none enabled under `all`.
+    corpus_attempted = selection is not None and bool(selection.workspace_ids)
+    query_pairs, embedder_fault = _embedded_query(
+        run, memory_only=bool(run.request.memory_prefixes) and not corpus_attempted)
+    dates = _requested_dates(run)
+    ranked = _ranked_channels(run, query_pairs, selection=selection, corpus_attempted=corpus_attempted, dates=dates)
+    faults = SearchFaults(embedder=embedder_fault, corpus_index=ranked.corpus_index_fault,
+                          memory_index=ranked.memory_index_fault, rerank=ranked.rerank_fault())
+    query_embedding = query_pairs[0][1]
+    memory_context = _memory_context(run, ranked, query_embedding=query_embedding, dates=dates)
+    prefix, calibration_error = _selected_evidence(run, ranked, memory_context, faults)
+    bundle = _composed_bundle(run, prefix, memory_context)
+    items = _public_items(bundle)
+    response = RetrievalResponse.success_search(
+        run.request,
+        items=items,
+        ranking=_ranking_identity(config, items=items, ranked=ranked, faults=faults, memory_context=memory_context,
+                                  query_embedding=query_embedding),
+        channels=faults.channels(items, corpus_attempted=corpus_attempted, memory_context=memory_context),
+        selection=prefix.metadata(),
+        pending=_pending_items(bundle),
+        notices=_search_notices(run, faults, memory_context, prefix, calibration_error=calibration_error,
+                                selection=selection),
     )
+    return RetrievalExecution(
+        request=run.request,
+        response=response,
+        query=run.query,
+        operation_now=run.operation_now,
+        bundle=bundle,
+        corpus_results=ranked.corpus,
+        memory_context=memory_context,
+        corpus_selection=selection,
+        stages=dict(getattr(ranked.corpus, 'stages', None) or {}),
+    )
+
+
+def _corpus_selection(run: _SearchRun):
+    """The workspaces whose documents count, or None when this search reads no documents.
+
+    A name is checked on every search, since one that matches no workspace is
+    a mistake either way; `current` and `all` need the registry only when
+    documents are searched, so an unreadable registry never stops a memory search.
+    """
+    request = run.request
+    if not (request.searches_corpus or isinstance(request.workspaces, tuple)):
+        return None
+    try:
+        selection = resolve_workspace_selection(request.workspaces, cwd=request.cwd)
+    except ValueError as exc:
+        # An unreadable registry carries its own code and is Daecore's failure.
+        raise run.ended(code=getattr(exc, 'code', 'invalid_request'), error=str(exc)) from exc
+    return selection if request.searches_corpus else None
+
+
+def _embedded_query(run: _SearchRun, *, memory_only: bool):
+    try:
+        return embed_query_or_degrade(
+            run.query,
+            degradation_code=MEMORY_EMBEDDER_UNAVAILABLE if memory_only else CORPUS_EMBEDDER_UNAVAILABLE,
+            staging_as_degradation=memory_only,
+        )
+    except QueryWindowExceeded as exc:
+        raise run.query_too_long(exc) from exc
+
+
+def _requested_dates(run: _SearchRun) -> DateSelection | None:
+    """One selection serves the indexed search and the just-saved check alike."""
+    first, last = civil_date(run.request.recorded_from), civil_date(run.request.recorded_to)
+    return None if first is None and last is None else run.selection_calendar.select(first, last)
+
+
+def _ranked_channels(run: _SearchRun, query_pairs, *, selection, corpus_attempted: bool,
+                     dates: DateSelection | None) -> _RankedChannels:
+    from daecore.inference.execution import AcceleratorError
+    from daecore.memory.canonical.errors import MemoryQueryChanged
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.storage.database import ReadPoolRetired
+    from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
+
+    request = run.request
+    period = None
+    if dates is not None:
+        from daecore.retrieval.selection import ChunkSelection
+
+        period = ChunkSelection.recorded_between(dates)
+    try:
+        return _RankedChannels(*search_channels(
+            run.query,
+            query_pairs,
+            cwd=request.cwd,
+            workspace_selector=request.workspaces,
+            resolved_scoping=selection,
+            corpus=request.searches_corpus,
+            memory_prefixes=request.memory_prefixes,
+            period=period,
+        ))
+    except ServingWarming:
+        # The request adapter publishes the same retryable refusal as startup
+        # admission. Cold resources do not mean a search found no evidence.
+        raise
+    except QueryWindowExceeded as exc:
+        # The reranker's window can end before the embedder's, as code and
+        # paths spend more of its tokens.
+        raise run.query_too_long(exc) from exc
+    except AcceleratorError as exc:
+        raise run.ended(code=exc.code, error=str(exc), retryable=exc.fault_kind != 'non_retryable') from exc
+    except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolRetired) as exc:
+        raise run.ended(code='retrieval_changed', retryable=True,
+                        error='Evidence changed during this request; retry the search.') from exc
+    except (SchemaMismatchError, EmbedderMismatchError):
+        # An unusable index is a fault that makes Daecore unavailable, never a
+        # degraded channel; the request adapter returns the index-fault refusal.
+        raise
+    except Exception as exc:  # noqa: BLE001 - derived state can degrade independently
+        # Ranked corpus and memory share the derived index. Its failure cannot
+        # introduce unscored canonical records; only the pending-write sidecar
+        # remains available from the store.
+        stderr_note(
+            'daecore: derived retrieval index unavailable; '
+            f'serving available channels ({exception_text.reason(exc)})',
+        )
+        return _RankedChannels(
+            [], None, {},
+            corpus_index_fault=CORPUS_INDEX_UNAVAILABLE if corpus_attempted else None,
+            memory_index_fault=MEMORY_INDEX_UNAVAILABLE if request.memory_prefixes else None,
+        )
+
+
+def _no_memory(*, attempted: bool, **facts) -> dict[str, Any]:
     return {
         'items': [],
         'ranking_pipeline': None,
         'score_kind': None,
-        'degraded': True,
-        'degradation_reason': reason,
+        'degraded': False,
+        'degradation_reason': None,
         'dropped': [],
-        'filtered_total': 1,
-        'filtered_reasons': {reason: detail},
+        'filtered_total': 0,
+        'filtered_reasons': {},
+        'attempted': attempted,
+        **facts,
     }
 
 
-def _memory_context(
-    request: RetrievalRequest,
-    *,
-    memory_hits,
-    memory_rank_metadata: dict[str, dict[str, int]],
-    operation_now,
-    query_embedding,
-    index_degradation: str | None = None,
-    dates: DateSelection | None = None,
-) -> dict[str, Any]:
-    """Hydrate the fused memory rows and run live store-side eligibility.
+def _memory_unavailable(reason: str, detail: str, *, cause: Exception | None = None) -> dict[str, Any]:
+    if cause is not None:
+        stderr_note(
+            f'daecore: retrieval memory channel {reason} '
+            f'({exception_text.reason(cause)}); corpus served when available',
+        )
+    return _no_memory(attempted=True, degraded=True, degradation_reason=reason, filtered_total=1,
+                      filtered_reasons={reason: detail})
 
-    ``dates`` is the request's date selection, if it has one.
-    """
 
-    from daecore.memory.search import pending_context_hit
-    from daecore.retrieval.context_composer import PENDING_SCAN, prepare_memory_context
+def _memory_context(run: _SearchRun, ranked: _RankedChannels, *, query_embedding,
+                    dates: DateSelection | None) -> dict[str, Any]:
+    """Hydrate the fused memory rows and run live store-side eligibility."""
+    context = _hydrated_memory(run, ranked, query_embedding=query_embedding, dates=dates)
+    channel_fault = getattr(ranked.corpus, 'memory_degradation', None)
+    if channel_fault:
+        context['degraded'] = True
+        context['degradation_reason'] = channel_fault
+    return context
+
+
+def _hydrated_memory(run: _SearchRun, ranked: _RankedChannels, *, query_embedding,
+                     dates: DateSelection | None) -> dict[str, Any]:
     from daecore.server.reads.recall import MEMORY_STORE_UNAVAILABLE
 
-    if not request.memory_prefixes:
-        return {
-            'items': [],
-            'ranking_pipeline': None,
-            'score_kind': None,
-            'degraded': False,
-            'degradation_reason': None,
-            'dropped': [],
-            'filtered_total': 0,
-            'filtered_reasons': {},
-            'attempted': False,
-        }
-    if memory_hits is MEMORY_STORE_UNAVAILABLE:
-        return {
-            'items': [],
-            'ranking_pipeline': None,
-            'score_kind': None,
-            'degraded': True,
-            'degradation_reason': 'memory_store_unavailable',
-            'dropped': [],
-            'filtered_total': 1,
-            'filtered_reasons': {
-                'memory_store_unavailable': (
-                    'the store could not be opened to hydrate ranked memory rows'
-                ),
-            },
-            'attempted': True,
-        }
+    if not run.request.memory_prefixes:
+        return _no_memory(attempted=False)
+    if ranked.memory_hits is MEMORY_STORE_UNAVAILABLE:
+        return _memory_unavailable('memory_store_unavailable',
+                                   'the store could not be opened to hydrate ranked memory rows')
     try:
         store = get_context().memory_store()
     except Exception as exc:  # noqa: BLE001 - corpus can still answer
-        context = _memory_unavailable(
-            'memory_store_unavailable',
-            'the store could not be opened; see the daemon log',
-            exc,
-        )
-        context['attempted'] = True
-        return context
+        return _memory_unavailable('memory_store_unavailable', 'the store could not be opened; see the daemon log',
+                                   cause=exc)
     try:
-        if memory_hits is None and not store.backend.has_records():
-            return {
-                'items': [], 'pending': [], 'attempted': False,
-                'ranking_pipeline': None, 'score_kind': None,
-                'degraded': False, 'degradation_reason': None,
-                'dropped': [], 'filtered_total': 0, 'filtered_reasons': {},
-            }
-        def pending_admits(record) -> bool:
-            # A just-saved memory answers only the kinds asked for and a period that includes it, by the
-            # same selection the indexed search applies; one without a time sorts before every date.
-            at, _basis = recorded_time(record.origin, record.created_at, record.metadata)
-            position = sortable_time(at) or ''
-            return record.id.startswith(request.memory_prefixes) and (dates is None or dates.contains(position))
-
-        context = prepare_memory_context(
-            hits=None if index_degradation else memory_hits,
-            now=operation_now,
-            pending_hit=pending_context_hit(store, request.query or '', limit=PENDING_SCAN,
-                                            admits=pending_admits, seen={hit.record.id for hit in memory_hits or ()}),
-        )
-        for item in context.get('items') or []:
-            metadata = memory_rank_metadata.get(item.get('memory_id'), {})
-            item.update(metadata)
-            if 'score_kind' in metadata:
-                item.setdefault('evidence', {})['score_kind'] = metadata['score_kind']
+        if ranked.memory_hits is None and not store.backend.has_records():
+            return _no_memory(attempted=False, pending=[])
+        context = _prepared_memory(run, store, ranked, dates=dates)
     except Exception as exc:  # noqa: BLE001 - corpus can still answer
-        context = _memory_unavailable(
-            'memory_context_unavailable',
-            'memory retrieval raised; see the daemon log',
-            exc,
-        )
+        context = _memory_unavailable('memory_context_unavailable', 'memory retrieval raised; see the daemon log',
+                                      cause=exc)
     context['attempted'] = True
-    if index_degradation:
+    if ranked.memory_index_fault:
         context['degraded'] = True
-        context['degradation_reason'] = index_degradation
+        context['degradation_reason'] = ranked.memory_index_fault
     if query_embedding is None and not context.get('degraded'):
         context['degraded'] = True
-        context['degradation_reason'] = _MEMORY_EMBEDDER_DEGRADATION
+        context['degradation_reason'] = MEMORY_EMBEDDER_UNAVAILABLE
     return context
+
+
+def _prepared_memory(run: _SearchRun, store, ranked: _RankedChannels, *, dates: DateSelection | None) -> dict[str, Any]:
+    from daecore.memory.search import pending_context_hit
+    from daecore.retrieval.context_composer import PENDING_SCAN, prepare_memory_context
+
+    request = run.request
+
+    def pending_admits(record) -> bool:
+        # A just-saved memory answers only the kinds asked for and a period that includes it, by the
+        # same selection the indexed search applies; one without a time sorts before every date.
+        at, _basis = recorded_time(record.origin, record.created_at, record.metadata)
+        position = sortable_time(at) or ''
+        return record.id.startswith(request.memory_prefixes) and (dates is None or dates.contains(position))
+
+    context = prepare_memory_context(
+        hits=ranked.memory_hits,
+        now=run.operation_now,
+        pending_hit=pending_context_hit(store, request.query or '', limit=PENDING_SCAN, admits=pending_admits,
+                                        seen={hit.record.id for hit in ranked.memory_hits or ()}),
+    )
+    for item in context.get('items') or []:
+        metadata = ranked.memory_ranks.get(item.get('memory_id'), {})
+        item.update(metadata)
+        if 'score_kind' in metadata:
+            item.setdefault('evidence', {})['score_kind'] = metadata['score_kind']
+    return context
+
+
+def _selected_evidence(run: _SearchRun, ranked: _RankedChannels, memory_context: dict[str, Any], faults: SearchFaults):
+    """The qualifying prefix of the candidates, and why calibration was refused, if it was."""
+    from daecore.retrieval.context_composer import context_items
+    from daecore.retrieval.prefix_selection import (
+        CalibrationRejectedError,
+        registered_calibration,
+        select_prefix,
+    )
+
+    binding = getattr(ranked.corpus, 'calibration_binding', None)
+    calibration_error = None
+    try:
+        calibration = registered_calibration(binding)
+    except CalibrationRejectedError as exc:
+        calibration, calibration_error = None, str(exc)
+    prefix = select_prefix(
+        context_items(ranked.corpus, memory_context),
+        calibration=calibration, calibration_error=calibration_error,
+        binding=binding,
+        limit=run.result_limit,
+        healthy=ranked.rerank_served and faults.clear,
+        reranker_configured=ranked.rerank_served or rerank_configured(),
+        # Without the query embedder no channel ran dense search, so keyword
+        # matching alone found the candidates.
+        lexical_only=faults.embedder is not None,
+    )
+    return prefix, calibration_error
+
+
+def _composed_bundle(run: _SearchRun, prefix, memory_context: dict[str, Any]) -> dict[str, Any]:
+    from daecore.retrieval.context_composer import CompositionBudgetExceeded, compose_context_bundle
+
+    try:
+        return compose_context_bundle(
+            run.query, prefix.items, selection=prefix.metadata(), memory_context=memory_context,
+            focus=run.request.focus, bounded=run.bounded, calendar=run.display_calendar,
+            labels=_selected_labels(prefix.items),
+        )
+    except CompositionBudgetExceeded as exc:
+        raise run.ended(code='composition_failed',
+                        error='The selected evidence exceeds the response budget; use a more specific query.') from exc
+
+
+def _pending_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{'reference': item['memory_id'], 'excerpt': item['excerpt'], 'memory_revision': item['memory_revision'],
+             'recorded_at': item['recorded_at'], 'time_basis': item['time_basis']}
+            for item in bundle['pending']]
+
+
+def _search_notices(run: _SearchRun, faults: SearchFaults, memory_context: dict[str, Any], prefix, *,
+                    calibration_error: str | None, selection) -> list[dict[str, Any]]:
+    from daecore.inference.execution import request_budget
+    from daecore.server.notices import tool_notice
+
+    notices = faults.notices(memory_context)
+    if prefix.omitted_qualifying is not None:
+        notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying, limit=run.result_limit))
+    budget = request_budget()
+    for failure in budget.failures if budget is not None else ():
+        notice = tool_notice(failure.code, reason='Available evidence is returned with reduced retrieval quality.')
+        if notice not in notices:
+            notices.append(notice)
+    if calibration_error:
+        notices.append(tool_notice('calibration_rejected', reason=calibration_error))
+    if selection is not None and selection.state == 'unresolved':
+        from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
+
+        notices.append(tool_notice(CORPUS_UNRESOLVED_CODE, reason=selection.reason,
+                                   display_name=selection.display_name))
+    return notices
+
+
+def _reranker_state(items: list[dict[str, Any]], ranked: _RankedChannels, faults: SearchFaults) -> str:
+    if faults.rerank is not None:
+        return 'degraded'
+    if ranked.rerank_served:
+        return 'served'
+    if not items:
+        return 'not_run_no_candidates'
+    if not rerank_requested():
+        return 'operator_off'
+    return 'unavailable' if rerank_configured() else 'not_configured'
+
+
+def _ranking_identity(config, *, items: list[dict[str, Any]], ranked: _RankedChannels, faults: SearchFaults,
+                      memory_context: dict[str, Any], query_embedding) -> dict[str, Any]:
+    """Describe the ranking that actually served, then bind it by digest."""
+    pipeline = (
+        'lexical_fallback'
+        if query_embedding is None
+        else 'hybrid_rerank'
+        if ranked.rerank_served
+        else 'hybrid_fusion'
+    )
+    identity = {
+        'pipeline': pipeline,
+        'fusion': 'rrf',
+        'embedder': getattr(config, 'embedder_model', None),
+        'reranker': getattr(config, 'reranker_model', None),
+        'reranker_state': _reranker_state(items, ranked, faults),
+        'generation': getattr(ranked.corpus, 'served_generation', None),
+        'index_signature': getattr(ranked.corpus, 'served_index_signature', None),
+        'memory_pipeline': memory_context.get('ranking_pipeline'),
+    }
+    encoded = json.dumps(
+        identity,
+        sort_keys=True,
+        separators=(',', ':'),
+    ).encode('utf-8')
+    identity['identity'] = hashlib.sha256(encoded).hexdigest()
+    return identity
 
 
 def _selected_labels(items) -> dict:
@@ -247,428 +560,6 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     return output
 
 
-def _ranking_identity(
-    config,
-    *,
-    items: list[dict[str, Any]],
-    query_embedding,
-    rerank_served: bool,
-    rerank_degradation,
-    memory_context: dict[str, Any],
-    served_generation: int | None,
-    served_index_signature: str | None,
-) -> dict[str, Any]:
-    """Describe the ranking that actually served, then bind it by digest."""
-    if rerank_degradation is not None:
-        reranker_state = 'degraded'
-    elif rerank_served:
-        reranker_state = 'served'
-    elif not items:
-        reranker_state = 'not_run_no_candidates'
-    elif not rerank_requested():
-        reranker_state = 'operator_off'
-    elif not rerank_configured():
-        reranker_state = 'not_configured'
-    else:
-        reranker_state = 'unavailable'
-    pipeline = (
-        'lexical_fallback'
-        if query_embedding is None
-        else 'hybrid_rerank'
-        if rerank_served
-        else 'hybrid_fusion'
-    )
-    identity = {
-        'pipeline': pipeline,
-        'fusion': 'rrf',
-        'embedder': getattr(config, 'embedder_model', None),
-        'reranker': getattr(config, 'reranker_model', None),
-        'reranker_state': reranker_state,
-        'generation': served_generation,
-        'index_signature': served_index_signature,
-        'memory_pipeline': memory_context.get('ranking_pipeline'),
-    }
-    encoded = json.dumps(
-        identity,
-        sort_keys=True,
-        separators=(',', ':'),
-    ).encode('utf-8')
-    identity['identity'] = hashlib.sha256(encoded).hexdigest()
-    return identity
-
-
-def _degradation_notices(
-    *,
-    embedder_degradation: str | None,
-    corpus_index_degradation: str | None,
-    rerank_degradation,
-    memory_context: dict[str, Any],
-) -> list[dict[str, Any]]:
-    from daecore.server.notices import tool_notice
-
-    notices: list[dict[str, Any]] = []
-    if embedder_degradation:
-        notices.append(tool_notice(embedder_degradation))
-    if corpus_index_degradation:
-        notices.append(tool_notice(corpus_index_degradation))
-    if rerank_degradation is not None:
-        notices.append({
-            'code': str(getattr(rerank_degradation, 'code', _RERANK_DEGRADED)),
-            'message': str(getattr(rerank_degradation, 'message', _RERANK_DEGRADED)),
-        })
-    if memory_context.get('degraded'):
-        notices.append(tool_notice('memory_channel_degraded', reason=memory_context.get('degradation_reason')))
-    return notices
-
-
-def _query_too_long(request: RetrievalRequest, query: str, exc: QueryWindowExceeded, *,
-                    operation_now, started: float) -> RetrievalExecution:
-    """Refuse a question a ranking model would read only in part, saying how far to shorten it."""
-    words = len(query.split())
-    # Writing without spaces between words (Chinese, Japanese, Thai) is measured in characters.
-    unit, size = ('words', words) if words > 1 and len(query) <= 20 * words else ('characters', len(query))
-    readable = max(1, size * exc.limit // exc.tokens)
-    return RetrievalExecution(
-        request=request, query=query, operation_now=operation_now,
-        response=RetrievalResponse.failure(
-            request, mode='search', code='query_too_long',
-            error=(f'Recall reads about {readable} {unit} of one question; this one has about {size} '
-                   f'({exc.tokens} {exc.model} tokens, limit {exc.limit}). Ask one shorter question that keeps '
-                   'the names, dates and conditions that matter, or split it into separate recalls.'),
-        ), elapsed_ms=(time.perf_counter() - started) * 1000,
-    )
-
-
-def execute_search(
-    request: RetrievalRequest, *, focus: str | None = None, bounded: bool = True,
-    result_limit: int = MAX_SELECTED, selection_calendar: Calendar | None = None,
-    display_calendar: Calendar | None = None,
-) -> RetrievalExecution:
-    from daecore.inference.execution import inference_request
-    # MCP and HTTP supply their execution deadlines. Direct internal callers
-    # receive the availability allowance without a transport timeout policy.
-    with inference_request(deadline=None):
-        return _execute_search(request, focus=focus, bounded=bounded, result_limit=result_limit,
-                               selection_calendar=selection_calendar, display_calendar=display_calendar)
-
-
-def _execute_search(
-    request: RetrievalRequest,
-    *,
-    focus: str | None = None,
-    bounded: bool = True,
-    result_limit: int = MAX_SELECTED,
-    selection_calendar: Calendar | None = None,
-    display_calendar: Calendar | None = None,
-) -> RetrievalExecution:
-    """Run one current-state relevance request through the fused authority.
-
-    ``selection_calendar`` resolves the request's dates and ``display_calendar``
-    shows the reply's times; each is UTC unless the caller passes one.
-    """
-    if request.mode != 'search':
-        raise ValueError('execute_search requires search mode')
-
-    from daecore.retrieval.context_composer import (
-        compose_context_bundle,
-    )
-    from daecore.time_utils import UTC_CALENDAR, civil_date, utc_now
-
-    selection_calendar = selection_calendar or UTC_CALENDAR
-    display_calendar = display_calendar or UTC_CALENDAR
-    started = time.perf_counter()
-    query = validate_query(request.query or '')
-    operation_now = read_posture.content_time(utc_now)
-    config = get_context().config()
-    resolved_scoping = None
-    # Workspaces choose whose documents count. A name is checked on every search, since one that
-    # matches no workspace is a mistake either way; `current` and `all` need the registry only when
-    # documents are searched, so an unreadable registry never stops a memory search.
-    if request.searches_corpus or isinstance(request.workspaces, tuple):
-        try:
-            selection = resolve_workspace_selection(request.workspaces, cwd=request.cwd)
-        except ValueError as exc:
-            # An unreadable registry carries its own code and is Daecore's failure.
-            return RetrievalExecution(
-                request=request,
-                response=RetrievalResponse.failure(request, mode='search', error=str(exc),
-                                                   code=getattr(exc, 'code', 'invalid_request')),
-            )
-        if request.searches_corpus:
-            resolved_scoping = selection
-    corpus_selection = resolved_scoping
-    # A selection with no workspace searches no corpus: a memory-only setup, or none enabled under `all`.
-    corpus_attempted = corpus_selection is not None and bool(corpus_selection.workspace_ids)
-    memory_only = bool(request.memory_prefixes) and not corpus_attempted
-    try:
-        query_pairs, embedder_degradation = _embed_query_or_degrade(
-            query,
-            degradation_code=(
-                _MEMORY_EMBEDDER_DEGRADATION
-                if memory_only else _CORPUS_EMBEDDER_DEGRADATION
-            ),
-            staging_as_degradation=memory_only,
-        )
-    except QueryWindowExceeded as exc:
-        return _query_too_long(request, query, exc, operation_now=operation_now, started=started)
-    query_embedding = query_pairs[0][1]
-    corpus_index_degradation = None
-    memory_index_degradation = None
-    from daecore.inference.execution import AcceleratorError
-    from daecore.memory.canonical.errors import MemoryQueryChanged
-    from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.database import ReadPoolRetired
-    from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
-
-    period = None
-    first, last = civil_date(request.recorded_from), civil_date(request.recorded_to)
-    # One selection serves the indexed search and the just-saved check alike.
-    dates = None if first is None and last is None else selection_calendar.select(first, last)
-    if dates is not None:
-        from daecore.retrieval.selection import ChunkSelection
-
-        period = ChunkSelection.recorded_between(dates)
-    try:
-        corpus_results, memory_hits, memory_rank_metadata = (
-            search_channels(
-                query,
-                query_pairs,
-                cwd=request.cwd,
-                workspace_selector=request.workspaces,
-                resolved_scoping=resolved_scoping,
-                corpus=request.searches_corpus,
-                memory_prefixes=request.memory_prefixes,
-                period=period,
-            )
-        )
-    except ServingWarming:
-        # The request adapter publishes the same retryable refusal as startup
-        # admission. Cold resources do not mean a search found no evidence.
-        raise
-    except QueryWindowExceeded as exc:
-        # The reranker's window can end before the embedder's, as code and
-        # paths spend more of its tokens.
-        return _query_too_long(request, query, exc, operation_now=operation_now, started=started)
-    except AcceleratorError as exc:
-        return RetrievalExecution(
-            request=request, query=query, operation_now=operation_now,
-            response=RetrievalResponse.failure(request, mode='search', code=exc.code, error=str(exc),
-                                               retryable=exc.fault_kind != 'non_retryable'),
-            elapsed_ms=(time.perf_counter() - started) * 1000,
-        )
-    except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolRetired):
-        return RetrievalExecution(
-            request=request, query=query, operation_now=operation_now,
-            response=RetrievalResponse.failure(
-                request, mode='search',
-                code='retrieval_changed', retryable=True,
-                error='Evidence changed during this request; retry the search.',
-            ), elapsed_ms=(time.perf_counter() - started) * 1000,
-        )
-    except (SchemaMismatchError, EmbedderMismatchError):
-        # An unusable index is a fault that makes Daecore unavailable, never a
-        # degraded channel; the request adapter returns the index-fault refusal.
-        raise
-    except Exception as exc:  # noqa: BLE001 - derived state can degrade independently
-        # Ranked corpus and memory share the derived index. Its failure cannot
-        # introduce unscored canonical records; only the pending-write sidecar
-        # remains available from the store.
-        stderr_note(
-            'daecore: derived retrieval index unavailable; '
-            f'serving available channels ({exception_text.reason(exc)})',
-        )
-        corpus_results = []
-        memory_hits = None
-        memory_rank_metadata = {}
-        if request.memory_prefixes:
-            memory_index_degradation = _MEMORY_INDEX_DEGRADATION
-        if corpus_attempted:
-            corpus_index_degradation = _CORPUS_INDEX_DEGRADATION
-    rerank_served = any(
-        row.get('fused_rank') is not None for row in corpus_results
-    ) or any(
-        metadata.get('fused_rank') is not None
-        for metadata in memory_rank_metadata.values()
-    )
-    rerank_degradation = getattr(corpus_results, 'rerank_degradation', None)
-    served_generation = getattr(corpus_results, 'served_generation', None)
-    served_index_signature = getattr(
-        corpus_results,
-        'served_index_signature',
-        None,
-    )
-    # A successful rerank is the strongest evidence about this request. A
-    # sticky breaker record from an earlier request must not overwrite it,
-    # and an explicit operator-off posture is not a model degradation.
-    if rerank_served or not rerank_requested():
-        rerank_degradation = None
-    memory_context = _memory_context(
-        request,
-        memory_hits=memory_hits,
-        memory_rank_metadata=memory_rank_metadata,
-        operation_now=operation_now,
-        query_embedding=query_embedding,
-        index_degradation=memory_index_degradation,
-        dates=dates,
-    )
-    memory_fault = getattr(corpus_results, 'memory_degradation', None)
-    if memory_fault:
-        memory_context['degraded'] = True
-        memory_context['degradation_reason'] = memory_fault
-
-    from daecore.retrieval.context_composer import context_items
-    from daecore.retrieval.prefix_selection import (
-        CalibrationRejectedError,
-        registered_calibration,
-        select_prefix,
-    )
-
-    calibration_binding = getattr(corpus_results, 'calibration_binding', None)
-    calibration_error = None
-    try:
-        calibration = registered_calibration(calibration_binding)
-    except CalibrationRejectedError as exc:
-        calibration, calibration_error = None, str(exc)
-    candidates = context_items(corpus_results, memory_context)
-    prefix = select_prefix(
-        candidates,
-        calibration=calibration, calibration_error=calibration_error,
-        binding=calibration_binding,
-        limit=result_limit,
-        healthy=bool(rerank_served and rerank_degradation is None
-                     and embedder_degradation is None
-                     and corpus_index_degradation is None and memory_index_degradation is None),
-        reranker_configured=rerank_served or rerank_configured(),
-        # Without the query embedder no channel ran dense search, so keyword
-        # matching alone found the candidates.
-        lexical_only=embedder_degradation is not None,
-    )
-    from daecore.retrieval.context_composer import CompositionBudgetExceeded
-
-    try:
-        bundle = compose_context_bundle(
-            query, prefix.items, selection=prefix.metadata(), memory_context=memory_context,
-            focus=focus or request.focus, bounded=bounded, calendar=display_calendar,
-            labels=_selected_labels(prefix.items),
-        )
-    except CompositionBudgetExceeded:
-        return RetrievalExecution(
-            request=request, query=query, operation_now=operation_now,
-            response=RetrievalResponse.failure(
-                request, mode='search', code='composition_failed',
-                error='The selected evidence exceeds the response budget; use a more specific query.',
-            ), elapsed_ms=(time.perf_counter() - started) * 1000,
-        )
-    items = _public_items(bundle)
-    notices = _degradation_notices(
-        embedder_degradation=embedder_degradation,
-        corpus_index_degradation=corpus_index_degradation,
-        rerank_degradation=rerank_degradation,
-        memory_context=memory_context,
-    )
-    from daecore.server.notices import tool_notice
-
-    if prefix.omitted_qualifying is not None:
-        notices.append(tool_notice('recall_limit_reached', count=prefix.omitted_qualifying, limit=result_limit))
-    from daecore.inference.execution import request_budget
-
-    budget = request_budget()
-    if budget is not None:
-        for failure in budget.failures:
-            notice = tool_notice(failure.code,
-                                 reason='Available evidence is returned with reduced retrieval quality.')
-            if notice not in notices:
-                notices.append(notice)
-    if calibration_error:
-        notices.append(tool_notice('calibration_rejected', reason=calibration_error))
-    if corpus_selection is not None and corpus_selection.state == 'unresolved':
-        from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
-
-        notices.append(tool_notice(CORPUS_UNRESOLVED_CODE, reason=corpus_selection.reason,
-                                   display_name=corpus_selection.display_name))
-    memory_attempted = bool(memory_context.get('attempted'))
-    shared_degradations = [
-        code
-        for code, active in (
-            (
-                str(getattr(rerank_degradation, 'code', _RERANK_DEGRADED)),
-                rerank_degradation is not None,
-            ),
-        )
-        if active
-    ]
-    corpus_degradations = [
-        str(notice['code'])
-        for notice in notices
-        if notice['code'] in {
-            _CORPUS_EMBEDDER_DEGRADATION,
-            _CORPUS_INDEX_DEGRADATION,
-        }
-    ] + shared_degradations
-    memory_degradations = [
-        str(memory_context.get('degradation_reason'))
-        if memory_context.get('degraded')
-        else None,
-        *shared_degradations,
-    ]
-    memory_degradations = [value for value in memory_degradations if value]
-    channels = {
-        'corpus': {
-            'attempted': corpus_attempted,
-            'delivered': sum(item['channel'] == 'corpus' for item in items),
-            'degraded': bool(corpus_degradations) if corpus_attempted else False,
-            'reason': (
-                corpus_degradations[0]
-                if corpus_attempted and corpus_degradations else None
-            ),
-        },
-        'memory': {
-            'attempted': memory_attempted,
-            'delivered': sum(item['channel'] == 'memory' for item in items),
-            'degraded': bool(memory_degradations) if memory_attempted else False,
-            'reason': (
-                memory_degradations[0]
-                if memory_attempted and memory_degradations else None
-            ),
-        },
-    }
-    ranking = _ranking_identity(
-        config,
-        items=items,
-        query_embedding=query_embedding,
-        rerank_served=rerank_served,
-        rerank_degradation=rerank_degradation,
-        memory_context=memory_context,
-        served_generation=served_generation,
-        served_index_signature=served_index_signature,
-    )
-    response = RetrievalResponse.success_search(
-        request,
-        items=items,
-        ranking=ranking,
-        channels=channels,
-        selection=prefix.metadata(),
-        pending=[{'reference': item['memory_id'], 'excerpt': item['excerpt'], 'memory_revision': item['memory_revision'],
-                  'recorded_at': item['recorded_at'], 'time_basis': item['time_basis']}
-                 for item in bundle['pending']],
-        notices=notices,
-    )
-    return RetrievalExecution(
-        request=request,
-        response=response,
-        query=query,
-        operation_now=operation_now,
-        bundle=bundle,
-        corpus_results=corpus_results,
-        memory_context=memory_context,
-        corpus_selection=corpus_selection,
-        embedder_degradation=embedder_degradation,
-        rerank_degradation=rerank_degradation,
-        elapsed_ms=(time.perf_counter() - started) * 1000,
-        stages=dict(getattr(corpus_results, 'stages', None) or {}),
-    )
-
-
 def _inspection_workspace_root(config, workspace_id: str | None) -> str | None:
     """Resolve a stored relative source path's base without probing source files.
 
@@ -730,6 +621,70 @@ def _visible_documents(conn, config) -> tuple[str, tuple]:
     return IndexLinkView(conn, enabled, roots=roots, imports=imports).document_selection()
 
 
+@dataclass(slots=True)
+class _InspectionReaders:
+    """The read-only boundaries one inspection opened for its evidence kind."""
+
+    store: Any = None
+    index: Any = None
+    names_index: Any = None
+    citations: Any = None
+
+
+def _memory_readers(readers: ExitStack) -> _InspectionReaders:
+    """The store, with source support when the index can give it.
+
+    Source support is optional to the exact canonical read. A missing index
+    is disclosed by the shared support projection.
+    """
+    opened = _InspectionReaders(store=readers.enter_context(get_context().inspection_store()))
+    try:
+        from daecore.server.reads.links import optional_support_index
+        from daecore.storage.index.citation_reading import IndexCitationView
+
+        support = readers.enter_context(optional_support_index())
+        opened.names_index = support
+        if support is not None:
+            enabled, roots, imports = _inspection_document_scope(support, get_context().config())
+            opened.citations = IndexCitationView(support, (*enabled, *imports), roots=roots)
+    except Exception:  # noqa: BLE001 -- exact memory remains readable without source judgments
+        opened.citations = None
+    return opened
+
+
+def _source_readers(kind: EvidenceKind, readers: ExitStack) -> _InspectionReaders:
+    """The published index, with the store only for a passage's optional labels.
+
+    Never construct a searcher here. Its first-access path may start a
+    rebuild. Inspection opens only the already-published generation through
+    the read-only boundary.
+    """
+    index = readers.enter_context(get_context().inspection_index())
+    if index is None and kind is EvidenceKind.DOCUMENT:
+        raise InspectionUnavailable('no serving document index is available; retry when indexing is ready')
+    opened = _InspectionReaders(index=index)
+    if kind is EvidenceKind.CORPUS:
+        # Corpus labels share the canonical store. An unavailable label
+        # store leaves these display fields unknown; the passage still reads.
+        from daecore.inference.roles.classifier import current_contract
+
+        if current_contract() is not None:
+            try:
+                opened.store = readers.enter_context(get_context().inspection_store())
+            except Exception:  # noqa: BLE001 -- optional display enrichment
+                opened.store = None
+    return opened
+
+
+def _visible_evidence(kind: EvidenceKind, index) -> dict | None:
+    """Per kind, what this request may name, so hidden evidence can be neither read nor ambiguous."""
+    if kind is EvidenceKind.CORPUS:
+        return {EvidenceKind.CORPUS: _visible_passages(get_context().config())}
+    if kind is EvidenceKind.DOCUMENT:
+        return {EvidenceKind.DOCUMENT: _visible_documents(index, get_context().config())}
+    return None
+
+
 def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: int | None = None) -> RetrievalExecution:
     """Resolve one exact typed reference without models, logs, or mutation.
 
@@ -739,98 +694,47 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
     if request.mode != 'inspect':
         raise ValueError('execute_inspection requires inspect mode')
 
-    from daecore.evidence_identity import EvidenceKind, require_kind
-    from daecore.memory.evidence_inspection import inspect_evidence
+    from daecore.agent_use.features import current_features
+    from daecore.memory.canonical.errors import MemoryQueryChanged
+    from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
+    from daecore.retrieval.name_history import current_name_support
+    from daecore.storage.database import ReadPoolRetired
 
-    started = time.perf_counter()
     reference = request.reference or ''
-    parsed = require_kind(
+    kind = require_kind(
         reference,
         {EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.CORPUS, EvidenceKind.DOCUMENT},
         operation='evidence inspection',
-    )
-
-    store = None
-    from contextlib import ExitStack
-
-    index_connection = None
-    names_index = None
-    citations = None
+    ).kind
     with ExitStack() as readers:
-        if parsed.kind in {EvidenceKind.MEMORY, EvidenceKind.IMPORTED}:
-            store = readers.enter_context(get_context().inspection_store())
-            # Source support is optional to the exact canonical read. A
-            # missing index is disclosed by the shared support projection.
-            try:
-                from daecore.server.reads.links import optional_support_index
-                from daecore.storage.index.citation_reading import IndexCitationView
-
-                support_connection = readers.enter_context(optional_support_index())
-                names_index = support_connection
-                if support_connection is not None:
-                    enabled, roots, imports = _inspection_document_scope(support_connection, get_context().config())
-                    citations = IndexCitationView(support_connection, (*enabled, *imports), roots=roots)
-            except Exception:  # noqa: BLE001 -- exact memory remains readable without source judgments
-                citations = None
-        else:
-            # Never construct a searcher here. Its first-access path may
-            # start a rebuild. Inspection opens only
-            # the already-published generation through the read-only boundary.
-            config = get_context().config()
-            index_connection = readers.enter_context(get_context().inspection_index())
-            if index_connection is None and parsed.kind is EvidenceKind.DOCUMENT:
-                raise InspectionUnavailable('no serving document index is available; retry when indexing is ready')
-            if parsed.kind is EvidenceKind.CORPUS:
-                # Corpus labels share the canonical store. An unavailable label
-                # store leaves these display fields unknown; the passage still reads.
-                from daecore.inference.roles.classifier import current_contract
-
-                if current_contract() is not None:
-                    try:
-                        store = readers.enter_context(get_context().inspection_store())
-                    except Exception:  # noqa: BLE001 -- optional display enrichment
-                        store = None
-        from daecore.agent_use.features import current_features
-
+        memory_kind = kind in {EvidenceKind.MEMORY, EvidenceKind.IMPORTED}
+        opened = _memory_readers(readers) if memory_kind else _source_readers(kind, readers)
         features = current_features()
-        from daecore.memory.canonical.errors import MemoryQueryChanged
-        from daecore.storage.database import ReadPoolRetired
-
         try:
-            from daecore.retrieval.name_history import current_name_support
-
             payload = inspect_evidence(
                 reference,
-                store=store,
-                index_conn=index_connection,
-                include_bodies=request.include_bodies,
-                cursor=request.cursor,
-                now=read_posture.content_time(utc_now),
-                show=show,
-                classifier_installed=features.classifier_installed if features is not None else None,
-                lineage_after=lineage_after,
-                citations=citations,
-                names_factory=lambda reader: current_name_support(reader, names_index),
-                selections=(
-                    {EvidenceKind.CORPUS: _visible_passages(config)}
-                    if parsed.kind is EvidenceKind.CORPUS else
-                    {EvidenceKind.DOCUMENT: _visible_documents(index_connection, config)}
-                    if parsed.kind is EvidenceKind.DOCUMENT and index_connection is not None else None
+                store=opened.store,
+                index_conn=opened.index,
+                options=InspectionOptions(
+                    include_bodies=request.include_bodies,
+                    cursor=request.cursor,
+                    now=read_posture.content_time(utc_now),
+                    show=show,
+                    classifier_installed=features.classifier_installed if features is not None else None,
+                    lineage_after=lineage_after,
+                    citations=opened.citations,
+                    names_factory=lambda reader: current_name_support(reader, opened.names_index),
+                    selections=_visible_evidence(kind, opened.index),
                 ),
             )
         except (MemoryQueryChanged, ReadPoolRetired) as exc:
             raise InspectionUnavailable('Memory or its reader generation changed; retry the inspection.') from exc
-        if parsed.kind is EvidenceKind.CORPUS:
+        if kind is EvidenceKind.CORPUS:
             occurrence = payload['occurrence']
             occurrence['workspace_root'] = _inspection_workspace_root(
-                config, occurrence.get('workspace_id'),
+                get_context().config(), occurrence.get('workspace_id'),
             )
-    response = RetrievalResponse.success_inspection(request, payload)
-    return RetrievalExecution(
-        request=request,
-        response=response,
-        elapsed_ms=(time.perf_counter() - started) * 1000,
-    )
+    return RetrievalExecution(request=request, response=RetrievalResponse.success_inspection(request, payload))
 
 
 def execute_retrieval(request: RetrievalRequest) -> RetrievalExecution:

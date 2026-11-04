@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
+from daecore.inference.execution import AcceleratorError
+from daecore.memory.canonical.errors import MemoryQueryChanged
 from daecore.retrieval.contracts import RetrievalRequest
-from daecore.server.lifecycle import get_context
-from tests._helpers.evidence_ids import corp_ref
+from daecore.retrieval.searcher import RetrievalStateChanged
+from daecore.server.lifecycle import ServingWarming, get_context
+from daecore.storage.database import ReadPoolRetired
+from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
+from tests._helpers.evidence_ids import corp_ref, doc_ref, mem_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.memory_store import store_config
 from tests._helpers.recall_packet import with_recording_dates
@@ -195,6 +201,7 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
             'attempted': True, 'delivered': 0, 'degraded': True, 'reason': 'memory_index_unavailable',
         }
         assert response.channels['corpus']['attempted'] is (id_prefix is None)
+        assert ('corpus_index_unavailable' in _codes(response)) is (id_prefix is None)
     finally:
         store.close()
 
@@ -401,6 +408,7 @@ def test_reranker_failure_marks_each_attempted_ranking_channel(monkeypatch) -> N
     assert response.ranking['reranker_state'] == 'degraded'
     assert response.channels['corpus']['reason'] == 'rerank-failed'
     assert response.channels['memory']['reason'] == 'rerank-failed'
+    assert {'code': 'rerank-failed', 'message': 'reranking failed; fused order served'} in response.notices
 
 
 @pytest.mark.parametrize('surface,limit', [('mcp', 20), ('cli', 10)])
@@ -551,3 +559,186 @@ def test_a_long_question_written_without_spaces_is_measured_in_characters(monkey
     assert response.error.startswith(
         f'Recall reads about {len(question) * 128 // 300} characters of one question; '
         f'this one has about {len(question)} ')
+
+
+def _failing(error):
+    def fail(*_args, **_kwargs):
+        raise error
+    return fail
+
+
+def _search_context(monkeypatch, channels):
+    """Answer searches from ``channels``, with no index, model or registry behind them."""
+    from daecore.server.reads import execution as read_execution
+
+    monkeypatch.setattr(get_context(), 'config', _config)
+    monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
+    monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
+    monkeypatch.setattr(read_execution, 'resolve_workspace_selection',
+                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    monkeypatch.setattr(read_execution, 'search_channels', channels)
+    return read_execution
+
+
+def _rerank_failed():
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    return RecallCorpusResults(
+        [{'chunk_id': corp_ref('rerank-degraded'), 'text': 'fusion source evidence', 'fused_rank': None}],
+        rerank_degradation=SimpleNamespace(code='rerank-failed', message='reranking failed; fused order served'),
+    )
+
+
+def _codes(response):
+    return [notice['code'] for notice in response.notices]
+
+
+@pytest.mark.parametrize(('error', 'code', 'retryable'), [
+    (AcceleratorError('gpu_queue_timeout'), 'gpu_queue_timeout', True),
+    (AcceleratorError('gpu_execution_timeout', fault_kind='non_retryable'), 'gpu_execution_timeout', False),
+    (MemoryQueryChanged('changed'), 'retrieval_changed', True),
+    (RetrievalStateChanged('changed'), 'retrieval_changed', True),
+    (ReadPoolRetired('retired'), 'retrieval_changed', True),
+], ids=['a-busy-model-queue', 'a-graph-the-provider-cannot-run', 'memory-changed', 'evidence-changed', 'reader-retired'])
+def test_a_refused_search_says_whether_asking_again_can_help(monkeypatch, error, code, retryable):
+    read_execution = _search_context(monkeypatch, _failing(error))
+    response = read_execution.execute_search(RetrievalRequest.search('query', id_prefix=['corp_'])).response
+    assert (response.ok, response.code, response.retryable) == (False, code, retryable)
+
+
+@pytest.mark.parametrize('error', [
+    ServingWarming('searcher'), SchemaMismatchError('old schema'), EmbedderMismatchError('another embedder'),
+], ids=['warming', 'old-schema', 'another-embedder'])
+def test_a_cold_or_unusable_index_refuses_instead_of_finding_nothing(monkeypatch, error):
+    """The request adapter answers these; a degraded empty reply would read as no evidence."""
+    read_execution = _search_context(monkeypatch, _failing(error))
+    with pytest.raises(type(error)):
+        read_execution.execute_search(RetrievalRequest.search('query'))
+
+
+def test_an_operator_off_reranker_is_no_fault_whatever_an_earlier_request_left(monkeypatch):
+    results = _rerank_failed()
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
+    read_execution = _search_context(monkeypatch, lambda *_a, **_kw: (results, None, {}))
+    response = read_execution.execute_search(RetrievalRequest.search('query', id_prefix=['corp_'])).response
+    assert response.ranking['reranker_state'] == 'operator_off'
+    assert 'rerank-failed' not in _codes(response)
+    assert response.channels['corpus']['degraded'] is False
+
+
+def test_a_reranker_failure_leaves_a_channel_nobody_asked_for_clean(monkeypatch):
+    results = _rerank_failed()
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    read_execution = _search_context(monkeypatch, lambda *_a, **_kw: (results, None, {}))
+    response = read_execution.execute_search(RetrievalRequest.search('query', id_prefix=['corp_'])).response
+    assert response.channels['corpus']['reason'] == 'rerank-failed'
+    assert response.channels['memory'] == {'attempted': False, 'delivered': 0, 'degraded': False, 'reason': None}
+
+
+def test_a_memory_the_search_could_not_read_is_disclosed(monkeypatch):
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    results = RecallCorpusResults([], memory_degradation='memory_record_unreadable')
+    read_execution = _search_context(monkeypatch, lambda *_a, **_kw: (results, [], {}))
+    monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context',
+                        lambda *_a, **_kw: {'items': [], 'ranking_pipeline': 'memory_hybrid'})
+    response = read_execution.execute_search(RetrievalRequest.search('query')).response
+    assert response.channels['memory']['reason'] == 'memory_record_unreadable'
+    assert 'memory_channel_degraded' in _codes(response)
+
+
+def test_a_ranked_memory_carries_how_it_was_scored(monkeypatch):
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    memory = mem_ref('ranked')
+    ranks = {memory: {'score_kind': 'hybrid_fused'}}
+    read_execution = _search_context(monkeypatch, lambda *_a, **_kw: (RecallCorpusResults([]), [], ranks))
+    monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context', lambda *_a, **_kw: {
+        'items': with_recording_dates([{'memory_id': memory, 'kind': 'owned_memory', 'score': .9,
+                                        'memory_revision': ABSENT_REVISION, 'text': 'a ranked memory'}]),
+        'ranking_pipeline': 'memory_hybrid',
+    })
+    response = read_execution.execute_search(RetrievalRequest.search('query', id_prefix=['mem_'])).response
+    assert response.items[0]['evidence']['score_kind'] == 'hybrid_fused'
+
+
+def test_one_model_failure_is_disclosed_once_however_many_steps_it_stopped(monkeypatch):
+    from daecore.inference.execution import record_failure
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    def embedded_after_two_failures(query):
+        for operation in ('first step', 'second step'):
+            record_failure(AcceleratorError('gpu_queue_timeout'), operation=operation)
+        return [(query, [.1])]
+
+    read_execution = _search_context(monkeypatch, lambda *_a, **_kw: (RecallCorpusResults([]), None, {}))
+    monkeypatch.setattr(get_context(), 'embed', embedded_after_two_failures)
+    response = read_execution.execute_search(RetrievalRequest.search('query', id_prefix=['corp_'])).response
+    assert _codes(response).count('gpu_queue_timeout') == 1
+
+
+def test_a_search_keeps_the_stage_timings_its_channels_measured(monkeypatch):
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    results = RecallCorpusResults([], stages={'rerank': 12.5})
+    read_execution = _search_context(monkeypatch, lambda *_a, **_kw: (results, None, {}))
+    assert read_execution.execute_search(RetrievalRequest.search('query', id_prefix=['corp_'])).stages == {'rerank': 12.5}
+
+
+def _inspection_context(monkeypatch):
+    """Inspect with no published index behind the request."""
+    monkeypatch.setattr(get_context(), 'config', lambda: SimpleNamespace(index_path='missing-index'))
+    monkeypatch.setattr('daecore.storage.index.generations.index_exists', lambda _path: False)
+
+
+def _recording_inspection(monkeypatch):
+    received = {}
+
+    def inspected(value, **kwargs):
+        received.update(kwargs)
+        return {'kind': 'evidence_inspection', 'id': value, 'lane': 'source_projection', 'occurrence': {}, 'context': {}}
+
+    monkeypatch.setattr('daecore.memory.evidence_inspection.inspect_evidence', inspected)
+    return received
+
+
+@pytest.mark.parametrize('error', [MemoryQueryChanged('changed'), ReadPoolRetired('retired')], ids=['memory', 'reader'])
+def test_an_inspection_whose_reader_changed_asks_for_a_retry(monkeypatch, error):
+    from daecore.server.reads import execution as read_execution
+
+    _inspection_context(monkeypatch)
+    monkeypatch.setattr('daecore.memory.evidence_inspection.inspect_evidence', _failing(error))
+    with pytest.raises(read_execution.InspectionUnavailable, match='retry the inspection'):
+        read_execution.execute_inspection(RetrievalRequest.inspect(corp_ref('changed')))
+
+
+def test_a_document_waits_for_a_serving_index(monkeypatch):
+    from daecore.server.reads import execution as read_execution
+
+    _inspection_context(monkeypatch)
+    with pytest.raises(read_execution.InspectionUnavailable, match='no serving document index'):
+        read_execution.execute_inspection(RetrievalRequest.inspect(doc_ref('not-indexed-yet')))
+
+
+def test_a_label_store_that_will_not_open_leaves_the_passage_readable(monkeypatch):
+    from daecore.server.reads import execution as read_execution
+
+    reference = corp_ref('unlabeled')
+    _inspection_context(monkeypatch)
+    received = _recording_inspection(monkeypatch)
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: 'contract')
+    monkeypatch.setattr(get_context(), 'inspection_store', _failing(RuntimeError('no store')))
+    response = read_execution.execute_inspection(RetrievalRequest.inspect(reference)).response
+    assert response.ok and response.inspection['id'] == reference
+    assert received['store'] is None
+
+
+def test_a_frozen_inspection_reads_as_of_the_time_it_was_granted(monkeypatch):
+    from daecore.server.reads import execution as read_execution
+
+    granted = datetime(2026, 10, 1, tzinfo=UTC)
+    _inspection_context(monkeypatch)
+    received = _recording_inspection(monkeypatch)
+    monkeypatch.setattr('daecore.read_posture.content_time', lambda _clock: granted)
+    read_execution.execute_inspection(RetrievalRequest.inspect(corp_ref('frozen')))
+    assert received['options'].now == granted

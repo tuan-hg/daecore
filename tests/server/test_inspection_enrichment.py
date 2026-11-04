@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.evidence_inspection import inspect_evidence
+from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.inspection import read_inspection_extras
 from daecore.server.reply_views import InspectionExtras
@@ -52,7 +52,7 @@ def test_memory_enrichment_uses_the_shared_read_and_refuses_changed_evidence(cha
 
     with closing(MemoryStore(store_config(tmp_path))) as store:
         record = store.remember('creator evidence', now=datetime(2026, 1, 1, tzinfo=UTC)).record
-        payload = inspect_evidence(record.id, store=store, classifier_installed=False)
+        payload = inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=False))
     if changed:
         payload['record']['revision_identity'] = 'unrelated-revision'
     before = copy.deepcopy(payload)
@@ -119,7 +119,7 @@ def test_passage_date_basis_stays_with_its_captured_snapshot(native_text_searche
     chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
     conn.commit()
     reference = conn.execute('SELECT id FROM chunks').fetchone()[0]
-    payload = inspect_evidence(reference, index_conn=conn, classifier_installed=False)
+    payload = inspect_evidence(reference, index_conn=conn, options=InspectionOptions(classifier_installed=False))
     conn.execute('UPDATE chunks SET metadata=?', (json.dumps({CORPUS_DATE_BASIS_KEY: 'last_committed'}),))
     conn.commit()
     reopened = []

@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
 from daecore.classifier_inputs import input_digest
 from daecore.memory.evidence_inspection import (
+    InspectionOptions,
     StaleEvidenceReference,
     inspect_evidence,
 )
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
-from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.evidence_ids import corp_ref, doc_ref
 from tests._helpers.labels import CONTRACT, label, remember_labeled
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import append_historical_events, set_exact_record_state
@@ -216,7 +218,7 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
     )
     assert result['mode'] == 'replace'
 
-    winner_view = inspect_evidence(winner.id, store=store, include_bodies=True, lineage_after=0)
+    winner_view = inspect_evidence(winner.id, store=store, options=InspectionOptions(include_bodies=True, lineage_after=0))
     assert winner_view['read_facts']['correction']['resolution'] == 'current'
     assert winner_view['lineage']['events'][0]['replaces'] == [original.id]
     assert winner_view['lineage']['complete'] is True
@@ -268,19 +270,17 @@ def test_events_paginate_through_an_opaque_continuation(tmp_path):
     assert first['returned'] == _EVENTS_PAGE_DEFAULT
     assert first['continuation']
 
-    second = inspect_evidence(
-        record.id, store=store, cursor=first['continuation'],
-    )['events']
+    second = inspect_evidence(record.id, store=store, options=InspectionOptions(cursor=first['continuation']))['events']
     assert second['returned'] == 6
     assert second['continuation'] is None
     first_ids = {row['event_id'] for row in first['rows']}
     assert first_ids.isdisjoint({row['event_id'] for row in second['rows']})
 
     with pytest.raises(InvalidContinuation):
-        inspect_evidence(record.id, store=store, cursor='not-a-token')
+        inspect_evidence(record.id, store=store, options=InspectionOptions(cursor='not-a-token'))
 
 
-def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
+def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path, _index_conn):
     """A token carries an offset into ONE record's event list.
 
     Replayed against a different record it would not fail — it would return
@@ -304,13 +304,11 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
     assert token
 
     with pytest.raises(InvalidContinuation) as excinfo:
-        inspect_evidence(other.id, store=store, cursor=token)
+        inspect_evidence(other.id, store=store, options=InspectionOptions(cursor=token))
     assert paged.id in str(excinfo.value)
 
     # The issuing record still accepts it.
-    assert inspect_evidence(
-        paged.id, store=store, cursor=token,
-    )['events']['returned'] == 6
+    assert inspect_evidence(paged.id, store=store, options=InspectionOptions(cursor=token))['events']['returned'] == 6
 
     def _encode(payload):
         raw = json.dumps(payload, sort_keys=True, separators=(',', ':'))
@@ -318,14 +316,22 @@ def test_a_continuation_is_bound_to_the_record_that_issued_it(tmp_path):
             raw.encode('utf-8'),
         ).decode('ascii').rstrip('=')
 
-    with pytest.raises(InvalidContinuation):
-        inspect_evidence(paged.id, store=store, cursor=_encode(
-            {'v': 99, 'reference': paged.id, 'events_offset': 10},
-        ))
-    with pytest.raises(InvalidContinuation):
-        inspect_evidence(paged.id, store=store, cursor=_encode(
-            {'reference': paged.id, 'events_offset': 10},
-        ))
+    with pytest.raises(InvalidContinuation, match='different pagination layout'):
+        inspect_evidence(paged.id, store=store, options=InspectionOptions(cursor=_encode(
+            {'v': 99, 'reference': paged.id, 'events_offset': 10, 'classifier_installed': True},
+        )))
+    with pytest.raises(InvalidContinuation, match='different pagination layout'):
+        inspect_evidence(paged.id, store=store, options=InspectionOptions(cursor=_encode(
+            {'reference': paged.id, 'events_offset': 10, 'classifier_installed': True},
+        )))
+
+    # A source passage or document has no pages, so a token for one would be ignored without a word.
+    passage = corp_ref('never-paged')
+    conn = _index_conn([{'id': passage, 'content': 'A source occurrence.', 'source': 'docs', 'source_path': 'a.md'}])
+    with pytest.raises(InvalidContinuation, match='not paginated'):
+        inspect_evidence(passage, index_conn=conn, options=InspectionOptions(cursor=token))
+    with pytest.raises(InvalidContinuation, match='document text'):
+        inspect_evidence(doc_ref('never-paged'), index_conn=conn, options=InspectionOptions(cursor=token))
 
 
 def test_mirrored_record_exposes_no_daecore_lineage(tmp_path, monkeypatch):
@@ -604,8 +610,8 @@ def test_absent_inspection_hides_historical_classifier_events_without_erasing_th
         ])
         before = [event.to_dict() for event in store.subject_events_for_record(record.id)]
         monkeypatch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 2)
-        full = inspect_evidence(record.id, store=store, classifier_installed=True)
-        absent = inspect_evidence(record.id, store=store, classifier_installed=False)
+        full = inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=True))
+        absent = inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=False))
         assert full['record']['content'] == absent['record']['content'] == record.content
         assert 'facet_posteriors' in full['record']
         assert not {'classification', 'content_types', 'facet_posteriors', 'classifier_version', 'tau_version'} & absent['record'].keys()
@@ -613,4 +619,77 @@ def test_absent_inspection_hides_historical_classifier_events_without_erasing_th
         assert absent['events']['total'] == 2
         assert [event.to_dict() for event in store.subject_events_for_record(record.id)] == before
         with pytest.raises(InvalidContinuation, match='capability changed'):
-            inspect_evidence(record.id, store=store, classifier_installed=False, cursor=full['events']['continuation'])
+            inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=False, cursor=full['events']['continuation']))
+
+
+@pytest.mark.parametrize('hide', ['still_pending', 'another_saved_instance', 'not_consented'])
+def test_a_successor_this_read_may_not_show_is_neither_named_nor_counted(tmp_path, monkeypatch, hide):
+    from dataclasses import replace
+
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.records.succession import SuccessionEndpoint
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    store = MemoryStore(_config(tmp_path))
+    original = _remember_typed(store, 'stale durable claim', ['decision'])
+    winner = _remember_typed(store, 'current durable claim', ['decision'])
+    with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
+        supersede_record(store, original.id, reason='corrected by test', winner=winner,
+                         expected_revisions=reviewed_revisions(store, original.id, winner=winner))
+    options = InspectionOptions(include_bodies=True)
+    visible = inspect_evidence(original.id, store=store, options=options)
+    assert visible['retirement']['replaced_by'] == winner.id
+    assert visible['related_bodies_total'] == 1 and winner.id in visible['expanded_bodies']
+
+    if hide == 'still_pending':
+        set_exact_record_state(store, [replace(store.get(winner.id), pending_winner_for=original.id)])
+    elif hide == 'another_saved_instance':
+        route = SuccessionEndpoint('successor', winner.id, 'f' * 64)
+        set_exact_record_state(store, [replace(store.get(original.id), succession=route)])
+    else:
+        monkeypatch.setattr('daecore.memory.policy.record_is_consented', lambda record, _consent: record.id != winner.id)
+
+    hidden = inspect_evidence(original.id, store=store, options=options)
+    assert 'replaced_by' not in hidden['retirement']
+    assert hidden['related_bodies_total'] == 0 and winner.id not in hidden['expanded_bodies']
+
+
+class _FailingNeighbours:
+    """An index connection that cannot read the passages around one."""
+
+    def __init__(self, conn, error):
+        self._conn = conn
+        self._error = error
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def execute(self, sql, *args):
+        if 'ORDER BY' in sql:
+            raise self._error
+        return self._conn.execute(sql, *args)
+
+
+@pytest.mark.parametrize('code', [sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_ERROR], ids=['interrupted', 'unreadable'])
+def test_only_an_interrupted_context_read_stops_the_inspection(_index_conn, code):
+    """Unknown context still shows the passage; an interruption is the request's deadline, not missing context."""
+    record_id = corp_ref('surrounded')
+    conn = _index_conn([{'id': record_id, 'content': 'A source occurrence.', 'source': 'docs', 'source_path': 'a.md'}])
+    error = sqlite3.OperationalError('stopped')
+    error.sqlite_errorcode = code
+    failing = _FailingNeighbours(conn, error)
+    if code == sqlite3.SQLITE_INTERRUPT:
+        with pytest.raises(sqlite3.OperationalError):
+            inspect_evidence(record_id, index_conn=failing)
+    else:
+        assert inspect_evidence(record_id, index_conn=failing)['context'] == {'unavailable': True}
+
+
+def test_a_passage_shows_no_labels_without_a_classifier(_index_conn):
+    record_id = corp_ref('unlabeled')
+    conn = _index_conn([{'id': record_id, 'content': 'A source occurrence.', 'source': 'docs', 'source_path': 'a.md'}])
+    options = InspectionOptions(classifier_installed=False)
+    occurrence = inspect_evidence(record_id, index_conn=conn, options=options)['occurrence']
+    assert not {'classification', 'content_types', 'facet_posteriors', 'classifier_version', 'tau_version'} & set(occurrence)

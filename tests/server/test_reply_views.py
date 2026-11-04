@@ -10,7 +10,7 @@ import pytest
 from daecore.classifier_inputs import input_digest
 from daecore.memory import evidence_inspection
 from daecore.memory.correction import SAC_FIRST_RECORDED_KEY
-from daecore.memory.evidence_inspection import inspect_evidence
+from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.annotations import build_note_entry
 from daecore.memory.records.citations import CitationTarget, build_citation_entry
 from daecore.memory.records.contracts import ANNOTATIONS_KEY, MemoryEventType
@@ -66,7 +66,7 @@ def memory_packet(first_recorded=None):
         # One event per page, so the second one needs a continuation.
         patch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 1)
         patch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
-        produced = inspect_evidence(record.id, store=store, now=_AT, classifier_installed=True)
+        produced = inspect_evidence(record.id, store=store, options=InspectionOptions(now=_AT, classifier_installed=True))
     payload = {'kind': 'evidence_inspection',
                'lane': 'owned_memory',
                'record': produced['record'],
@@ -326,7 +326,7 @@ def test_body_availability_uses_the_producers_resolved_lineage(expanded, success
         record.invalid_at, record.superseded_by = _AT, successor.id
         record.succession = SuccessionEndpoint('successor', successor.id, successor.incarnation_id)
         set_exact_record_state(store, [record])
-        payload = inspect_evidence(record.id, store=store, include_bodies=expanded, now=_AT, classifier_installed=False)
+        payload = inspect_evidence(record.id, store=store, options=InspectionOptions(include_bodies=expanded, now=_AT, classifier_installed=False))
     packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
     hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert ('bodies' in hidden.get('more', [])) is successor_exists
@@ -360,7 +360,7 @@ def test_a_correction_whose_replaced_memories_were_forgotten_says_so(surviving, 
         'reason': 'Fixed', 'target_ids': surviving, 'forgotten_targets': count,
         'correction_id': corr_ref('retained'), 'at': _AT.isoformat(),
     }})
-    payload = inspect_evidence(record.id, store=CurrentInspectionStore(record), classifier_installed=False)
+    payload = inspect_evidence(record.id, store=CurrentInspectionStore(record), options=InspectionOptions(classifier_installed=False))
     packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     event = result['correction']['events'][0]

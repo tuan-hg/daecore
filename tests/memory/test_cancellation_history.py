@@ -9,7 +9,7 @@ import pytest
 from daecore.memory.action_preflight import MemoryActionIntent, prepare_memory_action
 from daecore.memory.correction import CorrectionError, revert_correction, supersede_record
 from daecore.memory.correction_state import correction_state_conflicts
-from daecore.memory.evidence_inspection import inspect_evidence
+from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_occurrences import read_occurrence
@@ -48,7 +48,7 @@ def test_canceled_reason_and_quotes_leave_only_bound_history(store, tmp_path, mo
         assert current.get(a.id).is_current
         if b is not None:
             assert (current.get(b.id) is None) is (mode == 'created')
-        payload = inspect_evidence(a.id, store=current, classifier_installed=False)
+        payload = inspect_evidence(a.id, store=current, options=InspectionOptions(classifier_installed=False))
         assert _REMOVED not in json.dumps(payload)
         history = current.backend.correction_events(correction)
         canceled = next(event for event in history if event.event_id == prior.event_id)

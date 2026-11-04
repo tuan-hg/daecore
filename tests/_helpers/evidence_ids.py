@@ -35,6 +35,11 @@ def corp_ref(label: str = "default") -> str:
     return _labelled(EvidenceKind.CORPUS, label)
 
 
+def doc_ref(label: str = "default") -> str:
+    """One indexed document reference for ``label``."""
+    return _labelled(EvidenceKind.DOCUMENT, label)
+
+
 def evt_ref(label: str = "default") -> str:
     """One lifecycle-event reference for ``label``.
 
