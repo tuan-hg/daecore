@@ -2,7 +2,7 @@
 
 
 def initialize_auxiliary_tables(conn, *, retain_payloads=True):
-    from daecore.storage.index.document_state import init_document_schema
+    from daecore.storage.index.document_schema import init_document_schema
     from daecore.storage.index.name_inventory import init_name_inventory
     from daecore.storage.index.payloads import initialize_retention
     from daecore.storage.index.search_atoms import init_search_schema

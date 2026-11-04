@@ -16,11 +16,8 @@ from daecore.retrieval.build.contract import (
     SourceSnapshotItem,
     _is_sha256,
 )
-from daecore.storage.index.document_state import (
-    document_integrity_faults,
-    document_membership,
-    document_payload_membership,
-)
+from daecore.storage.index.document_schema import document_integrity_faults
+from daecore.storage.index.document_state import document_membership, document_payload_membership
 from daecore.storage.index.schema import CHUNK_COLUMNS
 
 

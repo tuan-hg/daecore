@@ -12,7 +12,13 @@ from daecore.documents import identity
 from daecore.documents.outline import outline_document
 from daecore.documents.resolution import LinkSource, resolve_link
 from daecore.memory import index_projection
-from daecore.storage.index import chunk_projection, connections, document_writers, model_policy
+from daecore.storage.index import (
+    chunk_projection,
+    connections,
+    document_schema,
+    document_writers,
+    model_policy,
+)
 from daecore.storage.index import document_state as documents
 from tests._helpers.annotations import make_annotation
 from tests._helpers.memory_links import current_memory_links
@@ -141,7 +147,7 @@ def test_incoming_links_are_exactly_the_outgoing_links_that_land_there(tmp_path,
     conn = _build(tmp_path / 'index.db', CORPUS, records)
     with closing(conn):
         incoming = _agrees(conn, records, CORPUS, selected, fold_case)
-        faults = documents.document_integrity_faults(conn)
+        faults = document_schema.document_integrity_faults(conn)
     assert not {'link key without its link', 'memory link without its owner'} & set(faults)
     if selected == ('ws-a', 'ws-b', 'ws-inner'):
         # Every form lands somewhere: relative, folder page, climbing, absolute,

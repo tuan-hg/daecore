@@ -315,7 +315,7 @@ def _open_serving(
 def _serving_can_seed(serving, serving_path: Path, target_encryption_key: bytes | None) -> bool:
     """Whether a copy of the serving generation can start this candidate."""
     from daecore.schema_versions import INDEX_SCHEMA_VERSION
-    from daecore.storage.index.document_state import document_schema_faults
+    from daecore.storage.index.document_schema import document_schema_faults
     from daecore.storage.index.lexical import require_coverage
     from daecore.storage.index.payloads import retention_schema_faults
 

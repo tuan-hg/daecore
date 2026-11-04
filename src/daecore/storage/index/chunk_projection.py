@@ -10,7 +10,7 @@ import sqlite3
 from daecore import chunk_identity
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
-from daecore.storage.index.document_state import document_schema_faults, init_document_schema
+from daecore.storage.index.document_schema import document_schema_faults, init_document_schema
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.model_policy import EMBED_DIM
 from daecore.storage.index.name_inventory import init_name_inventory, name_inventory_faults

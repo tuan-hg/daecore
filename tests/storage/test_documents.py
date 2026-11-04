@@ -11,7 +11,14 @@ from daecore.documents import identity
 from daecore.documents.outline import outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
 from daecore.storage.database import DB_ERRORS
-from daecore.storage.index import chunk_projection, connections, document_writers, errors, profiles
+from daecore.storage.index import (
+    chunk_projection,
+    connections,
+    document_schema,
+    document_writers,
+    errors,
+    profiles,
+)
 from daecore.storage.index import document_state as documents
 from daecore.storage.index.payloads import reference_batches, unreferenced_payloads, verify_payloads
 
@@ -299,11 +306,11 @@ def test_publication_verification_rejects_a_mismatched_document_text(conn) -> No
 
 
 def test_document_tables_are_part_of_the_checked_layout(conn) -> None:
-    assert documents.document_schema_faults(conn) == []
+    assert document_schema.document_schema_faults(conn) == []
 
     conn.execute('DROP INDEX document_anchor_name')
     conn.commit()
-    assert documents.document_schema_faults(conn) == ['document_anchor_name']
+    assert document_schema.document_schema_faults(conn) == ['document_anchor_name']
     with pytest.raises(errors.SchemaMismatchError, match='document_anchor_name'):
         profiles.verify_schema(conn)
     with pytest.raises(errors.SchemaMismatchError, match='cold'):
@@ -349,7 +356,7 @@ def test_rewriting_or_deleting_a_document_replaces_its_links(conn) -> None:
 
 def test_integrity_checks_find_misplaced_links(conn) -> None:
     def link_faults() -> set[str]:
-        return {fault for fault in documents.document_integrity_faults(conn) if 'link' in fault}
+        return {fault for fault in document_schema.document_integrity_faults(conn) if 'link' in fault}
 
     _write(conn, _document(LINKED, path='docs/linked.md'))
     assert link_faults() == set()
@@ -365,13 +372,13 @@ def test_integrity_checks_find_misplaced_links(conn) -> None:
 
 
 def test_integrity_checks_find_orphans_and_passage_mismatches(conn) -> None:
-    assert documents.document_integrity_faults(conn) == []
+    assert document_schema.document_integrity_faults(conn) == []
     _write(conn, _document())
 
-    assert documents.document_integrity_faults(conn) == ['document without projected passages']
+    assert document_schema.document_integrity_faults(conn) == ['document without projected passages']
     conn.execute('DELETE FROM documents')
     conn.commit()
-    assert set(documents.document_integrity_faults(conn)) == {
+    assert set(document_schema.document_integrity_faults(conn)) == {
         'outline entry without its document',
         'anchor without its document',
     }

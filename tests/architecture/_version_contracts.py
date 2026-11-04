@@ -554,7 +554,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/memory/records/contracts.py:REVISION_TOKEN_WIDTH': 'token width',
     'src/daecore/storage/index/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',
     'src/daecore/storage/index/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
-    'src/daecore/storage/index/document_state.py:_CONTRACTS': 'schema object registry',
+    'src/daecore/storage/index/document_schema.py:_CONTRACTS': 'schema object registry',
     'src/daecore/observability/semconv.py:LOG_SCHEMAS': 'schema registry',
     'src/daecore/observability/usage.py:_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_BUILD_PUBLICATION_SCHEMA': 'SQL DDL',

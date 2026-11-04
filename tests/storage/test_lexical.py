@@ -511,7 +511,7 @@ def test_generation_copy_shares_pages_with_independent_rollback_protection(catal
     from daecore.storage.index.connections import snapshot_index_copy
 
     conn, path, key = catalog
-    from daecore.storage.index.document_state import init_document_schema
+    from daecore.storage.index.document_schema import init_document_schema
     from daecore.storage.index.schema import chunks_ddl
     from tests._helpers.chunks import VECTOR_REFERENCE_DDL
 
