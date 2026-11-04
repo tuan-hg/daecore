@@ -91,6 +91,19 @@ def test_document_date_stays_bound_to_the_input_revision(conn, monkeypatch):
     assert parse_time(after.recorded_at) == observed and after.time_basis == 'first_indexed'
 
 
+@pytest.mark.parametrize('dates', [
+    {'recorded_at': 'not a date'},
+    {'first_indexed_at': 'not a date'},
+    {'first_indexed_at': '2026-01-02'},
+    {'recorded_at': '2026-01-02T03:04:05Z', 'time_basis': 'guessed'},
+], ids=['recorded', 'indexed', 'a day where an instant belongs', 'basis'])
+def test_a_document_date_must_be_one_the_index_can_read_back(conn, dates) -> None:
+    with pytest.raises(ValueError, match='a document date must identify'):
+        _write(conn, replace(_document(), **dates))
+    conn.rollback()
+    assert documents.read_document(conn, 'ws-a', 'docs/guide.md') is None
+
+
 def test_a_document_round_trips_with_its_outline_anchors_and_text(conn) -> None:
     document = _document()
     assert _write(conn, document) is True

@@ -328,6 +328,14 @@ def test_schema_guard_rejects_a_named_trigger_that_does_not_maintain_eligibility
     assert search_schema_faults(index) == ['chunks_search_eligibility_update']
 
 
+def test_schema_guard_leaves_missing_dense_storage_to_its_own_contract(index):
+    from daecore.storage.index.search_atoms import search_schema_faults
+
+    assert search_schema_faults(index) == []
+    index.execute('DROP TABLE vec_codes')
+    assert search_schema_faults(index) == []
+
+
 def test_schema_guard_requires_the_covering_text_identity_index(index):
     from daecore.storage.index.search_atoms import search_schema_faults
 

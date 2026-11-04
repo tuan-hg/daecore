@@ -734,6 +734,106 @@ def test_the_co_citation_shortcut_charges_both_readings_and_resumes(tmp_path, st
     assert reached == {peer.id}
 
 
+def _graph(index, snapshot, request):
+    return IndexGraph(
+        conn=index, store=snapshot, request=request, roots=ROOTS, scopes=(WS,), consent={},
+        memory_selection=indexed_memory_selection({}, current=True),
+    )
+
+
+# A page consumes these in order, and the inspection view's cursor counts along them.
+_OUT = ('cites_out', 'reasons_out', 'links_out')
+_IN = ('cites_in', 'links_in')
+
+
+@pytest.mark.parametrize(('item', 'kind', 'options', 'edges'), [
+    ('mem_x', 'memory', {'direction': 'outgoing'}, _OUT),
+    ('mem_x', 'memory', {'direction': 'outgoing', 'history': True}, (*_OUT, 'replaced_out')),
+    ('imp_x', 'memory', {'direction': 'outgoing'}, (*_OUT, 'passage_links_out')),
+    ('mem_x', 'memory', {'direction': 'incoming'}, _IN),
+    ('mem_x', 'memory', {'direction': 'incoming', 'history': True}, (*_IN, 'replaced_in')),
+    ('mem_x', 'memory', {'direction': 'both'}, (*_OUT, *_IN, 'co_cites')),
+    ('imp_x', 'memory', {'direction': 'both', 'history': True},
+     (*_OUT, 'passage_links_out', 'replaced_out', *_IN, 'replaced_in', 'co_cites')),
+    ('doc_x', 'document', {'direction': 'outgoing'}, ('links_out',)),
+    ('doc_x', 'document', {'direction': 'incoming'}, _IN),
+    ('doc_x', 'document', {'direction': 'both'}, ('links_out', *_IN)),
+    ('doc_x', 'document', {'direction': 'both', 'structure': True}, ('links_out', 'structure', 'contains', *_IN)),
+    ('corp_x', 'document', {'direction': 'both', 'structure': True}, ('links_out', *_IN)),
+])
+def test_each_kind_of_item_follows_its_edges_in_one_order(world, store, item, kind, options, edges):
+    conn, _memories = world
+    with index_memory_snapshot(conn, store) as (index, snapshot):
+        graph = _graph(index, snapshot, WalkRequest('docs/guide.md', workspaces=(WS,), **options))
+        assert graph.phases(item, kind) == edges
+
+
+def test_a_shortcut_stands_when_only_other_words_of_the_section_changed(world, store):
+    conn, memories = world
+    _write(conn, 'docs/guide.md', GUIDE.replace(QUOTE, f'{QUOTE} Then reboot.'))
+    links = _items(_walk(conn, store, memories['first'].id))[memories['same_words'].id].links
+    assert [link.detail['status'] for link in links] == ['modified', 'modified']
+    assert links[-1].detail['shared'] == 'passage'
+
+
+def test_a_resumed_shortcut_reads_its_citation_again_after_the_links_changed(tmp_path, store):
+    memory = store.remember('Installs matter.', corpus_resolver=_resolve,
+                            citations=(_cite(_doc('docs/guide.md'), QUOTE),)).record
+    peer = store.remember('The install section agrees.', corpus_resolver=_resolve,
+                          citations=(_cite(_doc('docs/guide.md', 'Guide', 'Install')),)).record
+    path = tmp_path / 'index.db'
+    create_index(path)
+    request = WalkRequest(memory.id, workspaces=(WS,))
+    with closing(connections.open_db(path)) as conn:
+        for source, text in CORPUS.items():
+            _write(conn, source, text)
+        for record in (memory, peer):
+            index_projection.project_record(conn, store.get(record.id), [0.25] * DIMENSIONS)
+        conn.commit()
+
+        def expand(resume, budget):
+            with index_memory_snapshot(conn, store) as (index, snapshot):
+                return _graph(index, snapshot, request).expand(memory.id, 'memory', 'co_cites', resume, examine=budget)
+
+        paused = expand(None, 1)
+        assert paused.resume is not None and paused.steps == ()
+        # The first reading's words leave the file while the walk waits for its next page.
+        _write(conn, 'docs/guide.md', GUIDE.replace(QUOTE, 'Run it once.'))
+        resumed = expand(paused.resume, 8)
+    assert [step.reaches for step in resumed.steps if step.reaches is not None] == []
+
+
+def test_the_shortcut_moves_on_when_one_citation_spends_the_page(tmp_path, store):
+    rollback = 'Restore the last generation.'
+    memory = store.remember('Installs and rollback matter.', corpus_resolver=_resolve, citations=(
+        _cite(_doc('docs/guide.md'), QUOTE), _cite(_doc('docs/deploy.md'), rollback),
+    )).record
+    peers = {
+        store.remember('Installation agrees.', corpus_resolver=_resolve,
+                       citations=(_cite(_doc('docs/guide.md'), QUOTE),)).record.id,
+        store.remember('Rollback agrees.', corpus_resolver=_resolve,
+                       citations=(_cite(_doc('docs/deploy.md'), rollback),)).record.id,
+    }
+    path = tmp_path / 'index.db'
+    create_index(path)
+    request = WalkRequest(memory.id, workspaces=(WS,))
+    with closing(connections.open_db(path)) as conn:
+        for source, text in CORPUS.items():
+            _write(conn, source, text)
+        index_projection.project_record(conn, store.get(memory.id), [0.25] * DIMENSIONS)
+        conn.commit()
+        resume, reached = None, set()
+        for _page in range(16):
+            with index_memory_snapshot(conn, store) as (index, snapshot):
+                # One reading and both of a citation's citers: exactly one citation's work.
+                expanded = _graph(index, snapshot, request).expand(memory.id, 'memory', 'co_cites', resume, examine=3)
+            reached.update(step.reaches for step in expanded.steps if step.reaches is not None)
+            resume = expanded.resume
+            if resume is None:
+                break
+    assert reached == peers
+
+
 @pytest.mark.parametrize('withdrawal', ['retire', 'hold', 'erase'])
 def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_path, store, withdrawal):
     leaf = store.remember('The last step.').record
