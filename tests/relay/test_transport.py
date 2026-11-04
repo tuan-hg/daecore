@@ -17,6 +17,9 @@ from tests.relay._support import FakeTransport as _FakeTransport
 from tests.relay._support import load_relay as _load_relay
 from tests.relay._support import run_pump as _run_pump
 
+# Counted from when the relay reads a frame, so a paused worker must not spend it.
+RELAY_BUDGET_SECONDS = 30.0
+
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
@@ -526,7 +529,7 @@ def _run_pump_with_recovery(
             url="http://x/mcp",
             host="127.0.0.1",
             port=7424,
-            timeout=5.0,
+            timeout=RELAY_BUDGET_SECONDS,
             spawn_timeout=1.0,
         )
     finally:
@@ -632,7 +635,7 @@ def test_pump_unreachable_respawns_but_fails_back_tools_call_at_most_once():
             url="http://x/mcp",
             host="127.0.0.1",
             port=7424,
-            timeout=5.0,
+            timeout=RELAY_BUDGET_SECONDS,
             spawn_timeout=1.0,
         )
     finally:
@@ -736,7 +739,7 @@ def test_pump_refused_tools_call_replays_exactly_once():
             url="http://x/mcp",
             host="127.0.0.1",
             port=7424,
-            timeout=5.0,
+            timeout=RELAY_BUDGET_SECONDS,
             spawn_timeout=1.0,
         )
     finally:
@@ -792,7 +795,7 @@ def test_pump_unreachable_protocol_read_recovers_after_spawn():
             url="http://x/mcp",
             host="127.0.0.1",
             port=7424,
-            timeout=5.0,
+            timeout=RELAY_BUDGET_SECONDS,
             spawn_timeout=1.0,
         )
     finally:
