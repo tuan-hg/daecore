@@ -461,7 +461,7 @@ class CanonicalDatabaseTests:
         database.close()
 
         with patch(
-            'daecore.memory.canonical.database.init_encrypted_schema',
+            'daecore.memory.canonical.connections.init_encrypted_schema',
             side_effect=AssertionError('existing stores must be validated, not initialized'),
         ):
             reopened = type(database)(path.parent, b'k' * 32)

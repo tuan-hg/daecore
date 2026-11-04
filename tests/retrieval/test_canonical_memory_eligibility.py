@@ -303,9 +303,9 @@ def test_repeated_queries_reuse_independent_validated_read_handles(
         native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
     index_opens, memory_opens = [], []
     open_index = connections.open_db_readonly
-    from daecore.memory.canonical import database as memory_database
+    from daecore.memory.canonical import connections as memory_connections
 
-    open_memory = memory_database.open_encrypted_db
+    open_memory = memory_connections.open_encrypted_db
 
     def index_reader(*args, **kwargs):
         connection = open_index(*args, **kwargs)
@@ -319,7 +319,7 @@ def test_repeated_queries_reuse_independent_validated_read_handles(
         return connection
 
     monkeypatch.setattr(connections, 'open_db_readonly', index_reader)
-    monkeypatch.setattr(memory_database, 'open_encrypted_db', memory_reader)
+    monkeypatch.setattr(memory_connections, 'open_encrypted_db', memory_reader)
     for _ in range(5):
         rows = native_text_searcher.hybrid_search('anchor', None, memory_database=database)
         assert [row['memory_id'] for row in rows] == ([None] if withdraw_during_rerank else [record.id])

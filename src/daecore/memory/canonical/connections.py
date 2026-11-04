@@ -1,0 +1,482 @@
+"""Who may read the canonical database, and what each reader sees.
+
+This class admits connections: it opens the encrypted file lazily, proves or
+provisions its exact schema, and binds a connection to the file it proved. It
+also gives readers a consistent snapshot: pooled query readers, the attachment
+an index reader joins, and bounded observation for diagnostics. The query
+methods it inherits read through ``_connection``, and the attachment compares
+their revisions, so it sits above them and below the write transactions in
+``database``.
+"""
+from __future__ import annotations
+
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Self
+
+from daecore import file_probe, read_posture
+from daecore.memory.canonical import _facet_labels, _rows
+from daecore.memory.canonical._history_reads import HistoryReads
+from daecore.memory.canonical._record_reads import RecordReads
+from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS, MemoryStoreIntegrityError
+from daecore.memory.canonical.record_holds import revalidate_stale_holds
+from daecore.memory.canonical.reference_index import converge_reference_index
+from daecore.memory.canonical.retry_outcomes import current_invocation
+from daecore.memory.canonical.store_schema import (
+    EncryptedSchemaMismatchError,
+    init_encrypted_schema,
+    validate_encrypted_schema,
+)
+from daecore.operations.contract import Authority, Effect
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from daecore.storage.database import open_encrypted_db
+
+_DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
+
+STORE_FILENAME = 'store.enc'
+"""Canonical encrypted store filename within the installation's store directory."""
+
+
+def _attached_revision(connection: Any, key: str) -> int:
+    """One revision as the attached store reports it; unset counts as zero."""
+    row = connection.execute(
+        'SELECT value FROM canonical_memory.runtime_state WHERE key=?', (key,),
+    ).fetchone()
+    value = str(row[0]) if row is not None else '0'
+    if not value.isdecimal():
+        raise MemoryStoreIntegrityError(f'the attached canonical {key} is invalid')
+    return int(value)
+
+
+class StoreConnections(RecordReads, HistoryReads):
+    """Admission of connections to one canonical store, and its read snapshots."""
+
+    def __init__(
+        self,
+        memory_dir: Path | str,
+        key: bytes,
+        *,
+        mode: str = 'active',
+        repo_root: Path | str | None = None,
+    ):
+        self.memory_dir = Path(memory_dir)
+        self.repo_root = Path(repo_root) if repo_root is not None else None
+        self.store_path = self.memory_dir / STORE_FILENAME
+        self.lock_path = self.memory_dir / '.store.lock'
+        self._key = bytes(key)
+        # 'active' is the writable canonical-store posture. 'recovery-ro'
+        # threads through to open_encrypted_db so a guard-
+        # refused home can still be READ (no WAL, query_only=ON, never
+        # creates); see open_encrypted_db's docstring for the full contract.
+        self._mode = mode
+        self._conn_lock = threading.RLock()
+        self._conn: Any | None = None
+        self._open_maintenance_pending = False
+        from daecore.memory.canonical.admission import CanonicalAdmission
+        from daecore.storage.database import ReadPool
+
+        self._admission = CanonicalAdmission()
+        self._pooled_admission = None
+        self._opened_file_identity = None
+        self._query_readers = ReadPool(self._open_query_reader)
+        # Diagnostics never compete with recall leases or the writer. Serialize
+        # these short reads and reuse their validated handle, not their counts.
+        self._health_lock = threading.Lock()
+        self._health_readers = ReadPool(self._open_query_reader, capacity=1)
+
+    def _connection(self) -> Any:
+        """Open (or reuse) the SQLCipher connection.
+
+        Lazy open so a database instance that is never read does not
+        eagerly materialize ``store.enc`` on disk. Per-instance lock
+        guards concurrent first-open under threading; SQLite WAL handles
+        cross-thread access after the connection is built.
+        """
+        invocation = current_invocation(self)
+        if invocation is not None:
+            return invocation.connection
+        if self._conn is not None and (not self._open_maintenance_pending or read_posture.active()):
+            return self._conn
+        with self._conn_lock:
+            if self._conn is not None:
+                if self._open_maintenance_pending and not read_posture.active():
+                    revalidate_stale_holds(self._conn)
+                    converge_reference_index(self._conn)
+                    self._open_maintenance_pending = False
+                return self._conn
+            store_existed = file_probe.path_exists(self.store_path)
+            if not store_existed and self._mode != 'recovery-ro':
+                # Materializing an empty encrypted store is provisioning,
+                # not a user-data mutation: escalate through the registered
+                # internal store-mutation coordinator so read-only
+                # operations on a fresh encrypted home provision the empty
+                # schema instead of crashing on the authority gate.
+                from daecore.operations.runtime import domain_authority_scope
+
+                with domain_authority_scope(
+                    internal_operation_type=_DIRECT_STORE_MUTATION,
+                    authority=Authority.CANONICAL_STORE,
+                    effect=Effect.MUTATE,
+                ):
+                    self._conn = self._open_validated(store_existed)
+            else:
+                self._conn = self._open_validated(store_existed)
+        return self._conn
+
+    def _open_validated(self, store_existed: bool) -> Any:
+        """Open the database and prove (or provision) the exact schema."""
+        identity = self._bound_file_identity()
+        provision = False
+
+        def admit_existing(connection):
+            nonlocal provision
+            provision = self._needs_provisioning(connection, identity)
+
+        conn = open_encrypted_db(
+            self.store_path,
+            self._key,
+            mode=self._mode,
+            durability='full',
+            before_write=admit_existing if self._mode == 'active' else None,
+        )
+        try:
+            self._finish_admission(conn, identity, provision=provision)
+            self._settle_open(conn, store_existed)
+        except BaseException:
+            conn.close()
+            raise
+        return conn
+
+    def _bound_file_identity(self) -> Any:
+        """The store file's identity when this open must bind to it, else None."""
+        from daecore.memory.canonical.admission import file_identity
+
+        if self._mode != 'active' and self._pooled_admission is None:
+            return None
+        try:
+            return file_identity(self.store_path)
+        except FileNotFoundError:
+            return None  # The opener owns creation or the missing-store refusal.
+
+    def _needs_provisioning(self, connection: Any, identity: Any) -> bool:
+        """Prove the container before any write; True only when it is empty."""
+        from daecore.memory.canonical.admission import file_identity
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+
+        try:
+            if identity is None:
+                validate_encrypted_schema(connection)
+            else:
+                if file_identity(self.store_path) != identity:
+                    raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
+                self._admission.verify(connection, identity)
+                if file_identity(self.store_path) != identity:
+                    raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
+        except EncryptedSchemaMismatchError:
+            # Only a genuinely empty container may be provisioned. A
+            # partial or older schema must refuse before writable setup.
+            if connection.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone():
+                raise
+            return True
+        return False
+
+    def _finish_admission(self, conn: Any, identity: Any, *, provision: bool) -> None:
+        """Prove what the opener could not, or provision an empty container."""
+        if self._pooled_admission is not None:
+            self._opened_file_identity = identity
+            self._verify_pooled_reader(conn)
+        elif self._mode == 'recovery-ro':
+            validate_encrypted_schema(conn)
+        elif provision:
+            from daecore.operations.runtime import domain_authority_scope
+
+            with domain_authority_scope(
+                internal_operation_type=_DIRECT_STORE_MUTATION,
+                authority=Authority.CANONICAL_STORE,
+                effect=Effect.MUTATE,
+            ):
+                from daecore.testing.crashpoints import crashpoint
+
+                crashpoint('memory-before-initial-schema')
+                init_encrypted_schema(conn)
+
+    def _settle_open(self, conn: Any, store_existed: bool) -> None:
+        """Run open-time projections, or leave them to the first writable access."""
+        if self._mode == 'recovery-ro':
+            return
+        # These projections can wait; schema and erasure checks cannot.
+        # Retry on the same cached database's first writable access.
+        self._open_maintenance_pending = read_posture.active()
+        if not self._open_maintenance_pending:
+            if store_existed:
+                revalidate_stale_holds(conn)
+            converge_reference_index(conn)
+
+    def close(self) -> None:
+        from daecore.memory.canonical.admission import CanonicalAdmission
+        from daecore.storage.database import ReadPool
+
+        with self._conn_lock:
+            retired = self._query_readers
+            health_readers = self._health_readers
+            # Like the lazy writer connection, later reads may reopen after
+            # close. Existing leases stay with the retired pool until release.
+            self._query_readers = ReadPool(self._open_query_reader)
+            self._health_readers = ReadPool(self._open_query_reader, capacity=1)
+            self._admission = CanonicalAdmission()
+            try:
+                retired.close()
+            finally:
+                try:
+                    health_readers.close()
+                finally:
+                    if self._conn is not None:
+                        try:
+                            self._conn.close()
+                        finally:
+                            self._conn = None
+
+    def _open_query_reader(self):
+        from daecore.storage.database import READ_PAGE_CACHE_KIB
+
+        reader = type(self)(self.memory_dir, self._key, mode='recovery-ro')
+        reader._pooled_admission = self._admission
+        try:
+            reader._connection().execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
+        except BaseException:
+            reader.close()
+            raise
+        return reader
+
+    def _check_reader_file(self) -> None:
+        from daecore.memory.canonical.admission import file_identity
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+
+        try:
+            current = file_identity(self.store_path)
+        except OSError as exc:
+            raise MemoryQueryChanged('canonical store identity is unavailable; reopen the reader') from exc
+        if self._opened_file_identity != current:
+            raise MemoryQueryChanged('canonical store was replaced; reopen the reader')
+
+    def _verify_pooled_reader(self, connection) -> None:
+        self._check_reader_file()
+        self._pooled_admission.verify(connection, self._opened_file_identity)
+        self._check_reader_file()
+
+    def read_identity_snapshot(self) -> dict[str, object]:
+        """Read stable store identity and projection watermarks."""
+        from daecore.memory.canonical.store_schema import (
+            open_store_snapshot,
+            read_encrypted_store_identity,
+        )
+        from daecore.sqlite_identity import require_database_integrity
+
+        if self._mode == 'recovery-ro':
+            # Schema admission already checks row integrity. Keep that proof
+            # and the identity on one fresh, pinned read transaction instead
+            # of admitting a lazy handle and then scanning a second snapshot.
+            # Nothing is cached across identity captures or file replacement.
+            with open_store_snapshot(self.store_path, self._key) as conn:
+                return read_encrypted_store_identity(conn)
+
+        conn = self._connection()
+        conn.execute("BEGIN")
+        try:
+            require_database_integrity(conn)
+            return read_encrypted_store_identity(conn)
+        finally:
+            conn.rollback()
+
+    def projection_worker_database(self) -> Self:
+        """Return an independent connection owner for the outbox worker.
+
+        The canonical store and background projector must never share one
+        SQLite connection: a worker-side commit could otherwise commit or
+        roll back a request transaction in another thread. The key remains
+        encapsulated inside this database boundary. Provision the canonical
+        connection first so a fresh store's schema cannot be observed halfway
+        through creation by the worker's independent connection.
+        """
+        self._connection()
+        return type(self)(self.memory_dir, self._key, mode=self._mode)
+
+    @contextmanager
+    def query_snapshot(self, *, include_activity: bool = False, frozen: bool = False):
+        """Read committed canonical records on an independent query connection.
+
+        The query revision tracks content, eligibility and historical identity.
+        Usage and attention updates do not restart reactive retrieval. Every
+        reader owns a pooled connection, independent of the writer's transaction.
+        A frozen serving owner holds this transaction across calls and performs
+        live erasure/access checks itself; later revisions do not invalidate
+        that deliberately retained snapshot when it closes.
+        """
+        from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
+        from daecore.storage.database import DB_ERRORS
+
+        changed = None
+        with self._query_readers.acquire() as reader:
+            connection = reader._connection()
+            revision = reader.activity_revision if include_activity else reader.query_revision
+
+            def observe_revision():
+                try:
+                    return revision()
+                except (MemoryStoreIntegrityError, *DB_ERRORS) as exc:
+                    raise MemoryStoreReadError('the canonical snapshot revision could not be read') from exc
+
+            connection.execute('BEGIN')
+            try:
+                reader._verify_pooled_reader(connection)
+                before = observe_revision()
+                # The exact revision this snapshot observed, for callers that
+                # bind cached work to it without a second revision read.
+                reader.snapshot_revision = before
+                yield reader
+            except MemoryQueryChanged as exc:
+                changed = exc
+            finally:
+                connection.rollback()
+            after = observe_revision()
+            reader._check_reader_file()
+        if changed is not None:
+            raise changed
+        if not frozen and after != before:
+            raise MemoryQueryChanged('canonical memory changed during retrieval')
+
+    def attach_query_snapshot(
+        self, connection: Any, *, link_scopes=None, include_metadata: bool = False, include_labels: bool = False,
+    ) -> None:
+        """Expose this validated snapshot to an index reader's native SQL.
+
+        The caller owns the read-only outer transaction and must detach
+        ``canonical_memory`` after rolling it back. The key stays here. Both
+        connections must observe the same eligibility revision before ranking;
+        their ordinary closing checks still detect a later canonical write.
+        Metadata consumers also bind the full record revision so annotation
+        and attribution predicates cannot see newer data than hydration, and
+        label consumers bind the label revision so facet filters, counts and
+        displayed labels come from one set of labels.
+        """
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+
+        self._require_read_only_pair(connection)
+        self._attach_read_only(connection)
+        revisions = [(_rows._QUERY_REVISION_KEY, self.query_revision())]
+        if include_metadata:
+            revisions.append((_rows._RECORD_REVISION_KEY, self.record_revision()))
+        if include_labels:
+            revisions.append((_facet_labels.LABEL_REVISION_KEY, self.label_revision()))
+        for key, expected in revisions:
+            if _attached_revision(connection, key) != expected:
+                raise MemoryQueryChanged('canonical memory changed before query attachment')
+        if link_scopes is not None and _rows.links_revision(
+            connection, link_scopes, database='canonical_memory',
+        ) != self.links_revision(link_scopes):
+            raise MemoryQueryChanged('canonical links changed before query attachment')
+
+    def _require_read_only_pair(self, connection: Any) -> None:
+        """Both sides must already hold the read-only snapshots being joined."""
+        if (
+            self._mode != 'recovery-ro'
+            or not self._connection().in_transaction
+            or not connection.in_transaction
+            or connection.execute('PRAGMA query_only').fetchone()[0] != 1
+        ):
+            raise ValueError('canonical attachment requires two active read-only snapshots')
+
+    def _attach_read_only(self, connection: Any) -> None:
+        """Attach this store to the index reader, or confirm it is already attached."""
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+        from daecore.storage.database import READ_PAGE_CACHE_KIB, format_key_pragma
+
+        attached = next((row[2] for row in connection.execute('PRAGMA database_list')
+                         if row[1] == 'canonical_memory'), None)
+        if attached is None:
+            connection.execute(
+                'ATTACH DATABASE ? AS canonical_memory KEY ?',
+                (self.store_path.resolve().as_uri() + '?mode=ro', format_key_pragma(self._key)),
+            )
+        elif Path(attached).resolve() != self.store_path.resolve():
+            raise MemoryQueryChanged('the canonical attachment names another store')
+        connection.execute(f'PRAGMA canonical_memory.cache_size=-{READ_PAGE_CACHE_KIB}')
+
+    def backup_to(self, destination: Path | str) -> Path:
+        """Create a consistent same-key encrypted snapshot."""
+
+        from daecore.storage.database import store_home_for_db
+        from daecore.storage.encrypted_snapshot import backup_encrypted_store
+
+        return backup_encrypted_store(
+            self.store_path,
+            Path(destination),
+            self._key,
+            owner_home=store_home_for_db(self.store_path),
+        )
+
+    def health_counts(self) -> dict[str, int | float | None]:
+        """One read snapshot of counts; never decode content or lifecycle events.
+
+        An empty outbox proves only that no publication work is queued. It
+        does not establish agreement with the separately stored search index.
+        Use an independent reusable reader so saturated recall readers cannot
+        make diagnostics report an otherwise healthy store as unavailable.
+        """
+        view = read_posture.current()
+        with self._health_lock, self._health_readers.acquire() as reader:
+            conn = reader._connection()
+            conn.execute('BEGIN')
+            try:
+                reader._verify_pooled_reader(conn)
+                current = conn.execute(
+                    'SELECT COUNT(*) FROM records WHERE invalid_at IS NULL AND superseded_by IS NULL '
+                    'AND pending_winner_for IS NULL'
+                ).fetchone()[0]
+                held = conn.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0]
+                pending, failed, oldest = conn.execute(
+                    'SELECT COUNT(*), COALESCE(SUM(attempts >= ?), 0), '
+                    "MAX(0, (julianday(?) - MIN(julianday(enqueued_at))) * 86400) "
+                    'FROM projection_outbox', (MAX_PROJECTION_ATTEMPTS,
+                                              view.frozen_at.isoformat() if view is not None else 'now'),
+                ).fetchone()
+                return {'current_memories': int(current), 'held_records': int(held),
+                        'pending_updates': int(pending), 'failed_updates': int(failed),
+                        'oldest_pending_seconds': None if oldest is None else round(float(oldest), 1)}
+            finally:
+                conn.rollback()
+
+    @contextmanager
+    def metadata_snapshot(self, *, timeout_seconds: float = 2.0):
+        """Admit one bounded read transaction without running store maintenance.
+
+        Integrity admission is shared only by this owner and physical file.
+        Each refresh has a fresh read transaction; replacement requires a new
+        proof. The deadline also covers cold schema/row admission. It cannot
+        bound a filesystem or key-provider call outside SQLite.
+        """
+        import time
+
+        from daecore.memory.canonical.admission import file_identity
+
+        identity = file_identity(self.store_path)
+        deadline = time.monotonic() + timeout_seconds
+        conn = open_encrypted_db(self.store_path, self._key, mode='recovery-ro', deadline=deadline)
+        try:
+            conn.execute('BEGIN')
+            self._admission.verify(conn, identity, deadline=deadline)
+            yield conn
+            if file_identity(self.store_path) != identity:
+                raise MemoryStoreIntegrityError('memory store changed during observation')
+        finally:
+            conn.close()
+
+    def inventory_counts(self, *, consent, now, timeout_seconds: float = 2.0) -> dict:
+        from daecore.memory import inventory
+
+        with self.metadata_snapshot(timeout_seconds=timeout_seconds) as connection:
+            return inventory.counts(connection, consent=consent, now=now)
+
+
+__all__ = ['STORE_FILENAME', 'StoreConnections']

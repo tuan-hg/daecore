@@ -162,6 +162,7 @@ PUBLIC_MODULES = {
         'daecore.memory.canonical.access_lock',
         'daecore.memory.canonical.database',
         'daecore.memory.canonical.erasure_ledger',
+        'daecore.memory.canonical.connections',
         'daecore.memory.canonical.errors',
         'daecore.memory.canonical.location',
         'daecore.memory.canonical.query_projection',
