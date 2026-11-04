@@ -295,16 +295,11 @@ def _capture_preimage(config, journal: update_journal.Journal, fence, *, next_ph
     crashpoint("update-checkpoint-sealed")
 
 
-def _converge_data(config, fence) -> dict:
-    from daecore import term
-    from daecore.memory.index_projection import converge_projection
-    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+def _run_planned_migrations(config, fence, update_id: str) -> None:
+    """Apply what the data plan asks for, and stop if an attempt changes nothing."""
     from daecore.reconcile import plan_current, stored_fingerprints_for
-    from daecore.retrieval.embedders import make_embedder
     from daecore.retrieval.rebuild import rebuild_in_maintenance
-    from daecore.storage.index.generations import index_exists
 
-    update_id = fence.manifest.operation_journal_id
     seen = set()
     while rules := plan_current(config):
         signature = update_protocol.digest(stored_fingerprints_for(config))
@@ -312,41 +307,62 @@ def _converge_data(config, fence) -> dict:
             raise RuntimeError("normal update data migration made no progress")
         seen.add(signature)
         command = tuple(rules[0].command)
-        if command == ("refresh", "--all"):
-            update_progress.progress_stage("Rebuilding the search index")
-            with measure_update_step('index_rebuild', update_id=update_id):
-                rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
-        else:
+        if command != ("refresh", "--all"):
             raise RuntimeError(f"update has no owned implementation for migration {command}")
+        update_progress.progress_stage("Rebuilding the search index")
+        with measure_update_step('index_rebuild', update_id=update_id):
+            rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
+
+
+def _build_missing_memory_index(config, store, fence, update_id: str) -> None:
+    """Give stored memories an index when the installation has none yet."""
+    from daecore.retrieval.rebuild import rebuild_in_maintenance
+    from daecore.storage.index.generations import index_exists
+
+    if index_exists(config.index_path) or store is None or not store.list_records(include_inactive=True):
+        return
+    update_progress.progress_stage("Building the memory search index")
+    with measure_update_step('index_rebuild', update_id=update_id):
+        rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
+
+
+def _project_memories(config, store, fence, update_id: str) -> dict:
+    """Bring searchable memories up to date, loading the embedder only if a change needs it."""
+    from daecore import term
+    from daecore.memory.index_projection import converge_projection
+    from daecore.retrieval.embedders import make_embedder
+
+    embedder = None
+
+    def embed(texts):
+        nonlocal embedder
+        if embedder is None:
+            embedder = make_embedder(model_id=config.embedder_model)
+        return embedder.embed(texts)
+
+    update_progress.progress_stage("Updating searchable memories")
+    with (term.task("Updating searchable memories", stream=sys.stdout) as progress,
+          measure_update_step('projection', update_id=update_id)):
+        return converge_projection(
+            config, store, fence=fence, embed_fn=embed,
+            on_progress=lambda done: progress.set_note(f"{term.count(done, 'change')} applied"),
+        )
+
+
+def _converge_data(config, fence) -> dict:
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+    from daecore.reconcile import plan_current
+
+    update_id = fence.manifest.operation_journal_id
+    _run_planned_migrations(config, fence, update_id)
     try:
         # A corpus-only installation never gains a phantom memory authority.
         store = MemoryStore(config, create=False)
     except StoreNotProvisionedError:
         store = None
     try:
-        if (
-            not index_exists(config.index_path)
-            and store is not None
-            and store.list_records(include_inactive=True)
-        ):
-            update_progress.progress_stage("Building the memory search index")
-            with measure_update_step('index_rebuild', update_id=update_id):
-                rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
-        embedder = None
-
-        def embed(texts):
-            nonlocal embedder
-            if embedder is None:
-                embedder = make_embedder(model_id=config.embedder_model)
-            return embedder.embed(texts)
-
-        update_progress.progress_stage("Updating searchable memories")
-        with (term.task("Updating searchable memories", stream=sys.stdout) as progress,
-              measure_update_step('projection', update_id=update_id)):
-            result = converge_projection(
-                config, store, fence=fence, embed_fn=embed,
-                on_progress=lambda done: progress.set_note(f"{term.count(done, 'change')} applied"),
-            )
+        _build_missing_memory_index(config, store, fence, update_id)
+        result = _project_memories(config, store, fence, update_id)
         update_progress.progress_stage("Verifying the rebuilt data")
         if plan_current(config):
             raise RuntimeError("data drift remains after projection convergence")
@@ -403,58 +419,76 @@ def _prepare_profile(journal: update_journal.Journal):
     return record, selected
 
 
+def _models_already_proven(config, journal: update_journal.Journal, fingerprint: str | None) -> bool:
+    """Whether the last passing check proved these exact models, code, runtime, profile and GPU.
+
+    This version then only takes over the lease.
+    """
+    from daecore.inference.model_preparation import lease_prepared_models
+
+    return (
+        journal.state.get("models_proven") is True
+        and fingerprint is not None
+        and fingerprint == update_artifacts.verified_model_fingerprint(paths.home())
+        and lease_prepared_models(config)
+    )
+
+
+def _check_models(config):
+    """Prepare and test the models; ``None`` when the disk has no room for them."""
+    from daecore.artifact_cleanup import prepare_model_capacity
+    from daecore.daemon import runtime
+    from daecore.inference.model.cache import collect_model_cache
+    from daecore.inference.model_progress import prepare_or_refuse
+
+    update_progress.progress_stage("Preparing and verifying the models")
+    return prepare_or_refuse(
+        config, rerun="daecore update", stream=sys.stdout,
+        collect=lambda: collect_model_cache(runtime_targets=runtime.lease_runtime_targets),
+        capacity=lambda: prepare_model_capacity(config),
+    )
+
+
+def _refuse_unservable_models(prepared) -> None:
+    if prepared is None:
+        raise update_progress.ShownFailure("not enough disk space for model preparation")
+    if not prepared.servable:
+        # Each failing model already showed its own row and cause.
+        raise update_progress.ShownFailure(
+            "required model preparation failed: "
+            + "; ".join(r.detail for r in prepared.roles if r.state != "ready")
+        )
+
+
 def _prepare_models(config, journal: update_journal.Journal, record, selected) -> None:
     """Reuse only proven model checks; persist the evidence of this attempt."""
     from daecore import term
-    from daecore.daemon import runtime
     from daecore.inference.accelerator import model_runtime_notice
     from daecore.inference.hardware import detect_gpu_hardware
-    from daecore.inference.model_preparation import PREPARE_READY, lease_prepared_models
-    from daecore.inference.model_progress import prepare_or_refuse
+    from daecore.inference.model_preparation import PREPARE_READY
 
-    state = journal.state
     with measure_update_step('hardware', update_id=journal.id):
         _detected, gpu_detail = detect_gpu_hardware()
     term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
-    if not journal.request["skip_models"]:
-        fingerprint = model_evidence.model_fingerprint(config, record, gpu_detail)
-        with measure_update_step('models', update_id=journal.id):
-            # The last passing check already proved these exact models, code,
-            # runtime, profile and GPU; this version only takes over the lease.
-            reused = (
-                state.get("models_proven") is True
-                and fingerprint is not None
-                and fingerprint == update_artifacts.verified_model_fingerprint(paths.home())
-                and lease_prepared_models(config)
-            )
-            if not reused:
-                from daecore.artifact_cleanup import prepare_model_capacity
-                from daecore.inference.model.cache import collect_model_cache
-
-                update_progress.progress_stage("Preparing and verifying the models")
-                prepared = prepare_or_refuse(
-                    config, rerun="daecore update", stream=sys.stdout,
-                    collect=lambda: collect_model_cache(runtime_targets=runtime.lease_runtime_targets),
-                    capacity=lambda: prepare_model_capacity(config),
-                )
-        if reused:
-            term.step("skip", "Model check", detail="models unchanged since the last verified update", stream=sys.stdout)
-        else:
-            if prepared is None:
-                raise update_progress.ShownFailure("not enough disk space for model preparation")
-            if not prepared.servable:
-                # Each failing model already showed its own row and cause.
-                raise update_progress.ShownFailure(
-                    "required model preparation failed: "
-                    + "; ".join(r.detail for r in prepared.roles if r.state != "ready")
-                )
-            state["model_preparation"] = [asdict(role) for role in prepared.roles]
-        # Only this attempt's check, when every model passed it, is evidence a
-        # later update may reuse.
-        journal.record(
-            model_fingerprint=fingerprint if reused or prepared.state == PREPARE_READY else None,
-            models_reused=reused,
-        )
+    if journal.request["skip_models"]:
+        return
+    fingerprint = model_evidence.model_fingerprint(config, record, gpu_detail)
+    prepared = None
+    with measure_update_step('models', update_id=journal.id):
+        reused = _models_already_proven(config, journal, fingerprint)
+        if not reused:
+            prepared = _check_models(config)
+    if reused:
+        term.step("skip", "Model check", detail="models unchanged since the last verified update", stream=sys.stdout)
+    else:
+        _refuse_unservable_models(prepared)
+        journal.state["model_preparation"] = [asdict(role) for role in prepared.roles]
+    # Only this attempt's check, when every model passed it, is evidence a
+    # later update may reuse.
+    journal.record(
+        model_fingerprint=fingerprint if reused or prepared.state == PREPARE_READY else None,
+        models_reused=reused,
+    )
 
 
 def _converge(config, journal: update_journal.Journal, fence, *, next_phase) -> None:
@@ -515,43 +549,37 @@ def _verify_candidate(
             raise RuntimeError("selected candidate still owes a data migration")
 
 
-def _rollback(config, journal: update_journal.Journal, fence) -> None:
-    update_progress.progress_stage("Restoring the previous version and data")
-    from daecore.backup import core
-    from daecore.daemon import runtime, update_state
+def _roll_back_before_mutation(config, journal: update_journal.Journal, fence) -> None:
+    """Prove nothing changed, which is all a rollback owes before the preimage is sealed.
+
+    No candidate mutation is admitted before that point. The proof uses the fence's frozen identity, so it also
+    holds after a process death before predecessor metadata was persisted.
+    """
     from daecore.daemon.maintenance.records import MaintenancePhase
+    from daecore.daemon.maintenance.verification import (
+        installation_identity_sha256,
+        operation_evidence_sha256,
+        verify_reopen_state,
+    )
+
+    verify_reopen_state(
+        config,
+        expected_identity_sha256=installation_identity_sha256(fence.manifest.frozen_identity),
+        operation_verification_sha256=operation_evidence_sha256({"update": journal.id}),
+        entry_identity=fence.manifest.frozen_identity,
+    )
+    _capture_predecessor(journal, fence)
+    _verify_predecessor(journal)
+    if fence.manifest.phase is not MaintenancePhase.ROLLBACK:
+        fence.begin_rollback(reason="update preparation failed before candidate mutation")
+
+
+def _restore_selection(journal: update_journal.Journal) -> None:
+    """Put back what the predecessor had selected: its runtime, profile and both update receipts."""
+    from daecore.daemon import runtime, update_state
     from daecore.inference import profile
-    from daecore.testing.crashpoints import crashpoint
 
     state = journal.state
-    if not state.get("preimage_sha256"):
-        # No candidate mutation is admitted before the preimage is sealed.
-        # Prove that premise against the fence's frozen identity, including
-        # after a process death before predecessor metadata was persisted.
-        from daecore.daemon.maintenance.verification import (
-            installation_identity_sha256,
-            operation_evidence_sha256,
-            verify_reopen_state,
-        )
-
-        verify_reopen_state(
-            config,
-            expected_identity_sha256=installation_identity_sha256(fence.manifest.frozen_identity),
-            operation_verification_sha256=operation_evidence_sha256({"update": journal.id}),
-            entry_identity=fence.manifest.frozen_identity,
-        )
-        _capture_predecessor(journal, fence)
-        _verify_predecessor(journal)
-        if fence.manifest.phase is not MaintenancePhase.ROLLBACK:
-            fence.begin_rollback(reason="update preparation failed before candidate mutation")
-        journal.record(rolled_back=True)
-        return
-    if _FAMILY.snapshot_sha256(journal.directory / "preimage") != state["preimage_sha256"]:
-        raise RuntimeError("update predecessor snapshot failed its byte verification")
-    if fence.manifest.phase is not MaintenancePhase.ROLLBACK:
-        fence.begin_rollback(reason="normal update did not complete before reopening")
-    core.restore_rollback(config, journal.directory / "preimage", journal_id=journal.id, family=_FAMILY)
-    crashpoint("update-predecessor-data-restored")
     runtime.restore_current_target(journal.old_runtime)
     previous = state["previous_profile"]
     if previous is None:
@@ -570,6 +598,25 @@ def _rollback(config, journal: update_journal.Journal, fence) -> None:
         )
     if journal.predecessor is not None:
         runtime.publish_relay(journal.predecessor)
+
+
+def _rollback(config, journal: update_journal.Journal, fence) -> None:
+    from daecore.backup import core
+    from daecore.daemon.maintenance.records import MaintenancePhase
+    from daecore.testing.crashpoints import crashpoint
+
+    update_progress.progress_stage("Restoring the previous version and data")
+    if not journal.state.get("preimage_sha256"):
+        _roll_back_before_mutation(config, journal, fence)
+        journal.record(rolled_back=True)
+        return
+    if _FAMILY.snapshot_sha256(journal.directory / "preimage") != journal.state["preimage_sha256"]:
+        raise RuntimeError("update predecessor snapshot failed its byte verification")
+    if fence.manifest.phase is not MaintenancePhase.ROLLBACK:
+        fence.begin_rollback(reason="normal update did not complete before reopening")
+    core.restore_rollback(config, journal.directory / "preimage", journal_id=journal.id, family=_FAMILY)
+    crashpoint("update-predecessor-data-restored")
+    _restore_selection(journal)
     _verify_predecessor(journal)
     journal.record(rolled_back=True)
 

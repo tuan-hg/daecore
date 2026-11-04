@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 from daecore import file_probe
@@ -17,7 +18,7 @@ from daecore.daemon import update_protocol
 # runtimes and NVIDIA libraries, the embedding and tokenizer libraries, and
 # what they read models and devices through.
 MODEL_PACKAGES = ('onnxruntime', 'nvidia', 'pynvml', 'fastembed', 'tokenizers', 'numpy',
-                   'huggingface-hub', 'transformers', 'torch', 'psutil')
+                  'huggingface-hub', 'transformers', 'torch', 'psutil')
 
 
 def _model_packages() -> list[tuple[str, str]]:
@@ -53,47 +54,46 @@ def _model_packages() -> list[tuple[str, str]]:
     return sorted((name, installed[name].version) for name in seen)
 
 
+def _module_file(root: Path, parts: tuple[str, ...]) -> Path | None:
+    base = root.joinpath(*parts)
+    return next((path for path in (base.with_suffix(".py"), base / "__init__.py") if file_probe.path_is_file(path)), None)
+
+
+def _imported_names(source: bytes, package: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
+    """Every dotted name the imports in ``source`` reach, as parts."""
+    import ast
+
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            yield from (tuple(alias.name.split(".")) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            stem = (*(package[:len(package) - node.level + 1] if node.level else ()),
+                    *(node.module.split(".") if node.module else ()))
+            yield from ((*stem, alias.name) for alias in node.names)
+
+
 def _model_code_sources() -> dict[str, bytes]:
     """The code a model check runs, by path: the preparation and every Daecore
     module it imports, directly or through another, with their packages.
     Operation admission governs publication of the installed choice, not model
     execution; its control-plane dependencies do not invalidate model proof.
     The choice and its reader remain part of the fingerprint."""
-    import ast
-
     import daecore
 
     root = Path(daecore.__file__).parent.parent
-
-    def module_file(parts):
-        base = root.joinpath(*parts)
-        return next((path for path in (base.with_suffix(".py"), base / "__init__.py") if file_probe.path_is_file(path)), None)
-
     # A runtime without this source names nothing, and no check is reused.
-    pending = list(filter(None, [module_file(("daecore", "inference", "model_preparation"))]))
+    pending = list(filter(None, [_module_file(root, ("daecore", "inference", "model_preparation"))]))
     seen = {}
     while pending:
         path = pending.pop()
         if path in seen:
             continue
         seen[path] = source = path.read_bytes()
-        package = path.relative_to(root).parent.parts
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Import):
-                names = [tuple(alias.name.split(".")) for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                stem = (*(package[:len(package) - node.level + 1] if node.level else ()),
-                        *(node.module.split(".") if node.module else ()))
-                names = [stem, *((*stem, alias.name) for alias in node.names)]
-            else:
+        for parts in _imported_names(source, path.relative_to(root).parent.parts):
+            if parts[:1] != ("daecore",) or parts[:2] == ("daecore", "operations"):
                 continue
-            for parts in names:
-                if parts[:1] != ("daecore",):
-                    continue
-                if parts[:2] == ('daecore', 'operations'):
-                    continue
-                # Importing a module also runs every package above it.
-                pending.extend(filter(None, map(module_file, (parts[:end] for end in range(1, len(parts) + 1)))))
+            # Importing a module also runs every package above it.
+            pending.extend(filter(None, (_module_file(root, parts[:end]) for end in range(1, len(parts) + 1))))
     return {path.relative_to(root).as_posix(): source for path, source in seen.items()}
 
 
