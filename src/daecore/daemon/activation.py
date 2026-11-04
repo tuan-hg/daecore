@@ -230,10 +230,7 @@ def _guarded_notify(notify):
 
 
 def _resolved_seams(seams: ActivationSeams | None) -> ActivationSeams:
-    from daecore.daemon import (
-        candidate_checks,
-        runtime_install,
-    )
+    from daecore.daemon import candidate_checks, runtime_install
     from daecore.daemon.identity import runtime_version_for_install
 
     seams = seams or ActivationSeams()
@@ -302,12 +299,7 @@ def run_update_transition(
     update_lock=None,
 ) -> runtime_switch.ActivationOutcome:
     """Stage only, then let the exact candidate own fenced activation and data."""
-    from daecore.daemon import (
-        update_journal,
-        update_ownership,
-        update_state,
-        update_transaction,
-    )
+    from daecore.daemon import update_journal, update_ownership, update_state, update_transaction
     from daecore.daemon.version_policy import is_downgrade, same_public_version
 
     notify = _guarded_notify(notify or _noop_notify)

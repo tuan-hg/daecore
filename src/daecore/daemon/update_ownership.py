@@ -9,10 +9,7 @@ import os
 from pathlib import Path
 
 from daecore import paths
-from daecore.held_lock import (
-    HeldFileLock,
-    acquire_held_lock,
-)
+from daecore.held_lock import HeldFileLock, acquire_held_lock
 from daecore.relay_support import protocol, startup
 from daecore.relay_support.environment import handoff_value
 

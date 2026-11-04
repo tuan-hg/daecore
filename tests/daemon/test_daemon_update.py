@@ -11,12 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import (
-    release_notices,
-    runtime_install,
-    update_ownership,
-    update_state,
-)
+from daecore.daemon import release_notices, runtime_install, update_ownership, update_state
 from daecore.daemon.release_notices import (
     DEFAULT_POLL_INTERVAL_SEC,
     committed_revision,

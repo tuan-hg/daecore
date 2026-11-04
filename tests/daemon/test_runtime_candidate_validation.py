@@ -8,9 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import (
-    candidate_checks,
-)
+from daecore.daemon import candidate_checks
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK = ['-I', '-B', '-X', 'utf8', '-m', 'daecore.server.candidate_check']

@@ -3,9 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon import (
-    embedding_transition,
-)
+from daecore.daemon import embedding_transition
 from daecore.inference import profile
 
 

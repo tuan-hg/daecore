@@ -17,12 +17,7 @@ import pytest
 from daecore import exit_codes, package_build
 from daecore.cli import update_currency
 from daecore.cli.commands import update as up
-from daecore.daemon import (
-    activation,
-    embedding_transition,
-    release_notices,
-    runtime_switch,
-)
+from daecore.daemon import activation, embedding_transition, release_notices, runtime_switch
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 

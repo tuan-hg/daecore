@@ -157,10 +157,7 @@ def _expected_runtime_fingerprint() -> str | None:
     # of the tolerance below so identity callers cannot accept arbitrary code.
     target_python = selected_runtime_python()
     try:
-        from daecore.daemon.identity import (
-            runtime_fingerprint,
-            runtime_fingerprint_for_install,
-        )
+        from daecore.daemon.identity import runtime_fingerprint, runtime_fingerprint_for_install
 
         if target_python is not None:
             # A separate target install exists: its identity is the only

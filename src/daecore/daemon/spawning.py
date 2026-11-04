@@ -191,10 +191,7 @@ def spawn_detached(
     check-to-spawn race. Package callers use ``spawn_and_wait`` so this
     low-level creation step runs inside the spawn election.
     """
-    from daecore.daemon.spawn_guard import (
-        daemon_spawn_refusal,
-        render_daemon_spawn_refusal,
-    )
+    from daecore.daemon.spawn_guard import daemon_spawn_refusal, render_daemon_spawn_refusal
 
     refusal = daemon_spawn_refusal(
         install_transaction_id=install_transaction_id,

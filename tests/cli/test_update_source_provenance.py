@@ -11,10 +11,7 @@ from unittest import mock
 import pytest
 
 from daecore.cli import update_currency
-from daecore.daemon import (
-    release_notices,
-    update_state,
-)
+from daecore.daemon import release_notices, update_state
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 

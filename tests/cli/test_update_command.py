@@ -920,11 +920,7 @@ class CmdUpdateFlowTests:
         assert 'Checking the installed version' not in '\n'.join(visible)
 
     def _assert_bare_published_same_version(self, out):
-        from daecore.daemon import (
-            candidate_checks,
-            release_notices,
-            update_ownership,
-        )
+        from daecore.daemon import candidate_checks, release_notices, update_ownership
 
         plan = update_currency.UpdatePlan(
             venv_root=Path('C:/u/pipx/venvs/daecore'),

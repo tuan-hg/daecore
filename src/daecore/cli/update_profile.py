@@ -37,9 +37,7 @@ class ExecutionUpdate:
 def inspect_execution(pre_python: str, current_rt: Path | None) -> ExecutionUpdate | int:
     """Resolve and prove the requested execution profile before choosing a candidate."""
     from daecore import exit_codes
-    from daecore.daemon import (
-        embedding_transition,
-    )
+    from daecore.daemon import embedding_transition
     from daecore.inference import profile as execution_profile
     from daecore.inference.accelerator import (
         runtime_install_plan,

@@ -40,9 +40,7 @@ def _source_home(tmp_path, monkeypatch, *, source_name='source'):
 
 
 def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source_name='source'):
-    from daecore.daemon import (
-        candidate_checks,
-    )
+    from daecore.daemon import candidate_checks
     from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
     from daecore.package_install import create_runtime, install_packages, runtime_executable
 

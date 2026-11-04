@@ -4,9 +4,7 @@ from __future__ import annotations
 import os
 
 from daecore import held_lock
-from daecore.daemon import (
-    update_ownership,
-)
+from daecore.daemon import update_ownership
 from daecore.relay_support import identity
 
 

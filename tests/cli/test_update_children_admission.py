@@ -18,9 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon import (
-    update_ownership,
-)
+from daecore.daemon import update_ownership
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.contract import Initiator
 from daecore.operations.lease import acquire_operation_admission_lease

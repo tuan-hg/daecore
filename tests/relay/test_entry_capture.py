@@ -69,10 +69,7 @@ def test_mcp_captures_before_routing(monkeypatch, entry_probe, source_entry, tmp
 
 @pytest.mark.parametrize('protocol', [False, True])
 def test_update_continuation_captures_before_custody(monkeypatch, entry_probe, protocol):
-    from daecore.daemon import (
-        update_ownership,
-        update_transaction,
-    )
+    from daecore.daemon import update_ownership, update_transaction
 
     if protocol:
         monkeypatch.setattr(update_transaction.json, 'dumps', entry_probe())

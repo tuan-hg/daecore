@@ -184,9 +184,7 @@ def _index_rebuild_outlook() -> tuple[str, dict | None] | None:
 def cmd_update(args) -> int:
     """Run a managed update, using a lifecycle rail for mutating convergence."""
     from daecore import exit_codes
-    from daecore.daemon import (
-        update_ownership,
-    )
+    from daecore.daemon import update_ownership
 
     rail = None
     preflight = ExitStack()
@@ -217,9 +215,7 @@ def cmd_update(args) -> int:
         if sys.stdout.isatty():
             checking = preflight.enter_context(term.ChildFlow(stream=sys.stdout))
             checking.stage('preflight', 'Checking the installed version and update requirements')
-        from daecore.daemon import (
-            update_transaction,
-        )
+        from daecore.daemon import update_transaction
 
         blocked = update_transaction.unresolved_recovery(update_lock)
         if blocked is not None:
@@ -312,11 +308,7 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
     """Read source, runtime, model and installation currency under the update lock."""
     from daecore import exit_codes
     from daecore.config import load_authority, resolve_setting
-    from daecore.daemon import (
-        candidate_checks,
-        release_notices,
-        runtime,
-    )
+    from daecore.daemon import candidate_checks, release_notices, runtime
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
 
     pin_gpu_reserve_mb(resolve_setting(load_authority('ordinary').raw, 'resources.gpu_reserve_mb'))
@@ -547,12 +539,7 @@ def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flo
 def _prepare_update(args, resolved: _UpdateResolution, build_resources: ExitStack, flow) -> _PreparedUpdate | int:
     """Build the candidate while its source wheels remain owned by the command."""
     from daecore import exit_codes
-    from daecore.daemon import (
-        activation,
-        release_notices,
-        runtime_install,
-        update_state,
-    )
+    from daecore.daemon import activation, release_notices, runtime_install, update_state
 
     if resolved.adopting_runtime:
         term.step(
@@ -690,10 +677,7 @@ def _publish_update_core(core: package_build.CompiledCore | None, outcome: Activ
 def _finish_committed_update(resolved: _UpdateResolution, prepared: _PreparedUpdate, outcome: ActivationOutcome, flow) -> int:
     """Finish installation currency and read back the already committed receipt."""
     from daecore import exit_codes
-    from daecore.daemon import (
-        release_notices,
-        runtime,
-    )
+    from daecore.daemon import release_notices, runtime
 
     new_venv = outcome.target_dir
     assert new_venv is not None

@@ -8,9 +8,7 @@ import sys
 
 import pytest
 
-from daecore.daemon import (
-    update_ownership,
-)
+from daecore.daemon import update_ownership
 from daecore.held_lock import hold_file_lock
 from daecore.lifecycle_gate import process_start_identity
 from daecore.relay_support.environment import child_environment

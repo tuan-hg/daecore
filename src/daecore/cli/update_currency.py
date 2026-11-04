@@ -37,10 +37,7 @@ def resolve_source(source: str | None) -> str:
     index resolved this installation; without it the update refuses and names
     the source the operator must supply."""
     if not source:
-        from daecore.daemon import (
-            release_notices,
-            update_state,
-        )
+        from daecore.daemon import release_notices, update_state
         try:
             state = update_state.read_update_state()
         except update_state.UpdateStateError as exc:

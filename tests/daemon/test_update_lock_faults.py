@@ -8,9 +8,7 @@ import pytest
 
 from daecore._exclusive_lock import ExecutionQueueLockError, OperationAdmissionLockError
 from daecore.daemon import fence as fence_module
-from daecore.daemon import (
-    update_journal,
-)
+from daecore.daemon import update_journal
 from daecore.daemon import update_transaction as transaction
 from daecore.daemon.maintenance.status import read_maintenance_status
 from tests.daemon.test_update_transaction import installation as _installation_fixture

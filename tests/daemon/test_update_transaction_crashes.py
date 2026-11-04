@@ -80,10 +80,7 @@ def run(item, action, *, boundary=None):
 def test_interruption_recovers_one_selected_candidate_without_replaying_committed_data(
     installation, boundary
 ):
-    from daecore.daemon import (
-        runtime,
-        update_journal,
-    )
+    from daecore.daemon import runtime, update_journal
     from daecore.daemon.maintenance.status import read_maintenance_status
     from tests._helpers.memory_state import read_installed_memory
 

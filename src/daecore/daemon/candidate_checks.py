@@ -40,10 +40,7 @@ def validate_runtime_state_compatibility(config) -> None:
     from daecore.memory.consent import consent_path, consent_state
     from daecore.security.key_material import derive_memory_key, resolve_master
     from daecore.setup.record import read_record, record_path
-    from daecore.storage.meta_store import (
-        META_STORE_FILENAME,
-        validate_existing_meta_store,
-    )
+    from daecore.storage.meta_store import META_STORE_FILENAME, validate_existing_meta_store
     from daecore.workspace.registry import load_registry, registry_path
 
     def check(label: str, path: Path, read: Callable[[], object]) -> None:
