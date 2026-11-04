@@ -17,8 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.server.reads.service as server_search_service
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.server.reads import execution as read_execution
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref
@@ -63,7 +63,7 @@ def recall_boundary(monkeypatch):
     seen: dict = {"embeddings": [], "channel_status": None}
 
     monkeypatch.setattr(
-        server_search_service, 'resolve_workspace_selection',
+        read_execution, 'resolve_workspace_selection',
         lambda *_a, **_kw: CorpusWorkspaceSelection.pinned('test'),
     )
     monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
@@ -85,7 +85,7 @@ def recall_boundary(monkeypatch):
     def _channels(_query, embedding, **_kwargs):
         seen["embeddings"].append(embedding)
         return [_corpus_item()], None, {}
-    monkeypatch.setattr(server_search_service, 'search_channels', _channels)
+    monkeypatch.setattr(read_execution, 'search_channels', _channels)
 
     return (lambda *args, **kwargs: _text(recall_tools.recall(*args, **kwargs))), seen
 
@@ -225,10 +225,10 @@ def test_keyword_matching_alone_returns_only_three_results(recall_boundary, monk
     )
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     # The profile registers a reranker, so its failure is a fault, not the designed absence.
-    monkeypatch.setattr(server_search_service, 'rerank_configured', lambda: True)
+    monkeypatch.setattr(read_execution, 'rerank_configured', lambda: True)
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration',
                         lambda actual: calibration if actual == binding else None)
-    monkeypatch.setattr(server_search_service, 'search_channels', lambda _query, _embedding, **_kwargs: (results, None, {}))
+    monkeypatch.setattr(read_execution, 'search_channels', lambda _query, _embedding, **_kwargs: (results, None, {}))
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [0.1])])
     hybrid = json.loads(tool("deployment rollback", ctx=None))
     assert len(hybrid['items']) == 6

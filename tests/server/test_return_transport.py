@@ -135,7 +135,7 @@ from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.relay_support.transport import _RelayState, _stamp_daemon_meta
 from daecore.relay_support.http_transport import daemon_headers, parse_response_body
 from tests.server._auth_support import ticket_header_bytes
-from daecore.server.reads import service
+from daecore.server.reads import execution as read_execution
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 import daecore.server.application as server
 app_server = server.create_application(server.AgentFeatures(classifier_installed=True))
@@ -165,15 +165,15 @@ bundle['items'].append(dict(bundle['items'][0], memory_id=weak_record.id,
 bundle['selection'] = {'policy':'relevance-threshold', 'status':'confident', 'depth':2,
     'calibration_id':'a'*64, 'estimated_precision':0.55}
 def controlled_execution(request):
-    response = RetrievalResponse.success_search(request, items=service._public_items(bundle), pending=[],
+    response = RetrievalResponse.success_search(request, items=read_execution._public_items(bundle), pending=[],
         selection=bundle['selection'], ranking={
             'pipeline':'hybrid_rerank', 'fusion':'rrf', 'embedder':'embedder', 'reranker':'reranker',
             'reranker_state':'served', 'generation':1, 'index_signature':'b'*16,
             'memory_pipeline':'hybrid_rerank', 'identity':'c'*64}, channels={
             'corpus':{'attempted':True,'delivered':0,'degraded':False,'reason':None},
             'memory':{'attempted':True,'delivered':2,'degraded':False,'reason':None}})
-    return service.RetrievalExecution(request=request, response=response, bundle=bundle)
-service.execute_retrieval = controlled_execution
+    return read_execution.RetrievalExecution(request=request, response=response, bundle=bundle)
+read_execution.execute_retrieval = controlled_execution
 app_server.remove_tool('recall')
 @app_server.tool(name='recall', structured_output=False)
 def controlled_recall(ctx: Context) -> ToolPacket:

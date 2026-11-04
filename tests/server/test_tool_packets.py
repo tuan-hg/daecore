@@ -866,7 +866,7 @@ def _corpus_item() -> dict:
 def stubbed_recall(harness, monkeypatch):
     from daecore.server.scoping import CorpusWorkspaceSelection
 
-    monkeypatch.setattr('daecore.server.reads.service.resolve_workspace_selection',
+    monkeypatch.setattr('daecore.server.reads.execution.resolve_workspace_selection',
                         lambda *_args, **_kwargs: CorpusWorkspaceSelection.pinned('test'))
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [0.1])])
     monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context',
@@ -877,7 +877,7 @@ def stubbed_recall(harness, monkeypatch):
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
     monkeypatch.setattr('daecore.observability.event_log.append_mcp_event', lambda *_a, **_kw: None)
     channels = {'rows': [_corpus_item()]}
-    monkeypatch.setattr('daecore.server.reads.service.search_channels',
+    monkeypatch.setattr('daecore.server.reads.execution.search_channels',
                         lambda *_args, **_kwargs: (list(channels['rows']), [], {}))
     return harness, channels
 
@@ -938,14 +938,14 @@ def test_empty_recall_discloses_an_ongoing_source_build(stubbed_recall, monkeypa
 def test_recall_execution_failures_keep_their_coded_text(stubbed_recall, monkeypatch):
     harness, _channels = stubbed_recall
     from daecore.retrieval.contracts import RetrievalResponse
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     def refused(request, **_kwargs):
         response = RetrievalResponse.failure(request, mode='search', code='retrieval_changed',
                                              error='reader generation retired', retryable=True)
-        return service.RetrievalExecution(request=request, response=response, bundle=None)
+        return read_execution.RetrievalExecution(request=request, response=response, bundle=None)
 
-    monkeypatch.setattr(service, 'execute_search', refused)
+    monkeypatch.setattr(read_execution, 'execute_search', refused)
     result = harness['recall']('q', ctx=None)
     packet = _checked(harness['recall'], result, tool='recall')
     assert (packet['outcome'], packet['code'], packet['retryable']) == ('error', 'retrieval_changed', True)
@@ -966,7 +966,7 @@ def test_an_unreadable_index_returns_empty_with_its_notice(stubbed_recall, monke
     def unavailable(*_args, **_kwargs):
         raise OSError('index could not be read')
 
-    monkeypatch.setattr('daecore.server.reads.service.search_channels', unavailable)
+    monkeypatch.setattr('daecore.server.reads.execution.search_channels', unavailable)
     packet = _checked(harness['recall'], harness['recall']('missing evidence', ctx=None), tool='recall')
     assert packet['items'] == [] and packet['outcome'] == 'empty'
     assert packet['notices']

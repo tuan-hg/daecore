@@ -30,7 +30,7 @@ def test_unreadable_event_history_returns_a_safe_operator_error(served):
 
 
 def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
     from daecore.server.tools import inspect as inspect_tools
 
     identity = mem_ref('inspection audit')
@@ -40,7 +40,7 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
         _connection=SimpleNamespace(protocol_version='2025-06-18', state={}),
     ))
     monkeypatch.setattr(
-        service,
+        read_execution,
         'execute_inspection',
         lambda _request, *, show=None, lineage_after=None: SimpleNamespace(
             response=SimpleNamespace(inspection={'id': identity, 'kind': 'evidence_inspection',
@@ -70,13 +70,13 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
 
 def test_an_inspection_that_breaks_its_own_contract_is_daecores_error(monkeypatch) -> None:
     from daecore.retrieval.contracts import RetrievalContractError
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
     from daecore.server.tools import inspect as inspect_tools
 
     def broken(_request, *, show=None, lineage_after=None):
         raise RetrievalContractError('inspection payload lacks its record')
 
-    monkeypatch.setattr(service, 'execute_inspection', broken)
+    monkeypatch.setattr(read_execution, 'execute_inspection', broken)
     monkeypatch.setattr('daecore.observability.event_log.append_mcp_event', lambda *_args, **_kwargs: True)
 
     result = inspect_tools.inspect.__wrapped__('mem_' + 'a' * 64, ctx=None).serialize(time.perf_counter())
@@ -88,11 +88,11 @@ def test_an_inspection_that_breaks_its_own_contract_is_daecores_error(monkeypatc
 
 
 def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
     from daecore.server.tools import inspect as inspect_tools
 
     monkeypatch.setattr(
-        service,
+        read_execution,
         'execute_inspection',
         lambda _request, *, show=None, lineage_after=None: (_ for _ in ()).throw(
             AssertionError('invalid input must not execute inspection'),

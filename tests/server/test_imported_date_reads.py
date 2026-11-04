@@ -54,7 +54,7 @@ def test_browse_sorts_filters_and_names_the_source_date(mirror):
 
 def test_recall_filters_and_shows_the_source_date(mirror):
     from daecore.retrieval.contracts import RetrievalRequest
-    from daecore.server.reads.service import execute_retrieval
+    from daecore.server.reads.execution import execute_retrieval
 
     tools, base, _store, record = mirror
     with closing(connections.open_db(base)) as conn:
@@ -85,7 +85,7 @@ def test_every_reader_selects_the_local_day_of_an_evening_source_time(mirror, mo
     from daecore import time_utils
     from daecore.local_zone import tzinfo_zone
     from daecore.retrieval.contracts import RetrievalRequest
-    from daecore.server.reads.service import execute_retrieval
+    from daecore.server.reads.execution import execute_retrieval
 
     tools, base, store, record = mirror
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))

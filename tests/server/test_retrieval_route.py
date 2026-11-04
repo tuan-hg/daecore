@@ -105,7 +105,7 @@ def test_http_retrieval_refuses_an_active_integrity_breach(monkeypatch, registry
     from daecore.assurance.integrity.breach import BreachWatcher
     from daecore.paths import home
     from daecore.server.lifecycle import get_context
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     get_context().config()
     BreachWatcher(home()).record_page_integrity_failure('storage_breach_detected')
@@ -113,11 +113,11 @@ def test_http_retrieval_refuses_an_active_integrity_breach(monkeypatch, registry
 
     def execute(parsed):
         executed.append(parsed.mode)
-        return service.RetrievalExecution(
+        return read_execution.RetrievalExecution(
             request=parsed, response=RetrievalResponse.failure(parsed, mode=parsed.mode, error='read executed', code='test_read'),
         )
 
-    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.search('query').to_payload())
     assert executed == [], 'the HTTP content path bypassed the integrity gate'
     assert status == 503
@@ -132,7 +132,7 @@ def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypat
     from daecore.inference import profile as execution_profile
     from daecore.inference.model import registry as model_registry
     from daecore.server.lifecycle import get_context
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
     from tests._helpers.evidence_ids import mem_ref
 
     serving = get_context()
@@ -146,7 +146,7 @@ def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypat
 
     def execute(parsed):
         executed.append(parsed.mode)
-        return service.RetrievalExecution(
+        return read_execution.RetrievalExecution(
             request=parsed, response=RetrievalResponse.failure(parsed, mode=parsed.mode, error='read executed', code='test_read'),
         )
 
@@ -156,7 +156,7 @@ def test_http_readiness_gate_precedes_model_work_and_allows_inspection(monkeypat
     monkeypatch.setattr(
         serving, 'cold_component', lambda: None if release.is_set() else 'recall-path',
     )
-    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     serving.readiness.begin()
     try:
         assert entered.wait(5)
@@ -178,7 +178,7 @@ def test_route_runs_one_typed_request_inside_the_public_request_span(
     monkeypatch,
     registry,
 ) -> None:
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     request = RetrievalRequest.search('query', cwd=str(tmp_path))
     observed = []
@@ -210,9 +210,9 @@ def test_route_runs_one_typed_request_inside_the_public_request_span(
                 },
             },
         )
-        return service.RetrievalExecution(request=parsed, response=response)
+        return read_execution.RetrievalExecution(request=parsed, response=response)
 
-    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     app = _build_app(monkeypatch)
 
     status, payload = _drive(app, request.to_payload())
@@ -270,7 +270,7 @@ def test_search_errors_keep_the_search_response_mode(
         InvalidContinuation,
         StaleEvidenceReference,
     )
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     error = {
         'identity': MalformedEvidenceReference('bad reference'),
@@ -278,7 +278,7 @@ def test_search_errors_keep_the_search_response_mode(
         'stale': StaleEvidenceReference('stale reference'),
     }[exc]
     monkeypatch.setattr(
-        service,
+        read_execution,
         'execute_retrieval',
         lambda _request: (_ for _ in ()).throw(error),
     )
@@ -299,10 +299,10 @@ def test_route_rejects_an_oversize_declared_body_before_execution(
     monkeypatch,
     registry,
 ) -> None:
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     monkeypatch.setattr(
-        service,
+        read_execution,
         'execute_retrieval',
         lambda _request: pytest.fail('oversize input must not execute'),
     )
@@ -333,13 +333,13 @@ def test_route_stream_limit_holds_without_a_content_length(monkeypatch, registry
 
 
 def test_inspection_access_failure_is_retryable_over_http(monkeypatch, registry):
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
     from tests._helpers.evidence_ids import corp_ref
 
     def unavailable(_request):
-        raise service.InspectionUnavailable('workspace access could not be read; retry shortly')
+        raise read_execution.InspectionUnavailable('workspace access could not be read; retry shortly')
 
-    monkeypatch.setattr(service, 'execute_retrieval', unavailable)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', unavailable)
     status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.inspect(corp_ref('access')).to_payload())
     assert status == 503
     assert payload['ok'] is False and payload['mode'] == 'inspect'
@@ -349,12 +349,12 @@ def test_inspection_access_failure_is_retryable_over_http(monkeypatch, registry)
 def test_records_document_refusal_survives_http_and_cli_decoding(monkeypatch, registry):
     from daecore.documents.identity import document_id
     from daecore.memory.evidence_inspection import DocumentTextUnavailable
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     def unavailable(_request):
         raise DocumentTextUnavailable('records files keep indexed passages, not document text; inspect a returned passage')
 
-    monkeypatch.setattr(service, 'execute_retrieval', unavailable)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', unavailable)
     request = RetrievalRequest.inspect(document_id('workspace', 'rows.csv'))
     status, payload = _drive(_build_app(monkeypatch), request.to_payload())
     response = RetrievalResponse.from_payload(payload)
@@ -427,7 +427,7 @@ def test_http_worker_keeps_the_original_deadline_after_scheduling_and_admission(
     from daecore.operations.errors import OperationRefusal, OperationRefusedError
     from daecore.operations.registry import HTTP_ENTRYPOINT_OPERATION_TYPES
     from daecore.server import tool_runtime
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     clock = [1000.0]
     seen = []
@@ -459,13 +459,13 @@ def test_http_worker_keeps_the_original_deadline_after_scheduling_and_admission(
 
     def execute(parsed):
         seen.append(request_budget().deadline)
-        return service.RetrievalExecution(parsed, RetrievalResponse.failure(
+        return read_execution.RetrievalExecution(parsed, RetrievalResponse.failure(
             parsed, mode=parsed.mode, error='executed', code='test_read',
         ))
 
     monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', ScheduledExecutor)
     monkeypatch.setattr(runtime, 'operation_scope', admit)
-    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     request = RetrievalRequest.search('query')
     status, payload = _drive(_build_app(monkeypatch), request.to_payload())
     if admission_seconds < 30 and admitted:
@@ -489,7 +489,7 @@ def test_http_deadline_replies_while_the_actual_body_still_owns_its_scopes(
     import threading
 
     from daecore.relay_support import protocol
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     entered, release = threading.Event(), threading.Event()
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', _DEADLINE_SEC)
@@ -497,11 +497,11 @@ def test_http_deadline_replies_while_the_actual_body_still_owns_its_scopes(
     def execute(parsed):
         entered.set()
         assert release.wait(3)
-        return service.RetrievalExecution(parsed, RetrievalResponse.failure(
+        return read_execution.RetrievalExecution(parsed, RetrievalResponse.failure(
             parsed, mode=parsed.mode, error='late result', code='test_read',
         ))
 
-    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     request = (RetrievalRequest.search('query') if mode == 'search' else
                RetrievalRequest.inspect('mem_' + 'a' * 64, cursor='opaque-cursor'))
     try:
@@ -527,7 +527,7 @@ def test_http_worker_errors_are_not_relabelled_as_the_tool_deadline(
     monkeypatch, registry, runtime_probe, error_kind,
 ):
     from daecore.inference.execution import AcceleratorError
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     error = (TimeoutError('upstream timed out') if error_kind == 'timeout' else
              AcceleratorError('gpu_execution_timeout', provider='CUDAExecutionProvider', operation='run'))
@@ -535,7 +535,7 @@ def test_http_worker_errors_are_not_relabelled_as_the_tool_deadline(
     def execute(_parsed):
         raise error
 
-    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.search('query').to_payload())
     assert status == (500 if error_kind == 'timeout' else 503)
     assert payload['code'] == ('retrieval_failed' if error_kind == 'timeout' else 'gpu_execution_timeout')
@@ -549,7 +549,7 @@ def test_a_failed_coordination_lock_is_the_daemons_fault_not_unavailability(monk
     import errno
 
     from daecore._exclusive_lock import ExecutionQueueLockError, OperationAdmissionLockError
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     error, code = {
         'admission': (OperationAdmissionLockError.from_fault('operation admission lock', OSError(errno.EACCES, 'denied')),
@@ -560,7 +560,7 @@ def test_a_failed_coordination_lock_is_the_daemons_fault_not_unavailability(monk
     def execute(_parsed):
         raise error
 
-    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.search('query').to_payload())
     assert status == 500
     # The fault's own text, which names the repair.
@@ -670,7 +670,7 @@ def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
 
     from daecore.relay_support import protocol
     from daecore.server import health, tool_runtime
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     release = threading.Event()
     entered = [threading.Event() for _ in range(4)]
@@ -688,11 +688,11 @@ def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
 
     def execute(parsed):
         hold(3)
-        return service.RetrievalExecution(parsed, RetrievalResponse.failure(
+        return read_execution.RetrievalExecution(parsed, RetrievalResponse.failure(
             parsed, mode=parsed.mode, error='executed', code='test_read',
         ))
 
-    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     app = _build_app(monkeypatch)
     request = RetrievalRequest.search('query').to_payload()
 
@@ -753,7 +753,7 @@ from daecore.relay_support import protocol
 from daecore.retrieval.contracts import RetrievalRequest
 from daecore.server import content_access, maintenance
 from daecore.server.http.builder import wrap_http_app
-from daecore.server.reads import service
+from daecore.server.reads import execution as read_execution
 from tests.server._auth_support import ticket_header_bytes
 
 @contextmanager
@@ -769,7 +769,7 @@ registry.install_attach_token('test-token')
 def stuck(parsed):
     print('body entered', flush=True)
     threading.Event().wait(30)
-service.execute_retrieval = stuck
+read_execution.execute_retrieval = stuck
 app = wrap_http_app(Starlette())
 import json
 body = json.dumps(RetrievalRequest.search('query').to_payload()).encode()
@@ -811,7 +811,7 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
 
     from daecore.relay_support import protocol
     from daecore.server import return_credit, tool_runtime
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     entered, release = threading.Event(), threading.Event()
     recorded = []
@@ -857,7 +857,7 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
             channels={name: {'attempted': True, 'delivered': int(name == 'memory'),
                              'degraded': False, 'reason': None} for name in ('corpus', 'memory')},
         )
-        return service.RetrievalExecution(parsed, response, bundle={
+        return read_execution.RetrievalExecution(parsed, response, bundle={
             'query': parsed.query, 'selection': selection,
             'items': [{**item, 'memory_id': item['reference']}],
         })
@@ -870,7 +870,7 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
         return render(response, content)
 
     monkeypatch.setattr(JSONResponse, 'render', encode)
-    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     app = _build_app(monkeypatch)
     request = RetrievalRequest.search('query').to_payload()
     try:
@@ -902,12 +902,12 @@ def test_returned_failure_survives_http_status_and_cli_client_decoding(
     from urllib.error import HTTPError
 
     from daecore.daemon import pidfile, process_control, retrieval_client
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     request = RetrievalRequest.search('query')
     expected = RetrievalResponse.failure(request, mode='search', code=code,
                                          retryable=retryable, error='execution refused')
-    monkeypatch.setattr(service, 'execute_retrieval', lambda parsed: service.RetrievalExecution(parsed, expected))
+    monkeypatch.setattr(read_execution, 'execute_retrieval', lambda parsed: read_execution.RetrievalExecution(parsed, expected))
     monkeypatch.setattr(retrieval_client, 'ensure_daemon_for_demand',
                         lambda **kw: ('https://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False))
     monkeypatch.setattr(pidfile, 'read_pidfile', lambda _: SimpleNamespace(

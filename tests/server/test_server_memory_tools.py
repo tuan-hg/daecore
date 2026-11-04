@@ -8,12 +8,12 @@ import unittest
 from pathlib import Path
 
 import daecore.server.application as server_application
-import daecore.server.reads.service as server_search_service
 import daecore.server.tools.memory as server_tools_memory
 import daecore.server.tools.recall as server_tools_recall
 from daecore.observability import query_log
 from daecore.retrieval.context_composer import PENDING_SCAN
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.server.reads import execution as read_execution
 from daecore.server.rendering import EVIDENCE_LINE
 from tests._helpers.evidence_ids import mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION, observation_fixture
@@ -193,7 +193,7 @@ class RecallSurfaceTests(unittest.TestCase):
             # A profile that registers no reranker, as CPU's does, whatever this machine has.
             with patch('daecore.retrieval.context_composer.prepare_memory_context',
                        return_value=context), \
-                 patch.object(server_search_service, 'search_channels',
+                 patch.object(read_execution, 'search_channels',
                               return_value=([], [], {})), \
                  patch('daecore.inference.profile.placement', return_value=types.SimpleNamespace(served=False)), \
                  patch.object(serving_context(), 'memory_store', autospec=True,
@@ -224,7 +224,7 @@ class RecallSurfaceTests(unittest.TestCase):
                          'filtered_reasons': {}}
         with patch('daecore.retrieval.context_composer.prepare_memory_context',
                    return_value=empty_context), \
-             patch.object(server_search_service, 'search_channels',
+             patch.object(read_execution, 'search_channels',
                           return_value=([], [], {})), \
              patch.object(serving_context(), 'memory_store', autospec=True, return_value=memory_store_stub()), \
              patch.object(serving_context(), 'embed', side_effect=lambda query: [(query, [0.0] * 8)]):
@@ -259,7 +259,7 @@ class RecallSurfaceTests(unittest.TestCase):
         # store — the path a just-acknowledged write travels before its
         # derived projection lands.
         with patch.object(serving_context(), 'memory_store', return_value=memory_store_stub(reader=PendingReader())), \
-             patch.object(server_search_service, 'search_channels',
+             patch.object(read_execution, 'search_channels',
                           return_value=([], None, {})), \
              patch.object(serving_context(), 'embed', side_effect=lambda query: [(query, [0.0] * 8)]):
             body = _text(server_tools_recall.recall('topic10', workspaces='all'))
@@ -284,7 +284,7 @@ class RecallSurfaceTests(unittest.TestCase):
                 return [observation_fixture(pending)]
 
         with patch.object(serving_context(), 'memory_store', return_value=memory_store_stub(reader=PendingReader())), \
-             patch.object(server_search_service, 'search_channels',
+             patch.object(read_execution, 'search_channels',
                           return_value=([], None, {})), \
              patch.object(serving_context(), 'embed', side_effect=lambda query: [(query, [0.0] * 8)]):
             owned = json.loads(_text(server_tools_recall.recall('topic13', id_prefix=['mem_'])))
@@ -331,7 +331,7 @@ class RecallSurfaceTests(unittest.TestCase):
                  }), \
                  patch('daecore.retrieval.context_composer.prepare_memory_context',
                        return_value=fake_context), \
-                 patch.object(server_search_service, 'search_channels',
+                 patch.object(read_execution, 'search_channels',
                               return_value=([], [], {})), \
              patch.object(serving_context(), 'memory_store', autospec=True, return_value=memory_store_stub()):
                 _text(server_tools_recall.recall('rank disposition probe', workspaces='all'))
@@ -383,7 +383,7 @@ class RecallSurfaceTests(unittest.TestCase):
                  }), \
                  patch('daecore.retrieval.context_composer.prepare_memory_context',
                        return_value=fake_context), \
-                 patch.object(server_search_service, 'search_channels',
+                 patch.object(read_execution, 'search_channels',
                               return_value=([], [], {})), \
              patch.object(serving_context(), 'memory_store', autospec=True, return_value=memory_store_stub()), \
                  patch.object(serving_context(), 'searcher', return_value=object()), \
@@ -413,7 +413,7 @@ class RecallSurfaceTests(unittest.TestCase):
                 return [observation_fixture(marker_like)]
 
         with patch.object(serving_context(), 'memory_store', return_value=memory_store_stub(reader=PendingReader())), \
-             patch.object(server_search_service, 'search_channels',
+             patch.object(read_execution, 'search_channels',
                           return_value=([], None, {})), \
              patch.object(serving_context(), 'embed', side_effect=lambda query: [(query, [0.0] * 8)]):
             body = _text(server_tools_recall.recall('topic11', workspaces='all'))
@@ -435,7 +435,7 @@ class RecallSurfaceTests(unittest.TestCase):
         empty = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
         with patch('daecore.retrieval.context_composer.prepare_memory_context',
                    return_value=empty), \
-             patch.object(server_search_service, 'search_channels',
+             patch.object(read_execution, 'search_channels',
                           return_value=([], [], {})), \
              patch.object(serving_context(), 'memory_store', autospec=True, return_value=memory_store_stub()), \
              patch.object(query_log, 'append_recall') as fake_log:
@@ -471,7 +471,7 @@ class RecallSurfaceTests(unittest.TestCase):
             with self.subTest(focus=focus), \
                  patch('daecore.retrieval.context_composer.prepare_memory_context',
                        return_value=empty), \
-                 patch.object(server_search_service, 'search_channels',
+                 patch.object(read_execution, 'search_channels',
                               return_value=([], [], {})), \
              patch.object(serving_context(), 'memory_store', autospec=True, return_value=memory_store_stub()), \
                  patch.object(query_log, 'append_recall') as fake_log:
@@ -523,7 +523,7 @@ class RecallCorpusWorkspaceUnresolvedTests(unittest.TestCase):
 
     def _recall(self, **kwargs):
         from unittest.mock import patch
-        with patch.object(server_search_service, 'search_channels',
+        with patch.object(read_execution, 'search_channels',
                           return_value=([], [], {})), \
              patch.object(serving_context(), 'embed', side_effect=lambda query: [(query, [0.0] * 8)]), \
              patch('daecore.retrieval.context_composer.prepare_memory_context',

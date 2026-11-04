@@ -292,7 +292,7 @@ def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_rec
     from daecore.retrieval.candidate_cache import RERANK_SCORES
     from daecore.retrieval.query_cache import QueryEmbeddingCache
     from daecore.server import lifecycle, model_residency
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
     from tests._helpers.records import commit_test_records
 
     srv, reranker = fused_recall()
@@ -315,14 +315,14 @@ def test_query_cache_reuses_vectors_but_rechecks_canonical_eligibility(fused_rec
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: model)
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(serving_context(), 'embed', lifecycle.ServingContext.embed.__get__(serving_context()))
-    execute = service.execute_search
+    execute = read_execution.execute_search
 
     def capture(*args, **kwargs):
         result = execute(*args, **kwargs)
         executions.append(result)
         return result
 
-    monkeypatch.setattr(service, 'execute_search', capture)
+    monkeypatch.setattr(read_execution, 'execute_search', capture)
     _text(server_tools_recall.recall('memory and corpus'))
     reference = _memory_ref(0)
     assert any(item['reference'] == reference for item in executions[-1].response.items)
@@ -577,7 +577,7 @@ def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback
     fused_recall, monkeypatch, tmp_path, scope,
 ):
     from daecore.server.attribution import request_cwd
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
     from daecore.workspace.config_transaction import set_workspace_disabled
     from daecore.workspace.registry import registry_path
 
@@ -595,14 +595,14 @@ def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback
         registry_path().unlink()
     monkeypatch.setattr(server_tools_recall, 'extract_request_cwd', request_cwd)
     executions = []
-    execute = service.execute_search
+    execute = read_execution.execute_search
 
     def capture(*args, **kwargs):
         result = execute(*args, **kwargs)
         executions.append(result)
         return result
 
-    monkeypatch.setattr(service, 'execute_search', capture)
+    monkeypatch.setattr(read_execution, 'execute_search', capture)
     ctx = SimpleNamespace(request_context=SimpleNamespace(meta={'cwd': cwd}))
     body = _text(server_tools_recall.recall('passage memory', ctx=ctx))
     response = executions[0].response
@@ -718,7 +718,7 @@ def test_recent_context_refuses_an_unusable_index_instead_of_reading_around_it(f
 @pytest.mark.parametrize('memory_available', [False, True])
 def test_corpus_confidence_does_not_depend_on_memory_coverage(fused_recall, monkeypatch, memory_available):
     from daecore.retrieval.contracts import RetrievalRequest
-    from daecore.server.reads.service import execute_search
+    from daecore.server.reads.execution import execute_search
 
     srv, reranker = fused_recall(memory=0)
     _qualify_test_reranker(srv, reranker, monkeypatch)
@@ -1126,7 +1126,7 @@ def test_native_query_accounting_includes_every_computed_candidate(fused_recall,
 
 def test_composer_budget_refusal_is_a_typed_service_failure(fused_recall, monkeypatch):
     from daecore.retrieval.contracts import RetrievalRequest
-    from daecore.server.reads.service import execute_search
+    from daecore.server.reads.execution import execute_search
 
     srv, _ = fused_recall()
     # Refuse when even one byte of evidence cannot fit the response bound.

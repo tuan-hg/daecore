@@ -6,11 +6,11 @@ from datetime import UTC, datetime
 
 import pytest
 
-import daecore.server.reads.service as server_search_service
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.prefix_selection import UNCONFIRMED_RESULTS
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.server.reads import execution as read_execution
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref, mem_ref
@@ -56,7 +56,7 @@ def recall_boundary(monkeypatch, canonical_store_authority):
 
     configured_server(_BASIC_TOML)
     monkeypatch.setattr(
-        server_search_service,
+        read_execution,
         'resolve_workspace_selection',
         lambda *_args, **_kwargs: CorpusWorkspaceSelection.pinned('test'),
     )
@@ -65,7 +65,7 @@ def recall_boundary(monkeypatch, canonical_store_authority):
     serving_context().memory_store().remember('Retained memory exists before the mocked ranking.')
     monkeypatch.setattr(serving_context(), 'embed', lambda _query: [(_query, [0.1])])
     monkeypatch.setattr(
-        server_search_service,
+        read_execution,
         'search_channels',
         lambda *_args, **_kwargs: ([_corpus_item()], [], {}),
     )
@@ -249,7 +249,7 @@ def test_absent_memory_projection_is_handed_through_as_absence(
     it into an empty list and report a healthy hybrid result.
     """
     monkeypatch.setattr(
-        server_search_service,
+        read_execution,
         'search_channels',
         lambda *_args, **_kwargs: ([_corpus_item()], None, {}),
     )
@@ -278,7 +278,7 @@ def test_scored_memory_hits_are_handed_through_as_presence(
 ) -> None:
     """The ordinary path still says "the channel ran"."""
     monkeypatch.setattr(
-        server_search_service,
+        read_execution,
         'search_channels',
         lambda *_args, **_kwargs: ([_corpus_item()], [], {}),
     )
@@ -311,7 +311,7 @@ def test_query_log_records_memory_delivery_and_drop_dispositions(
     middle = [_memory_item(memory_id=mem_ref(f'middle-{i}'), content_type='trap')
               for i in range(UNCONFIRMED_RESULTS - 2)]
     monkeypatch.setattr(
-        server_search_service,
+        read_execution,
         'search_channels',
         lambda *_args, **_kwargs: (
             corpus,
@@ -371,7 +371,7 @@ def test_delivered_ranks_describe_the_delivered_order(
     ]
     memory = _memory_item(memory_id=mem_ref("best"), content_type="trap")
     monkeypatch.setattr(
-        server_search_service,
+        read_execution,
         'search_channels',
         lambda *_args, **_kwargs: (
             corpus,

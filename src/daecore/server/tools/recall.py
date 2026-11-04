@@ -274,7 +274,7 @@ def recall(
     request_cwd = extract_request_cwd(ctx)
 
     from daecore.retrieval.contracts import RetrievalRequest
-    from daecore.server.reads.service import execute_search
+    from daecore.server.reads.execution import execute_search
     from daecore.time_utils import calendar as process_calendar
 
     try:

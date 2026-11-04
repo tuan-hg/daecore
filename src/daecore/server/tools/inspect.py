@@ -172,10 +172,10 @@ def inspect(
         RetrievalRequest,
     )
     from daecore.server.lifecycle import get_context
+    from daecore.server.reads.execution import InspectionUnavailable, execute_inspection
     from daecore.server.reads.inspection import read_inspection_extras
     from daecore.server.reads.inspection_pages import InspectionPager
     from daecore.server.reads.pagination import PageError
-    from daecore.server.reads.service import InspectionUnavailable, execute_inspection
     from daecore.server.reply_contracts import IncludeError, validate_include
     t0 = time.perf_counter()
 

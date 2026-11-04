@@ -63,7 +63,7 @@ def test_search_guide_matches_the_result_selection_policy() -> None:
         MIN_RESULT_USEFULNESS,
         UNCONFIRMED_RESULTS,
     )
-    from daecore.server.reads.service import CLI_RESULT_LIMIT
+    from daecore.server.reads.execution import CLI_RESULT_LIMIT
 
     text = ' '.join((ROOT / 'docs/architecture/search.md').read_text(encoding='utf-8').split())
     for statement in (

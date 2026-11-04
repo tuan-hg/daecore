@@ -320,7 +320,7 @@ def test_shared_inspection_keeps_cli_document_text_and_bodies_unbounded(served, 
     from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
     from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
     from daecore.server.lifecycle import get_context
-    from daecore.server.reads.service import execute_inspection
+    from daecore.server.reads.execution import execute_inspection
 
     tools, base, store = served
     text = 'Exact plain text, with no live file.\n' * 2000

@@ -445,7 +445,7 @@ def _without_durations(value):
 def test_content_clock_is_frozen_while_safety_time_stays_live(frozen_world, monkeypatch, tool):
     from daecore import time_utils
     from daecore.memory.records import schema
-    from daecore.server.reads import service
+    from daecore.server.reads import execution as read_execution
 
     world = frozen_world
     before = rendered(world.view.call(_tool(tool), **arguments(world, tool)))
@@ -453,7 +453,7 @@ def test_content_clock_is_frozen_while_safety_time_stays_live(frozen_world, monk
     later = world.at + timedelta(days=400)
     monkeypatch.setattr(time_utils, 'utc_now', lambda: later)
     monkeypatch.setattr(schema, 'utc_now', lambda: later)
-    monkeypatch.setattr(service, 'utc_now', lambda: later)
+    monkeypatch.setattr(read_execution, 'utc_now', lambda: later)
     after = rendered(world.view.call(_tool(tool), **arguments(world, tool)))
     assert _without_durations(after) == _without_durations(before)
     if tool == 'inspect':
@@ -840,7 +840,7 @@ def test_frozen_recall_uses_the_captured_lifecycle_and_history(frozen_world, mon
     from daecore import time_utils
     from daecore.memory.records import schema
     from daecore.retrieval.contracts import RetrievalRequest
-    from daecore.server.reads.service import execute_search
+    from daecore.server.reads.execution import execute_search
     from daecore.storage.index import connections
 
     world = frozen_world
