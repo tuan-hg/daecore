@@ -1,0 +1,147 @@
+"""The page check behind the breach gate: a healthy store must not fail it, a damaged one must.
+
+A breach refuses every read until a trusted restore, so these run against real encrypted files.
+"""
+from __future__ import annotations
+
+import secrets
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from daecore import sqlite_identity
+from daecore.storage import database
+from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
+from daecore.storage.integrity import inspect_page_integrity
+
+MASTER = secrets.token_bytes(32)
+ROWS = 1200
+
+
+def _key() -> bytes:
+    from daecore.security.key_material import derive_project_key
+
+    return derive_project_key(MASTER, 'default')
+
+
+def _store(home: Path):
+    """A checkpointed store and the open writer, with one table worth dropping."""
+    path = home / 'projects' / 'default' / 'store.enc'
+    path.parent.mkdir(parents=True)
+    writer = open_encrypted_db(path, _key(), mode='active')
+    writer.execute('CREATE TABLE kept(id INTEGER PRIMARY KEY, body BLOB)')
+    writer.execute('CREATE TABLE dropped(id INTEGER PRIMARY KEY, body BLOB)')
+    with writer:
+        writer.executemany('INSERT INTO kept VALUES(?, ?)', ((row, secrets.token_bytes(300)) for row in range(ROWS)))
+        writer.executemany('INSERT INTO dropped VALUES(?, ?)', ((row, secrets.token_bytes(300)) for row in range(ROWS)))
+    writer.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()
+    return path, writer
+
+
+def _root_page(writer, table: str) -> int:
+    return int(writer.execute('SELECT rootpage FROM sqlite_master WHERE name=?', (table,)).fetchone()[0])
+
+
+def _damage(path: Path, page: int, writer) -> None:
+    size = int(writer.execute('PRAGMA page_size').fetchone()[0])
+    with path.open('r+b') as stream:
+        stream.seek((page - 1) * size + 200)
+        byte = stream.read(1)
+        stream.seek(-1, 1)
+        stream.write(bytes([byte[0] ^ 0xFF]))
+
+
+def _inspect(home: Path):
+    return inspect_page_integrity(home, master_supplier=lambda: SimpleNamespace(key=MASTER, strong=True))
+
+
+def test_a_healthy_store_verifies(tmp_path):
+    _path, writer = _store(tmp_path)
+    writer.close()
+
+    report = _inspect(tmp_path)
+
+    assert (report.verified_count, report.breach_count, report.transient_count) == (1, 0, 0)
+
+
+def test_damage_a_reader_would_hit_is_a_breach(tmp_path):
+    path, writer = _store(tmp_path)
+    _damage(path, _root_page(writer, 'kept') + 5, writer)
+    writer.close()
+
+    report = _inspect(tmp_path)
+
+    assert (report.verified_count, report.breach_count, report.transient_count) == (0, 1, 0)
+
+
+def test_a_page_a_newer_wal_frame_replaces_is_not_a_breach(tmp_path):
+    """The file beneath SQLite fails its check while every reader gets the page from the WAL.
+
+    A checkpoint writing a page leaves the same evidence for an instant, and one such read
+    of a healthy store used to refuse every read until a restore.
+    """
+    path, writer = _store(tmp_path)
+    writer.execute('PRAGMA wal_autocheckpoint=0')
+    with writer:
+        writer.execute('UPDATE kept SET body=? WHERE id<400', (secrets.token_bytes(300),))
+    _damage(path, _root_page(writer, 'kept') + 2, writer)
+
+    report = _inspect(tmp_path)
+
+    assert (report.verified_count, report.breach_count, report.transient_count) == (0, 0, 1)
+    assert int(writer.execute('SELECT count(*) FROM kept').fetchone()[0]) == ROWS
+    writer.close()
+
+
+def test_damage_on_a_free_page_is_reported_without_a_breach(tmp_path):
+    path, writer = _store(tmp_path)
+    with writer:
+        writer.execute('DROP TABLE dropped')
+    writer.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()
+    assert int(writer.execute('PRAGMA freelist_count').fetchone()[0])
+    _damage(path, int(writer.execute('PRAGMA page_count').fetchone()[0]) - 3, writer)
+    writer.close()
+
+    report = _inspect(tmp_path)
+
+    assert (report.verified_count, report.breach_count, report.transient_count) == (0, 0, 1)
+
+
+@pytest.mark.parametrize('detail', ['disk I/O error', 'file is not a database'])
+def test_a_driver_failure_during_the_page_check_is_not_a_breach(tmp_path, monkeypatch, detail):
+    _path, writer = _store(tmp_path)
+    writer.close()
+
+    def unavailable(_connection):
+        raise EncryptedDbUnavailable(f'cipher_integrity_check failed: {detail}')
+
+    monkeypatch.setattr(database, 'verify_page_integrity', unavailable)
+
+    report = _inspect(tmp_path)
+
+    assert (report.verified_count, report.breach_count, report.transient_count) == (0, 0, 1)
+
+
+@pytest.mark.parametrize(('code', 'breach', 'transient'), [
+    (5, 0, 1),  # busy
+    (6, 0, 1),  # locked
+    (9, 0, 1),  # interrupted
+    (11, 1, 0),  # corrupt
+])
+def test_a_recheck_that_could_not_finish_proves_nothing(tmp_path, monkeypatch, code, breach, transient):
+    path, writer = _store(tmp_path)
+    _damage(path, _root_page(writer, 'kept') + 5, writer)
+    writer.close()
+
+    class Refused(database.DB_ERRORS[0]):
+        sqlite_errorcode = code
+
+    def refuse(_connection):
+        raise Refused('the read did not complete')
+
+    monkeypatch.setattr(sqlite_identity, 'require_database_integrity', refuse)
+
+    report = _inspect(tmp_path)
+
+    assert (report.breach_count, report.transient_count) == (breach, transient)

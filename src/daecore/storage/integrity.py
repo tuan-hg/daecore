@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,6 @@ from daecore import exception_text, file_probe
 
 _BREACH_MARKERS = (
     "hmac",
-    "cipher_integrity_check",
     "file is not a database",
     "decryption failed",
     "key verification failed",
@@ -46,6 +46,36 @@ class PlaintextResidueReport:
 def _is_breach_exception(exc: BaseException) -> bool:
     message = str(exc).lower()
     return any(marker in message for marker in _BREACH_MARKERS)
+
+
+def _page_check_passes(connection: Any) -> bool:
+    from daecore.storage.database import EncryptedDbUnavailable, verify_page_integrity
+
+    try:
+        return verify_page_integrity(connection)
+    except EncryptedDbUnavailable:
+        return False
+
+
+def _readers_see_damage(path: Path, key: bytes) -> bool:
+    """Whether SQLite's own read of a store fails.
+
+    The page check reads the file beneath SQLite, so it also fails on a page a
+    checkpoint is writing, a page a newer WAL frame replaces and a free page.
+    None of those reaches a reader, so only this read can establish a breach.
+    A busy or cancelled read establishes nothing and stays an error.
+    """
+    from daecore.sqlite_identity import DatabaseIntegrityError, require_database_integrity
+    from daecore.storage.database import DB_ERRORS, is_database_interruption, open_encrypted_db
+
+    with closing(open_encrypted_db(path, key, mode="recovery-ro")) as connection:
+        try:
+            require_database_integrity(connection)
+        except (DatabaseIntegrityError, *DB_ERRORS) as exc:
+            if is_database_interruption(exc):
+                raise
+            return True
+    return False
 
 
 def inspect_page_integrity(
@@ -88,7 +118,7 @@ def inspect_page_integrity(
         return PageIntegrityReport(len(stores), 0, 0, 0, True, False)
 
     from daecore.security.key_material import derive_project_key
-    from daecore.storage.database import DB_ERRORS, open_encrypted_db, verify_page_integrity
+    from daecore.storage.database import DB_ERRORS, open_encrypted_db
 
     verified = 0
     breaches = 0
@@ -98,10 +128,12 @@ def inspect_page_integrity(
         try:
             project_key = derive_project_key(bytes(master_key), path.parent.name)
             connection = open_encrypted_db(path, project_key, mode="recovery-ro")
-            if verify_page_integrity(connection):
+            if _page_check_passes(connection):
                 verified += 1
-            else:
+            elif _readers_see_damage(path, project_key):
                 breaches += 1
+            else:
+                transient += 1
         except Exception as exc:  # noqa: BLE001 - driver exception classes vary by platform
             if _is_breach_exception(exc):
                 breaches += 1
