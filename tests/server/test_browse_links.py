@@ -27,6 +27,7 @@ from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 from tests._helpers.replies import shown_packet
+from tests._helpers.serving_index import generation_lease_when_free
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -62,7 +63,6 @@ def _resolve(reference):
 def served(monkeypatch):
     """browse and fetch_stats over a provisioned store and a serving index of two workspaces."""
     from daecore.memory.store import MemoryStore
-    from daecore.storage.index import generations as gens
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.chunks import make_chunk, project_chunks
@@ -90,7 +90,7 @@ def served(monkeypatch):
         conn.commit()
     monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     tools = {entry.name: entry.fn for entry in server.mcp._tool_manager.list_tools()}
-    with gens.generation_lease(base):
+    with generation_lease_when_free(base):
         yield SimpleNamespace(browse=tools['browse'], stats=tools['fetch_stats'], base=base,
                               store=serving_context().memory_store(prepare=False))
 

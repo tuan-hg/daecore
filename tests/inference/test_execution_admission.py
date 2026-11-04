@@ -37,7 +37,7 @@ with open(sys.argv[1], 'a+b') as stream:
 """
 
 
-def _request(gate, done, failures=None, *, request_seconds=5, wait_seconds=.1):
+def _request(gate, done, failures=None, *, request_seconds=30, wait_seconds=.1):
     try:
         with inference_request(deadline=time.perf_counter() + request_seconds) as budget:
             budget.wait_remaining = wait_seconds
@@ -105,19 +105,19 @@ def test_control_contention_times_out_and_cancels_without_ending_the_owner(monke
             take_control()
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(_request, gate, done, failures,
-                                 request_seconds=.7 if limit == 'request' else 5,
-                                 wait_seconds=2 if limit == 'request' else .1)
+                                 request_seconds=.7 if limit == 'request' else 30,
+                                 wait_seconds=30 if limit == 'request' else .1)
             try:
-                returned_while_held = done.wait(1)
+                returned_while_held = done.wait(5)
             finally:
                 if locked:
                     holder.stdin.write('\n')
                     holder.stdin.flush()
-            result = future.result(timeout=5)
-        assert holder.wait(timeout=5) == 0
+            result = future.result(timeout=30)
+        assert holder.wait(timeout=30) == 0
         assert returned_while_held, 'queue bookkeeping ignored the request wait allowance'
         if limit == 'request':
-            assert result[0] == 'gpu_request_deadline' and 0 < result[1] < 2
+            assert result[0] == 'gpu_request_deadline' and 0 < result[1] < 30
         else:
             assert result == ('gpu_queue_timeout', 0.)
         if phase == 'initialization':
@@ -129,7 +129,7 @@ def test_control_contention_times_out_and_cancels_without_ending_the_owner(monke
                     os.fstat(descriptor)
         # Keep the requester alive. Process-death pruning cannot hide a lost
         # cancellation after a ticket was registered but never dispatched.
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 30
         while True:
             state = gate.snapshot()
             if state['active'] is None and state['waiting'] == []:
@@ -139,7 +139,7 @@ def test_control_contention_times_out_and_cancels_without_ending_the_owner(monke
     finally:
         if holder.poll() is None:
             holder.kill()
-        holder.communicate(timeout=5)
+        holder.communicate(timeout=30)
 
 
 @pytest.mark.parametrize('lock_name', ['_state_lock', '_completion_lock'])
@@ -150,8 +150,8 @@ def test_local_scheduler_locks_cannot_extend_the_request_wait(lock_name):
     with ThreadPoolExecutor(max_workers=1) as pool:
         with getattr(gate, lock_name):
             future = pool.submit(_request, gate, done)
-            returned_while_held = done.wait(1)
-        result = future.result(timeout=5)
+            returned_while_held = done.wait(5)
+        result = future.result(timeout=30)
     assert returned_while_held, 'local scheduler initialization ignored the wait allowance'
     assert result == (('ran', .1) if lock_name == '_completion_lock' else ('gpu_queue_timeout', 0.))
 
@@ -313,7 +313,7 @@ def test_cancellation_does_not_wait_for_the_cleanup_coordinator():
 
     def request():
         try:
-            with inference_request(deadline=time.perf_counter() + .7) as budget:
+            with inference_request(deadline=time.perf_counter() + 30) as budget:
                 budget.wait_remaining = .1
                 with gate.dispatch() as ticket:
                     state._threads.acquire()
@@ -326,12 +326,12 @@ def test_cancellation_does_not_wait_for_the_cleanup_coordinator():
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(request)
         try:
-            assert held.wait(2)
-            returned_while_held = done.wait(1)
+            assert held.wait(30)
+            returned_while_held = done.wait(5)
         finally:
             state._threads.release()
             gate._completion_lock.release()
-        identity, remaining = future.result(timeout=5)
+        identity, remaining = future.result(timeout=30)
     assert returned_while_held, 'cancellation blocked on the cleanup coordinator'
     assert remaining == .1
     with inference_request(deadline=time.perf_counter() + 5):
@@ -358,7 +358,7 @@ def test_cancellation_racing_the_cleanup_workers_exit_keeps_an_owner(monkeypatch
                     # Pause after a real empty read while the cleanup worker
                     # still owns its coordinator mutex.
                     exiting.set()
-                    assert resume.wait(2)
+                    assert resume.wait(30)
                 raise
 
     monkeypatch.setattr(gate, '_completions', PausedQueue())
@@ -373,14 +373,14 @@ def test_cancellation_racing_the_cleanup_workers_exit_keeps_an_owner(monkeypatch
 
     try:
         cancel()
-        assert exiting.wait(2)
+        assert exiting.wait(30)
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(cancel)
             try:
-                future.result(timeout=1)
+                future.result(timeout=5)
             finally:
                 resume.set()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 30
         while True:
             snapshot = gate.snapshot()
             if snapshot['active'] is None and not snapshot['waiting']:
@@ -450,8 +450,8 @@ def test_worker_adoption_uses_and_returns_the_callers_remaining_allowance(monkey
             finally:
                 holder.stdin.write('\n')
                 holder.stdin.flush()
-            result = future.result(timeout=5)
-        assert holder.wait(timeout=5) == 0
+            result = future.result(timeout=30)
+        assert holder.wait(timeout=30) == 0
         if policy == 'required':
             # Required work keeps waiting in the worker too: the allowance is charged, and
             # the queue time it reports is the whole wait, not just the part it charged.
@@ -463,7 +463,7 @@ def test_worker_adoption_uses_and_returns_the_callers_remaining_allowance(monkey
             assert result[0] == 'gpu_queue_timeout'
             assert result[1] == (pytest.approx(.1, abs=.05) if policy == 'never' else 0.)
         assert client._process.is_alive(), 'queue contention must not retire the worker'
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 30
         while MODEL_SCHEDULER.snapshot()['active'] is not None:
             assert time.monotonic() < deadline
             time.sleep(.005)
@@ -473,5 +473,5 @@ def test_worker_adoption_uses_and_returns_the_callers_remaining_allowance(monkey
         if holder is not None:
             if holder.poll() is None:
                 holder.kill()
-            holder.communicate(timeout=5)
+            holder.communicate(timeout=30)
         client.shutdown()

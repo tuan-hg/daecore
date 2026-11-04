@@ -113,11 +113,13 @@ def run_http_server(handler_cls):
     """Run one pinned TLS handler on an ephemeral loopback port."""
     from tests._helpers.daemon_tls import tls_context
 
-    server = ThreadingHTTPServer((LOOPBACK, 0), handler_cls)
+    server = _LoopbackServer((LOOPBACK, 0), handler_cls)
     certificate, context = tls_context()
     handler_cls.tls_certificate = certificate
     TLS_CERTIFICATES[server.server_port] = certificate
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+    # Each connection completes its handshake on its own thread, as on the
+    # daemon. Completing it on accept lets one slow client queue all the others.
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -127,6 +129,12 @@ def run_http_server(handler_cls):
         server.shutdown()
         server.server_close()
         thread.join(timeout=10)
+
+
+class _LoopbackServer(ThreadingHTTPServer):
+    # The default five places overflow on a burst of relay calls, and Windows
+    # then holds each refused loopback connection for 0.5 to 2 seconds.
+    request_queue_size = 128
 
 
 TLS_CERTIFICATES = {}

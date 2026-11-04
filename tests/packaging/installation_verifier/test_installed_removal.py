@@ -16,6 +16,22 @@ _RESIDUE_DEFECTS = ('setup-content-left', 'content-lost-in-package-removal', 'un
 _MODEL_QUEUE_FILES = ('model-execution-state.lock', 'model-execution.lock', 'model-execution.state')
 
 
+def _deny_listing(monkeypatch, directory):
+    """Refuse to list ``directory``; every other listing runs as usual.
+
+    On Linux and macOS ``shutil.rmtree`` lists by open file descriptor, a number
+    that names no path, so only a path can match the denied directory.
+    """
+    listing = os.scandir
+
+    def denied(path='.'):
+        if isinstance(path, str | os.PathLike) and Path(path) == directory:
+            raise PermissionError(13, 'Access is denied', str(path))
+        return listing(path)
+
+    monkeypatch.setattr(os, 'scandir', denied)
+
+
 def test_the_residue_check_allows_exactly_the_model_queue_lock_files():
     from daecore.inference.execution import MODEL_SCHEDULER
     from daecore.lifecycle_gate import lifecycle_control_dir
@@ -47,27 +63,13 @@ def test_full_removal_requires_purge_package_removal_and_no_setup_residue(tmp_pa
         locked = profile / 'codex/skills/locked'
         locked.mkdir()
         (locked / 'SKILL.md').write_text('_daecore_owned: shared.skill.locked@1\n', encoding='utf-8')
-        listing = os.scandir
-
-        def denied(path='.'):
-            if Path(path) == locked:
-                raise PermissionError(13, 'Access is denied', str(path))
-            return listing(path)
-
-        monkeypatch.setattr(os, 'scandir', denied)
+        _deny_listing(monkeypatch, locked)
     (home / 'models').mkdir(parents=True)
     control = profile / 'Local/DaecoreControl/control'
     control.mkdir(parents=True)
     if defect == 'unlistable-control-directory':
         # A lock file the residue check cannot see, because the control directory cannot be listed.
-        control_listing = os.scandir
-
-        def control_denied(path='.'):
-            if Path(path) == control:
-                raise PermissionError(13, 'Access is denied', str(path))
-            return control_listing(path)
-
-        monkeypatch.setattr(os, 'scandir', control_denied)
+        _deny_listing(monkeypatch, control)
     record = control / 'uninstall-transaction.json'
     bin_dir, venv = tmp_path / 'bin', tmp_path / 'pipx/venvs/daecore'
     (venv / 'Scripts').mkdir(parents=True)

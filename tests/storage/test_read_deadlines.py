@@ -9,6 +9,8 @@ from daecore.storage.database import DB_OPERATIONAL_ERRORS
 from tests._helpers.sql_faults import exclusive_database
 
 KEY = b'd' * 32
+# Under SQLite's five-second native wait, so a refusal this soon came from the budget.
+BELOW_NATIVE_WAIT = 4.0
 
 
 @pytest.mark.parametrize('surface', ['canonical', 'erasure'])
@@ -42,7 +44,7 @@ def test_authority_open_is_bounded_and_recovers(tmp_path, canonical_store_author
         started = time.monotonic()
         with pytest.raises(expected_error, match='locked|busy') as refused:
             read(.1)
-        assert time.monotonic() - started < 1.0  # native default previously waited five seconds
+        assert time.monotonic() - started < BELOW_NATIVE_WAIT
         assert 'corrupt' not in str(refused.value) and 'incorrect' not in str(refused.value)
     # Recovery is a new reader validating the store's schema; a short budget
     # bounds only the refusal above, so a slow host is not mistaken for a fault.
@@ -96,7 +98,7 @@ def test_index_observers_bound_open_and_recover(tmp_path, monkeypatch, isolated_
         else:
             with pytest.raises(DB_OPERATIONAL_ERRORS, match='locked|busy'):
                 read()
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < BELOW_NATIVE_WAIT
     recovered = read()
     if surface == 'sources':
         assert recovered['decisions'] is not None and recovered['decisions_error'] is None
@@ -109,7 +111,7 @@ def test_index_observers_bound_open_and_recover(tmp_path, monkeypatch, isolated_
     with exclusive_database(catalog, KEY):
         started = time.monotonic()
         assert read() == recovered
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < BELOW_NATIVE_WAIT
 
 
 def test_sql_deadline_survives_open_and_default_writers_keep_their_policy(tmp_path):
@@ -144,7 +146,7 @@ def test_maintenance_writer_bounds_the_first_locked_page(tmp_path):
         started = time.monotonic()
         with pytest.raises(DB_OPERATIONAL_ERRORS, match='locked|busy'):
             open_encrypted_db(path, KEY, deadline=started + .1)
-        assert time.monotonic() - started < 1
+        assert time.monotonic() - started < BELOW_NATIVE_WAIT
 def test_index_key_deadline_does_not_wait_for_another_provider_call(tmp_path, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -169,7 +171,8 @@ def test_index_key_deadline_does_not_wait_for_another_provider_call(tmp_path, mo
         try:
             with pytest.raises(TimeoutError, match='another key provider'):
                 resolve_index_key(home_dir=tmp_path, index_path=tmp_path / 'index.db', deadline=started + .02)
-            assert time.monotonic() - started < .5
+            # The deadline ended this call while the provider was still running.
+            assert not first.done()
         finally:
             release.set()
         assert len(first.result(timeout=3)) == 32

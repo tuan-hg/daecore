@@ -179,24 +179,37 @@ def test_a_stalled_usage_writer_costs_a_call_at_most_the_serving_bound(tmp_path,
 
     monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
     held, release = threading.Event(), threading.Event()
+    lock, offered = usage._WRITER_LOCK, []
+
+    class _RecordedLock:
+        def acquire(self, *, timeout):
+            offered.append(timeout)
+            return lock.acquire(timeout=timeout)
+
+        def release(self):
+            lock.release()
 
     def stalled_writer():
-        with usage._WRITER_LOCK:
+        with lock:
             held.set()
-            release.wait(10)
+            release.wait(30)
 
+    monkeypatch.setattr(usage, '_WRITER_LOCK', _RecordedLock())
     writer = threading.Thread(target=stalled_writer)
     writer.start()
     try:
-        assert held.wait(5)
+        assert held.wait(30)
         started = time.monotonic()
         _call(tmp_path)
         waited = time.monotonic() - started
+        # The call gave up by itself: the stalled write has not finished.
+        assert writer.is_alive()
     finally:
         release.set()
-        writer.join(5)
-    # Lock waits on Windows can wake a few milliseconds early.
-    assert path_lock.SERVING_LOCK_TIMEOUT_SECONDS - 0.1 <= waited < path_lock.SERVING_LOCK_TIMEOUT_SECONDS + 0.5
+        writer.join(30)
+    # One wait, for exactly the bound; lock waits on Windows can wake a few milliseconds early.
+    assert offered == [path_lock.SERVING_LOCK_TIMEOUT_SECONDS]
+    assert waited >= path_lock.SERVING_LOCK_TIMEOUT_SECONDS - 0.1
     assert rolling.FAULTS.snapshot()['by_kind'] == {'usage:not_recorded': 1}
     assert usage.read_usage(tmp_path)['state'] == 'not_started'
 

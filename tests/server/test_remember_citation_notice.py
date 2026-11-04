@@ -16,6 +16,7 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.mcp_context import request_context
+from tests._helpers.serving_index import generation_lease_when_free
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 WS = 'ws-test'
@@ -27,7 +28,6 @@ GUIDE_ID = document_id(WS, 'docs/guide.md')
 def remember(monkeypatch):
     """The registered remember tool, called from inside the test workspace,
     over a real serving index holding the guide."""
-    from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.execution_profile import stamp_embedding_execution
 
@@ -52,7 +52,7 @@ def remember(monkeypatch):
         assert not result.is_error
         return json.loads(result.content[0].text)
 
-    with gens.generation_lease(base):
+    with generation_lease_when_free(base):
         yield call
 
 

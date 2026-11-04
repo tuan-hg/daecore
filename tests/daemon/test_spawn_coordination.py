@@ -20,6 +20,9 @@ from daecore.relay_support import identity, startup
 from daecore.scripts import mcp_launcher
 from tests._helpers.processes import kill_process_tree
 
+#: The peer imports the daemon's TLS code and makes a certificate before it serves.
+PEER_READY_SECONDS = 30.0
+
 _PEER = r'''
 import contextlib, json, os, socket, sys, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -113,7 +116,7 @@ def _observe_wait(monkeypatch, process, peer, action='ready'):
     host, port = '127.0.0.1', peer['port']
     endpoint = (f'http://{host}:{port}/mcp', host, port, False)
     monkeypatch.setattr(control, 'resolve_endpoint', lambda: endpoint)
-    monkeypatch.setattr(control, 'peer_spawn_wait_timeout', lambda: 2.0 if action == 'ready' else .3)
+    monkeypatch.setattr(control, 'peer_spawn_wait_timeout', lambda: PEER_READY_SECONDS if action == 'ready' else .3)
     lock = control.spawn_lock
     monkeypatch.setattr(control, 'spawn_lock', lambda timeout_sec: lock(min(timeout_sec, .05)))
     monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: pytest.fail('loser created a child'))
@@ -151,7 +154,7 @@ def test_election_loser_adopts_a_real_peer_without_starting_a_child(tmp_path, mo
             monkeypatch.setattr(mcp_launcher, '_run_proxy_hard', lambda *_a, **_k: attached.append(True))
             mcp_launcher.main()
             assert attached == [True]
-        assert len(waits) == 1 and 0 < waits[0] <= 2.0
+        assert len(waits) == 1 and 0 < waits[0] <= PEER_READY_SECONDS
         assert control.daemon_trusted(*endpoint[1:3], explicit_url=False)
 
 
@@ -212,7 +215,7 @@ def test_restart_adopts_a_peer_published_during_old_daemon_cleanup(tmp_path, mon
             monkeypatch.setattr(control, 'daemon_health', health)
             process.stdin.write('ready\n')
             process.stdin.flush()
-            assert control.wait_for_daemon(host, port, timeout_sec=3)
+            assert control.wait_for_daemon(host, port, timeout_sec=PEER_READY_SECONDS)
             return port_went_down
 
         monkeypatch.setattr(control, 'wait_for_endpoint_down', publish_after_stop)
@@ -297,5 +300,5 @@ def test_peer_adoption_waits_again_if_startup_changes_during_verification(monkey
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: next(decisions))
     waits = []
     monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **kw: waits.append(kw['timeout_sec']) or True)
-    assert control.wait_for_peer_daemon('127.0.0.1', 12345, timeout_sec=1)
-    assert len(waits) == 2 and 0 < waits[1] < waits[0] <= 1
+    assert control.wait_for_peer_daemon('127.0.0.1', 12345, timeout_sec=PEER_READY_SECONDS)
+    assert len(waits) == 2 and 0 < waits[1] < waits[0] <= PEER_READY_SECONDS

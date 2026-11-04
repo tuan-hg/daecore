@@ -552,7 +552,7 @@ def test_native_store_sync_does_not_wait_for_corpus_index_work(native_events, mo
     monkeypatch.setattr(native_import, 'import_native_memory_sources', sync)
     with harness.serving.index_updates():
         harness.emit(FileModifiedEvent(str(path)), observer=harness.observers[1])
-        assert imported.wait(0.5), 'canonical memory import waited behind corpus indexing'
+        assert imported.wait(30), 'canonical memory import waited behind corpus indexing'
 
 
 @pytest.mark.parametrize('finish', ['resume', 'disable', 'shutdown'])

@@ -1,5 +1,6 @@
 """A synthetic index for tests of readers and serving, without model assets."""
-from contextlib import closing, contextmanager
+import time
+from contextlib import ExitStack, closing, contextmanager
 from types import SimpleNamespace
 
 from daecore.config import Config
@@ -28,6 +29,26 @@ def create_index(path):
         conn.commit()
     finally:
         conn.close()
+
+
+@contextmanager
+def generation_lease_when_free(base, *, timeout=30.0):
+    """Hold the generation lease, waiting out background work's brief turns.
+
+    The lease refuses a second holder instead of queueing it, and the projection
+    outbox, the labeler and the watcher's startup replay each take it for moments.
+    """
+    deadline = time.monotonic() + timeout
+    with ExitStack() as held:
+        while True:
+            try:
+                held.enter_context(gens.generation_lease(base))
+                break
+            except gens.GenerationLeaseHeldError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+        yield
 
 
 def publish_index(base):

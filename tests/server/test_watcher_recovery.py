@@ -700,7 +700,8 @@ def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(w
         if path == bad:
             if calls[path.name] == 1:
                 first_recovery.set()
-                assert release.wait(5)
+                # Inside the worker: expiring here would end the recovery silently.
+                assert release.wait(30)
             raise OSError('bad file')
         if path == fresh and calls[path.name] == 1:
             raise OSError('new file temporarily locked')
@@ -710,7 +711,7 @@ def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(w
     monkeypatch.setattr(delta_module, 'delta_update_for_file', delta)
     try:
         harness.emit(FileCreatedEvent(str(bad)), FileCreatedEvent(str(good)))
-        assert first_recovery.wait(5)
+        assert first_recovery.wait(30)
         fresh.write_text('# Fresh\n', encoding='utf-8')
         harness.emit(FileCreatedEvent(str(fresh)))
     finally:

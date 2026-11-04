@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +16,7 @@ from tests._helpers.broken_stream import BrokenStream
 def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypatch):
     started = threading.Event()
     release = threading.Event()
+    finished = threading.Event()
 
     class _LockState:
         locked = False
@@ -27,7 +27,8 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
 
     def _blocked_background(*_args, **_kwargs):
         started.set()
-        release.wait(timeout=5.0)
+        release.wait(timeout=30.0)
+        finished.set()
 
     monkeypatch.setattr(
         'daecore.inference.model.assets.enforce_read_only_model_opens', lambda: None,
@@ -53,13 +54,12 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
     monkeypatch.setattr('daecore.server.health.accelerator_info_cached', lambda: None)
     monkeypatch.setattr('daecore.server.health.host_sandboxes_cached', lambda **_kw: ())
 
-    before = time.perf_counter()
     server_boot.common_boot(start_lifecycle_services=True)
-    elapsed = time.perf_counter() - before
 
     try:
-        assert started.wait(timeout=1.0)
-        assert elapsed < 0.5
+        # Boot came back while its housekeeping was still blocked.
+        assert not finished.is_set()
+        assert started.wait(timeout=30.0)
     finally:
         release.set()
 
@@ -104,27 +104,28 @@ def test_common_boot_survives_noncritical_background_thread_exhaustion(
 def test_post_bind_service_construction_never_blocks_the_listener(monkeypatch):
     started = threading.Event()
     release = threading.Event()
+    finished = threading.Event()
     stop = threading.Event()
 
     def _blocked_services(**_kwargs):
         started.set()
-        release.wait(timeout=5.0)
+        release.wait(timeout=30.0)
+        finished.set()
 
     monkeypatch.setattr(serve, '_start_noncritical_daemon_services', _blocked_services)
 
-    before = time.perf_counter()
     thread = serve._launch_noncritical_daemon_services(
         config=object(), master_key=b'key', stop_event=stop,
     )
-    elapsed = time.perf_counter() - before
 
     try:
-        assert started.wait(timeout=1.0)
-        assert elapsed < 0.5
+        # The listener is free while service construction is still blocked.
+        assert not finished.is_set()
+        assert started.wait(timeout=30.0)
     finally:
         stop.set()
         release.set()
-        thread.join(timeout=5.0)
+        thread.join(timeout=30.0)
 
 
 @pytest.mark.parametrize('failed_service', ['scheduler', 'assurance', 'convergence'])

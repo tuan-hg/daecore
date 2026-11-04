@@ -60,7 +60,7 @@ def watched_corpus(monkeypatch, request):
     from daecore.storage.index import connections, metadata
     from daecore.workspace.registry import load_registry
     from tests._helpers.serving_index import create_index
-    from tests._helpers.watching import CorpusHarness
+    from tests._helpers.watching import CorpusHarness, wait_for
     from tests._server_test_helpers import configured_server
 
     quiet = getattr(request, 'param', 50)
@@ -95,7 +95,8 @@ def watched_corpus(monkeypatch, request):
     assert len(observers) == 1 and observers[0].is_alive()
     yield CorpusHarness(serving, root, observers)
     close_serving()
-    assert all(not item.is_alive() and not item.emitters for item in observers)
+    # Closing asks each observer to stop; its thread ends on its own schedule.
+    wait_for(lambda: all(not item.is_alive() and not item.emitters for item in observers))
 
 
 @pytest.fixture

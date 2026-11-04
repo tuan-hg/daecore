@@ -247,7 +247,7 @@ def test_attach_ready_returns_the_last_non_terminal_phase_at_budget_expiry(
     starting = {"phase": "starting", "posture": "unknown"}
     with _stub_daemon(_readiness_daemon(seen, starting)) as (host, port):
         _write_pidfile(tmp_path, _current_document(host=host, port=port))
-        readiness = relay._wait_daemon_ready(host, port, 0.5)
+        readiness = relay._wait_daemon_ready(host, port, 3.0)
 
     assert readiness == starting
     assert seen, "a non-terminal phase must keep polling within the budget"

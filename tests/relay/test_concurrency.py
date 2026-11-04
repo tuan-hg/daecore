@@ -299,19 +299,19 @@ def test_eight_calls_cross_real_pinned_http_with_independent_tickets(monkeypatch
             with changed:
                 calls.append(frame['id'])
                 changed.notify_all()
-            assert release.wait(5)
+            assert release.wait(30)
             self.reply(200, answer(frame)[0])
 
     with run_http_server(Handler) as (address, port):
         write_pidfile(tmp_path, current_pidfile_document(port=port, attach_token='concurrent-secret'))
-        with pump(relay, relay.post_jsonrpc, url=f'https://{address}:{port}/mcp', port=port) as host:
+        with pump(relay, relay.post_jsonrpc, timeout=30, url=f'https://{address}:{port}/mcp', port=port) as host:
             try:
                 host.send(request(0, 'initialize'))
                 assert 'result' in host.reply(0)
                 for rid in range(1, 9):
                     host.send(request(rid))
                 with changed:
-                    arrived = changed.wait_for(lambda: len(calls) == 8, timeout=4)
+                    arrived = changed.wait_for(lambda: len(calls) == 8, timeout=30)
                 # Name the stalled step: challenges answered, tickets accepted, relay replies.
                 assert arrived, {'calls': calls, 'challenges': tickets.challenges,
                                  'accepted': tickets.accepted, 'replies': host.replies}

@@ -729,6 +729,8 @@ def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
             assert runtime_probe.settled.wait(3)
     assert runtime_probe.scopes == []
     assert sum(event['outcome'] == 'late_finished' for event in runtime_probe.events) == 1
+    # Capacity is free again; the deadline that refused the queued call must not race this read.
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30)
     status, payload = _drive(app, request)
     assert status == 500 and payload['code'] == 'test_read'
 

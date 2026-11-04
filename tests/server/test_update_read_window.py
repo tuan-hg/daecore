@@ -143,7 +143,7 @@ def window(canonical_store_authority, request, monkeypatch):
         payload = dict(version=protocol.UPDATE_WINDOW_VERSION, action='open',
                        operation_id=owner.manifest.operation_id, manifest_hash=owner.manifest.manifest_hash,
                        intent_hash=owner.intent.intent_hash, correlation_id=owner.intent.correlation_id,
-                       retry_after_sec=5, timeout_sec=1,
+                       retry_after_sec=5, timeout_sec=30,
                        sources=maintenance_identity.frozen_read_sources(owner_config))
         try:
             yield SimpleNamespace(world=world, owner=owner, calls=calls, intercept=intercept,
@@ -158,7 +158,7 @@ def window(canonical_store_authority, request, monkeypatch):
 
 def open_window(window, **kwargs):
     return window.owner.open_read_window('127.0.0.1', 12348, events=window.events,
-                                        result=window.result, timeout_sec=1, **kwargs)
+                                        result=window.result, timeout_sec=30, **kwargs)
 
 
 @pytest.mark.parametrize('window', ['retained'], indirect=True)

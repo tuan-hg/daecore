@@ -343,7 +343,9 @@ def test_an_oversized_prototype_directory_converges_and_keeps_unknown_files():
         ))
     unknown = cache.root / ('a' * 24 + '.json')
     unknown.write_bytes(b'\xffunrecognized header')
-    for _ in range(4):
+    # A pass stops at its budget, and the first read of thousands of new files can
+    # spend all of it. Two passes are enough only once that read is done.
+    for _ in range(20):
         results = cache.collect()
         assert not any(result.status == 'failed' for result in results), results
         if len(tuple(cache.root.glob('*.json'))) <= module.MAX_PROTOTYPE_FILES + 1:

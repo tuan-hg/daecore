@@ -17,6 +17,7 @@ from daecore.retrieval import delta as delta_module
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery, ingest
 from daecore.storage.index import connections, metadata
+from tests._helpers.serving_index import generation_lease_when_free
 from tests._helpers.watching import wait_for
 
 GUIDE = 'notes/guide.md'
@@ -266,21 +267,10 @@ def _route_under_new_policy(corpus, request, stanza):
         load_authority_document,
         resolve_workspace_policy,
     )
-    from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
 
     held = ExitStack()
     request.addfinalizer(held.close)
-
-    def leased() -> bool:
-        # The watcher's startup replay of the fixture's edit holds the lease
-        # while it applies; a slow host can still be applying it here.
-        try:
-            held.enter_context(generation_lease(corpus.base))
-        except GenerationLeaseHeldError:
-            return False
-        return True
-
-    wait_for(leased)
+    held.enter_context(generation_lease_when_free(corpus.base))
     corpus.guide.write_bytes(b'# Guide\n\nEdited notes.\n')
     corpus.harness.emit(FileModifiedEvent(str(corpus.guide)))
     authority = authority_config_path()
@@ -726,7 +716,6 @@ def test_the_guard_waits_while_a_publication_may_be_replacing_the_receipt(discov
     import threading
 
     from daecore.corpus_pause import read_corpus_pause
-    from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
 
     corpus = discovered_corpus
     watchers = corpus.harness.serving.watchers
@@ -738,22 +727,14 @@ def test_the_guard_waits_while_a_publication_may_be_replacing_the_receipt(discov
     held, release = threading.Event(), threading.Event()
 
     def publisher():
-        with ExitStack() as stack:
-            def take_lease():
-                try:
-                    stack.enter_context(generation_lease(corpus.base))
-                except GenerationLeaseHeldError:  # the startup replay holds it for a moment
-                    return False
-                return True
-
-            wait_for(take_lease)
+        with generation_lease_when_free(corpus.base):
             held.set()
-            assert release.wait(5)
+            assert release.wait(30)
 
     thread = threading.Thread(target=publisher)
     thread.start()
     try:
-        assert held.wait(5)
+        assert held.wait(60)
         # The rebuild lands while a publication owns the lease: its receipt may
         # replace this one, so nothing pauses. Marked any earlier, the startup
         # replay could pause the workspace before the lease is taken.

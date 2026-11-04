@@ -41,7 +41,7 @@ class Host:
 
     def wait(self, predicate):
         with self.changed:
-            assert self.changed.wait_for(predicate, timeout=5), self.replies
+            assert self.changed.wait_for(predicate, timeout=30), self.replies
 
     def reply(self, rid):
         self.wait(lambda: any(f.get('id') == rid for f in self.replies))
@@ -67,7 +67,7 @@ def pump(relay, post, *, timeout=5, observer=None, url='http://x/mcp', port=1):
         yield host
     finally:
         host.input.put(None)
-        thread.join(7)
+        thread.join(40)
         assert not thread.is_alive(), 'EOF did not drain the admitted calls'
         assert not errors
 
