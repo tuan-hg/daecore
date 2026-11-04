@@ -80,11 +80,13 @@ def test_byte_bounded_withdrawal_acknowledges_only_the_settled_keys(generation):
             metadata.executemany('INSERT INTO payload_withdrawals VALUES(?)', ((key.hex(),) for key in references))
             metadata.commit()
         with catalog.root(identity, exclusive=True) as root:
-            assert sweep_retained_root(root, [path], KEY) == RootCollection(0, 8, 8)
+            # Collection always runs inside a share of its pass; without one this would time the disk's syncs.
+            budget = time.monotonic() + 60
+            assert sweep_retained_root(root, [path], KEY, deadline=budget) == RootCollection(0, 8, 8)
             with closing(open_encrypted_db(path, KEY, mode='recovery-ro')) as metadata:
                 remaining = {row[0] for row in metadata.execute('SELECT reference FROM payload_withdrawals')}
                 assert remaining == {key.hex() for key in sorted(references)[8:]}
-            assert sweep_retained_root(root, [path], KEY) == RootCollection(0, 8, 8)
+            assert sweep_retained_root(root, [path], KEY, deadline=budget) == RootCollection(0, 8, 8)
         with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as metadata:
             assert metadata.execute('SELECT count(*) FROM payload_withdrawals').fetchone()[0] == 0
             verify_payloads(metadata)  # Raises if any surviving payload is missing or corrupt.
