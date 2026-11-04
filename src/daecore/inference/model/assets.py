@@ -41,6 +41,7 @@ from daecore._exclusive_lock import (
     acquire_exclusive,
     exclusive_lock_held,
 )
+from daecore.digests import is_sha256
 from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import physical_path
 from daecore.inference.model._file_identity import FileStamp
@@ -59,15 +60,9 @@ def _relative_artifact_path(value: str) -> str:
 
 
 def _sha256_value(value: str) -> str:
-    if not isinstance(value, str) or len(value) != 64:
+    if not is_sha256(value):
         raise ValueError("model artifact sha256 must contain 64 hexadecimal characters")
-    try:
-        int(value, 16)
-    except ValueError as exc:
-        raise ValueError(
-            "model artifact sha256 must contain 64 hexadecimal characters"
-        ) from exc
-    return value.lower()
+    return value
 
 
 def _positive_bytes(value: object, field: str) -> int:

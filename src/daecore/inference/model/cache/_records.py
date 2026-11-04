@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 from daecore import paths
 from daecore._atomic_file import atomic_write_bytes
+from daecore.digests import is_sha256
 
 from ._storage import (
     _owned_partial_bundle,
@@ -50,9 +51,7 @@ def _verify_self_seal(payload: object) -> dict[str, object] | None:
         return None
     sealed = dict(payload)
     digest = sealed.pop("self_sha256", None)
-    if not isinstance(digest, str) or len(digest) != 64:
-        return None
-    if hashlib.sha256(_canonical_bytes(sealed)).hexdigest() != digest.lower():
+    if not is_sha256(digest) or hashlib.sha256(_canonical_bytes(sealed)).hexdigest() != digest:
         return None
     return sealed
 
@@ -145,7 +144,7 @@ def _bundle_identity(payload: dict, family: str) -> tuple[str, str, str] | None:
         return None
     if not isinstance(revision, str) or len(revision) != 40:
         return None
-    if not isinstance(manifest, str) or len(manifest) != 64:
+    if not is_sha256(manifest):
         return None
     return bundle, revision, manifest
 
@@ -159,11 +158,7 @@ def _bundle_artifact(row: object, root: Path) -> BundleArtifact | None:
     parsed = PurePosixPath(local)
     if parsed.is_absolute() or not parsed.parts or any(part in {'', '.', '..'} for part in parsed.parts):
         return None
-    if not isinstance(digest, str) or len(digest) != 64:
-        return None
-    try:
-        int(digest, 16)
-    except ValueError:
+    if not is_sha256(digest):
         return None
     if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
         return None
@@ -171,7 +166,7 @@ def _bundle_artifact(row: object, root: Path) -> BundleArtifact | None:
         root.joinpath(*parsed.parts).resolve().relative_to(root)
     except (OSError, ValueError):
         return None
-    return BundleArtifact(local, digest.lower(), size)
+    return BundleArtifact(local, digest, size)
 
 
 def _bundle_artifacts(rows: object, root: Path) -> tuple[BundleArtifact, ...] | None:
@@ -253,14 +248,13 @@ def _leased_bundle(row: object) -> tuple[Path, str] | None:
     if not isinstance(row, dict) or set(row) != {'path', 'manifest_sha256'}:
         return None
     relative, manifest = row.get('path'), row.get('manifest_sha256')
-    if not isinstance(relative, str) or not isinstance(manifest, str) or len(manifest) != 64:
+    if not isinstance(relative, str) or not is_sha256(manifest):
         return None
     try:
-        int(manifest, 16)
         absolute = _absolute_bundle(relative)
     except ValueError:
         return None
-    return absolute, manifest.lower()
+    return absolute, manifest
 
 
 def _leased_bundles(rows: object) -> tuple[tuple[Path, str], ...] | None:

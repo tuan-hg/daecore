@@ -13,6 +13,7 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore.classifier_facets import CLASSIFIER_FACETS as FACETS
+from daecore.digests import is_sha256
 from daecore.file_hash import sha256_file
 from daecore.inference.batch_geometry import RealizationGeometry
 from daecore.inference.model.assets import (
@@ -114,16 +115,6 @@ def _validate_direct_tau(
             )
         normalized[facet] = float(value)
     return normalized, tau_version.strip()
-
-
-def _is_sha256(value: object) -> bool:
-    if not isinstance(value, str) or len(value) != 64:
-        return False
-    try:
-        int(value, 16)
-    except ValueError:
-        return False
-    return True
 
 
 def validate_gliclass_config(config: dict) -> None:
@@ -251,7 +242,7 @@ def _validate_bound_files(model_dir: Path, payload: object) -> None:
         if (
             not isinstance(binding, dict)
             or set(binding) != {'sha256', 'size'}
-            or not _is_sha256(binding.get('sha256'))
+            or not is_sha256(binding.get('sha256'))
             or isinstance(binding.get('size'), bool)
             or not isinstance(binding.get('size'), int)
             or binding['size'] < 0
@@ -364,7 +355,7 @@ def resolve_artifact_contract(
                 raise ValueError(
                     'GLiClass metadata requires a bounded classifier_version'
                 )
-            if not _is_sha256(payload.get('source_candidate_sha256')):
+            if not is_sha256(payload.get('source_candidate_sha256')):
                 raise ValueError(
                     'GLiClass metadata requires source_candidate_sha256'
                 )

@@ -495,6 +495,34 @@ def test_classifier_removal_collects_only_unprotected_family(models_home, monkey
     assert blob_path(hashlib.sha256(b'classifier').hexdigest()).exists() is (other_owner != 'none')
 
 
+@pytest.mark.parametrize('field', ['seal', 'bundle'])
+def test_a_lease_that_misspells_a_digest_keeps_what_it_names(models_home, monkeypatch, tmp_path, field):
+    from daecore.inference.model.cache import release_runtime_bundle_family
+
+    classifier = _bundle('classifier', _REV_A, b'classifier')
+    monkeypatch.setattr('huggingface_hub.hf_hub_download', _download(b'classifier'))
+    stage_managed_bundle(classifier, quiet=True)
+    current = tmp_path / 'runtime'
+    current.mkdir()
+    lease = record_runtime_lease((classifier,), runtime_path=current)
+    payload = json.loads(lease.read_bytes())
+    seal = payload.pop('self_sha256')
+    if field == 'bundle':
+        payload['bundles'][0]['manifest_sha256'] = payload['bundles'][0]['manifest_sha256'].upper()
+        seal = hashlib.sha256(json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+        ).encode()).hexdigest()
+    else:
+        seal = seal.upper()
+    lease.write_text(json.dumps({**payload, 'self_sha256': seal}), encoding='utf-8')
+    protect_runtimes(monkeypatch, current)
+    assert not release_runtime_bundle_family('classifier')
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, grace_seconds=0,
+                                 only_bundles=frozenset({'classifier'}))
+    assert report.blockers
+    assert classifier.dir().exists()
+
+
 def test_classifier_removal_cannot_release_an_invalid_runtime_lease(models_home, monkeypatch, tmp_path):
     from daecore.inference.model.cache import release_runtime_bundle_family
 

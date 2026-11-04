@@ -1,6 +1,7 @@
 """Unknown modification times never authorize model-bundle collection."""
 import errno
 import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -52,6 +53,34 @@ def test_bundle_observation_discloses_leases_without_verifying_payloads(models_h
     assert str(runtime) in selected.retention_reason
     assert items[str(damaged)].compatibility == 'unknown'
     assert {str(path): path.read_bytes() for path in models_home.rglob('*') if path.is_file()} == before
+
+
+@pytest.mark.parametrize('field', ['manifest', 'artifact'])
+def test_a_bundle_that_misspells_a_digest_is_not_recognized(models_home, monkeypatch, field):
+    from daecore.artifact_observation import ObservationBudget
+    from daecore.inference.model.assets import BUNDLE_SENTINEL
+    from daecore.inference.model.cache import observe_model_artifacts
+
+    body = b'model bytes'
+    bundle = ManagedBundle(bundle='role', hf_repo='example/repo', revision='a' * 40,
+                           artifacts=(ArtifactFile('model.onnx', 'model.onnx', hashlib.sha256(body).hexdigest(), len(body)),))
+
+    def download(_repo, filename, *, local_dir=None, **_kwargs):
+        target = Path(local_dir) / filename
+        target.write_bytes(body)
+        return str(target)
+
+    monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
+    stage_managed_bundle(bundle, quiet=True)
+    sentinel_path = bundle.dir() / BUNDLE_SENTINEL
+    sentinel = json.loads(sentinel_path.read_text(encoding='utf-8'))
+    if field == 'manifest':
+        sentinel['manifest_sha256'] = sentinel['manifest_sha256'].upper()
+    else:
+        sentinel['artifacts'][0]['sha256'] = sentinel['artifacts'][0]['sha256'].upper()
+    sentinel_path.write_text(json.dumps(sentinel), encoding='utf-8')
+    items = {item.path: item for item in observe_model_artifacts(ObservationBudget())}
+    assert items[str(bundle.dir())].compatibility == 'unknown'
 
 
 @pytest.mark.parametrize('fault_kind', ['scan', 'stat'])

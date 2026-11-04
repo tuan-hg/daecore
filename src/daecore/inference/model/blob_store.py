@@ -17,6 +17,7 @@ from typing import IO
 
 from daecore import file_probe
 from daecore._exclusive_lock import acquire_lease
+from daecore.digests import is_sha256
 from daecore.file_read import copy_bounded_regular
 from daecore.inference.model._file_identity import FileStamp, file_stamp
 from daecore.inference.model._locking import retry_exclusive
@@ -51,15 +52,9 @@ def pool_guard(*, exclusive: bool):
 
 
 def _digest(value: str) -> str:
-    if not isinstance(value, str) or len(value) != 64:
+    if not is_sha256(value):
         raise ValueError("model blob sha256 must contain 64 hexadecimal characters")
-    try:
-        int(value, 16)
-    except ValueError as exc:
-        raise ValueError(
-            "model blob sha256 must contain 64 hexadecimal characters"
-        ) from exc
-    return value.lower()
+    return value
 
 
 def blob_path(sha256: str) -> Path:

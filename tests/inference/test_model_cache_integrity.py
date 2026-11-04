@@ -6,12 +6,44 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 from daecore.daemon.runtime import lease_runtime_targets
 from daecore.inference.model import blob_store
 from daecore.inference.model._file_identity import file_stamp
+from daecore.inference.model.assets import ArtifactFile
 from daecore.inference.model.blob_store import blob_path
 from daecore.inference.model.cache import collect_model_cache, record_runtime_lease
 from tests._helpers.model_cache import protect_runtimes
+
+DIGEST = "a1" * 32
+# Each of these has the length of a digest, and each is a number to int(value, 16).
+MISSPELLED = {
+    "uppercase": DIGEST.upper(),
+    "mixed case": "aA" * 32,
+    "hex prefix": "0x" + "a" * 62,
+    "sign": "+" + "a" * 63,
+    "separator": "a" * 30 + "_" + "a" * 33,
+    "leading space": " " + "a" * 63,
+    "newline inside the length": "a" * 63 + "\n",
+    "other digits": "٣" * 64,
+}
+
+
+@pytest.mark.parametrize("value", MISSPELLED.values(), ids=MISSPELLED)
+def test_a_model_artifact_accepts_no_other_spelling_of_a_digest(value) -> None:
+    with pytest.raises(ValueError, match="must contain 64 hexadecimal characters"):
+        ArtifactFile("model.onnx", "model.onnx", value, 1)
+
+
+@pytest.mark.parametrize("value", MISSPELLED.values(), ids=MISSPELLED)
+def test_a_model_blob_accepts_no_other_spelling_of_a_digest(value) -> None:
+    with pytest.raises(ValueError, match="must contain 64 hexadecimal characters"):
+        blob_path(value)
+
+
+def test_a_model_digest_comes_back_exactly_as_written() -> None:
+    assert ArtifactFile("model.onnx", "model.onnx", DIGEST, 1).source_sha256 == DIGEST
 
 
 def test_pool_adoption_requires_the_callers_verified_file_identity(
