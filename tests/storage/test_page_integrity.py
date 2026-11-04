@@ -127,7 +127,14 @@ def test_a_driver_failure_during_the_page_check_is_not_a_breach(tmp_path, monkey
     (5, 0, 1),  # busy
     (6, 0, 1),  # locked
     (9, 0, 1),  # interrupted
+    (7, 0, 1),  # out of memory
+    (10, 0, 1),  # disk access
+    (13, 0, 1),  # disk full
+    (14, 0, 1),  # cannot open
+    (266, 0, 1),  # disk read, an extended code
     (11, 1, 0),  # corrupt
+    (1, 1, 0),  # a damaged page reports only this generic error
+    (26, 1, 0),  # not a database
 ])
 def test_a_recheck_that_could_not_finish_proves_nothing(tmp_path, monkeypatch, code, breach, transient):
     path, writer = _store(tmp_path)
@@ -141,6 +148,31 @@ def test_a_recheck_that_could_not_finish_proves_nothing(tmp_path, monkeypatch, c
         raise Refused('the read did not complete')
 
     monkeypatch.setattr(sqlite_identity, 'require_database_integrity', refuse)
+
+    report = _inspect(tmp_path)
+
+    assert (report.breach_count, report.transient_count) == (breach, transient)
+
+
+@pytest.mark.parametrize(('code', 'breach', 'transient'), [
+    (7, 0, 1),  # out of memory
+    (10, 0, 1),  # disk access
+    (266, 0, 1),  # disk read, an extended code
+    (11, 1, 0),  # corrupt
+    (26, 1, 0),  # not a database
+])
+def test_the_failure_beneath_a_failed_open_decides_the_breach(tmp_path, monkeypatch, code, breach, transient):
+    """Opening a store reports every failure as a key check, so its text cannot decide."""
+    _path, writer = _store(tmp_path)
+    writer.close()
+
+    class Refused(database.DB_ERRORS[0]):
+        sqlite_errorcode = code
+
+    def refuse(*_args, **_kwargs):
+        raise EncryptedDbUnavailable('encrypted database open succeeded but key verification failed') from Refused()
+
+    monkeypatch.setattr(database, 'open_encrypted_db', refuse)
 
     report = _inspect(tmp_path)
 

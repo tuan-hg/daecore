@@ -1,6 +1,7 @@
 """Read-only encrypted-store page-integrity observation."""
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable, Iterable
 from contextlib import closing
 from dataclasses import dataclass
@@ -43,9 +44,24 @@ class PlaintextResidueReport:
         return len(self.unverified_reasons)
 
 
+#: What SQLite reports for the machine rather than the file: memory, disk access, disk space, opening.
+_MACHINE_FAULTS = frozenset({
+    sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL, sqlite3.SQLITE_CANTOPEN,
+})
+
+
+def _is_machine_fault(exc: BaseException | None) -> bool:
+    """Whether SQLite blamed the machine, in this error or the one it wraps."""
+    while exc is not None:
+        if (getattr(exc, 'sqlite_errorcode', 0) or 0) & 0xff in _MACHINE_FAULTS:
+            return True
+        exc = exc.__cause__
+    return False
+
+
 def _is_breach_exception(exc: BaseException) -> bool:
     message = str(exc).lower()
-    return any(marker in message for marker in _BREACH_MARKERS)
+    return not _is_machine_fault(exc) and any(marker in message for marker in _BREACH_MARKERS)
 
 
 def _page_check_passes(connection: Any) -> bool:
@@ -63,7 +79,8 @@ def _readers_see_damage(path: Path, key: bytes) -> bool:
     The page check reads the file beneath SQLite, so it also fails on a page a
     checkpoint is writing, a page a newer WAL frame replaces and a free page.
     None of those reaches a reader, so only this read can establish a breach.
-    A busy or cancelled read establishes nothing and stays an error.
+    Real damage has no reliable code of its own, so everything counts except a
+    busy or cancelled read and a fault of the machine, which stay errors.
     """
     from daecore.sqlite_identity import DatabaseIntegrityError, require_database_integrity
     from daecore.storage.database import DB_ERRORS, is_database_interruption, open_encrypted_db
@@ -72,7 +89,7 @@ def _readers_see_damage(path: Path, key: bytes) -> bool:
         try:
             require_database_integrity(connection)
         except (DatabaseIntegrityError, *DB_ERRORS) as exc:
-            if is_database_interruption(exc):
+            if is_database_interruption(exc) or _is_machine_fault(exc):
                 raise
             return True
     return False
