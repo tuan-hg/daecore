@@ -121,16 +121,21 @@ state or a timing assumption: fix it rather than moving it to the serial phase.
 ### Continuous integration tiers
 
 Hosted runners prove what a developer machine cannot. The full suite stays the
-developer's gate above for a release; CI runs it once a night.
+developer's gate above for a release, and CI runs it on every push.
 
-- **Every push to main, ordinary pull request, Monday and manual run**, in
-  minutes: the architecture and packaging contracts and the smoke gate on
+- **Every push to main, ordinary pull request, Monday and manual run**: the
+  architecture and packaging contracts and the smoke gate on
   Linux, Windows and macOS with Python 3.14, the default, and on Linux with 3.12
   and 3.13 too; on Linux,
   lint of the source and the workflow files and the attested wheel installed
   with the compiled core and its entry points loaded. The compiled core is
   built for those three systems; wheels are cached by their exact core build
-  inputs, so only a change to those inputs costs a build.
+  inputs, so only a change to those inputs costs a build. The whole suite also
+  runs on Windows through `scripts/run_full_suite.py`, its main phase split by
+  test file across four machines (`--phases main --shard K/4`) and the
+  evaluation and `perf` phases on a fifth, which takes about 20 minutes.
+  PyTorch is not installed, so the evaluation modules that need it stay
+  uncollected.
 - **Routine Dependabot Python pull requests**: Linux lint, workflow validation,
   dependency-constraint tests and resolution of third-party runtime and development
   dependencies for Linux on each supported Python. No core build or platform jobs run before
@@ -142,12 +147,6 @@ developer's gate above for a release; CI runs it once a night.
   qualified MCP and document-parser pins, workflow changes, mixed changes and
   unknown packages retain full verification before merge. Missing or ambiguous
   change evidence also selects full verification.
-- **Every night**, on Windows: the whole suite through
-  `scripts/run_full_suite.py`, its main phase split by test file across four
-  machines (`--phases main --shard K/4`) and the evaluation and `perf` phases
-  on a fifth. It catches what the affected-suite gates before a push missed.
-  PyTorch is not installed, so the evaluation modules that need it stay
-  uncollected.
 - **A release candidate**, when a `v<version>` or `core-v<version>` GitHub
   release is published as a pre-release: the wheel is exercised on every
   supported operating system and Python version, uploaded to TestPyPI, and

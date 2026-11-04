@@ -6,10 +6,9 @@ the workflow files alone: the ones whose absence historically converted a real
 failure into a green run, and the shape of the tiers the project pays for.
 
 The tiers are deliberate. Every push proves lint, the structural contracts,
-the smoke gate and the attested wheel on Linux in minutes; the full suite is
-the developer's gate and never runs here; every supported platform and Python
-is exercised on a release candidate; the compiled core is rebuilt only when
-its inputs change.
+the smoke gate and the attested wheel, and the whole suite on Windows; every
+supported platform and Python is exercised on a release candidate; the compiled
+core is rebuilt only when its inputs change.
 
 What these tests cannot do is prove the workflows run. A structurally valid
 workflow that fails on a hosted runner is still a failure, and nothing here
@@ -23,6 +22,7 @@ import tomllib
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+import ci_policy
 import pytest
 import yaml
 
@@ -272,18 +272,27 @@ def test_installed_document_check_refuses_a_foreign_source_checkout(tmp_path, in
 
 # --- The per-push tier -------------------------------------------------------
 
-def test_the_per_push_tier_tests_every_platform_and_never_the_whole_suite(test_workflow) -> None:
-    """Every push proves the cheap tier on each tested platform; the full suite
-    is the developer's gate.
+def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_workflow) -> None:
+    """Every push proves the contracts on each tested platform and the whole
+    suite on Windows, in shards that together leave nothing out.
 
-    Windows, the supported platform, and macOS joined Linux on every push by
-    operator ruling on 2026-10-28, though their minutes bill at a multiple of
-    the Linux rate. Only the contracts job fans out; the rest stays on Linux.
+    Windows and macOS joined Linux on every push by operator ruling on
+    2026-10-28, though their minutes bill at a multiple of the Linux rate, and
+    the whole suite replaced its nightly run by ruling on 2026-11-04. Only the
+    contracts and suite jobs leave Linux.
     """
     assert set(test_workflow['on']) == {'push', 'pull_request', 'schedule', 'workflow_dispatch'}
     assert test_workflow['on']['schedule'] == [{'cron': '0 6 * * 1'}]
+    assert not (WORKFLOWS / 'full-suite.yml').exists(), 'the whole suite runs in the per-push workflow'
     jobs = test_workflow['jobs']
-    assert set(jobs) == {'core', 'lint', 'contracts', 'package', 'wheel', 'ci-gate'}
+    assert set(jobs) == {'core', 'lint', 'contracts', 'suite', 'package', 'wheel', 'ci-gate'}
+    suite = jobs['suite']
+    assert suite['runs-on'] == 'windows-latest'
+    assert suite['strategy']['fail-fast'] is False
+    assert [part['arguments'] for part in suite['strategy']['matrix']['include']] == [
+        *(f'--phases main --shard {shard}/4' for shard in range(1, 5)), '--phases eval,perf',
+    ]
+    assert '--workers 4 ${{ matrix.arguments }}' in _runs(test_workflow, 'suite')
     contracts = jobs['contracts']
     assert contracts['runs-on'] == '${{ matrix.os }}'
     assert contracts['strategy'] == {'fail-fast': False, 'matrix': {
@@ -292,29 +301,23 @@ def test_the_per_push_tier_tests_every_platform_and_never_the_whole_suite(test_w
                     for python in sorted(SUPPORTED_PYTHONS - {DEFAULT_PYTHON})],
     }}
     for name, job in jobs.items():
-        if 'uses' in job or name == 'contracts':
+        if 'uses' in job or name in {'contracts', 'suite'}:
             continue
         assert job['runs-on'] == 'ubuntu-latest', name
         assert 'strategy' not in job, name
-    for job_name, step in _steps(test_workflow):
-        body = str(step.get('run', ''))
-        for invocation in re.findall(r'pytest[^\n]*', body):
-            if re.search(r'\btests/\s', invocation + ' '):
-                assert '-m smoke' in invocation, f'{job_name} runs the whole suite: {invocation}'
 
 
 def test_the_default_python_is_the_one_ci_tests_and_the_guides_install(test_workflow) -> None:
     """An installation follows the guides, so CI must prove that same Python.
 
     Every system runs the default on each push; Linux covers the rest of the
-    range at the lowest rate, and the nightly suite and the wheel check use it.
+    range at the lowest rate, and the whole suite and the wheel check use it.
     """
     def installed(steps):
         return next(step['with']['python-version'] for step in steps
                     if str(step.get('uses', '')).startswith('actions/setup-python'))
 
-    nightly = yaml.safe_load((WORKFLOWS / 'full-suite.yml').read_text(encoding='utf-8'))
-    assert installed(nightly['jobs']['suite']['steps']) == DEFAULT_PYTHON
+    assert installed(test_workflow['jobs']['suite']['steps']) == DEFAULT_PYTHON
     assert installed(test_workflow['jobs']['wheel']['steps']) == DEFAULT_PYTHON
     assert installed(test_workflow['jobs']['contracts']['steps']) == '${{ matrix.python }}'
     assert '--managed-python --python "${{ matrix.python }}"' in _runs(test_workflow, 'contracts')
@@ -332,6 +335,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         'core': {'lint'},
         'package': {'lint'},
         'contracts': {'lint', 'core'},
+        'suite': {'lint', 'core'},
         'wheel': {'lint', 'package', 'core'},
     }
     coupled = {
@@ -341,7 +345,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     }
     assert coupled == allowed, coupled
     selected = "!cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full'"
-    for name in ('core', 'package', 'contracts'):
+    for name in ('core', 'package', 'contracts', 'suite'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
     assert test_workflow['jobs']['wheel']['if'] == '${{ ' + selected + " && needs.package.result == 'success' }}"
     steps = test_workflow['jobs']['contracts']['steps']
@@ -359,6 +363,7 @@ def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:
     )
     others = set(test_workflow['jobs']) - {'ci-gate'}
     assert set(gate['needs']) == others, f'the aggregator does not cover every job: missing {sorted(others - set(gate["needs"]))}'
+    assert others == ci_policy.FULL_JOBS | {'lint'}, 'the gate would refuse every run, but only on a hosted runner'
     verdict = next(step for step in gate['steps'] if 'ci_policy.py gate' in step.get('run', ''))
     assert verdict['env'] == {'CI_NEEDS': '${{ toJSON(needs) }}'}
     # test_ci_policy.py exercises failures, cancellation, missing results and

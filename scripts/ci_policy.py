@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FULL_JOBS = frozenset({'core', 'contracts', 'package', 'wheel'})
+FULL_JOBS = frozenset({'core', 'contracts', 'suite', 'package', 'wheel'})
 # Everything else needs runtime/platform evidence before merge, including the
 # qualified MCP and document-parser pins. New dependencies default to full CI.
 ROUTINE_PACKAGES = frozenset({
