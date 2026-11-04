@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.shared.exceptions import MCPError
 
+from daecore import request_deadline
 from daecore.relay_support import protocol
 from daecore.request_deadline import RequestDeadline
 from daecore.server import tool_audit, tool_runtime
@@ -41,10 +42,12 @@ def _deadlines_count_from_the_body(monkeypatch):
     a body that never starts still fails once the allowance has passed.
     """
     def remaining_from_the_body(call):
+        # The deadline's own clock, which some tests here replace.
+        now = request_deadline.time.perf_counter()
         began = getattr(call, 'execution_started_at', None)
-        if began is None or time.perf_counter() - call.started > PAUSED_WORKER_SECONDS:
+        if began is None or now - call.started > PAUSED_WORKER_SECONDS:
             return _REAL_REMAINING(call)
-        return max(0.0, began[0] + call.timeout_sec - time.perf_counter()) if began else call.timeout_sec
+        return max(0.0, began[0] + call.timeout_sec - now) if began else call.timeout_sec
 
     monkeypatch.setattr(RequestDeadline, 'remaining', remaining_from_the_body)
 
