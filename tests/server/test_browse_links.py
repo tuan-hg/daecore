@@ -12,7 +12,8 @@ import pytest
 from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
-from daecore.memory.correction import annotate_record, supersede_record
+from daecore.memory.annotation_writes import annotate_record
+from daecore.memory.correction import supersede_record
 from daecore.memory.records.citations import (
     CitationInput,
     citations_revision_for,
@@ -292,7 +293,7 @@ def test_the_filter_follows_direction_type_and_absence(served, graph):
 
 
 def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served):
-    from daecore.memory.correction import edit_annotation
+    from daecore.memory.annotation_writes import edit_annotation
 
     cited = _remember(served, 'The guide supports this.', (WS, 'docs/guide.md'))
     noted = _remember(served, 'This memory has a local note.')

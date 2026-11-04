@@ -289,7 +289,7 @@ def test_changed_current_state_is_disclosed_without_reapplying_original_write(st
 
 
 def test_a_reviewed_noop_holds_its_state_until_receipt_then_erasure_redacts_replay(store):
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
 
     record = store.remember(BODY).record
     note = annotate_record(store, record.id, content='The boundary also covers workers.',

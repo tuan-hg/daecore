@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.correction import annotate_record
+from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.records.lifecycle import Attention
 from daecore.memory.records.validation import RecordValidationError, validate_record
 from daecore.memory.store import MemoryStore

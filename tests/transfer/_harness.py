@@ -768,7 +768,7 @@ class TransferHomes:
     ) -> dict[str, Any]:
         """Append one operator note to a source record through the real verb."""
         from daecore.config import load_config
-        from daecore.memory.correction import annotate_record
+        from daecore.memory.annotation_writes import annotate_record
         from daecore.memory.store import MemoryStore
 
         with self.as_source():
@@ -792,7 +792,7 @@ class TransferHomes:
     ) -> dict[str, Any]:
         """Edit one source note through the real verb, or withdraw it when ``content`` is None."""
         from daecore.config import load_config
-        from daecore.memory.correction import edit_annotation, withdraw_annotation
+        from daecore.memory.annotation_writes import edit_annotation, withdraw_annotation
         from daecore.memory.store import MemoryStore
 
         with self.as_source():

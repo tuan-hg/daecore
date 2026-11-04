@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.correction import annotate_record, revert_correction, supersede_record
+from daecore.memory.annotation_writes import annotate_record
+from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.name_state import ABSENCE_SECONDS, NameObservation
 from daecore.memory.name_support import (
     NAMES_PREVIEW_BYTES,

@@ -35,7 +35,7 @@ def _replace(store):
 def test_undo_keeps_a_note_added_after_the_winner_arrived_from_another_clock(store):
     """A receipt starts a new local clock, so a note added here can be dated
     before a correction made on a machine whose clock ran ahead."""
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.schema import MemoryEvent
     from tests._helpers.memory_state import append_historical_events

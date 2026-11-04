@@ -59,7 +59,7 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
                     metadata={'client': 'cursor', 'model': 'different'}),
     ]
     store.database.commit_record_events(list(records.values()), events)
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
 
     annotate_record(store, records['b'].id, content='Matched note.', author=MemoryAuthor(client='cursor', model='Example Model'), now=_NOW,
         expected_revisions=reviewed_revisions(store, records['b'].id),

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from daecore.memory.correction import annotate_record
+from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.records.annotations import MORE_NOTES_HINT
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.replies import rendered

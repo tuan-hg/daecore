@@ -80,7 +80,8 @@ def test_malformed_targets_remain_cleanup_dependencies(prefix, container):
 def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_path, canonical_store_authority):
     from contextlib import closing
 
-    from daecore.memory.correction import annotate_record, supersede_record
+    from daecore.memory.annotation_writes import annotate_record
+    from daecore.memory.correction import supersede_record
     from daecore.memory.records.citations import CitationInput, citations_revision_for
     from daecore.memory.store import MemoryStore
 

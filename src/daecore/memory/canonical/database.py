@@ -106,6 +106,18 @@ def _requires_store_effect(effect: Effect):
 
     return decorate
 
+
+def _attached_revision(connection: Any, key: str) -> int:
+    """One revision as the attached store reports it; unset counts as zero."""
+    row = connection.execute(
+        'SELECT value FROM canonical_memory.runtime_state WHERE key=?', (key,),
+    ).fetchone()
+    value = str(row[0]) if row is not None else '0'
+    if not value.isdecimal():
+        raise MemoryStoreIntegrityError(f'the attached canonical {key} is invalid')
+    return int(value)
+
+
 STORE_FILENAME = 'store.enc'
 """Canonical encrypted store filename within the installation's store directory."""
 
@@ -198,36 +210,12 @@ class CanonicalDatabase(RecordReads, HistoryReads):
 
     def _open_validated(self, store_existed: bool) -> Any:
         """Open the database and prove (or provision) the exact schema."""
-        from daecore.memory.canonical.admission import file_identity
-        from daecore.memory.canonical.errors import MemoryQueryChanged
-
+        identity = self._bound_file_identity()
         provision = False
-        identity = None
-        if self._mode == 'active' or self._pooled_admission is not None:
-            try:
-                identity = file_identity(self.store_path)
-            except FileNotFoundError:
-                pass  # The opener owns creation or the missing-store refusal.
 
         def admit_existing(connection):
             nonlocal provision
-            try:
-                if identity is None:
-                    validate_encrypted_schema(connection)
-                else:
-                    if file_identity(self.store_path) != identity:
-                        raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
-                    self._admission.verify(connection, identity)
-                    if file_identity(self.store_path) != identity:
-                        raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
-            except EncryptedSchemaMismatchError:
-                # Only a genuinely empty container may be provisioned. A
-                # partial or older schema must refuse before writable setup.
-                if connection.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone():
-                    raise
-                provision = True
-            else:
-                provision = False
+            provision = self._needs_provisioning(connection, identity)
 
         conn = open_encrypted_db(
             self.store_path,
@@ -237,35 +225,77 @@ class CanonicalDatabase(RecordReads, HistoryReads):
             before_write=admit_existing if self._mode == 'active' else None,
         )
         try:
-            if self._pooled_admission is not None:
-                self._opened_file_identity = identity
-                self._verify_pooled_reader(conn)
-            elif self._mode == 'recovery-ro':
-                validate_encrypted_schema(conn)
-            elif provision:
-                from daecore.operations.runtime import domain_authority_scope
-
-                with domain_authority_scope(
-                    internal_operation_type=_DIRECT_STORE_MUTATION,
-                    authority=Authority.CANONICAL_STORE,
-                    effect=Effect.MUTATE,
-                ):
-                    from daecore.testing.crashpoints import crashpoint
-
-                    crashpoint('memory-before-initial-schema')
-                    init_encrypted_schema(conn)
-            if self._mode != 'recovery-ro':
-                # These projections can wait; schema and erasure checks cannot.
-                # Retry on the same cached database's first writable access.
-                self._open_maintenance_pending = read_posture.active()
-                if not self._open_maintenance_pending:
-                    if store_existed:
-                        revalidate_stale_holds(conn)
-                    converge_reference_index(conn)
+            self._finish_admission(conn, identity, provision=provision)
+            self._settle_open(conn, store_existed)
         except BaseException:
             conn.close()
             raise
         return conn
+
+    def _bound_file_identity(self) -> Any:
+        """The store file's identity when this open must bind to it, else None."""
+        from daecore.memory.canonical.admission import file_identity
+
+        if self._mode != 'active' and self._pooled_admission is None:
+            return None
+        try:
+            return file_identity(self.store_path)
+        except FileNotFoundError:
+            return None  # The opener owns creation or the missing-store refusal.
+
+    def _needs_provisioning(self, connection: Any, identity: Any) -> bool:
+        """Prove the container before any write; True only when it is empty."""
+        from daecore.memory.canonical.admission import file_identity
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+
+        try:
+            if identity is None:
+                validate_encrypted_schema(connection)
+            else:
+                if file_identity(self.store_path) != identity:
+                    raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
+                self._admission.verify(connection, identity)
+                if file_identity(self.store_path) != identity:
+                    raise MemoryQueryChanged('canonical store was replaced during open; reopen it')
+        except EncryptedSchemaMismatchError:
+            # Only a genuinely empty container may be provisioned. A
+            # partial or older schema must refuse before writable setup.
+            if connection.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone():
+                raise
+            return True
+        return False
+
+    def _finish_admission(self, conn: Any, identity: Any, *, provision: bool) -> None:
+        """Prove what the opener could not, or provision an empty container."""
+        if self._pooled_admission is not None:
+            self._opened_file_identity = identity
+            self._verify_pooled_reader(conn)
+        elif self._mode == 'recovery-ro':
+            validate_encrypted_schema(conn)
+        elif provision:
+            from daecore.operations.runtime import domain_authority_scope
+
+            with domain_authority_scope(
+                internal_operation_type=_DIRECT_STORE_MUTATION,
+                authority=Authority.CANONICAL_STORE,
+                effect=Effect.MUTATE,
+            ):
+                from daecore.testing.crashpoints import crashpoint
+
+                crashpoint('memory-before-initial-schema')
+                init_encrypted_schema(conn)
+
+    def _settle_open(self, conn: Any, store_existed: bool) -> None:
+        """Run open-time projections, or leave them to the first writable access."""
+        if self._mode == 'recovery-ro':
+            return
+        # These projections can wait; schema and erasure checks cannot.
+        # Retry on the same cached database's first writable access.
+        self._open_maintenance_pending = read_posture.active()
+        if not self._open_maintenance_pending:
+            if store_existed:
+                revalidate_stale_holds(conn)
+            converge_reference_index(conn)
 
     def close(self) -> None:
         from daecore.memory.canonical.admission import CanonicalAdmission
@@ -415,8 +445,24 @@ class CanonicalDatabase(RecordReads, HistoryReads):
         displayed labels come from one set of labels.
         """
         from daecore.memory.canonical.errors import MemoryQueryChanged
-        from daecore.storage.database import READ_PAGE_CACHE_KIB, format_key_pragma
 
+        self._require_read_only_pair(connection)
+        self._attach_read_only(connection)
+        revisions = [(_rows._QUERY_REVISION_KEY, self.query_revision())]
+        if include_metadata:
+            revisions.append((_rows._RECORD_REVISION_KEY, self.record_revision()))
+        if include_labels:
+            revisions.append((_facet_labels.LABEL_REVISION_KEY, self.label_revision()))
+        for key, expected in revisions:
+            if _attached_revision(connection, key) != expected:
+                raise MemoryQueryChanged('canonical memory changed before query attachment')
+        if link_scopes is not None and _rows.links_revision(
+            connection, link_scopes, database='canonical_memory',
+        ) != self.links_revision(link_scopes):
+            raise MemoryQueryChanged('canonical links changed before query attachment')
+
+    def _require_read_only_pair(self, connection: Any) -> None:
+        """Both sides must already hold the read-only snapshots being joined."""
         if (
             self._mode != 'recovery-ro'
             or not self._connection().in_transaction
@@ -424,6 +470,12 @@ class CanonicalDatabase(RecordReads, HistoryReads):
             or connection.execute('PRAGMA query_only').fetchone()[0] != 1
         ):
             raise ValueError('canonical attachment requires two active read-only snapshots')
+
+    def _attach_read_only(self, connection: Any) -> None:
+        """Attach this store to the index reader, or confirm it is already attached."""
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+        from daecore.storage.database import READ_PAGE_CACHE_KIB, format_key_pragma
+
         attached = next((row[2] for row in connection.execute('PRAGMA database_list')
                          if row[1] == 'canonical_memory'), None)
         if attached is None:
@@ -434,24 +486,6 @@ class CanonicalDatabase(RecordReads, HistoryReads):
         elif Path(attached).resolve() != self.store_path.resolve():
             raise MemoryQueryChanged('the canonical attachment names another store')
         connection.execute(f'PRAGMA canonical_memory.cache_size=-{READ_PAGE_CACHE_KIB}')
-        revisions = [(_rows._QUERY_REVISION_KEY, self.query_revision())]
-        if include_metadata:
-            revisions.append((_rows._RECORD_REVISION_KEY, self.record_revision()))
-        if include_labels:
-            revisions.append((_facet_labels.LABEL_REVISION_KEY, self.label_revision()))
-        for key, expected in revisions:
-            row = connection.execute(
-                'SELECT value FROM canonical_memory.runtime_state WHERE key=?', (key,),
-            ).fetchone()
-            value = str(row[0]) if row is not None else '0'
-            if not value.isdecimal():
-                raise MemoryStoreIntegrityError(f'the attached canonical {key} is invalid')
-            if int(value) != expected:
-                raise MemoryQueryChanged('canonical memory changed before query attachment')
-        if link_scopes is not None and _rows.links_revision(
-            connection, link_scopes, database='canonical_memory',
-        ) != self.links_revision(link_scopes):
-            raise MemoryQueryChanged('canonical links changed before query attachment')
 
     def backup_to(self, destination: Path | str) -> Path:
         """Create a consistent same-key encrypted snapshot."""

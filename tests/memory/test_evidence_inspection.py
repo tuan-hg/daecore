@@ -232,7 +232,7 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
 
 
 def test_inspection_is_read_only(tmp_path, canonical_store_authority):
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.records.contracts import ANNOTATIONS_KEY
 
     store = MemoryStore(_config(tmp_path))

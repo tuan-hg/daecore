@@ -8,12 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.correction import (
-    annotate_record,
-    revert_correction,
-    supersede_record,
-    withdraw_annotation,
-)
+from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
+from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.records.revisions import (
     MemoryRevisionError,
     require_revision_token,

@@ -97,7 +97,7 @@ def test_upkeep_views_share_one_flag_and_recall_carries_none(served, monkeypatch
 
 
 def test_health_names_the_first_flagged_memories_and_counts_the_rest(served):
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.records.annotations import MORE_NOTES_HINT
     from tests._helpers.memory_revisions import reviewed_revisions
 

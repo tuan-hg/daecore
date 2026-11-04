@@ -9,7 +9,7 @@ import pytest
 
 from daecore.memory import consent as memory_consent
 from daecore.memory import native_import as ni
-from daecore.memory.correction import annotate_record
+from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.index_projection import project_record, remove_record
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.store import MemoryStore

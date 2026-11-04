@@ -1217,7 +1217,11 @@ def test_resync_deletes_notes_when_the_body_changed(tmp_path, monkeypatch):
     deletes it rather than attach it to text the operator never judged, and
     keeps nothing of it. The authorship chain, bound to record identity rather
     than body, carries forward."""
-    from daecore.memory.correction import annotate_record, edit_annotation, withdraw_annotation
+    from daecore.memory.annotation_writes import (
+        annotate_record,
+        edit_annotation,
+        withdraw_annotation,
+    )
     from daecore.memory.records.annotations import AnnotationError, active_annotations
     from daecore.memory.records.authorship import AUTHORS_KEY
 
@@ -1267,7 +1271,7 @@ def test_resync_of_a_withdrawn_record_starts_without_its_old_notes(
     tmp_path, monkeypatch,
 ):
     """The same body after withdrawal gets a fresh identity without the old notes."""
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.records.annotations import active_annotations
 
     fake_home = _wire_home(monkeypatch, tmp_path)

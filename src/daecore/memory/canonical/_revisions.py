@@ -143,46 +143,60 @@ def require_write_time(conn, record_ids: Iterable[str], at: datetime) -> None:
     edit. A note written or edited here counts again.
     """
     from daecore.memory.canonical.errors import MemoryWriteTimeError
-    from daecore.memory.records.contracts import ANNOTATIONS_KEY
 
     at = parse_time(at)
-    event_time = padded_time_sql('created_at')
     for record_id in dict.fromkeys(record_ids):
         row = conn.execute(
             'SELECT created_at, updated_at, invalid_at, payload FROM records WHERE id=?', (record_id,),
         ).fetchone()
         if row is None:
             continue
-        times = [value for value in tuple(row)[:3] if value is not None]
         try:
-            if any(not isinstance(value, str) or not value for value in times):
-                raise ValueError('missing stored date')
-            stored_times = [parse_time(value) for value in times]
-            receipt = conn.execute(
-                "SELECT rowid, payload FROM events WHERE record_id=? AND event_type='arrived' "
-                'ORDER BY rowid DESC LIMIT 1',
-                (record_id,),
-            ).fetchone()
-            local_clause = ' AND rowid >= ?' if receipt is not None else ''
-            parameters = (record_id, receipt[0]) if receipt is not None else (record_id,)
-            latest_event = conn.execute(
-                f'SELECT {event_time} AS at FROM events WHERE record_id=?{local_clause} '
-                f'ORDER BY {event_time} DESC LIMIT 1', parameters,
-            ).fetchone()
-            carried = set()
-            if receipt is not None:
-                stored_times = []
-                carried = set(json.loads(receipt['payload'])['metadata']['carried_notes'])
-            # A note records no event: its write time is stored with it.
-            metadata = json.loads(row['payload']).get('metadata') or {}
-            stored_times.extend(parse_time(note['at']) for note in metadata.get(ANNOTATIONS_KEY) or []
-                                if note['revision'] not in carried)
-            if latest_event is not None:
-                if not isinstance(latest_event['at'], str) or not latest_event['at']:
-                    raise ValueError('missing event date')
-                stored_times.append(parse_time(latest_event['at']))
-            latest = max(stored_times)
+            latest = _latest_local_time(conn, record_id, row)
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
             raise MemoryStoreIntegrityError(f'memory {record_id} has an invalid stored timestamp') from exc
         if at < latest:
             raise MemoryWriteTimeError.precedes(record_id, at, latest)
+
+
+def _latest_local_time(conn, record_id: str, row) -> datetime:
+    """The newest time this installation wrote for one record; ``ValueError`` when one is unusable."""
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY
+
+    times = [value for value in tuple(row)[:3] if value is not None]
+    if any(not isinstance(value, str) or not value for value in times):
+        raise ValueError('missing stored date')
+    stored_times = [parse_time(value) for value in times]
+    receipt = conn.execute(
+        "SELECT rowid, payload FROM events WHERE record_id=? AND event_type='arrived' "
+        'ORDER BY rowid DESC LIMIT 1',
+        (record_id,),
+    ).fetchone()
+    latest_event = _latest_event_time(conn, record_id, receipt)
+    carried = set()
+    if receipt is not None:
+        stored_times = []
+        carried = set(json.loads(receipt['payload'])['metadata']['carried_notes'])
+    # A note records no event: its write time is stored with it.
+    metadata = json.loads(row['payload']).get('metadata') or {}
+    stored_times.extend(parse_time(note['at']) for note in metadata.get(ANNOTATIONS_KEY) or []
+                        if note['revision'] not in carried)
+    if latest_event is not None:
+        stored_times.append(latest_event)
+    return max(stored_times)
+
+
+def _latest_event_time(conn, record_id: str, receipt) -> datetime | None:
+    """The newest event time since the record's receipt, or across its whole history."""
+    event_time = padded_time_sql('created_at')
+    local_clause = ' AND rowid >= ?' if receipt is not None else ''
+    parameters = (record_id, receipt[0]) if receipt is not None else (record_id,)
+    latest = conn.execute(
+        f'SELECT {event_time} AS at FROM events WHERE record_id=?{local_clause} '
+        f'ORDER BY {event_time} DESC LIMIT 1', parameters,
+    ).fetchone()
+    if latest is None:
+        return None
+    if not isinstance(latest['at'], str) or not latest['at']:
+        raise ValueError('missing event date')
+    return parse_time(latest['at'])

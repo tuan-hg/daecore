@@ -122,11 +122,8 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
         PreparedMemoryAction,
         prepare_memory_action,
     )
-    from daecore.memory.correction import (
-        annotate_record,
-        merge_records,
-        supersede_record,
-    )
+    from daecore.memory.annotation_writes import annotate_record
+    from daecore.memory.correction import merge_records, supersede_record
     from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
     from daecore.memory.records.lifecycle import Attention
     from daecore.memory.writes import MemoryWriter

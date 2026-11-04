@@ -12,7 +12,7 @@ import threading
 
 import pytest
 
-from daecore.memory.correction import annotate_record
+from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.records.contracts import ANNOTATIONS_CAP, MemoryEventType
 from daecore.memory.records.lifecycle import (
     derive_lifecycle,

@@ -15,7 +15,8 @@ import pytest
 from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
-from daecore.memory.correction import annotate_record, supersede_record
+from daecore.memory.annotation_writes import annotate_record
+from daecore.memory.correction import supersede_record
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.store import MemoryStore
@@ -155,7 +156,7 @@ def test_a_links_refresh_never_drops_a_queued_publication(world):
 
 
 def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
-    from daecore.memory.correction import edit_annotation, withdraw_annotation
+    from daecore.memory.annotation_writes import edit_annotation, withdraw_annotation
     from tests._helpers.memory_links import stored_memory_links
 
     store, index, drainer, calls = world

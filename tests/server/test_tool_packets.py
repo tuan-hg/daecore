@@ -590,7 +590,7 @@ def test_annotation_packets_on_every_branch(harness):
 ])
 @pytest.mark.parametrize('failure', ['access_lease', 'writer_lock'])
 def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, operation, phase, failure):
-    from daecore.memory import correction
+    from daecore.memory import annotation_writes, correction
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 
@@ -629,9 +629,12 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
     if phase == 'mint':
         monkeypatch.setattr(store, 'remember', busy)
     else:
-        entry = {'replace': 'supersede_record', 'merge': 'merge_records',
-                 'annotate_memory': 'annotate_record', 'revert_correction': 'revert_correction'}[operation]
-        monkeypatch.setattr(correction, entry, busy)
+        owner, entry = {
+            'replace': (correction, 'supersede_record'), 'merge': (correction, 'merge_records'),
+            'annotate_memory': (annotation_writes, 'annotate_record'),
+            'revert_correction': (correction, 'revert_correction'),
+        }[operation]
+        monkeypatch.setattr(owner, entry, busy)
     tool = operation if operation in {'annotate_memory', 'revert_correction'} else 'correct_memory'
     call = harness[tool]
     packet = _checked(call, call(**kwargs[operation]), tool=tool)

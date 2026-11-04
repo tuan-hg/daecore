@@ -5,10 +5,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
     CorrectionError,
-    annotate_record,
     correction_summary,
     merge_records,
     revert_correction,

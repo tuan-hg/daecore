@@ -4,12 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.correction import (
-    annotate_record,
-    revert_correction,
-    supersede_record,
-    withdraw_annotation,
-)
+from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
+from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.records.schema import format_time
 from daecore.memory.store import MemoryStore
@@ -59,7 +55,7 @@ def test_a_current_note_fences_a_later_local_change_and_a_withdrawn_one_keeps_no
 def test_after_a_transfer_only_a_note_still_as_carried_keeps_its_source_time_out(store):
     """Receipt resets the clock once: a carried note's source date cannot block
     a change here, but a note written or edited here fences a regressed clock."""
-    from daecore.memory.correction import edit_annotation
+    from daecore.memory.annotation_writes import edit_annotation
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.schema import MemoryEvent
     from tests._helpers.memory_state import append_historical_events

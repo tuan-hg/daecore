@@ -15,11 +15,8 @@ from daecore.memory.action_preflight import (
     PreparedMemoryAction,
     prepare_memory_action,
 )
-from daecore.memory.correction import (
-    annotate_record,
-    merge_records,
-    supersede_record,
-)
+from daecore.memory.annotation_writes import annotate_record
+from daecore.memory.correction import merge_records, supersede_record
 from daecore.memory.records.annotations import active_annotations
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.coordinates import Attention

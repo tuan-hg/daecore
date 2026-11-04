@@ -8,7 +8,7 @@ history, so returning to the same content ID does not create a pointer cycle.
 Undo restores only the selected operation's effects, with complete dependency
 proof before removing a newly created replacement or restoring an older one's
 prior superseded state. Source-owned records
-must instead be repaired at their source. Annotation is additive context.
+must instead be repaired at their source.
 """
 from __future__ import annotations
 
@@ -48,11 +48,7 @@ from daecore.memory.correction_undo import (
 from daecore.memory.correction_undo import (
     revert_correction as revert_correction,
 )
-from daecore.memory.records.annotations import (
-    AnnotationError,
-    active_annotations,
-    build_note_entry,
-)
+from daecore.memory.records.annotations import active_annotations
 from daecore.memory.records.authorship import (
     AUTHORS_KEY,
     UNATTRIBUTED,
@@ -70,15 +66,11 @@ from daecore.memory.records.citations import (
     refuse_held_retired_targets,
 )
 from daecore.memory.records.contracts import (
-    ANNOTATION_CONTENT_MAX,
-    ANNOTATIONS_CAP,
-    ANNOTATIONS_KEY,
     SAC_CORRECTION_PROVENANCE_KEY,
     SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
     forgotten_count,
     memory_event_id,
-    new_note_id,
     normalize_correction_reason,
 )
 from daecore.memory.records.correction_occurrences import (
@@ -156,6 +148,39 @@ def _memory_citation_status(entry: dict[str, Any], get_record: Callable[[str], A
     return 'current' if binding['content_revision'] == str(cited.correction_revision_identity) else 'modified'
 
 
+def _next_citation_batch(
+    pending: list[int], candidates: list[tuple[dict[str, Any], dict[str, Any]]], room: int,
+) -> tuple[list[int], list[int]]:
+    """The candidates to judge now and those that wait: what fits, one per edge."""
+    batch, edges, deferred = [], set(), []
+    for index in pending:
+        edge = candidates[index][1]['edge_id']
+        if len(batch) < room and edge not in edges:
+            batch.append(index)
+            edges.add(edge)
+        else:
+            deferred.append(index)
+    return batch, deferred
+
+
+def _unstale_citations(
+    batch: list[int],
+    candidates: list[tuple[dict[str, Any], dict[str, Any]]],
+    *,
+    get_record: Callable[[str], Any],
+    judge_documents: Callable[[list[dict[str, Any]]], list[str | None]],
+) -> list[int]:
+    """The batch's citations that are not stale."""
+    documents = [candidates[index][0] for index in batch if cites_document(candidates[index][0])]
+    statuses = judge_documents(documents) if documents else []
+    judged = dict(zip((entry['edge_id'] for entry in documents), statuses, strict=True))
+
+    def status(entry: dict[str, Any]) -> str | None:
+        return judged[entry['edge_id']] if cites_document(entry) else _memory_citation_status(entry, get_record)
+
+    return [index for index in batch if status(candidates[index][0]) != 'stale']
+
+
 def _carry_to_winner(
     winner: MemoryRecord,
     targets: list[MemoryRecord],
@@ -198,24 +223,10 @@ def _carry_to_winner(
     while pending and len(kept) < room:
         # Judge only what can still fit, one citation per edge; a stale citation frees
         # its slot, and the next citation of the same words, for the next batch.
-        batch, edges, deferred = [], set(), []
-        for index in pending:
-            edge = candidates[index][1]['edge_id']
-            if len(batch) < room - len(kept) and edge not in edges:
-                batch.append(index)
-                edges.add(edge)
-            else:
-                deferred.append(index)
-        pending = deferred
-        documents = [candidates[index][0] for index in batch if cites_document(candidates[index][0])]
-        statuses = judge_documents(documents) if documents else []
-        judged = dict(zip((entry['edge_id'] for entry in documents), statuses, strict=True))
-        for index in batch:
-            entry, rebound = candidates[index]
-            status = judged[entry['edge_id']] if cites_document(entry) else _memory_citation_status(entry, get_record)
-            if status != 'stale':
-                kept[index] = rebound
-                held.add(rebound['edge_id'])
+        batch, pending = _next_citation_batch(pending, candidates, room - len(kept))
+        for index in _unstale_citations(batch, candidates, get_record=get_record, judge_documents=judge_documents):
+            kept[index] = candidates[index][1]
+            held.add(kept[index]['edge_id'])
         pending = [index for index in pending if candidates[index][1]['edge_id'] not in held]
     # Candidate order is target order; a citation kept in a later batch keeps its place.
     entries = [kept[index] for index in sorted(kept)]
@@ -300,7 +311,7 @@ def apply_supersession_fields(
 # the event that carries its revert snapshot are durable together.
 # --------------------------------------------------------------------------
 
-def _commit_correction_under_lock(
+def commit_under_lock(
     store: Any,
     mutate,
     *,
@@ -675,10 +686,61 @@ def _apply_correction(
             source_references=source_references,
             proof_deadline=proof_deadline,
         )
-        return _commit_correction_under_lock(
+        return commit_under_lock(
             store, mutation.mutate, now=now, reviewed_ids=reviewed, expected_revisions=expected_revisions,
             proof_deadline=proof_deadline,
         )
+
+
+def _reviewed_retirement(store: Any, identity: str, intent: ReadoptionIntent) -> Any:
+    """The retirement this readoption reviewed, refused unless it still stands."""
+    from daecore.memory.records.revisions import MemoryRevisionError
+
+    review = review_retirement(store.database, identity)
+    if review.token is None:
+        if review.resolution.state == 'current' and review.resolution.last_available.id != identity:
+            raise CurrentReplacementRequiredError(
+                f'This memory has current replacement {review.resolution.last_available.id}; '
+                'correct that memory with correct_memory instead of readopting through remember.'
+            )
+        raise MemoryRevisionError('readoption_ineligible',
+                                  'Readoption requires a retained retired memory and a complete path with no current replacement.')
+    if intent.retirement_revision != review.token:
+        raise MemoryRevisionError('retirement_changed', 'The reviewed retirement changed; inspect it before deciding again.')
+    return review
+
+
+def _retired_path(get_record: Callable[[str], Any], review: Any) -> list[MemoryRecord]:
+    """The reviewed path read under the lock, refused if any of it moved."""
+    from daecore.memory.records.revisions import MemoryRevisionError
+
+    participants = [get_record(item.record.id) for item in review.path]
+    if any(record is None or record.is_current or record.pending_winner_for or record.invalid_at is None
+           for record in participants) or participants[-1].superseded_by is not None:
+        raise MemoryRevisionError('retirement_changed', 'The reviewed retirement changed; inspect it before deciding again.')
+    if any(is_source_anchored(record) for record in participants):
+        raise CorrectionError('source-owned memory cannot be readopted; repair its source')
+    return participants
+
+
+def _reopen_path(participants: list[MemoryRecord], identity: str, at: datetime) -> list[MemoryRecord]:
+    """Make the adopted ancestor current; returns the records changed, ancestor first."""
+    from daecore.memory.records.succession import SuccessionEndpoint
+
+    target = participants[0]
+    terminal = participants[-1] if len(participants) > 1 else None
+    # The terminal never becomes current. Clear the adopted ancestor's old
+    # edge first, then connect the still-retired terminal to that ancestor.
+    target.invalid_at = target.superseded_by = target.closed_by = None
+    target.succession = None
+    target.updated_at = at
+    changed = [target]
+    if terminal is not None:
+        terminal.superseded_by = identity
+        terminal.succession = SuccessionEndpoint('successor', identity, target.incarnation_id)
+        terminal.updated_at = at
+        changed.append(terminal)
+    return changed
 
 
 def readopt_record(
@@ -695,9 +757,7 @@ def readopt_record(
 ) -> RememberWriteResult:
     """Adopt reviewed retained wording after its whole replacement path retired."""
     from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES, memory_id
-    from daecore.memory.records.revisions import MemoryRevisionError
     from daecore.memory.records.schema import validate_memory_content
-    from daecore.memory.records.succession import SuccessionEndpoint
 
     if not isinstance(intent, ReadoptionIntent):
         raise TypeError('readopt must be a ReadoptionIntent containing the reviewed token and a new reason')
@@ -705,46 +765,20 @@ def readopt_record(
                                       else min(MAX_MEMORY_CONTENT_BYTES, content_byte_limit))
     identity = memory_id(content)
     provenance = author.assertion
-    review = review_retirement(store.database, identity)
-    if review.token is None:
-        if review.resolution.state == 'current' and review.resolution.last_available.id != identity:
-            raise CurrentReplacementRequiredError(
-                f'This memory has current replacement {review.resolution.last_available.id}; '
-                'correct that memory with correct_memory instead of readopting through remember.'
-            )
-        raise MemoryRevisionError('readoption_ineligible',
-                                  'Readoption requires a retained retired memory and a complete path with no current replacement.')
-    if intent.retirement_revision != review.token:
-        raise MemoryRevisionError('retirement_changed', 'The reviewed retirement changed; inspect it before deciding again.')
+    review = _reviewed_retirement(store, identity, intent)
     expected = {item.record.id: item.memory_revision for item in review.path}
+
     def _mutate(get_record, at):
-        participants = [get_record(item.record.id) for item in review.path]
-        if any(record is None or record.is_current or record.pending_winner_for or record.invalid_at is None
-               for record in participants) or participants[-1].superseded_by is not None:
-            raise MemoryRevisionError('retirement_changed', 'The reviewed retirement changed; inspect it before deciding again.')
-        if any(is_source_anchored(record) for record in participants):
-            raise CorrectionError('source-owned memory cannot be readopted; repair its source')
-        target = participants[0]
-        terminal = participants[-1] if len(participants) > 1 else None
-        def snapshot(record):
-            return {'id': record.id, 'incarnation_id': record.incarnation_id, **retirement_state(record)}
+        participants = _retired_path(get_record, review)
+        path = [{'id': record.id, 'incarnation_id': record.incarnation_id, **retirement_state(record)}
+                for record in participants]
         event = MemoryEvent(
             record_id=identity, event_type=MemoryEventType.READOPTED, created_at=at,
             reason=intent.correction_reason,
-            metadata={'path': [snapshot(record) for record in participants], **author.attribution,
-                      'assertion': provenance},
+            metadata={'path': path, **author.attribution, 'assertion': provenance},
         )
-        # The terminal never becomes current. Clear the adopted ancestor's old
-        # edge first, then connect the still-retired terminal to that ancestor.
-        target.invalid_at = target.superseded_by = target.closed_by = None
-        target.succession = None
-        target.updated_at = at
-        changed = [target]
-        if terminal is not None:
-            terminal.superseded_by = identity
-            terminal.succession = SuccessionEndpoint('successor', identity, target.incarnation_id)
-            terminal.updated_at = at
-            changed.append(terminal)
+        changed = _reopen_path(participants, identity, at)
+        target = changed[0]
         reaffirm_provenance(target, evidence=evidence, created_at=at, **provenance)
         append_author(target, {**build_author_entry(author, action='readopted', now=at),
                                'adoption_event_id': event.event_id})
@@ -753,7 +787,7 @@ def readopt_record(
         materialize_lifecycle(target, events=[*store.database.subject_events_for_record(identity), *events], now=at)
         return events, {'target_id': identity, 'record': target, 'adoption_event_id': event.event_id}, changed
 
-    result = _commit_correction_under_lock(store, _mutate, now=now, reviewed_ids=tuple(expected),
+    result = commit_under_lock(store, _mutate, now=now, reviewed_ids=tuple(expected),
                                            expected_revisions=expected)
     return RememberWriteResult(
         record=result['record'], disposition=RememberDisposition.READOPTED,
@@ -888,19 +922,6 @@ def merge_records(
 # --------------------------------------------------------------------------
 
 
-# --------------------------------------------------------------------------
-# Annotate (additive context)
-# --------------------------------------------------------------------------
-
-def _set_active_annotations(record: MemoryRecord, entries: list[dict[str, Any]]) -> None:
-    meta = dict(record.metadata or {})
-    if entries:
-        meta[ANNOTATIONS_KEY] = entries
-    else:
-        meta.pop(ANNOTATIONS_KEY, None)
-    record.metadata = meta
-
-
 def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
     """Correction provenance for recall surfacing on a WINNER: which memory/memories
     this record corrected and why. Denormalized at supersede/merge
@@ -931,175 +952,6 @@ def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
     return summary
 
 
-def _note_content(content: str | None) -> str:
-    content = (content or '').strip()
-    if not content:
-        raise CorrectionError('annotate requires non-empty content')
-    if len(content) > ANNOTATION_CONTENT_MAX:
-        raise CorrectionError(
-            f'annotation content exceeds {ANNOTATION_CONTENT_MAX} characters'
-        )
-    return content
-
-
-def _annotation_target(get_record: Callable[[str], MemoryRecord | None], target_id: str) -> MemoryRecord:
-    """The note's parent, read under the commit lock and checked for eligibility."""
-    target = get_record(target_id)
-    if target is None:
-        raise CorrectionError(f'annotate target {target_id!r} not found')
-    from daecore.memory.consent import imported_record_is_eligible
-
-    if not imported_record_is_eligible(target):
-        raise CorrectionError(
-            f'{target_id!r} belongs to a disconnected native source'
-        )
-    if is_annotate_denied(target):
-        raise CorrectionError(
-            f'{target_id!r} is source-anchored ({target.origin.value}); its '
-            'content re-syncs from a source document, so an annotation would be '
-            'lost on reindex — cite the source from a note on owned memory instead'
-        )
-    return target
-
-
-def _active_note(target: MemoryRecord, note_id: str, *, revision: str) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
-    """Locate one note by its id and check its revision."""
-    active = active_annotations(target)
-    for index, entry in enumerate(active):
-        if entry['note_id'] == note_id:
-            if entry['revision'] != revision:
-                raise AnnotationError(
-                    'annotation_revision_stale',
-                    f'note {note_id} on {target.id} has changed; inspect the memory for the '
-                    "note's current text and revision, then decide again",
-                )
-            return active, index, entry
-    raise AnnotationError('annotation_unknown', f'{note_id} is not a note of {target.id}')
-
-
-def _note_result(target: MemoryRecord, outcome: str, entry: dict[str, Any] | None, active_count: int) -> dict[str, Any]:
-    return {
-        'target_id': target.id,
-        'outcome': outcome,
-        'note_id': entry['note_id'] if entry else None,
-        'note_revision': entry['revision'] if entry else None,
-        'annotation_count': active_count,
-    }
-
-
-def _require_annotation_room(target: MemoryRecord, active: list[dict[str, Any]]) -> None:
-    if len(active) >= ANNOTATIONS_CAP:
-        raise AnnotationError(
-            'annotation_capacity',
-            f'{target.id} carries {len(active)} notes, the most a memory holds; '
-            'edit or withdraw one of the notes listed before adding another',
-            notes=[{'note_id': entry['note_id'], 'note_revision': entry['revision']} for entry in active],
-        )
-
-
-def annotate_record(
-    store: Any,
-    target_id: str,
-    *,
-    content: str,
-    expected_revisions: dict[str, str],
-    author: MemoryAuthor = UNATTRIBUTED,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Add one note to a coherent memory without rewriting its content.
-
-    The note is current state on the record, named by its own id; no event
-    records it. A note identical in text to one already there is reported
-    ``unchanged``; a distinct addition at four notes is refused, never
-    evicting an existing note. Content, lifecycle, facet confidence, and
-    ranking are untouched.
-    """
-    content = _note_content(content)
-
-    def _mutate(get_record, now):
-        target = _annotation_target(get_record, target_id)
-        active = active_annotations(target)
-        for entry in active:
-            if entry['content'] == content:
-                return [], _note_result(target, 'unchanged', entry, len(active)), []
-        _require_annotation_room(target, active)
-        entry = build_note_entry(note_id=new_note_id(), content=content, at=now, author=author)
-        active.append(entry)
-        _set_active_annotations(target, active)
-        # A note keeps its own timestamp, so annotating leaves ``updated_at``
-        # unchanged; that also keeps annotation from reordering retrieval history.
-        return [], _note_result(target, 'annotated', entry, len(active)), [target]
-
-    return _commit_correction_under_lock(
-        store,
-        _mutate,
-        now=now,
-        enqueue_projection=False,
-        reviewed_ids=(target_id,),
-        expected_revisions=expected_revisions,
-    )
-
-
-def edit_annotation(
-    store: Any,
-    target_id: str,
-    *,
-    note_id: str,
-    note_revision: str,
-    content: str,
-    expected_revisions: dict[str, str],
-    author: MemoryAuthor = UNATTRIBUTED,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Overwrite one note's text under its revision; the earlier text is gone.
-
-    A stale revision refuses without change. The editor becomes the note's
-    writer, and the note keeps its id.
-    """
-    content = _note_content(content)
-
-    def _mutate(get_record, now):
-        target = _annotation_target(get_record, target_id)
-        active, index, current = _active_note(target, note_id, revision=note_revision)
-        if current['content'] == content:
-            return [], _note_result(target, 'unchanged', current, len(active)), []
-        entry = build_note_entry(note_id=current['note_id'], content=content, at=now, author=author)
-        active[index] = entry
-        _set_active_annotations(target, active)
-        return [], _note_result(target, 'edited', entry, len(active)), [target]
-
-    return _commit_correction_under_lock(
-        store, _mutate, now=now, enqueue_projection=False,
-        reviewed_ids=(target_id,), expected_revisions=expected_revisions,
-    )
-
-
-def withdraw_annotation(
-    store: Any,
-    target_id: str,
-    *,
-    note_id: str,
-    note_revision: str,
-    expected_revisions: dict[str, str],
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Delete one note under its revision; nothing of it is retained."""
-
-    def _mutate(get_record, now):
-        target = _annotation_target(get_record, target_id)
-        active, index, current = _active_note(target, note_id, revision=note_revision)
-        del active[index]
-        _set_active_annotations(target, active)
-        # A deleted note has no revision left to hand back.
-        withdrawn = {'note_id': current['note_id'], 'revision': None}
-        return [], _note_result(target, 'withdrawn', withdrawn, len(active)), [target]
-
-    return _commit_correction_under_lock(
-        store, _mutate, now=now, enqueue_projection=False,
-        reviewed_ids=(target_id,), expected_revisions=expected_revisions,
-    )
-
-
 __all__ = [
     'AUTHORS_KEY',
     'CorrectionDependencyError',
@@ -1107,12 +959,11 @@ __all__ = [
     'CorrectionTargetChangedError',
     'SAC_MERGE_MARKER',
     'SAC_REPLACEMENT_MARKER',
-    'annotate_record',
-    'edit_annotation',
     'append_author',
     'apply_supersession_fields',
     'author_chain',
     'build_author_entry',
+    'commit_under_lock',
     'correction_summary',
     'is_annotate_denied',
     'is_source_anchored',
@@ -1121,5 +972,4 @@ __all__ = [
     'readopt_record',
     'revert_correction',
     'supersede_record',
-    'withdraw_annotation',
 ]

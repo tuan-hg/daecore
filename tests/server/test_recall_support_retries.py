@@ -141,7 +141,7 @@ def test_support_retries_a_search_projection_withdrawal(served, monkeypatch):
 
 
 def test_support_retry_cannot_attach_a_flag_to_an_old_memory_revision(served, monkeypatch):
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
 
     store, memory, _packet = _changed_support(served)
     writes = []

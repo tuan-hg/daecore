@@ -556,13 +556,12 @@ def annotate_memory(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.correction import (
-        CorrectionError,
+    from daecore.memory.annotation_writes import (
         annotate_record,
         edit_annotation,
-        is_annotate_denied,
         withdraw_annotation,
     )
+    from daecore.memory.correction import CorrectionError, is_annotate_denied
     from daecore.memory.records.annotations import AnnotationError
 
     packet = annotation_packet

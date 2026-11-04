@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
+from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.citation_upkeep import citation_state
-from daecore.memory.correction import annotate_record
 from daecore.memory.correction_state import resolve_successor
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citations import CitationInput

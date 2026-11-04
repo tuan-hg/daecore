@@ -5,11 +5,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.canonical.errors import MemoryRetiredError
 from daecore.memory.correction import (
     CorrectionError,
     CurrentReplacementRequiredError,
-    annotate_record,
     revert_correction,
     supersede_record,
 )

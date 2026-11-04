@@ -406,7 +406,7 @@ def test_recall_checks_for_written_links_without_loading_link_text(served, monke
 
 
 def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
-    from daecore.memory.correction import annotate_record, edit_annotation
+    from daecore.memory.annotation_writes import annotate_record, edit_annotation
 
     tools, base, store = served
     recall = tools['recall']

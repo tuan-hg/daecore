@@ -105,7 +105,7 @@ def test_live_projection_adds_and_retires_records_in_the_serving_generation(serv
 
 
 def test_live_note_refresh_reaches_the_serving_generation_without_body_publication(serving, monkeypatch):
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from tests._helpers.memory_links import current_memory_links

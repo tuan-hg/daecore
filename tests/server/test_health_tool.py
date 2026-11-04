@@ -355,7 +355,7 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
     from daecore.documents.identity import document_id
     from daecore.documents.outline import outline_document
     from daecore.memory import index_projection
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.records.annotations import MORE_NOTES_HINT
     from daecore.memory.records.citations import CitationInput
     from daecore.operations.contract import Initiator

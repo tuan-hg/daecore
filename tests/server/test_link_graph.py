@@ -11,13 +11,9 @@ import pytest
 from daecore.documents.identity import document_id, heading_id
 from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
+from daecore.memory.annotation_writes import annotate_record, edit_annotation
 from daecore.memory.consent import consent_state
-from daecore.memory.correction import (
-    annotate_record,
-    edit_annotation,
-    merge_records,
-    supersede_record,
-)
+from daecore.memory.correction import merge_records, supersede_record
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,

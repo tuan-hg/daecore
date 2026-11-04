@@ -305,7 +305,7 @@ def test_positive_file_removal_deletes_notes_and_restoration_starts_without_them
     tmp_path,
     monkeypatch,
 ):
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.records.annotations import active_annotations
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -361,7 +361,7 @@ def test_missing_source_directory_is_transient_and_preserves_annotations(
     tmp_path,
     monkeypatch,
 ):
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.records.annotations import active_annotations
 
     fake_home = _wire_home(monkeypatch, tmp_path)
@@ -669,8 +669,9 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         MemoryActionRefusal,
         prepare_memory_action,
     )
+    from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.consent import imported_record_is_eligible
-    from daecore.memory.correction import CorrectionError, annotate_record
+    from daecore.memory.correction import CorrectionError
     from daecore.memory.evidence_inspection import (
         StaleEvidenceReference,
         inspect_evidence,

@@ -262,26 +262,27 @@ def decode_or_hold(row: Any, *, connection: Callable[[], Any], read_only: bool) 
     return None
 
 
+def _recheck_held(held: Any) -> tuple[MemoryRecord | None, str | None, PayloadFailure | None]:
+    """A held row's record and payload hash, or why its exact bytes must stay held."""
+    version = held['record_schema_version']
+    raw_payload = held['payload']
+    if raw_payload is None:
+        return None, None, PayloadFailure('held_record_missing', version)
+    raw_hash = payload_sha256(raw_payload)
+    if not hmac.compare_digest(raw_hash, str(held['payload_sha256'])):
+        return None, raw_hash, PayloadFailure('held_payload_hash_changed', version)
+    record, failure = decode_record(str(held['record_id']), raw_payload)
+    return record, raw_hash, failure
+
+
 def _revalidate_held(conn: Any, held: Any, *, current_runtime: str) -> None:
     """Release one held row, or record why its exact bytes stay held."""
     record_id = str(held['record_id'])
-    raw_payload = held['payload']
-    failure, version = None, held['record_schema_version']
-    record = raw_hash = None
-    if raw_payload is None:
-        failure = 'held_record_missing'
-    else:
-        raw_hash = payload_sha256(raw_payload)
-        if hmac.compare_digest(raw_hash, str(held['payload_sha256'])):
-            record, decoded = decode_record(record_id, raw_payload)
-            if decoded is not None or record is None:
-                failure = decoded.reason_code if decoded is not None else 'payload_schema_invalid'
-                version = decoded.record_schema_version if decoded is not None else version
-        else:
-            failure = 'held_payload_hash_changed'
+    record, raw_hash, failure = _recheck_held(held)
     if failure is not None:
-        record_revalidation_failure(conn, record_id=record_id, reason_code=failure,
-                                    current_runtime_identity=current_runtime, record_schema_version=version)
+        record_revalidation_failure(conn, record_id=record_id, reason_code=failure.reason_code,
+                                    current_runtime_identity=current_runtime,
+                                    record_schema_version=failure.record_schema_version)
         return
     release_hold(conn, record_id=record_id, raw_hash=raw_hash, current_runtime_identity=current_runtime)
     payload = record.to_dict()

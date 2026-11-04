@@ -62,7 +62,7 @@ class _Mirror:
             store.close()
 
     def annotate(self, record_id: str, note: str, **kwargs) -> None:
-        from daecore.memory.correction import annotate_record
+        from daecore.memory.annotation_writes import annotate_record
 
         store = MemoryStore(self.config)
         try:
@@ -190,7 +190,7 @@ def test_an_edited_passage_keeps_its_memory_and_deletes_its_note(mirror) -> None
     # The note described the old wording, so it is deleted rather than left
     # qualifying words its author never read.
     assert 'annotations' not in same.metadata
-    from daecore.memory.correction import annotate_record
+    from daecore.memory.annotation_writes import annotate_record
     from daecore.memory.records.revisions import MemoryRevisionError
 
     with closing(MemoryStore(mirror.config)) as store:
