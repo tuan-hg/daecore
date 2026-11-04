@@ -12,6 +12,7 @@ import pytest
 from pydantic import TypeAdapter
 
 import daecore.server.tools.admin as server_tools_admin
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.retrieval.presentation import OPTIONAL_METADATA
 from daecore.server import packet_contracts
 from daecore.server.lifecycle import get_context as serving_context
@@ -1540,8 +1541,10 @@ def test_a_citation_target_lost_between_the_precheck_and_the_commit_refuses(harn
                 internal_operation_type=INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
                 authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE,
             ):
-                supersede_record(store, evidence.id, reason='the notes were withdrawn',
+                supersede_record(store, evidence.id, CorrectionRequest(
+                    reason='the notes were withdrawn',
                     expected_revisions=reviewed_revisions(store, evidence.id),
+                ),
                 )
 
         with ThreadPoolExecutor(max_workers=1) as writer:

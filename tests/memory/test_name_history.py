@@ -6,6 +6,7 @@ import pytest
 
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.name_state import (
     ABSENCE_SECONDS,
@@ -161,8 +162,9 @@ def test_correction_clears_visible_flags_and_undo_rechecks_prior_history(store):
     record = store.remember('Use `old.py`.', now=NOW).record
     seed_flag(store, record.id)
     at = NOW + timedelta(days=1, seconds=200)
-    correction = supersede_record(store, record.id, reason='Retire the old path.', now=at,
-                                   expected_revisions=reviewed_revisions(store, record.id))
+    correction = supersede_record(store, record.id, CorrectionRequest(
+        reason='Retire the old path.', now=at, expected_revisions=reviewed_revisions(store, record.id),
+    ))
     assert not current_flags(store, record.id)
     revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
     assert not current_flags(store, record.id)
@@ -174,8 +176,9 @@ def test_explicit_readoption_starts_new_presence_history(store):
     record = store.remember('Use `old.py`.', now=NOW).record
     seed_flag(store, record.id)
     at = NOW + timedelta(days=1, seconds=200)
-    supersede_record(store, record.id, reason='Retire this advice.', now=at,
-                     expected_revisions=reviewed_revisions(store, record.id))
+    supersede_record(store, record.id, CorrectionRequest(
+        reason='Retire this advice.', now=at, expected_revisions=reviewed_revisions(store, record.id),
+    ))
     review = review_retirement(store.database, record.id)
     store.remember(record.content, readopt=ReadoptionIntent(review.token, 'The advice applies again.'),
                    now=at + timedelta(seconds=10))
@@ -189,8 +192,10 @@ def test_undo_a_reused_winner_restores_its_old_evidence_after_a_fresh_check(stor
     loser = store.remember('The previous advice.', now=NOW).record
     seed_flag(store, winner.id)
     at = NOW + timedelta(days=1, seconds=200)
-    result = supersede_record(store, loser.id, winner=winner, reason='Use the existing advice.', now=at,
-                              expected_revisions=reviewed_revisions(store, loser.id, winner=winner))
+    result = supersede_record(store, loser.id, CorrectionRequest(
+        reason='Use the existing advice.', now=at,
+        expected_revisions=reviewed_revisions(store, loser.id, winner=winner),
+    ), replacement=Replacement(winner))
     assert not current_flags(store, winner.id)
     revert_correction(store, result['correction_id'], now=at + timedelta(seconds=10))
     assert not current_flags(store, winner.id)

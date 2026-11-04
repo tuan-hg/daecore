@@ -8,6 +8,7 @@ from daecore.backup.checkpoint.contracts import CheckpointError
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.config import load_config
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.store import MemoryStore
 from daecore.security.key_material import bootstrap_master
 from daecore.storage.index.connections import open_db_readonly
@@ -47,24 +48,27 @@ def _checkpointed_accident(config, engine, checkpoint, disposition):
             b = store.remember('Use port 3002.', now=at,
                                _pending_winner_for=a.id if disposition in {'created', 'nested'} else None).record
         created = disposition in {'created', 'nested'}
-        first = supersede_record(store, a.id, winner=b, winner_created=created, activate_winner=created,
-                                  reason='A correction.', now=at,
-                                  expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=created))
+        first = supersede_record(store, a.id, CorrectionRequest(
+            reason='A correction.', now=at,
+            expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=created),
+        ), replacement=Replacement(b, created=created, activate=created) if b is not None else None)
         changes = [first]
         removed = [b.id] if created else []
         expected_current, expected_superseded = {a.id}, set()
         if disposition == 'reopened':
-            changes = [supersede_record(store, b.id, winner=store.get(a.id), reason='An accidental return.',
-                                        now=at + timedelta(seconds=1),
-                                        expected_revisions=reviewed_revisions(store, b.id, winner=store.get(a.id)))]
+            changes = [supersede_record(store, b.id, CorrectionRequest(
+                reason='An accidental return.', now=at + timedelta(seconds=1),
+                expected_revisions=reviewed_revisions(store, b.id, winner=store.get(a.id)),
+            ), replacement=Replacement(store.get(a.id)))]
             expected_current, expected_superseded = {b.id}, {a.id}
         elif disposition == 'reused':
             expected_current.add(b.id)
         elif disposition == 'nested':
             d = store.remember('Use port 3003.', now=at, _pending_winner_for=b.id).record
-            changes.append(supersede_record(store, b.id, winner=d, winner_created=True, activate_winner=True,
-                                            reason='Another accident.', now=at,
-                                            expected_revisions=reviewed_revisions(store, b.id, winner=d, winner_created=True)))
+            changes.append(supersede_record(store, b.id, CorrectionRequest(
+                reason='Another accident.', now=at,
+                expected_revisions=reviewed_revisions(store, b.id, winner=d, winner_created=True),
+            ), replacement=Replacement(d, created=True, activate=True)))
             removed.append(d.id)
         engine.create_explicit(checkpoint)
         for offset, change in enumerate(reversed(changes)):

@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.correction import first_recorded_at, revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
 
@@ -12,9 +13,10 @@ NOW = datetime(2026, 10, 23, tzinfo=UTC)
 
 
 def _replace(store, target, winner, **kwargs):
-    return supersede_record(store, target.id, winner=store.get(winner.id), reason='A deliberate policy change.',
-                            now=kwargs.pop('now', NOW),
-                            expected_revisions=reviewed_revisions(store, target.id, winner=winner), **kwargs)
+    return supersede_record(store, target.id, CorrectionRequest(
+        reason='A deliberate policy change.', now=kwargs.pop('now', NOW),
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner), **kwargs,
+    ), replacement=Replacement(store.get(winner.id)))
 
 
 def _healthy(store):
@@ -34,14 +36,19 @@ def _healthy(store):
 def test_undo_recomputes_carried_dates_through_repeated_content_identities(store):
     old = store.remember('An old observation of the retry limit.', now=NOW - timedelta(days=90)).record
     original = store.remember('Use three retry attempts.', now=NOW - timedelta(days=30)).record
-    mistaken = supersede_record(store, old.id, winner=original, reason='These observations were thought equivalent.',
-                                now=NOW, expected_revisions=reviewed_revisions(store, old.id, winner=original))
+    mistaken = supersede_record(store, old.id, CorrectionRequest(
+        reason='These observations were thought equivalent.', now=NOW,
+        expected_revisions=reviewed_revisions(store, old.id, winner=original),
+    ), replacement=Replacement(original))
     replacement = store.remember('Use four retry attempts.', _pending_winner_for=original.id, now=NOW).record
-    supersede_record(store, original.id, winner=replacement, winner_created=True, activate_winner=True,
-                     reason='A later policy change.', now=NOW,
-                     expected_revisions=reviewed_revisions(store, original.id))
-    supersede_record(store, replacement.id, winner=store.get(original.id), reason='Return to the earlier policy.', now=NOW,
-                     expected_revisions=reviewed_revisions(store, replacement.id, winner=original))
+    supersede_record(store, original.id, CorrectionRequest(
+        reason='A later policy change.', now=NOW,
+        expected_revisions=reviewed_revisions(store, original.id),
+    ), replacement=Replacement(replacement, created=True, activate=True))
+    supersede_record(store, replacement.id, CorrectionRequest(
+        reason='Return to the earlier policy.', now=NOW,
+        expected_revisions=reviewed_revisions(store, replacement.id, winner=original),
+    ), replacement=Replacement(store.get(original.id)))
     assert first_recorded_at(store.get(original.id)) == old.created_at
 
     revert_correction(store, mistaken['correction_id'], now=NOW + timedelta(minutes=1))
@@ -118,8 +125,9 @@ def test_readoption_history_survives_erasure_of_any_participant(store, erased):
     records = [store.remember(body, now=NOW).record for body in ('Earlier.', 'Middle.', 'Terminal.')]
     _replace(store, records[0], records[1])
     _replace(store, records[1], records[2])
-    supersede_record(store, records[2].id, reason='No current policy.', now=NOW,
-                     expected_revisions=reviewed_revisions(store, records[2].id))
+    supersede_record(store, records[2].id, CorrectionRequest(
+        reason='No current policy.', now=NOW, expected_revisions=reviewed_revisions(store, records[2].id),
+    ))
     review = review_retirement(store.database, records[0].id)
     store.remember(records[0].content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies again.'), now=NOW)
     _healthy(store)
@@ -137,11 +145,15 @@ def test_undo_of_reuse_preserves_later_readoption_provenance_and_citations(store
     original = store.remember('An accidentally replaced rule.', now=NOW).record
     winner = store.remember('An independently saved policy.', now=NOW, author=MemoryAuthor(workspace_id='ws-original')).record
     source, later_source = [store.remember(body, now=NOW).record for body in ('Earlier evidence.', 'Later evidence.')]
-    first = supersede_record(store, original.id, winner=winner, reason='The accidental change.',
-                             now=NOW, author=MemoryAuthor(workspace_id='ws-accident'), citations=(CitationInput(source.id),),
-                             expected_revisions=reviewed_revisions(store, original.id, winner=winner))
-    supersede_record(store, winner.id, reason='Temporarily inapplicable.', now=NOW,
-                     expected_revisions=reviewed_revisions(store, winner.id))
+    first = supersede_record(store, original.id, CorrectionRequest(
+        reason='The accidental change.', now=NOW, author=MemoryAuthor(workspace_id='ws-accident'),
+        citations=(CitationInput(source.id),),
+        expected_revisions=reviewed_revisions(store, original.id, winner=winner),
+    ), replacement=Replacement(winner))
+    supersede_record(store, winner.id, CorrectionRequest(
+        reason='Temporarily inapplicable.', now=NOW,
+        expected_revisions=reviewed_revisions(store, winner.id),
+    ))
     review = review_retirement(store.database, winner.id)
     store.remember(winner.content, readopt=ReadoptionIntent(review.token, 'The independent policy applies again.'),
                    author=MemoryAuthor(workspace_id='ws-readoption'), now=NOW,
@@ -162,8 +174,9 @@ def test_readoption_retains_honest_partial_history_when_an_inner_successor_is_er
     a, b, c, d = [store.remember(body, now=NOW).record for body in ('Start.', 'Second.', 'Third.', 'End.')]
     for target, winner in ((a, b), (b, c), (c, d)):
         _replace(store, target, winner)
-    supersede_record(store, d.id, reason='No policy remains current.', now=NOW,
-                     expected_revisions=reviewed_revisions(store, d.id))
+    supersede_record(store, d.id, CorrectionRequest(
+        reason='No policy remains current.', now=NOW, expected_revisions=reviewed_revisions(store, d.id),
+    ))
     review = review_retirement(store.database, a.id)
     store.remember(a.content, readopt=ReadoptionIntent(review.token, 'Adopt the first policy again.'), now=NOW)
     with store._locked():
@@ -180,8 +193,10 @@ def test_readopting_old_linked_wording_is_new_work_that_blocks_undo_of_its_targe
     original = store.remember('The original endpoint.', now=NOW).record
     referring = store.remember(f'Follow [the endpoint]({original.id}).', now=NOW).record
     replacement = store.remember('A different endpoint.', now=NOW).record
-    supersede_record(store, referring.id, reason='The procedure stopped applying.', now=NOW,
-                     expected_revisions=reviewed_revisions(store, referring.id))
+    supersede_record(store, referring.id, CorrectionRequest(
+        reason='The procedure stopped applying.', now=NOW,
+        expected_revisions=reviewed_revisions(store, referring.id),
+    ))
     _replace(store, original, replacement)
     accidental = _replace(store, replacement, original)
     review = review_retirement(store.database, referring.id)
@@ -235,7 +250,7 @@ def test_undo_of_a_citation_refresh_restores_its_prior_locator_unless_reasserted
     old_entry = winner.citations[0]
     corpus[reference] = document_target(reference, text.replace('# Policy', '# Policy\n\nNew introduction.'))
     target = store.remember('The earlier retry instruction.', now=NOW).record
-    correction = _replace(store, target, winner, citations=(citation,), corpus_resolver=corpus.get)
+    correction = _replace(store, target, winner, citations=(citation,), corpus_resolver_for=lambda _citations: corpus.get)
     updated = store.get(winner.id)
     assert updated.citations[0]['edge_id'] == old_entry['edge_id']
     assert updated.citations[0]['target_binding'] != old_entry['target_binding']
@@ -311,9 +326,10 @@ def test_created_replacement_cannot_be_undone_when_alternate_wording_relies_on_i
 
     target = store.remember('The previous deployment rule.', now=NOW).record
     winner = store.remember('The corrected deployment rule.', _pending_winner_for=target.id, now=NOW).record
-    correction = supersede_record(store, target.id, winner=winner, winner_created=True, activate_winner=True,
-                                  reason='Correct the deployment rule.', now=NOW,
-                                  expected_revisions=reviewed_revisions(store, target.id))
+    correction = supersede_record(store, target.id, CorrectionRequest(
+        reason='Correct the deployment rule.', now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id),
+    ), replacement=Replacement(winner, created=True, activate=True))
     holder = store.remember('A separately retained deployment instruction.', now=NOW, metadata={
         'alternate_phrasings': [f'The deployment follows {shown(winner.id)}.'],
     }).record

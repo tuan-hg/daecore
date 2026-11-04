@@ -8,6 +8,7 @@ import pytest
 
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import correction_state_conflicts, resolve_successor
 from daecore.memory.forget import FORGET_DELAY, execute_due_forgets, plan_forget, schedule_forget
 from daecore.memory.store import MemoryStore
@@ -39,14 +40,18 @@ def test_restore_preserves_surviving_succession_without_recreating_a_missing_bod
         schedule_forget(config, plan_forget(config, reference=b.id, now=now), now=now)
         a = store.remember('Use port 3001.', now=now).record
         c = store.remember('Use port 3003.', now=now).record if successor_in_checkpoint else None
-        supersede_record(store, a.id, winner=b, reason='First configuration change.', now=now,
-                         expected_revisions=reviewed_revisions(store, a.id, winner=b))
+        supersede_record(store, a.id, CorrectionRequest(
+            reason='First configuration change.', now=now,
+            expected_revisions=reviewed_revisions(store, a.id, winner=b),
+        ), replacement=Replacement(b))
         # This backup knows A -> B, before the later B -> C decision.
         engine.create_explicit(checkpoint)
         if c is None:
             c = store.remember('Use port 3003.', now=now).record
-        supersede_record(store, b.id, winner=c, reason='Second configuration change.', now=now,
-                         expected_revisions=reviewed_revisions(store, b.id, winner=c))
+        supersede_record(store, b.id, CorrectionRequest(
+            reason='Second configuration change.', now=now,
+            expected_revisions=reviewed_revisions(store, b.id, winner=c),
+        ), replacement=Replacement(c))
         if route_unproved:
             from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 
@@ -112,8 +117,10 @@ def test_warm_open_and_restore_remove_excluded_hints_without_removing_a_new_save
     with operation_scope('daecore.background.due_forget_sweep', initiator=Initiator.SCHEDULER):
         with closing(MemoryStore(config, encryption_key=derive_memory_key(master))) as store:
             a, b = [store.remember(text, now=now).record for text in ('Retained predecessor.', 'Removed intermediary.')]
-            supersede_record(store, a.id, winner=b, reason='The configuration changed.', now=now,
-                             expected_revisions=reviewed_revisions(store, a.id, winner=b))
+            supersede_record(store, a.id, CorrectionRequest(
+                reason='The configuration changed.', now=now,
+                expected_revisions=reviewed_revisions(store, a.id, winner=b),
+            ), replacement=Replacement(b))
             store.database.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0,
                                          retained_successions={b.id: hint.as_proof()})
             assert store.get(a.id).succession == hint

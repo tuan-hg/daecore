@@ -13,6 +13,7 @@ from daecore.memory.correction import (
     revert_correction,
     supersede_record,
 )
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import correction_state_conflicts, review_retirement
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.citations import CitationInput
@@ -26,9 +27,10 @@ NOW = datetime(2026, 10, 1, tzinfo=UTC)
 
 
 def _retire(store, target, *, winner=None, day=1):
-    return supersede_record(store, target.id, reason='The policy changed.', winner=winner,
-                            now=NOW + timedelta(days=day),
-                            expected_revisions=reviewed_revisions(store, target.id, winner=winner))
+    return supersede_record(store, target.id, CorrectionRequest(
+        reason='The policy changed.', now=NOW + timedelta(days=day),
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner),
+    ), replacement=Replacement(winner) if winner is not None else None)
 
 
 def _intent(store, target):
@@ -325,8 +327,9 @@ def test_readoption_activity_is_counted_separately_from_creation(store):
 
     now = utc_now()
     original = store.remember('A retained policy.', now=now).record
-    supersede_record(store, original.id, reason='No longer applicable.', now=now,
-                     expected_revisions=reviewed_revisions(store, original.id))
+    supersede_record(store, original.id, CorrectionRequest(
+        reason='No longer applicable.', now=now, expected_revisions=reviewed_revisions(store, original.id),
+    ))
     store.remember(original.content, readopt=_intent(store, original), now=now)
     counts = store.database.inventory_counts(consent={}, now=now)
     assert counts['changes_24h'] == {'saved': 1, 'corrected': 1, 'annotated': 0, 'readopted': 1}

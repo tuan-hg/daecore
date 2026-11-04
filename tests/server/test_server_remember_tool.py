@@ -12,6 +12,7 @@ import pytest
 from daecore import paths
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
 from daecore.memory.canonical.errors import MemoryStoreLockTimeout
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.coordinates import Attention
 from daecore.memory.records.lifecycle import TierMode
@@ -432,8 +433,9 @@ def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(
             'correction_reason': 'Consolidate.' if operation == 'merge' else 'Replace.',
             'new_content': 'A combined claim.' if operation == 'merge' else 'The corrected claim.'}
     else:
-        result = supersede_record(store, target.id, reason='Retire.', now=future,
-            expected_revisions=reviewed_revisions(store, target.id),
+        result = supersede_record(store, target.id, CorrectionRequest(
+            reason='Retire.', now=future, expected_revisions=reviewed_revisions(store, target.id),
+        ),
         )
         tool, kwargs = correction.revert_correction, {**kwargs, 'correction_id': result['correction_id']}
     if 'id' in kwargs:

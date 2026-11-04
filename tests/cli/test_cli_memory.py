@@ -13,6 +13,7 @@ from daecore.cli.handlers import (
     _build_command_handlers,
 )
 from daecore.cli.parser.builder import build_parser  # noqa: E402
+from daecore.memory.correction_request import CorrectionRequest
 from tests._helpers.evidence_ids import corr_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
@@ -58,8 +59,10 @@ def test_visible_revert_correction_command_restores_the_exact_target(
         correction = supersede_record(
             store,
             target.id,
-            reason='retire an incorrect statement',
-            expected_revisions=reviewed_revisions(store, target.id),
+            CorrectionRequest(
+                reason='retire an incorrect statement',
+                expected_revisions=reviewed_revisions(store, target.id),
+            ),
         )
         monkeypatch.setattr(verbs, '_memory_store', lambda: store)
 
@@ -84,8 +87,10 @@ def test_revert_accepts_the_short_correction_id_replies_show(tmp_path, monkeypat
     store = MemoryStore(store_config(tmp_path))
     try:
         target = store.remember('the retained correction target').record
-        correction = supersede_record(store, target.id, reason='retire an incorrect statement',
-                                      expected_revisions=reviewed_revisions(store, target.id))
+        correction = supersede_record(store, target.id, CorrectionRequest(
+            reason='retire an incorrect statement',
+            expected_revisions=reviewed_revisions(store, target.id),
+        ))
         monkeypatch.setattr(verbs, '_memory_store', lambda: store)
 
         code = verbs.cmd_correction_revert(types.SimpleNamespace(correction_id=correction['correction_id'][:21]))
@@ -130,8 +135,10 @@ def test_revert_json_prints_only_the_record_on_stdout(tmp_path, monkeypatch, cap
     close = store.close
     try:
         target = store.remember('the retained correction target').record
-        correction = supersede_record(store, target.id, reason='retire an incorrect statement',
+        correction = supersede_record(store, target.id, CorrectionRequest(
+            reason='retire an incorrect statement',
             expected_revisions=reviewed_revisions(store, target.id),
+        ),
         )
         monkeypatch.setattr(verbs, '_memory_store', lambda: store)
         if close_fails:

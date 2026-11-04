@@ -11,6 +11,7 @@ from daecore.documents.outline import outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
 from daecore.memory.canonical.reference_cleanup import scrub_event_fields, scrub_record_fields
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records import citations
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_changes import apply_citation_delta
@@ -355,8 +356,9 @@ def test_a_retired_memory_keeps_the_citations_it_retired_with(tmp_path, canonica
     store = MemoryStore(_config(tmp_path))
     evidence = store.remember('measured evidence').record
     record = store.remember('a claim later retired', citations=(CitationInput(evidence.id),)).record
-    supersede_record(store, record.id, reason='It stopped being true.',
-                     expected_revisions=reviewed_revisions(store, record.id))
+    supersede_record(store, record.id, CorrectionRequest(
+        reason='It stopped being true.', expected_revisions=reviewed_revisions(store, record.id),
+    ))
     retired = store.get(record.id)
 
     with pytest.raises(CitationError) as refused:

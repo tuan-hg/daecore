@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.remember import RememberDisposition
@@ -133,8 +134,9 @@ def test_match_retired_during_probe_is_not_suggested(store):
     first = store.remember('A candidate which will retire.').record
 
     def probe(text):
-        supersede_record(store, first.id, reason='The assertion was withdrawn.',
-            expected_revisions=reviewed_revisions(store, first.id),
+        supersede_record(store, first.id, CorrectionRequest(
+            reason='The assertion was withdrawn.', expected_revisions=reviewed_revisions(store, first.id),
+        ),
         )
         return [(first.id, 1.0)]
 
@@ -214,7 +216,7 @@ def test_a_new_memory_lists_its_closest_current_neighbors_nearest_first(store):
     near, retired, far, middle, extra, faint = (store.remember(text).record for text in (
         'Near neighbor.', 'A neighbor that will retire.', 'Farther neighbor.', 'Middle neighbor.',
         'One more neighbor.', 'A faint neighbor.'))
-    supersede_record(store, retired.id, reason='Withdrawn.', expected_revisions=reviewed_revisions(store, retired.id))
+    supersede_record(store, retired.id, CorrectionRequest(reason='Withdrawn.', expected_revisions=reviewed_revisions(store, retired.id)))
     store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: [
         (near.id, 0.96), (retired.id, 0.9), (far.id, 0.6), (middle.id, 0.55), (extra.id, 0.5), (faint.id, 0.39)])
 

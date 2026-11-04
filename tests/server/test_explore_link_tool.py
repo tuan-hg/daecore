@@ -14,6 +14,7 @@ from pydantic import TypeAdapter
 from daecore.documents.identity import document_id, heading_id
 from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.storage.index import chunk_projection, connections, model_policy
@@ -595,8 +596,9 @@ def test_a_walk_resolves_short_ids_and_explains_retired_or_ambiguous_roots(tool)
         assert packet['ok'] and packet['root'] == shown(memory), packet
     # A retired memory still resolves, so the refusal names the real remedy.
     retired = tool.store.remember('A claim that was later retired.').record
-    supersede_record(tool.store, retired.id, reason='Retired for the test.',
-        expected_revisions=reviewed_revisions(tool.store, retired.id),
+    supersede_record(tool.store, retired.id, CorrectionRequest(
+        reason='Retired for the test.', expected_revisions=reviewed_revisions(tool.store, retired.id),
+    ),
     )
     refused = _packet(tool, root=retired.id[:20])
     assert (refused['code'], refused['action']) == ('retired', 'call explore_link again with history=true')
@@ -741,8 +743,9 @@ def test_link_inspection_refuses_ids_as_the_evidence_view_does_and_routes_a_reti
     wrong_kind = _links(tool, 'corr_' + '0' * 16)
     assert (wrong_kind['ok'], wrong_kind['code']) == (False, 'invalid_id')
     (memory,) = _citing(tool, 1)
-    supersede_record(tool.store, memory, reason='No longer applies.',
-                     expected_revisions=reviewed_revisions(tool.store, memory))
+    supersede_record(tool.store, memory, CorrectionRequest(
+        reason='No longer applies.', expected_revisions=reviewed_revisions(tool.store, memory),
+    ))
 
     retired = _links(tool, memory)
 

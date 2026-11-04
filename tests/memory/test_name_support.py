@@ -9,6 +9,7 @@ import pytest
 
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.name_state import ABSENCE_SECONDS, NameObservation
 from daecore.memory.name_support import (
     NAMES_PREVIEW_BYTES,
@@ -159,8 +160,10 @@ def test_notes_keep_history_correction_clears_it_and_undo_requires_a_fresh_scan(
     annotate_record(store, record.id, content='Additional context.', now=at,
                     expected_revisions=reviewed_revisions(store, record.id))
     assert names(observed)
-    correction = supersede_record(store, record.id, reason='Retire the advice.', now=at + timedelta(seconds=1),
-                                   expected_revisions=reviewed_revisions(store, record.id))
+    correction = supersede_record(store, record.id, CorrectionRequest(
+        reason='Retire the advice.', now=at + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, record.id),
+    ))
     assert names(observed) == ()
     revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=2))
     assert names(observed) == ()
@@ -224,8 +227,10 @@ def test_name_only_and_combined_support_keep_citation_repair_requirements(observ
     target = store.remember('An independent recommendation.', now=NOW).record
     source = store.remember('Use `old.py` for this recommendation.', citations=[CitationInput(target.id)], now=NOW).record
     seed(observed)
-    supersede_record(store, target.id, reason='Retire this recommendation.', now=NOW + timedelta(days=1, seconds=300),
-                     expected_revisions=reviewed_revisions(store, target.id))
+    supersede_record(store, target.id, CorrectionRequest(
+        reason='Retire this recommendation.', now=NOW + timedelta(days=1, seconds=300),
+        expected_revisions=reviewed_revisions(store, target.id),
+    ))
     def admitted(record):
         return record.is_owned
 

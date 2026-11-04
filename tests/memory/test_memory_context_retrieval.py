@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.search import MemorySearchHit, pending_context_hit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import PENDING_SCAN, prepare_memory_context
@@ -47,8 +48,10 @@ def test_retired_input_has_an_explicit_drop_but_dormant_input_remains(store):
 
     old = store.remember('old widget fact', now=_NOW - timedelta(days=2)).record
     current = store.remember('current widget fact', now=_NOW).record
-    supersede_record(store, old.id, reason='corrected', winner=current, winner_created=True, now=_NOW,
+    supersede_record(store, old.id, CorrectionRequest(
+        reason='corrected', now=_NOW,
         expected_revisions=reviewed_revisions(store, old.id, winner=current, winner_created=True),
+    ), replacement=Replacement(current, created=True),
     )
     dormant = store.remember('dormant widget fact', now=_NOW - timedelta(days=40)).record
     context = prepare_memory_context(

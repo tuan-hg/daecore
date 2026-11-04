@@ -10,6 +10,7 @@ from daecore.memory.action_preflight import (
     prepare_memory_action,
 )
 from daecore.memory.correction import CorrectionError, merge_records, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.contracts import MemoryEventType
 from tests._helpers.memory_revisions import reviewed_revisions
 
@@ -40,10 +41,10 @@ def test_preflight_and_direct_writer_share_reason_contract(store, merge, reason,
 
     def write():
         if merge:
-            return merge_records(store, target_ids, reason=reason, winner=winner,
-                                 expected_revisions=reviewed)
-        return supersede_record(store, target_ids[0], reason=reason, winner=winner,
-                                expected_revisions=reviewed)
+            return merge_records(store, target_ids, CorrectionRequest(reason=reason, expected_revisions=reviewed),
+            replacement=Replacement(winner))
+        return supersede_record(store, target_ids[0], CorrectionRequest(reason=reason, expected_revisions=reviewed),
+        replacement=Replacement(winner))
 
     if expected is None:
         assert isinstance(prepared, MemoryActionRefusal)

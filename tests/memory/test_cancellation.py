@@ -8,6 +8,7 @@ import pytest
 from daecore.memory.canonical.erasure_ledger import ErasureAuthority
 from daecore.memory.canonical.errors import CancellationRecoveryPending
 from daecore.memory.correction import CorrectionDependencyError, revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -26,9 +27,10 @@ def store(tmp_path):
 def _replace(store):
     a = store.remember('Use port 3001.', now=_AT).record
     b = store.remember('Use port 3002.', _pending_winner_for=a.id, now=_AT).record
-    changed = supersede_record(store, a.id, winner=b, winner_created=True, activate_winner=True,
-                               reason='The service moved.', now=_AT,
-                               expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=True))
+    changed = supersede_record(store, a.id, CorrectionRequest(
+        reason='The service moved.', now=_AT,
+        expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=True),
+    ), replacement=Replacement(b, created=True, activate=True))
     return a, b, changed['correction_id']
 
 
@@ -113,9 +115,10 @@ def test_failure_after_intent_reports_pending_and_open_recovers_forward(store, m
 def test_reverse_order_undo_composes_from_a_backup_without_reviving_either_replacement(store, tmp_path):
     a, b, first = _replace(store)
     d = store.remember('Use port 3003.', _pending_winner_for=b.id, now=_AT + timedelta(seconds=1)).record
-    second = supersede_record(store, b.id, winner=d, winner_created=True, activate_winner=True,
-                               reason='A second accidental correction.', now=_AT + timedelta(seconds=1),
-                               expected_revisions=reviewed_revisions(store, b.id, winner=d, winner_created=True))
+    second = supersede_record(store, b.id, CorrectionRequest(
+        reason='A second accidental correction.', now=_AT + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, b.id, winner=d, winner_created=True),
+    ), replacement=Replacement(d, created=True, activate=True))
     backup = store.backup_to(tmp_path / 'two-corrections.enc')
     revert_correction(store, second['correction_id'], now=_AT + timedelta(seconds=2))
     revert_correction(store, first, now=_AT + timedelta(seconds=3))
@@ -160,9 +163,11 @@ def test_recovery_preserves_a_surviving_winners_later_independent_save(store, tm
     a = store.remember('The first policy.', now=_AT).record
     b = store.remember('The independent replacement policy.', now=_AT).record
     evidence = store.remember('Supporting evidence for the accidental correction.', now=_AT).record
-    correction = supersede_record(store, a.id, winner=b, reason='An accidental replacement.', now=_AT,
-                                   citations=(CitationInput(evidence.id),) if with_citation else (),
-                                   expected_revisions=reviewed_revisions(store, a.id, winner=b))
+    correction = supersede_record(store, a.id, CorrectionRequest(
+        reason='An accidental replacement.', now=_AT,
+        citations=(CitationInput(evidence.id),) if with_citation else (),
+        expected_revisions=reviewed_revisions(store, a.id, winner=b),
+    ), replacement=Replacement(b))
     backup = store.backup_to(tmp_path / 'before-remote-cancellation.enc')
     revert_correction(store, correction['correction_id'], now=_AT + timedelta(seconds=1))
     config, location = store.authority_config, store.database.store_path
@@ -195,9 +200,10 @@ def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(store
     c = store.remember('The second former policy.', now=_AT).record
 
     def replace(target, workspace, at):
-        return supersede_record(store, target.id, winner=store.get(b.id), reason='An accidental reuse.',
-                                author=MemoryAuthor(workspace_id=workspace), now=at,
-                                expected_revisions=reviewed_revisions(store, target.id, winner=store.get(b.id)))['correction_id']
+        return supersede_record(store, target.id, CorrectionRequest(
+            reason='An accidental reuse.', author=MemoryAuthor(workspace_id=workspace), now=at,
+            expected_revisions=reviewed_revisions(store, target.id, winner=store.get(b.id)),
+        ), replacement=Replacement(store.get(b.id)))['correction_id']
 
     first = replace(a, 'ws-first-accident', _AT)
     revert_correction(store, first, now=_AT + timedelta(seconds=1))
@@ -262,10 +268,11 @@ def test_reverse_order_undo_survives_forgetting_a_later_participant(store, forgo
     c = store.remember('Another accidentally replaced policy.', now=_AT + timedelta(seconds=1)).record
     evidence = store.remember('Independent evidence.', now=_AT).record
     target, winner = (c, b) if forgotten_role == 'target' else (b, c)
-    second = supersede_record(store, target.id, winner=store.get(winner.id), reason='An accidental reuse.',
-                              now=_AT + timedelta(seconds=1),
-                              citations=(CitationInput(evidence.id),),
-                              expected_revisions=reviewed_revisions(store, target.id, winner=store.get(winner.id)))
+    second = supersede_record(store, target.id, CorrectionRequest(
+        reason='An accidental reuse.', now=_AT + timedelta(seconds=1),
+        citations=(CitationInput(evidence.id),),
+        expected_revisions=reviewed_revisions(store, target.id, winner=store.get(winner.id)),
+    ), replacement=Replacement(store.get(winner.id)))
     revert_correction(store, second['correction_id'], now=_AT + timedelta(seconds=2))
     config = store.authority_config
     forget_at = _AT + timedelta(seconds=3)

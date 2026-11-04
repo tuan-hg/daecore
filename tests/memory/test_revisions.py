@@ -10,6 +10,7 @@ import pytest
 
 from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.revisions import (
     MemoryRevisionError,
     require_revision_token,
@@ -140,8 +141,7 @@ def test_returning_to_the_same_authored_state_does_not_restore_an_old_token(stor
 def test_correction_and_undo_each_retire_the_preceding_token(store):
     record = store.remember('A retirement that was accidental.').record
     before = store.observe(record.id)
-    correction = supersede_record(store, record.id, reason='Withdraw the claim.',
-                                  expected_revisions=reviewed_revisions(store, record.id))
+    correction = supersede_record(store, record.id, CorrectionRequest(reason='Withdraw the claim.', expected_revisions=reviewed_revisions(store, record.id)))
     retired = store.observe(record.id)
     revert_correction(store, correction['correction_id'])
     restored = store.observe(record.id)

@@ -5,6 +5,7 @@ import pytest
 
 from daecore.memory.canonical.errors import MemoryStoreWriteError
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
@@ -24,8 +25,10 @@ def test_a_competing_retirement_is_a_request_conflict(served, monkeypatch, merge
 
     def compete():
         with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
-            supersede_record(store, target.id, reason='Another session retired this policy.',
+            supersede_record(store, target.id, CorrectionRequest(
+                reason='Another session retired this policy.',
                 expected_revisions=reviewed_revisions(store, target.id),
+            ),
             )
 
     def interrupted_remember(*args, **kwargs):
@@ -58,8 +61,9 @@ def test_a_retirement_race_is_checked_again_under_the_correction_lock(served, mo
 
     def compete():
         with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
-            return supersede_record(store, target.id, reason='The first retirement.',
-                expected_revisions=reviewed_revisions(store, target.id),
+            return supersede_record(store, target.id, CorrectionRequest(
+                reason='The first retirement.', expected_revisions=reviewed_revisions(store, target.id),
+            ),
             )
 
     def retire_after_preflight(*args, **kwargs):

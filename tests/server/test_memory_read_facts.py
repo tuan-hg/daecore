@@ -5,6 +5,7 @@ import pytest
 
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.citations import CitationInput
 from tests._helpers.evidence_ids import shown
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -37,8 +38,10 @@ def test_reused_winner_keeps_the_same_correction_after_later_activity(served):
     tools, base, store = served
     original = store.remember('The installer runs once.').record
     winner_id = _remember(store, base, 'The installer runs twice.')
-    correction = supersede_record(store, original.id, winner=store.get(winner_id), reason='The retry requirement changed.',
-                                   expected_revisions=reviewed_revisions(store, original.id, winner=store.get(winner_id)))
+    correction = supersede_record(store, original.id, CorrectionRequest(
+        reason='The retry requirement changed.',
+        expected_revisions=reviewed_revisions(store, original.id, winner=store.get(winner_id)),
+    ), replacement=Replacement(store.get(winner_id)))
     annotate_record(store, winner_id, content='Checked the installer entry point.',
                     expected_revisions=reviewed_revisions(store, winner_id))
     summaries = []
@@ -94,8 +97,9 @@ def test_source_lookup_failure_preserves_known_memory_citation_trouble(served, m
     citations = [CitationInput(target.id), CitationInput(GUIDE_ID)]
     identity = _remember(store, base, 'The installer has mixed support.',
                          *(reversed(citations) if document_first else citations))
-    supersede_record(store, target.id, reason='The support was withdrawn.',
-                     expected_revisions=reviewed_revisions(store, target.id))
+    supersede_record(store, target.id, CorrectionRequest(
+        reason='The support was withdrawn.', expected_revisions=reviewed_revisions(store, target.id),
+    ))
     ordinary = rendered(tools['inspect'](id=identity))
     assert ordinary['support']['status'] == 'gone'
 
@@ -117,8 +121,10 @@ def test_lineage_continuation_binds_the_relationship_snapshot(served):
     first = rendered(tools['inspect'](id=winner.id, include=['lineage']))
     assert not first['lineage']['complete'] and first['lineage']['relationships_shown'] == 32
     additional = store.remember('Another prior wording.').record
-    supersede_record(store, additional.id, winner=store.get(winner.id), reason='Another correction.',
-                      expected_revisions=reviewed_revisions(store, additional.id, winner=store.get(winner.id)))
+    supersede_record(store, additional.id, CorrectionRequest(
+        reason='Another correction.',
+        expected_revisions=reviewed_revisions(store, additional.id, winner=store.get(winner.id)),
+    ), replacement=Replacement(store.get(winner.id)))
     second = rendered(tools['inspect'](id=winner.id, include=['lineage'], cursor=first['cursor']))
     assert second['outcome'] == 'refused' and second['error']['code'] == 'cursor_stale'
 
@@ -146,8 +152,10 @@ def test_lineage_continuation_refuses_a_relationship_change_elsewhere_in_the_com
     assert not first['lineage']['complete']
     # The retired memory itself is unchanged; only its replacement is replaced.
     later = store.remember('A later consolidated statement.').record
-    supersede_record(store, winner.id, winner=store.get(later.id), reason='A later decision.',
-                     expected_revisions=reviewed_revisions(store, winner.id, winner=store.get(later.id)))
+    supersede_record(store, winner.id, CorrectionRequest(
+        reason='A later decision.',
+        expected_revisions=reviewed_revisions(store, winner.id, winner=store.get(later.id)),
+    ), replacement=Replacement(store.get(later.id)))
     assert rendered(tools['inspect'](id=retired.id))['memory_revision'] == first['memory_revision']
     second = rendered(tools['inspect'](id=retired.id, include=['lineage'], cursor=first['cursor']))
     assert second['outcome'] == 'refused' and second['error']['code'] == 'cursor_stale'
@@ -171,8 +179,10 @@ def test_more_names_component_history_without_claiming_a_direct_relationship_cou
     tools, _base, store = served
     a, b, c = [store.remember(f'Installer decision {letter}.').record for letter in 'ABC']
     for before, after in ((a, b), (b, c)):
-        supersede_record(store, before.id, winner=store.get(after.id), reason='A later decision.',
-                         expected_revisions=reviewed_revisions(store, before.id, winner=store.get(after.id)))
+        supersede_record(store, before.id, CorrectionRequest(
+            reason='A later decision.',
+            expected_revisions=reviewed_revisions(store, before.id, winner=store.get(after.id)),
+        ), replacement=Replacement(store.get(after.id)))
     default = rendered(tools['inspect'](id=c.id))
     assert isinstance(default['more'], list) and 'lineage' in default['more']
     assert default['correction']['scope'] == 'direct'
@@ -207,9 +217,9 @@ def test_inspection_never_mixes_facts_from_concurrent_memory_states(served, monk
                                    content='New evidence arrived during inspection.',
                                    expected_revisions=revisions)
             else:
-                writer_context.run(supersede_record, store, identity, winner=winner,
-                                   reason='The procedure changed during inspection.',
-                                   expected_revisions=revisions)
+                writer_context.run(supersede_record, store, identity, CorrectionRequest(
+                    reason='The procedure changed during inspection.', expected_revisions=revisions,
+                ), replacement=Replacement(winner))
         return facts
 
     monkeypatch.setattr(MemoryRead, 'facts', concurrent_annotation)
@@ -242,8 +252,10 @@ def test_recall_shows_a_replacement_first_date_in_the_request_calendar(served, m
     tools, base, store = served
     original = store.remember('The installer runs once.', now=datetime(2026, 9, 5, 3, tzinfo=UTC)).record
     winner_id = _remember(store, base, 'The installer runs twice.')
-    supersede_record(store, original.id, winner=store.get(winner_id), reason='The retry requirement changed.',
-                     expected_revisions=reviewed_revisions(store, original.id, winner=store.get(winner_id)))
+    supersede_record(store, original.id, CorrectionRequest(
+        reason='The retry requirement changed.',
+        expected_revisions=reviewed_revisions(store, original.id, winner=store.get(winner_id)),
+    ), replacement=Replacement(store.get(winner_id)))
     reply = rendered(tools['recall'](query='installer'))
     item = next(item for item in reply['items'] if item['id'] == shown(winner_id))
     assert item['first_recorded_at'] == '2026-09-04T22:00:00-05:00'

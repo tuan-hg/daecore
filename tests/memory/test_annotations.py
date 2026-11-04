@@ -7,6 +7,7 @@ import pytest
 
 from daecore.memory.annotation_writes import annotate_record, edit_annotation, withdraw_annotation
 from daecore.memory.correction import CorrectionError
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.annotations import (
     AnnotationError,
     active_annotations,
@@ -70,12 +71,15 @@ def test_note_and_correction_writes_do_not_scan_unrelated_records(store, monkeyp
                              expected_revisions=reviewed_revisions(store, parent.id))
     withdraw_annotation(store, parent.id, note_id=note['note_id'], note_revision=edited['note_revision'], now=NOW,
                         expected_revisions=reviewed_revisions(store, parent.id))
-    correction = supersede_record(store, parent.id, winner=winner, reason='Replace.', now=NOW,
-        expected_revisions=reviewed_revisions(store, parent.id, winner=winner),
+    correction = supersede_record(store, parent.id, CorrectionRequest(
+        reason='Replace.', now=NOW, expected_revisions=reviewed_revisions(store, parent.id, winner=winner),
+    ), replacement=Replacement(winner),
     )
     revert_correction(store, correction['correction_id'], now=NOW)
-    merged = merge_records(store, [parent.id, peer.id], winner=winner, reason='Consolidate.', now=NOW,
+    merged = merge_records(store, [parent.id, peer.id], CorrectionRequest(
+        reason='Consolidate.', now=NOW,
         expected_revisions=reviewed_revisions(store, [parent.id, peer.id], winner=winner),
+    ), replacement=Replacement(winner),
     )
     revert_correction(store, merged['correction_id'], now=NOW)
     assert all(store.get(record.id).is_current for record in (parent, winner, peer))
@@ -228,8 +232,10 @@ def test_a_retired_memory_keeps_its_notes_and_a_revert_brings_them_back(store) -
     annotate_record(store, target.id, content='Checked on the staging host.', now=NOW + timedelta(seconds=1),
                     expected_revisions=reviewed_revisions(store, target.id))
     notes = active_annotations(store.get(target.id))
-    correction = supersede_record(store, target.id, reason='Retired.', now=NOW + timedelta(seconds=2),
-                                  expected_revisions=reviewed_revisions(store, target.id))
+    correction = supersede_record(store, target.id, CorrectionRequest(
+        reason='Retired.', now=NOW + timedelta(seconds=2),
+        expected_revisions=reviewed_revisions(store, target.id),
+    ))
     retired = store.get(target.id)
     assert not retired.is_current and active_annotations(retired) == notes
     revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=3))

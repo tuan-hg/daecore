@@ -16,6 +16,7 @@ from daecore.memory.consent import (
     NativeConsentError,
     consent_state,
 )
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.native_import import (
     SkippedItem,
     discover_native_memory_sources,
@@ -1078,9 +1079,11 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
                              'duration_ms': 0.0, 'id': citing.id}, [citing.id])
     stale = store.remember('The old interval was five seconds.').record
     supersede_record(
-        store, stale.id, reason='corrected against the host note',
-        reason_citations=(CitationInput(imported.id, source_quote='corrected'),),
-        expected_revisions=reviewed_revisions(store, stale.id),
+        store, stale.id, CorrectionRequest(
+            reason='corrected against the host note',
+            reason_citations=(CitationInput(imported.id, source_quote='corrected'),),
+            expected_revisions=reviewed_revisions(store, stale.id),
+        ),
     )
     assert store.get(citing.id).citations
     store.close()

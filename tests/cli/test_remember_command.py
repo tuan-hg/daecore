@@ -12,6 +12,7 @@ import pytest
 from daecore import exit_codes, term
 from daecore.cli.commands.memory import remember as command
 from daecore.config import ResourcesConfig
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
     RememberDisposition,
@@ -382,8 +383,10 @@ def test_cli_refuses_retired_wording_and_keeps_reviewed_state_in_json(tmp_path, 
                         lambda: SimpleNamespace(resolved=False, workspace_id=None))
     with closing(MemoryStore(config)) as store:
         original = store.remember('Retain logs for seven days.').record
-        supersede_record(store, original.id, reason='This rule no longer applies.',
-                         expected_revisions=reviewed_revisions(store, original.id))
+        supersede_record(store, original.id, CorrectionRequest(
+            reason='This rule no longer applies.',
+            expected_revisions=reviewed_revisions(store, original.id),
+        ))
     parser = build_parser()
     assert command.cmd_remember(parser.parse_args(['remember', original.content, '--json'])) == exit_codes.FAILED
     refused = json.loads(capsys.readouterr().out)

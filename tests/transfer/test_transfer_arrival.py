@@ -13,6 +13,7 @@ from datetime import timedelta
 
 import pytest
 
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.time_utils import utc_now
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import DESTINATION_USER, SOURCE_USER, TransferHomes
@@ -297,8 +298,10 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
         assert store.remember(original.content, now=changed_at).record.id == original.id
         winner = store.remember('The corrected local decision.', now=changed_at + timedelta(microseconds=1)).record
         corrected_at = changed_at + timedelta(microseconds=2)
-        supersede_record(store, original.id, winner=winner, reason='Updated here.', now=corrected_at,
+        supersede_record(store, original.id, CorrectionRequest(
+            reason='Updated here.', now=corrected_at,
             expected_revisions=reviewed_revisions(store, original.id, winner=winner),
+        ), replacement=Replacement(winner),
         )
         retired = store.get(original.id)
         assert retired.created_at == authored_at and retired.invalid_at == corrected_at < authored_at
@@ -333,8 +336,10 @@ def test_a_correction_at_receipt_time_supersedes_the_received_snapshot(homes):
         arrival = next(event for event in store.subject_events_for_record(target.id)
                        if event.event_type.value == 'arrived')
         winner = store.remember('A correction made at the receipt instant.', now=arrival.created_at).record
-        supersede_record(store, target.id, winner=winner, reason='Corrected on receipt.', now=arrival.created_at,
+        supersede_record(store, target.id, CorrectionRequest(
+            reason='Corrected on receipt.', now=arrival.created_at,
             expected_revisions=reviewed_revisions(store, target.id, winner=winner),
+        ), replacement=Replacement(winner),
         )
         assert store.get(winner.id).is_current and not store.get(target.id).is_current
 

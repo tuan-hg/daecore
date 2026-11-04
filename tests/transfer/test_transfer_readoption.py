@@ -7,6 +7,7 @@ import pytest
 
 from daecore.config import load_config
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import correction_state_conflicts, review_retirement
 from daecore.memory.records.lifecycle import is_qualifying_event
 from daecore.memory.records.remember import ReadoptionIntent
@@ -21,10 +22,12 @@ def test_transfer_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
     homes.seed_source(imported=False, owned=0)
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         a, b = [store.remember(body).record for body in ('The earlier policy.', 'The later policy.')]
-        supersede_record(store, a.id, winner=b, reason='The policy changed.',
-                         expected_revisions=reviewed_revisions(store, a.id, winner=b))
-        supersede_record(store, b.id, reason='No current policy remains.',
-                         expected_revisions=reviewed_revisions(store, b.id))
+        supersede_record(store, a.id, CorrectionRequest(
+            reason='The policy changed.', expected_revisions=reviewed_revisions(store, a.id, winner=b),
+        ), replacement=Replacement(b))
+        supersede_record(store, b.id, CorrectionRequest(
+            reason='No current policy remains.', expected_revisions=reviewed_revisions(store, b.id),
+        ))
         review = review_retirement(store.database, a.id)
         adopted = store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies again.'))
         source_event = store.database.get_event(adopted.adoption_event_id)
@@ -58,8 +61,10 @@ def test_transfer_preserves_partial_paths_after_an_earlier_adoption_is_erased(ho
         records = [store.remember('Transferred policy ' + letter).record for letter in 'ABCD']
 
         def retire(target, winner=None):
-            supersede_record(store, target.id, winner=winner, reason='The policy changed.',
-                             expected_revisions=reviewed_revisions(store, target.id, winner=winner))
+            supersede_record(store, target.id, CorrectionRequest(
+                reason='The policy changed.',
+                expected_revisions=reviewed_revisions(store, target.id, winner=winner),
+            ), replacement=Replacement(winner) if winner is not None else None)
 
         for target, winner in zip(records, records[1:], strict=False):
             retire(target, winner)

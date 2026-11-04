@@ -8,7 +8,8 @@ Callers keep their own argument shapes, attribution and replies.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, Literal
 
@@ -16,11 +17,57 @@ from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
 from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
 from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.correction_dependencies import CorrectionIsolationError
-from daecore.memory.records.authorship import MemoryAuthor
+from daecore.memory.records.authorship import UNATTRIBUTED, MemoryAuthor
 from daecore.memory.records.revisions import MemoryRevisionError
 from daecore.time_utils import utc_now
 
 Operation = Literal['replace', 'retire', 'merge']
+
+
+@dataclass(frozen=True)
+class CorrectionRequest:
+    """What a caller asks of one correction, unchanged from the tool to the atomic write.
+
+    ``reason`` says why, and ``expected_revisions`` binds the request to the
+    state its caller reviewed. ``citations`` back the replacement's body and
+    ``reason_citations`` back the reason, on the correction's own event. With
+    ``carry_citations`` the replacement inherits the targets' citations instead,
+    and ``judge_documents`` judges their document citations.
+    ``corpus_resolver_for`` builds a resolver for one write, because a resolver
+    is never kept across writes. ``now`` fixes the commit's time for a caller
+    that must choose it.
+    """
+
+    reason: str
+    expected_revisions: Mapping[str, str]
+    author: MemoryAuthor = UNATTRIBUTED
+    citations: tuple[Any, ...] = ()
+    reason_citations: tuple[Any, ...] = ()
+    carry_citations: bool = False
+    corpus_resolver_for: Callable[[tuple], Any] | None = None
+    judge_documents: Callable[[list[dict]], list[str | None]] | None = None
+    now: datetime | None = None
+
+    def corpus_resolver(self) -> Any | None:
+        """A fresh resolver for one write, for exactly what this request cites."""
+        if self.corpus_resolver_for is None:
+            return None
+        return self.corpus_resolver_for((*self.citations, *self.reason_citations))
+
+
+@dataclass(frozen=True)
+class Replacement:
+    """The memory that takes over from a correction's targets.
+
+    ``created`` is true only for a record this correction genuinely authored,
+    never one whose text collapsed onto an existing memory. ``activate`` closes
+    the crash window: the caller mints the replacement hidden, and the commit
+    opens it in the same write that hides the targets.
+    """
+
+    record: Any
+    created: bool = False
+    activate: bool = False
 
 
 class CorrectionRefused(Exception):
@@ -164,7 +211,7 @@ def check_correction(
     return CheckedCorrection(target_ids, tuple(targets), content, prepared.correction_reason)
 
 
-def reviewed_targets(store, target_ids, values, *, replacement_id=None, replacement_revision=None):
+def _reviewed_targets(store, target_ids, values, *, replacement_id=None, replacement_revision=None):
     """Bind supplied observations before a compound mutation stages any writes.
 
     Short input references resolve once; their tokens are never refreshed. A
@@ -212,8 +259,7 @@ def reviewed_targets(store, target_ids, values, *, replacement_id=None, replacem
     return expected
 
 
-def check_replacement(store, *, citations, source, reason_citations, reason, corpus_resolver,
-                      retired=frozenset()) -> None:
+def _check_replacement(store, request: CorrectionRequest, *, source, reason, retired) -> None:
     """Check time and requested citations before a replacement is minted.
 
     The commit resolves them again under its lock; this cheap pass keeps an
@@ -231,19 +277,20 @@ def check_replacement(store, *, citations, source, reason_citations, reason, cor
     with store._locked():
         now = utc_now()
         store.database.require_write_time((*retired, source.id), now)
-    if citations:
+    resolver = request.corpus_resolver()
+    if request.citations:
         refuse_retired_targets(resolve_citation_entries(
-            citations, source_record=source, store=store,
-            corpus_resolver=corpus_resolver, now=now,
+            request.citations, source_record=source, store=store,
+            corpus_resolver=resolver, now=now,
         ), frozenset(retired))
-    if reason_citations:
+    if request.reason_citations:
         resolve_reason_citation_entries(
-            reason_citations, correction_id='0' * 32, reason=reason, store=store,
-            corpus_resolver=corpus_resolver, now=now,
+            request.reason_citations, correction_id='0' * 32, reason=reason, store=store,
+            corpus_resolver=resolver, now=now,
         )
 
 
-def prepare_replacement(store, content, prospective_winner, targets, *, author: MemoryAuthor, now):
+def _prepare_replacement(store, content, prospective_winner, targets, *, author: MemoryAuthor, now):
     """Retain an existing winner's preimage; stage only a genuinely new body.
 
     The correction writer owns every change to a retained winner. Calling ordinary
@@ -266,71 +313,72 @@ def prepare_replacement(store, content, prospective_winner, targets, *, author: 
     return remembered.record, remembered.disposition is RememberDisposition.CREATED
 
 
+def _resolve_replacement(store, checked: CheckedCorrection, request: CorrectionRequest, reviewed, replacement_revision, *, now):
+    """The replacement a checked correction names, and the reviewed revisions that bind it.
+
+    The order is the contract: citations and the clock are judged before the
+    prospective winner is read, and that read before the revisions, so a
+    concurrent save cannot become an unreviewed reused winner.
+    """
+    from daecore.memory.records.contracts import memory_id
+
+    prospective_id = memory_id(checked.content)
+    source = SimpleNamespace(id=prospective_id, content=checked.content, incarnation_id='0' * 64)
+    _check_replacement(store, request, source=source, reason=checked.reason, retired=frozenset(checked.target_ids))
+    prospective_winner = store.get(prospective_id)
+    expected = _reviewed_targets(store, list(checked.target_ids), reviewed,
+                                replacement_id=prospective_id, replacement_revision=replacement_revision)
+    try:
+        # ``created`` binds ownership, so it is true ONLY for a genuinely new
+        # record: a revert removing a collapse would remove a bystander.
+        winner, created = _prepare_replacement(store, checked.content, prospective_winner, checked.targets,
+                                              author=request.author, now=now)
+    except (MemoryWriteTimeError, CorrectionTargetChangedError):
+        raise
+    except (MemoryRevisionError, *MEMORY_STORE_ACQUISITION_ERRORS):
+        raise
+    except (MemoryStoreWriteError, OSError, ValueError) as exc:
+        raise CorrectionRefused('correction_failed', str(exc), refused=False) from exc
+    return Replacement(winner, created=created, activate=True), expected
+
+
 def apply_correction(
-    store, operation: Operation, references: Sequence[str], revisions: Mapping[str, str], *,
-    new_content: str | None, reason: str, replacement_revision: str | None,
-    citations: tuple, reason_citations: tuple, carry_citations: bool, author: MemoryAuthor,
-    corpus_resolver_for: Callable[[tuple], Any], judge_documents: Callable[[list[dict]], list[str | None]],
+    store, operation: Operation, references: Sequence[str], request: CorrectionRequest, *,
+    new_content: str | None, replacement_revision: str | None = None,
 ) -> AppliedCorrection:
     """Replace or retire one target, or merge two or more, under one correction.
 
-    ``references`` are the targets as the caller named them and ``revisions``
-    the reviewed ``memory_revision`` of each, keyed the same way. Refusals raise
-    :class:`CorrectionRefused`; citation, clock, changed-target and isolation
-    failures raise their own errors for the caller to describe, and revision
-    and store-acquisition failures propagate to the invocation that owns the
-    transaction, which rolls back any replacement already minted.
+    ``references`` are the targets as the caller named them, and
+    ``request.expected_revisions`` holds the reviewed ``memory_revision`` of
+    each, keyed the same way. Refusals raise :class:`CorrectionRefused`;
+    citation, clock, changed-target and isolation failures raise their own
+    errors for the caller to describe, and revision and store-acquisition
+    failures propagate to the invocation that owns the transaction, which rolls
+    back any replacement already minted.
     """
     from daecore.memory.correction import CorrectionError, merge_records, supersede_record
     from daecore.memory.records.citations import CitationError
-    from daecore.memory.records.contracts import memory_id
 
-    checked = check_correction(store, operation, references, new_content=new_content, reason=reason,
-                               citations=citations)
+    checked = check_correction(store, operation, references, new_content=new_content, reason=request.reason,
+                               citations=request.citations)
     merge = operation == 'merge'
-    target_ids, targets, reason = list(checked.target_ids), list(checked.targets), checked.reason
+    target_ids = list(checked.target_ids)
 
     now = utc_now()
     # The replace path keys its reviewed revision by the resolved id, a merge by
     # the references as named; both resolve to the same records.
-    reviewed = revisions if merge else {targets[0].id: revisions[references[0]]}
-    winner, winner_created, expected = None, False, None
+    reviewed = request.expected_revisions if merge else {target_ids[0]: request.expected_revisions[references[0]]}
     if checked.content is not None:
-        # winner_created binds ownership, so it is true ONLY for a genuinely new
-        # record: a revert removing a collapse would remove a bystander.
-        accepted_content = checked.content
-        prospective_id = memory_id(accepted_content)
-        source = SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64)
-        check_replacement(store, citations=citations, source=source, reason_citations=reason_citations,
-                          reason=reason, corpus_resolver=corpus_resolver_for((*citations, *reason_citations)),
-                          retired=frozenset(target_ids))
-        prospective_winner = store.get(prospective_id)
-        expected = reviewed_targets(store, target_ids, reviewed,
-                                    replacement_id=prospective_id, replacement_revision=replacement_revision)
-        try:
-            winner, winner_created = prepare_replacement(store, accepted_content, prospective_winner, targets,
-                                                         author=author, now=now)
-        except (MemoryWriteTimeError, CorrectionTargetChangedError):
-            raise
-        except (MemoryRevisionError, *MEMORY_STORE_ACQUISITION_ERRORS):
-            raise
-        except (MemoryStoreWriteError, OSError, ValueError) as exc:
-            raise CorrectionRefused('correction_failed', str(exc), refused=False) from exc
-    if expected is None:
-        expected = reviewed_targets(store, target_ids, reviewed, replacement_revision=replacement_revision)
+        replacement, expected = _resolve_replacement(store, checked, request, reviewed, replacement_revision, now=now)
+    else:
+        replacement, expected = None, _reviewed_targets(store, target_ids, reviewed, replacement_revision=replacement_revision)
 
-    shared = dict(
-        expected_revisions=expected, reason=reason, winner_created=winner_created, author=author,
-        citations=citations, reason_citations=reason_citations,
-        corpus_resolver=corpus_resolver_for((*citations, *reason_citations)), carry_citations=carry_citations,
-        judge_documents=judge_documents,
-    )
+    settled = replace(request, reason=checked.reason, expected_revisions=expected)
     try:
         if merge:
-            result = merge_records(store, target_ids, winner=winner, activate_winner=True, **shared)
+            result = merge_records(store, target_ids, settled, replacement=replacement)
         else:
-            result = supersede_record(store, target_ids[0], winner=winner, activate_winner=winner is not None,
-                                      **shared)
+            result = supersede_record(store, target_ids[0], settled, replacement=replacement)
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError):
         raise
     except MEMORY_STORE_ACQUISITION_ERRORS:
@@ -345,7 +393,6 @@ def apply_correction(
 
 
 __all__ = [
-    'AppliedCorrection', 'CheckedCorrection', 'CorrectionRefused', 'Operation',
-    'apply_correction', 'check_correction', 'check_replacement', 'prepare_replacement', 'replacement_content',
-    'require_citable', 'require_reason', 'require_shape', 'reviewed_targets',
+    'AppliedCorrection', 'CheckedCorrection', 'CorrectionRefused', 'CorrectionRequest', 'Operation', 'Replacement',
+    'apply_correction', 'check_correction', 'replacement_content', 'require_citable', 'require_reason', 'require_shape',
 ]

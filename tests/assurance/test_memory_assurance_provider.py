@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import memory_id
 from tests._helpers.evidence_ids import mem_ref
@@ -318,9 +319,10 @@ def test_forgetting_a_superseded_memory_leaves_a_coherent_store(tmp_path) -> Non
         now = datetime.now(UTC)
         target = store.remember('The interval is daily.', now=now).record
         winner = store.remember('The interval is weekly.', now=now, _pending_winner_for=target.id).record
-        supersede_record(store, target.id, reason='The schedule changed.', winner=winner,
-                         winner_created=True, activate_winner=True, now=now,
+        supersede_record(store, target.id, CorrectionRequest(
+            reason='The schedule changed.', now=now,
             expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
+        ), replacement=Replacement(winner, created=True, activate=True),
         )
         schedule_forget(config, plan_forget(config, reference=target.id), now=now)
         execute_due_forgets(config, now=now + FORGET_DELAY + timedelta(seconds=1), store=store)

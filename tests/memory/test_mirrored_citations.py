@@ -16,6 +16,7 @@ from daecore.documents.identity import document_id
 from daecore.documents.locators import locator_from_binding
 from daecore.documents.text import normalize_document_text
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
@@ -159,9 +160,11 @@ def test_a_rebuilt_reference_index_holds_exactly_the_rows_its_writers_recorded(t
         store.remember('beta is documented', citations=(cited,))
         stale = store.remember('beta was never documented').record
         supersede_record(
-            store, stale.id, reason='corrected against the note',
-            reason_citations=(CitationInput(mirror.id, source_quote='corrected'),),
-            expected_revisions=reviewed_revisions(store, stale.id),
+            store, stale.id, CorrectionRequest(
+                reason='corrected against the note',
+                reason_citations=(CitationInput(mirror.id, source_quote='corrected'),),
+                expected_revisions=reviewed_revisions(store, stale.id),
+            ),
         )
         citations_sql = 'SELECT * FROM canonical_citations ORDER BY edge_id'
         citation_rows = [tuple(row) for row in store.database._connection().execute(citations_sql)]

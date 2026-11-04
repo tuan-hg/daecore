@@ -212,74 +212,84 @@ def correct_memory(
     text, or retire instead.
     """
     packet = functools.partial(correction_packet, 'correct_memory')
+    problem = _correction_shape_problem(operation, targets, new_content)
+    if problem is not None:
+        return _failed(packet, 'invalid_request', problem)
+    request, refusal = _admit_correction(packet, operation, targets, new_content, reason=correction_reason, model=model,
+                                         citations=citations, reason_citations=reason_citations, ctx=ctx)
+    if refusal is not None:
+        return refusal
+    return _apply(packet, operation, targets, request, new_content=new_content, replacement_revision=replacement_revision)
+
+
+def _correction_shape_problem(operation, targets, new_content) -> str | None:
+    """What this request's shape gets wrong, before anything is read."""
     count = len(targets) if isinstance(targets, list) else 0
     shaped = (count >= 2) if operation == 'merge' else (count == 1)
     if not shaped:
-        return _failed(packet, 'invalid_request', (
-            'merge takes two or more targets; replace or retire one.' if operation == 'merge'
-            else f'{operation} takes exactly one target; merge two or more duplicates.'))
+        return ('merge takes two or more targets; replace or retire one.' if operation == 'merge'
+                else f'{operation} takes exactly one target; merge two or more duplicates.')
     named: dict[str, int] = {}
     for index, target in enumerate(targets):
         if not target.get('id') or not isinstance(target['id'], str):
-            return _failed(packet, 'invalid_request', f'targets[{index}].id must be a non-empty string.')
+            return f'targets[{index}].id must be a non-empty string.'
         # A repeat would drop one of its reviewed revisions unchecked.
         reference = target['id'].strip()
         if reference in named:
-            return _failed(packet, 'invalid_request',
-                           f'targets[{index}].id repeats targets[{named[reference]}].id; name each memory once.')
+            return f'targets[{index}].id repeats targets[{named[reference]}].id; name each memory once.'
         named[reference] = index
-    has_text = isinstance(new_content, str) and bool(new_content.strip())
     if operation == 'retire' and new_content is not None:
-        return _failed(packet, 'invalid_request', 'retire takes no new_content; replace the memory to give it new text.')
-    if operation != 'retire' and not has_text:
-        return _failed(packet, 'invalid_request', f'{operation} needs new_content, the body that takes over.')
-    common = {'new_content': new_content, 'correction_reason': correction_reason, 'model': model,
-              'replacement_revision': replacement_revision, 'citations': citations,
-              'reason_citations': reason_citations, 'ctx': ctx}
-    return _apply(packet, operation, targets, **common)
+        return 'retire takes no new_content; replace the memory to give it new text.'
+    if operation != 'retire' and not (isinstance(new_content, str) and new_content.strip()):
+        return f'{operation} needs new_content, the body that takes over.'
+    return None
 
 
-def _apply(packet, operation, targets, *, new_content, correction_reason, model, replacement_revision,
-           citations, reason_citations, ctx) -> PendingToolResult:
-    """Apply one correction through the memory layer and describe it in the tool's reply."""
+def _admit_correction(packet, operation, targets, new_content, *, reason, model, citations, reason_citations, ctx):
+    """The request this call makes, or its refusal, before the store is opened."""
     from daecore.memory.correction_request import (
         CorrectionRefused,
-        apply_correction,
+        CorrectionRequest,
         require_citable,
         require_reason,
     )
-    from daecore.memory.records.citations import CitationError
 
+    merge = operation == 'merge'
     try:
-        require_reason(correction_reason, merge=operation == 'merge')
-    except CorrectionRefused as refusal:
-        return _failed(packet, refusal.code, str(refusal), refused=refusal.refused)
+        require_reason(reason, merge=merge)
+    except CorrectionRefused as refused:
+        return None, _failed(packet, refused.code, str(refused), refused=refused.refused)
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
-        return refusal
+        return None, refusal
     carry = citations is None
     citations, refusal = _admit_citations(packet, citations, name='citations')
     if refusal is not None:
-        return refusal
+        return None, refusal
     reason_citations, refusal = _admit_citations(
         packet, None if reason_citations is None else list(reason_citations), name='reason_citations')
     if refusal is not None:
-        return refusal
+        return None, refusal
     try:
-        require_citable(citations, new_content, merge=operation == 'merge')
-    except CorrectionRefused as refusal:
-        return _failed(packet, refusal.code, str(refusal), refused=refusal.refused)
+        require_citable(citations, new_content, merge=merge)
+    except CorrectionRefused as refused:
+        return None, _failed(packet, refused.code, str(refused), refused=refused.refused)
+    return CorrectionRequest(
+        reason=reason, expected_revisions={target['id']: target['memory_revision'] for target in targets},
+        author=mutation_author(ctx, model), citations=citations, reason_citations=reason_citations,
+        carry_citations=carry, corpus_resolver_for=corpus_citation_resolver, judge_documents=judge_document_citations,
+    ), None
 
-    author = mutation_author(ctx, model)
+
+def _apply(packet, operation, targets, request, *, new_content, replacement_revision) -> PendingToolResult:
+    """Apply one correction through the memory layer and describe it in the tool's reply."""
+    from daecore.memory.correction_request import CorrectionRefused, apply_correction
+    from daecore.memory.records.citations import CitationError
+
     store = get_context().memory_store()
     try:
-        applied = apply_correction(
-            store, operation, [target['id'] for target in targets],
-            {target['id']: target['memory_revision'] for target in targets},
-            new_content=new_content, reason=correction_reason, replacement_revision=replacement_revision,
-            citations=citations, reason_citations=reason_citations, carry_citations=carry, author=author,
-            corpus_resolver_for=corpus_citation_resolver, judge_documents=judge_document_citations,
-        )
+        applied = apply_correction(store, operation, [target['id'] for target in targets], request,
+                                   new_content=new_content, replacement_revision=replacement_revision)
     except CorrectionRefused as refusal:
         return _failed(packet, refusal.code, str(refusal), refused=refusal.refused)
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError) as exc:
@@ -448,6 +458,56 @@ def _note_handle_problem(operation, note_id, note_revision, *, reviewing) -> str
     return f"{operation} needs the note's note_id and current note_revision."
 
 
+def _note_target_refusal(packet, target, memory_id: str):
+    """Why this memory takes no note, once its identity is settled."""
+    from daecore.memory.correction import is_annotate_denied
+
+    if target is None:
+        return _failed(packet, 'not_found', f"memory record {memory_id!r} not found.")
+    if is_annotate_denied(target):
+        return _failed(packet, 'source_anchored', (
+            f"`{memory_id}` is corpus-anchored "
+            f"({target.origin.value}) — its content re-syncs from a source "
+            "document, so an annotation would be lost on reindex. Cite the "
+            "source from a note on owned memory instead."
+        ), refused=True)
+    return None
+
+
+def _write_note(packet, store, memory_id: str, operation, *, content, note_id, note_revision, author, expected):
+    """Add, edit or withdraw one note and describe the result."""
+    from daecore.memory.annotation_writes import (
+        annotate_record,
+        edit_annotation,
+        withdraw_annotation,
+    )
+    from daecore.memory.correction import CorrectionError
+    from daecore.memory.records.annotations import AnnotationError
+
+    try:
+        if operation == 'add':
+            result = annotate_record(store, memory_id, content=content, author=author, expected_revisions=expected)
+        elif operation == 'edit':
+            result = edit_annotation(
+                store, memory_id, note_id=note_id.strip(), note_revision=note_revision.strip(),
+                content=content, author=author, expected_revisions=expected,
+            )
+        else:
+            result = withdraw_annotation(store, memory_id, note_id=note_id.strip(),
+                                         note_revision=note_revision.strip(), expected_revisions=expected)
+    except (AnnotationError, MemoryWriteTimeError) as exc:
+        return _failed_from(packet, exc, notes=getattr(exc, 'notes', ()))
+    except MEMORY_STORE_ACQUISITION_ERRORS:
+        raise
+    except (CorrectionError, MemoryStoreWriteError, OSError) as e:
+        return _failed(packet, 'correction_failed', str(e), refused=False)
+    return _finish(packet, outcome=result['outcome'],
+                   memory_revision=result['memory_revisions'][memory_id],
+                   note_id=result['note_id'],
+                   note_revision=result['note_revision'],
+                   active_notes=result['annotation_count'])
+
+
 def _annotation_request_problem(id, operation, content, names, note_id, note_revision, *, reviewing) -> str | None:
     """What this request's shape gets wrong, before anything is read."""
     if not id or not isinstance(id, str):
@@ -556,13 +616,6 @@ def annotate_memory(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.annotation_writes import (
-        annotate_record,
-        edit_annotation,
-        withdraw_annotation,
-    )
-    from daecore.memory.correction import CorrectionError, is_annotate_denied
-    from daecore.memory.records.annotations import AnnotationError
 
     packet = annotation_packet
     reviewing = operation == 'acknowledge' or (operation == 'withdraw' and names is not None)
@@ -586,44 +639,13 @@ def annotate_memory(
     target_memory_id = prepared.target_memory_ids[0]
     note_content = prepared.content
     packet = functools.partial(packet, memory_id=target_memory_id)
-    target = store.get(target_memory_id)
-    if target is None:
-        return _failed(packet, 'not_found', f"memory record {target_memory_id!r} not found.")
-    if is_annotate_denied(target):
-        return _failed(packet, 'source_anchored', (
-            f"`{target_memory_id}` is corpus-anchored "
-            f"({target.origin.value}) — its content re-syncs from a source "
-            "document, so an annotation would be lost on reindex. Cite the "
-            "source from a note on owned memory instead."
-        ), refused=True)
+    refusal = _note_target_refusal(packet, store.get(target_memory_id), target_memory_id)
+    if refusal is not None:
+        return refusal
 
     author = mutation_author(ctx, model)
-    expected = {target_memory_id: memory_revision}
-
     if reviewing:
         return _change_name_reviews(packet, store, target_memory_id, memory_revision=memory_revision, names=names,
                                     reason=note_content, withdraw=operation == 'withdraw', author=author)
-    try:
-        if operation == 'add':
-            result = annotate_record(store, target_memory_id, content=note_content, author=author,
-                                     expected_revisions=expected)
-        elif operation == 'edit':
-            result = edit_annotation(
-                store, target_memory_id, note_id=note_id.strip(), note_revision=note_revision.strip(),
-                content=note_content, author=author, expected_revisions=expected,
-            )
-        else:
-            result = withdraw_annotation(store, target_memory_id, note_id=note_id.strip(),
-                                         note_revision=note_revision.strip(), expected_revisions=expected)
-    except (AnnotationError, MemoryWriteTimeError) as exc:
-        return _failed_from(packet, exc, notes=getattr(exc, 'notes', ()))
-    except MEMORY_STORE_ACQUISITION_ERRORS:
-        raise
-    except (CorrectionError, MemoryStoreWriteError, OSError) as e:
-        return _failed(packet, 'correction_failed', str(e), refused=False)
-
-    return _finish(packet, outcome=result['outcome'],
-                   memory_revision=result['memory_revisions'][target_memory_id],
-                   note_id=result['note_id'],
-                   note_revision=result['note_revision'],
-                   active_notes=result['annotation_count'])
+    return _write_note(packet, store, target_memory_id, operation, content=note_content, note_id=note_id,
+                       note_revision=note_revision, author=author, expected={target_memory_id: memory_revision})

@@ -15,6 +15,7 @@ from daecore.memory import index_projection
 from daecore.memory.citation_lookup import incoming_citations as _incoming_citations
 from daecore.memory.citation_lookup import reason_citation_page
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.citations import (
     CitationInput,
     record_citations,
@@ -100,16 +101,21 @@ def _memories(store):
     replaced = _remember(store, 'Rollback restores a snapshot.')
     # One reason cites a file and a memory at once.
     supersede_record(
-        store, replaced.id, reason='The rollback notes say generation.', winner=winner,
-        reason_citations=(_cite('docs/rollback.md', 'Restore the last generation.'), CitationInput(noted.id)),
-        corpus_resolver=_resolve,
-        expected_revisions=reviewed_revisions(store, replaced.id, winner=winner),
+        store, replaced.id, CorrectionRequest(
+            reason='The rollback notes say generation.',
+            reason_citations=(_cite('docs/rollback.md', 'Restore the last generation.'), CitationInput(noted.id)),
+            corpus_resolver_for=lambda _citations: _resolve,
+            expected_revisions=reviewed_revisions(store, replaced.id, winner=winner),
+        ), replacement=Replacement(winner),
     )
     retired = _remember(store, 'An old claim about deploys.', _cite('docs/deploy.md'))
     supersede_record(
-        store, retired.id, reason='No longer true.',
-        reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),), corpus_resolver=_resolve,
-        expected_revisions=reviewed_revisions(store, retired.id),
+        store, retired.id, CorrectionRequest(
+            reason='No longer true.',
+            reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
+            corpus_resolver_for=lambda _citations: _resolve,
+            expected_revisions=reviewed_revisions(store, retired.id),
+        ),
     )
     return retired
 
@@ -271,9 +277,11 @@ def test_a_reverted_correction_s_reason_no_longer_supports_its_replacement(tmp_p
 def test_moved_reason_is_found_without_a_projected_memory_and_still_requires_unique_resolution(tmp_path, store):
     retired = _remember(store, 'A claim retired using the deploy file.')
     supersede_record(
-        store, retired.id, reason='Wrong.', corpus_resolver=_resolve,
-        reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
-        expected_revisions=reviewed_revisions(store, retired.id),
+        store, retired.id, CorrectionRequest(
+            reason='Wrong.', corpus_resolver_for=lambda _citations: _resolve,
+            reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
+            expected_revisions=reviewed_revisions(store, retired.id),
+        ),
     )
     moved = 'docs/moved.md'
     with closing(_index(tmp_path / 'index.db', store, {moved: DEPLOY})) as conn:
@@ -305,8 +313,9 @@ def test_retired_relocated_citers_are_filtered_before_the_examination_limit(tmp_
         conn.commit()
         _write(conn, 'docs/moved.md', DEPLOY)
         for record in records:
-            supersede_record(store, record.id, reason='No longer applies.',
-                expected_revisions=reviewed_revisions(store, record.id),
+            supersede_record(store, record.id, CorrectionRequest(
+                reason='No longer applies.', expected_revisions=reviewed_revisions(store, record.id),
+            ),
             )
         page, after, examined = incoming_citations(
             store, conn, _doc('docs/moved.md'), visible_scopes=(WS,), consent={}, limit=100, examine=8,
@@ -359,16 +368,20 @@ def test_a_pure_retirement_s_reason_stays_with_the_record_it_retired(tmp_path, s
 def test_only_the_correction_that_stands_gives_its_reason(tmp_path, store):
     record = _remember(store, 'A claim retired twice.')
     first = supersede_record(
-        store, record.id, reason='Wrong.', corpus_resolver=_resolve,
-        reason_citations=(_cite('docs/deploy.md', 'Rebuild the index before every deploy.'),),
-        expected_revisions=reviewed_revisions(store, record.id),
+        store, record.id, CorrectionRequest(
+            reason='Wrong.', corpus_resolver_for=lambda _citations: _resolve,
+            reason_citations=(_cite('docs/deploy.md', 'Rebuild the index before every deploy.'),),
+            expected_revisions=reviewed_revisions(store, record.id),
+        ),
     )
     first_reason = store.database.correction_events(first['correction_id'])[0].metadata['reason_citations'][0]['edge_id']
     revert_correction(store, first['correction_id'])
     second = supersede_record(
-        store, record.id, reason='Wrong again.', corpus_resolver=_resolve,
-        reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
-        expected_revisions=reviewed_revisions(store, record.id),
+        store, record.id, CorrectionRequest(
+            reason='Wrong again.', corpus_resolver_for=lambda _citations: _resolve,
+            reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
+            expected_revisions=reviewed_revisions(store, record.id),
+        ),
     )
     reasons = {
         event.metadata['correction_id']: event.metadata['reason_citations'][0]['edge_id']
@@ -411,9 +424,11 @@ def test_a_page_reads_the_reasons_of_the_memories_it_examines_only(tmp_path, sto
     for number in range(12):
         retired = _remember(store, f'Old deploy claim {number}.')
         supersede_record(
-            store, retired.id, reason='Wrong.', corpus_resolver=_resolve,
-            reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
-            expected_revisions=reviewed_revisions(store, retired.id),
+            store, retired.id, CorrectionRequest(
+                reason='Wrong.', corpus_resolver_for=lambda _citations: _resolve,
+                reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
+                expected_revisions=reviewed_revisions(store, retired.id),
+            ),
         )
     read = []
     from daecore.memory.canonical.database import CanonicalDatabase
@@ -500,13 +515,17 @@ def test_reason_pages_read_only_selected_events_and_deduplicate_merge_evidence(s
     winner = _remember(store, 'The corrected account of installation.')
     targets = [_remember(store, f'Old account {number}.') for number in range(10)]
     for target in targets[:8]:
-        supersede_record(store, target.id, winner=winner, reason='The guide corrects this.',
-                         reason_citations=(_cite('docs/deploy.md'),), corpus_resolver=_resolve,
+        supersede_record(store, target.id, CorrectionRequest(
+            reason='The guide corrects this.', reason_citations=(_cite('docs/deploy.md'),),
+            corpus_resolver_for=lambda _citations: _resolve,
             expected_revisions=reviewed_revisions(store, target.id, winner=winner),
+        ), replacement=Replacement(winner),
         )
-    merge_records(store, [target.id for target in targets[8:]], winner=winner, reason='The guide combines these.',
-                  reason_citations=(_cite('docs/deploy.md'),), corpus_resolver=_resolve,
+    merge_records(store, [target.id for target in targets[8:]], CorrectionRequest(
+        reason='The guide combines these.', reason_citations=(_cite('docs/deploy.md'),),
+        corpus_resolver_for=lambda _citations: _resolve,
         expected_revisions=reviewed_revisions(store, [target.id for target in targets[8:]], winner=winner),
+    ), replacement=Replacement(winner),
     )
     expected = {entry['edge_id'] for event in _supersessions(store) for entry in event.metadata['reason_citations']}
     assert len(expected) == 9
@@ -543,9 +562,11 @@ def test_holds_hide_reason_evidence_before_paging_and_release_restores_the_looku
 
     winner = _remember(store, 'Combined conclusion.')
     targets = [_remember(store, f'Obsolete conclusion {number}.') for number in range(2)]
-    merge_records(store, [target.id for target in targets], winner=winner, reason='Combined from evidence.',
-                  reason_citations=(_cite('docs/deploy.md'),), corpus_resolver=_resolve,
+    merge_records(store, [target.id for target in targets], CorrectionRequest(
+        reason='Combined from evidence.', reason_citations=(_cite('docs/deploy.md'),),
+        corpus_resolver_for=lambda _citations: _resolve,
         expected_revisions=reviewed_revisions(store, [target.id for target in targets], winner=winner),
+    ), replacement=Replacement(winner),
     )
     conn = store.database._connection()
 
@@ -578,9 +599,10 @@ def test_erasure_scrubs_citation_selectors_and_cleans_deleted_record_and_event_o
     support = _remember(store, 'Evidence to be erased.')
     survivor = _remember(store, 'A surviving conclusion.', CitationInput(support.id))
     retired = _remember(store, 'An obsolete conclusion.')
-    supersede_record(store, retired.id, winner=survivor, reason='Evidence corrected it.',
-                     reason_citations=(CitationInput(support.id),),
+    supersede_record(store, retired.id, CorrectionRequest(
+        reason='Evidence corrected it.', reason_citations=(CitationInput(support.id),),
         expected_revisions=reviewed_revisions(store, retired.id, winner=survivor),
+    ), replacement=Replacement(survivor),
     )
     conn = store.database._connection()
     assert conn.execute('SELECT COUNT(*) FROM canonical_citations WHERE target_id=?', (support.id,)).fetchone()[0] == 2
@@ -595,9 +617,11 @@ def test_erasure_scrubs_citation_selectors_and_cleans_deleted_record_and_event_o
                            add=(_cite('docs/deploy.md'),), corpus_resolver=_resolve,
         memory_revision=store.observe(survivor.id).memory_revision,
     )
-    supersede_record(store, survivor.id, reason='Retired using the guide.',
-                     reason_citations=(_cite('docs/deploy.md'),), corpus_resolver=_resolve,
+    supersede_record(store, survivor.id, CorrectionRequest(
+        reason='Retired using the guide.', reason_citations=(_cite('docs/deploy.md'),),
+        corpus_resolver_for=lambda _citations: _resolve,
         expected_revisions=reviewed_revisions(store, survivor.id),
+    ),
     )
     assert conn.execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 2
     with store._locked():

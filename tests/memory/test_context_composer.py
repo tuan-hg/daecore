@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
@@ -322,9 +323,10 @@ class ContextComposerTests:
         now = datetime(2026, 6, 25, tzinfo=UTC)
         old = store.remember("Web portal port is 3001 outdated value", now=now).record
         new = store.remember("Web portal port is 3000 current value", now=now).record
-        supersede_record(store, old.id, reason="Port corrected to 3000.",
-                         winner=new, winner_created=True, now=now,
+        supersede_record(store, old.id, CorrectionRequest(
+            reason="Port corrected to 3000.", now=now,
             expected_revisions=reviewed_revisions(store, old.id, winner=new, winner_created=True),
+        ), replacement=Replacement(new, created=True),
         )
         hits = [MemorySearchHit(record=store.get(mid), score=.8, reasons=['hybrid=.8'],
             memory_revision=store.observe(mid).memory_revision, read_facts=observed_facts(store, mid),

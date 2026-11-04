@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.classifier_inputs import input_digest
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.evidence_inspection import (
     InspectionOptions,
     StaleEvidenceReference,
@@ -212,10 +213,10 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
     result = supersede_record(
         store,
         original.id,
-        reason='corrected by test',
-        winner=winner,
-        author=MemoryAuthor(client='operator'),
-        expected_revisions=reviewed_revisions(store, original.id, winner=winner),
+        CorrectionRequest(
+            reason='corrected by test', author=MemoryAuthor(client='operator'),
+            expected_revisions=reviewed_revisions(store, original.id, winner=winner),
+        ), replacement=Replacement(winner),
     )
     assert result['mode'] == 'replace'
 
@@ -637,8 +638,10 @@ def test_a_successor_this_read_may_not_show_is_neither_named_nor_counted(tmp_pat
     original = _remember_typed(store, 'stale durable claim', ['decision'])
     winner = _remember_typed(store, 'current durable claim', ['decision'])
     with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
-        supersede_record(store, original.id, reason='corrected by test', winner=winner,
-                         expected_revisions=reviewed_revisions(store, original.id, winner=winner))
+        supersede_record(store, original.id, CorrectionRequest(
+            reason='corrected by test',
+            expected_revisions=reviewed_revisions(store, original.id, winner=winner),
+        ), replacement=Replacement(winner))
     options = InspectionOptions(include_bodies=True)
     visible = inspect_evidence(original.id, store=store, options=options)
     assert visible['retirement']['replaced_by'] == winner.id

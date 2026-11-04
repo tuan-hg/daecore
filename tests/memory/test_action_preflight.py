@@ -17,6 +17,7 @@ from daecore.memory.action_preflight import (
 )
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import merge_records, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.annotations import active_annotations
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.coordinates import Attention
@@ -193,7 +194,9 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
         authority=Authority.CANONICAL_STORE,
         effect=Effect.MUTATE,
     ):
-        supersede_record(store, target.id, reason="the interval changed", expected_revisions=reviewed_revisions(store, target.id))
+        supersede_record(store, target.id, CorrectionRequest(
+            reason="the interval changed", expected_revisions=reviewed_revisions(store, target.id),
+        ))
     prepared = _prepared(
         prepare_memory_action(
             MemoryActionIntent.ANNOTATE,
@@ -382,9 +385,8 @@ def test_merge_still_requires_review_of_changed_workspace_attribution(tmp_path: 
         merge_records(
             store,
             list(prepared.target_memory_ids),
-            expected_revisions=reviewed,
-            reason=prepared.correction_reason or "",
-            winner=winner,
+            CorrectionRequest(expected_revisions=reviewed, reason=prepared.correction_reason or ""),
+            replacement=Replacement(winner),
         )
 
 

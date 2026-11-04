@@ -6,6 +6,7 @@ import pytest
 
 from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.cancellation import Cancellation
 from daecore.memory.records.correction_occurrences import read_occurrence
 from tests._helpers.erasure import seal_erasure
@@ -22,9 +23,10 @@ def _decision(store, *, created=True):
     if created:
         winner = store.remember('The accidental replacement.', _pending_winner_for=target.id, now=_AT).record
     result = supersede_record(
-        store, target.id, reason='An original correction reason is not a cancellation descriptor.',
-        winner=winner, winner_created=created, activate_winner=created, now=_AT,
-        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=created),
+        store, target.id, CorrectionRequest(
+            reason='An original correction reason is not a cancellation descriptor.', now=_AT,
+            expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=created),
+        ), replacement=Replacement(winner, created=created, activate=created) if winner is not None else None,
     )
     occurrence = read_occurrence(store.database.correction_events(result['correction_id']))
     decision = Cancellation.capture(occurrence, canceled_at=_AT + timedelta(seconds=1))

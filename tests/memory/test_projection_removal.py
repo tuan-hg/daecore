@@ -8,6 +8,7 @@ import pytest
 from daecore.inference.model.registry import embed_model_fingerprint
 from daecore.memory.consent import NativeConsentError, consent_state
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.index_projection import converge_projection, project_record
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.coordinates import Origin
@@ -60,9 +61,10 @@ def _pending_record(store, config, kind, projected):
                                     (record.id,)).fetchone()[0] == 1
     if kind == 'retired':
         # Retiring before publication produces a real retired upsert.
-        supersede_record(store, record.id, reason='The rule no longer applies.',
-                         now=record.created_at + timedelta(seconds=1),
+        supersede_record(store, record.id, CorrectionRequest(
+            reason='The rule no longer applies.', now=record.created_at + timedelta(seconds=1),
             expected_revisions=reviewed_revisions(store, record.id),
+        ),
         )
         record = store.get(record.id)
         assert not record.is_current

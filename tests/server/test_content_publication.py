@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.publication import preparation_scope
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.store import MemoryStore
@@ -29,9 +30,10 @@ def prepared(tmp_path):
     with closing(MemoryStore(config)) as store:
         a = store.remember('Use port 3001.', now=_AT).record
         b = store.remember('The accidental replacement must not escape.', _pending_winner_for=a.id, now=_AT).record
-        correction = supersede_record(store, a.id, winner=b, winner_created=True, activate_winner=True,
-                                       reason='An accidental replacement.', now=_AT,
-                                       expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=True))
+        correction = supersede_record(store, a.id, CorrectionRequest(
+            reason='An accidental replacement.', now=_AT,
+            expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=True),
+        ), replacement=Replacement(b, created=True, activate=True))
         body = json.dumps({'tool': 'inspect', 'content': b.content, 'padding': 'x' * (1024 * 1024 + 1)})
         replacement = json.dumps({'tool': 'inspect', 'ok': False, 'code': 'content_publication_changed'})
         with preparation_scope(config, store):

@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 
 from daecore.memory.canonical.database import CanonicalDatabase
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
 from daecore.retrieval.selection import ChunkSelection
@@ -189,8 +190,10 @@ def test_a_correction_during_scoring_retries_without_returning_the_retired_body(
             def rerank(self, _query, passages):
                 calls.append(list(passages))
                 if len(calls) == 1:
-                    supersede_record(store, old.id, reason='The interval changed.', winner=winner,
+                    supersede_record(store, old.id, CorrectionRequest(
+                        reason='The interval changed.',
                         expected_revisions=reviewed_revisions(store, old.id, winner=winner),
+                    ), replacement=Replacement(winner),
                     )
                 return [1.0] * len(passages)
 

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.correction import merge_records, revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.read_facts import MemoryRead
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -20,9 +21,10 @@ def _save(store, text):
 
 def _replace(store, target, winner, reason, *, day=1):
     winner = store.get(winner.id)
-    return supersede_record(store, target.id, winner=winner, reason=reason,
-                            now=NOW + timedelta(days=day),
-                            expected_revisions=reviewed_revisions(store, target.id, winner=winner))
+    return supersede_record(store, target.id, CorrectionRequest(
+        reason=reason, now=NOW + timedelta(days=day),
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner),
+    ), replacement=Replacement(winner))
 
 
 def test_current_route_and_each_reason_are_independent(store):
@@ -73,9 +75,10 @@ def test_canceled_detour_does_not_look_like_an_effective_correction(store):
 def test_wide_merge_relationships_are_exact_and_pageable_without_bodies(store):
     winner = _save(store, 'Combined conclusion.')
     targets = [_save(store, f'Prior conclusion {index}.') for index in range(41)]
-    merged = merge_records(store, [record.id for record in targets], winner=winner, reason='One shared decision.',
-                           now=NOW + timedelta(days=1),
-                           expected_revisions=reviewed_revisions(store, [r.id for r in targets], winner=winner))
+    merged = merge_records(store, [record.id for record in targets], CorrectionRequest(
+        reason='One shared decision.', now=NOW + timedelta(days=1),
+        expected_revisions=reviewed_revisions(store, [r.id for r in targets], winner=winner),
+    ), replacement=Replacement(winner))
     with store.database.query_snapshot() as reader:
         read = MemoryRead(reader)
         record = reader.get_record(winner.id)

@@ -8,6 +8,7 @@ import pytest
 from daecore.config import load_config
 from daecore.memory.canonical.erasure_ledger import ErasureAuthority
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.store import MemoryStore
@@ -26,19 +27,23 @@ def _canceled_source(homes, tmp_path, *, disposition='created'):
         created = disposition in {'created', 'nested'}
         b = (store.remember('Use port 3002.', _pending_winner_for=a.id if created else None, now=at).record
              if disposition != 'none' else None)
-        first = supersede_record(store, a.id, winner=b, winner_created=created, activate_winner=created,
-                                  reason='An accidental change.', now=at,
-                                  expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=created))
+        first = supersede_record(store, a.id, CorrectionRequest(
+            reason='An accidental change.', now=at,
+            expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=created),
+        ), replacement=Replacement(b, created=created, activate=created) if b is not None else None)
         changes, removed = [first], [b] if created else []
         if disposition == 'reopened':
-            changes = [supersede_record(store, b.id, winner=store.get(a.id), reason='An accidental return.', now=at,
-                                        expected_revisions=reviewed_revisions(store, b.id, winner=store.get(a.id)))]
+            changes = [supersede_record(store, b.id, CorrectionRequest(
+                reason='An accidental return.', now=at,
+                expected_revisions=reviewed_revisions(store, b.id, winner=store.get(a.id)),
+            ), replacement=Replacement(store.get(a.id)))]
             a = b
         elif disposition == 'nested':
             d = store.remember('Use port 3003.', _pending_winner_for=b.id, now=at).record
-            changes.append(supersede_record(store, b.id, winner=d, winner_created=True, activate_winner=True,
-                                            reason='Another accidental change.', now=at,
-                                            expected_revisions=reviewed_revisions(store, b.id, winner=d, winner_created=True)))
+            changes.append(supersede_record(store, b.id, CorrectionRequest(
+                reason='Another accidental change.', now=at,
+                expected_revisions=reviewed_revisions(store, b.id, winner=d, winner_created=True),
+            ), replacement=Replacement(d, created=True, activate=True)))
             removed.append(d)
     old = tmp_path / 'older-source'
     shutil.copytree(homes.source, old)
@@ -118,9 +123,10 @@ def test_normal_export_completes_a_pending_local_cancellation(homes, monkeypatch
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         a = store.remember('Use the established port.').record
         b = store.remember('An accidental port.', _pending_winner_for=a.id).record
-        correction = supersede_record(store, a.id, winner=b, winner_created=True, activate_winner=True,
-                                        reason='An accident.',
-                                        expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=True))
+        correction = supersede_record(store, a.id, CorrectionRequest(
+            reason='An accident.',
+            expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=True),
+        ), replacement=Replacement(b, created=True, activate=True) if b is not None else None)
 
         def fail(name):
             if name == 'correction-cancel-intent-committed':

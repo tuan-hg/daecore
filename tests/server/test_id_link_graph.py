@@ -7,6 +7,7 @@ import pytest
 from daecore.documents.identity import document_id, heading_id
 from daecore.documents.outline import outline_document
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.index_projection import project_record
 from daecore.memory.policy import consented_source_ids, indexed_memory_selection
 from daecore.memory.records.coordinates import Origin
@@ -123,7 +124,7 @@ def test_retirement_requires_history_and_never_redirects_or_rewrites_a_mention(w
     target = store.remember('An earlier claim.').record
     source = store.remember(f'About {target.id}').record
     project(conn, source)
-    supersede_record(store, target.id, reason='No longer applies.', expected_revisions=reviewed_revisions(store, target.id))
+    supersede_record(store, target.id, CorrectionRequest(reason='No longer applies.', expected_revisions=reviewed_revisions(store, target.id)))
     current, _ = walk(conn, store, source.id, direction='outgoing', mentions=True)
     history, _ = walk(conn, store, source.id, direction='outgoing', mentions=True, history=True)
     assert set(current) == {source.id}

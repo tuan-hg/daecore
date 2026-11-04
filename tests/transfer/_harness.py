@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.processes import kill_process_tree
@@ -865,13 +866,11 @@ class TransferHomes:
                     winner = store.remember(replacement).record
                     supersede_record(
                         store, record_id,
-                        reason='corrected on the source',
-                        winner=winner,
-                        winner_created=True,
-                        activate_winner=True,
-                        author=MemoryAuthor(client='test-runtime'),
-                        reason_citations=reason_citations,
-                        expected_revisions=reviewed_revisions(store, record_id, winner=winner, winner_created=True),
+                        CorrectionRequest(
+                            reason='corrected on the source', author=MemoryAuthor(client='test-runtime'),
+                            reason_citations=reason_citations,
+                            expected_revisions=reviewed_revisions(store, record_id, winner=winner, winner_created=True),
+                        ), replacement=Replacement(winner, created=True, activate=True),
                     )
                     return winner.id
             finally:

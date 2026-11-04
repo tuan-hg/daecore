@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.correction_state import current_memory_state, resolve_successor
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
@@ -122,8 +123,7 @@ def test_the_state_of_a_retired_memory_names_the_correction_that_retired_it(stor
     from tests._helpers.memory_revisions import reviewed_revisions
 
     record = store.remember('A claim that later changed.').record
-    correction = supersede_record(store, record.id, reason='The evidence moved.',
-                                  expected_revisions=reviewed_revisions(store, record.id))
+    correction = supersede_record(store, record.id, CorrectionRequest(reason='The evidence moved.', expected_revisions=reviewed_revisions(store, record.id)))
     state = current_memory_state(store.database, store.observe(record.id))
     assert (state['correction_id'], state['reason'], state['correction_action']) == (
         correction['correction_id'], 'The evidence moved.', 'applied',

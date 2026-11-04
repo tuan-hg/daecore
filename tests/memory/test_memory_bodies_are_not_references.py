@@ -19,6 +19,7 @@ from daecore.memory.canonical.reference_cleanup import (
     scrub_record_references,
 )
 from daecore.memory.canonical.reference_index import rebuild_reference_index
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY
 from tests._helpers.annotations import make_annotation
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -94,9 +95,10 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
             expected_revisions=reviewed_revisions(store, source.id),
         )
         retired = store.remember('Earlier claim.').record
-        supersede_record(store, retired.id, reason='Evidence corrects this.',
-                         reason_citations=(CitationInput(target.id),),
+        supersede_record(store, retired.id, CorrectionRequest(
+            reason='Evidence corrects this.', reason_citations=(CitationInput(target.id),),
             expected_revisions=reviewed_revisions(store, retired.id),
+        ),
         )
         conn = store.database._connection()
         sql = 'SELECT owner_kind, owner_id, owner, target_id FROM durable_reference_index'

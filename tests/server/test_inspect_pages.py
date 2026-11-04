@@ -10,6 +10,7 @@ import pytest
 from daecore.documents.identity import document_id, heading_id
 from daecore.documents.outline import outline_document
 from daecore.memory.correction import merge_records
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
 from daecore.storage.index import connections
@@ -116,8 +117,10 @@ def test_exact_document_lookup_ignores_search_scope(served):
 def _family(store, contents):
     winner = store.remember('The consolidated statement for inspection.').record
     targets = [store.remember(content).record for content in contents]
-    merge_records(store, [record.id for record in targets], winner=winner, reason='Consolidate related statements.',
+    merge_records(store, [record.id for record in targets], CorrectionRequest(
+        reason='Consolidate related statements.',
         expected_revisions=reviewed_revisions(store, [record.id for record in targets], winner=winner),
+    ), replacement=Replacement(winner),
     )
     return winner, targets
 

@@ -13,6 +13,7 @@ import pytest
 
 import daecore.server.tools.correction as server_tools_correction
 import daecore.server.tools.recall as server_tools_recall
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.evidence_ids import corp_ref, corr_ref, mem_ref, shown
@@ -795,8 +796,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                     internal_operation_type=INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
                     authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE,
                 ):
-                    supersede_record(store, target.id, reason='another correction won the race',
+                    supersede_record(store, target.id, CorrectionRequest(
+                        reason='another correction won the race',
                         expected_revisions=reviewed_revisions(store, target.id),
+                    ),
                     )
             with ThreadPoolExecutor(max_workers=1) as writer:
                 writer.submit(concurrent_retirement).result(timeout=5)
@@ -821,8 +824,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         from daecore.memory.correction import supersede_record
         store = self._fresh_store()
         rec = store.remember('Port is 3001.').record
-        supersede_record(store, rec.id, reason='retire it',
-            expected_revisions=reviewed_revisions(store, rec.id),
+        supersede_record(store, rec.id, CorrectionRequest(reason='retire it', expected_revisions=reviewed_revisions(store, rec.id)),
         )  # target now retired
 
         before = len(self._fresh_store()._database.read_records())
@@ -848,10 +850,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         store = self._fresh_store()
         rec = store.remember('Port is 3001.').record
 
-        def _selective(store_, mid, **kwargs):
+        def _selective(store_, mid, request, **kwargs):
             if mid == rec.id:
                 raise CorrectionError('simulated concurrent retire of target')
-            return real_supersede(store_, mid, **kwargs)
+            return real_supersede(store_, mid, request, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _selective):
             result = _text(server_tools_correction.correct_memory(model='claude-test',
@@ -880,10 +882,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         store = self._fresh_store()
         target = store.remember('Port is 3001.').record
 
-        def _fail_on_target(store_, mid, **kwargs):
+        def _fail_on_target(store_, mid, request, **kwargs):
             if mid == target.id:
                 raise CorrectionError('simulated crash before the flip')
-            return real_supersede(store_, mid, **kwargs)
+            return real_supersede(store_, mid, request, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
             r1 = _text(server_tools_correction.correct_memory(model='claude-test',
@@ -925,10 +927,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         target = store.remember('Port is 3001.').record
         bystander = store.remember('Port is 3000.').record  # independent, good
 
-        def _fail_on_target(store_, mid, **kwargs):
+        def _fail_on_target(store_, mid, request, **kwargs):
             if mid == target.id:
                 raise CorrectionError('simulated concurrent retire of target')
-            return real_supersede(store_, mid, **kwargs)
+            return real_supersede(store_, mid, request, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
             result = _text(server_tools_correction.correct_memory(model='claude-test',
@@ -961,7 +963,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         observed = {}
 
         def _capture(*_args, **kwargs):
-            observed['winner_created'] = kwargs['winner_created']
+            observed['created'] = kwargs['replacement'].created
             raise CorrectionError('stop after creation verdict')
 
         with mock.patch.object(store, 'get', side_effect=_hide_preflight_once), mock.patch(
@@ -976,7 +978,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             ))
 
         assert json.loads(result)['outcome'] == 'error'
-        assert not observed['winner_created']
+        assert not observed['created']
 
     def test_similarity_match_cannot_become_a_supersession_winner(self):
         from daecore.memory.records.contracts import memory_id
@@ -1012,10 +1014,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         store = self._fresh_store()
         target = store.remember('Port is 3001.').record
 
-        def _oserror_on_target(store_, mid, **kwargs):
+        def _oserror_on_target(store_, mid, request, **kwargs):
             if mid == target.id:
                 raise OSError('disk full during commit')
-            return real_supersede(store_, mid, **kwargs)
+            return real_supersede(store_, mid, request, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _oserror_on_target):
             result = _text(server_tools_correction.correct_memory(model='claude-test',
@@ -1123,7 +1125,7 @@ class MergeToolTests(_CorrectionToolCase):
         observed = {}
 
         def _capture(*_args, **kwargs):
-            observed['winner_created'] = kwargs['winner_created']
+            observed['created'] = kwargs['replacement'].created
             raise CorrectionError('stop after creation verdict')
 
         with mock.patch.object(store, 'get', side_effect=_hide_preflight_once), mock.patch(
@@ -1138,7 +1140,7 @@ class MergeToolTests(_CorrectionToolCase):
             ))
 
         assert json.loads(result)['outcome'] == 'error'
-        assert not observed['winner_created']
+        assert not observed['created']
 
     def test_similarity_match_cannot_become_a_merge_winner(self):
         from daecore.memory.records.contracts import memory_id
@@ -1261,7 +1263,7 @@ class ReopenedWinnerTests(_CorrectionToolCase):
         from daecore.memory.correction import supersede_record
         store = self._fresh_store()
         inactive = store.remember('The cache database is memcached.').record
-        supersede_record(store, inactive.id, reason='replace it', expected_revisions=reviewed_revisions(store, inactive.id))
+        supersede_record(store, inactive.id, CorrectionRequest(reason='replace it', expected_revisions=reviewed_revisions(store, inactive.id)))
         target = store.remember('The cache database is redis.').record
 
         result = _text(server_tools_correction.correct_memory(model='claude-test',
@@ -1281,7 +1283,7 @@ class ReopenedWinnerTests(_CorrectionToolCase):
         from daecore.memory.correction import supersede_record
         store = self._fresh_store()
         inactive = store.remember('Consolidated fact about rails.').record
-        supersede_record(store, inactive.id, reason='replace it', expected_revisions=reviewed_revisions(store, inactive.id))
+        supersede_record(store, inactive.id, CorrectionRequest(reason='replace it', expected_revisions=reviewed_revisions(store, inactive.id)))
         a = store.remember('Fragment A.').record
         b = store.remember('Fragment B.').record
 
@@ -1310,7 +1312,7 @@ class ReopenedWinnerTests(_CorrectionToolCase):
         a = store.remember('Fragment A.').record
         b = store.remember('Fragment B.').record
 
-        def _fail_once(store_, target_ids, **kwargs):
+        def _fail_once(store_, target_ids, request, **kwargs):
             raise CorrectionError('simulated crash after the hidden mint')
 
         with mock.patch('daecore.memory.correction.merge_records', _fail_once):

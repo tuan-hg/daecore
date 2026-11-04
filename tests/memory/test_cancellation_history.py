@@ -8,6 +8,7 @@ import pytest
 
 from daecore.memory.action_preflight import MemoryActionIntent, prepare_memory_action
 from daecore.memory.correction import CorrectionError, revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import correction_state_conflicts
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.citations import CitationInput
@@ -31,9 +32,11 @@ def test_canceled_reason_and_quotes_leave_only_bound_history(store, tmp_path, mo
         _REMOVED, _pending_winner_for=a.id if mode == 'created' else None, now=_AT,
     ).record
     result = supersede_record(
-        store, a.id, winner=b, winner_created=mode == 'created', activate_winner=mode == 'created',
-        reason=_REMOVED, reason_citations=(CitationInput(evidence.id, source_quote=_REMOVED),), now=_AT,
-        expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=mode == 'created'),
+        store, a.id, CorrectionRequest(
+            reason=_REMOVED, reason_citations=(CitationInput(evidence.id, source_quote=_REMOVED),),
+            now=_AT,
+            expected_revisions=reviewed_revisions(store, a.id, winner=b, winner_created=mode == 'created'),
+        ), replacement=Replacement(b, created=mode == 'created', activate=mode == 'created') if b is not None else None,
     )
     correction = result['correction_id']
     prior = store.database.correction_events(correction)[0]

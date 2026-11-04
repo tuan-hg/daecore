@@ -12,6 +12,7 @@ from pydantic import TypeAdapter
 from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.storage.index import chunk_projection, connections, model_policy
@@ -192,8 +193,9 @@ def test_failed_later_support_lookup_keeps_independently_known_warning(served, m
     tools, base, store = served
     evidence = store.remember('The installer evidence was superseded.').record
     memory = _remember(store, base, 'The installer depends on that evidence.', CitationInput(evidence.id))
-    supersede_record(store, evidence.id, reason='The requirement changed.',
-                     expected_revisions=reviewed_revisions(store, evidence.id))
+    supersede_record(store, evidence.id, CorrectionRequest(
+        reason='The requirement changed.', expected_revisions=reviewed_revisions(store, evidence.id),
+    ))
 
     def unavailable(*_args, **_kwargs):
         raise RuntimeError('The later source-support lookup failed.')
@@ -260,7 +262,9 @@ def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(serv
                 if row['type'] == 'links_to' and row['direction'] == 'in'}
     assert incoming == {shown(source) for source in sources}
     for source in sources:
-        supersede_record(store, source, reason='Old reference retired.', expected_revisions=reviewed_revisions(store, source))
+        supersede_record(store, source, CorrectionRequest(
+            reason='Old reference retired.', expected_revisions=reviewed_revisions(store, source),
+        ))
     new = _remember(store, base, f'New installer context still names {target}.')
     replay = shown_packet(tools['correct_memory'](**arguments))
     assert replay['ok'] and replay['retry']['replayed'], replay

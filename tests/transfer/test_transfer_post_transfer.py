@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import (
@@ -172,12 +173,10 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                 winner = store.remember(replacement).record
                 result = supersede_record(
                     store, second,
-                    reason='sharpened on the new device',
-                    winner=winner,
-                    winner_created=True,
-                    activate_winner=True,
-                    author=MemoryAuthor(client='test-runtime'),
-                    expected_revisions=reviewed_revisions(store, second, winner=winner, winner_created=True),
+                    CorrectionRequest(
+                        reason='sharpened on the new device', author=MemoryAuthor(client='test-runtime'),
+                        expected_revisions=reviewed_revisions(store, second, winner=winner, winner_created=True),
+                    ), replacement=Replacement(winner, created=True, activate=True),
                 )
                 assert store.get(second).superseded_by == winner.id
                 assert store.get(winner.id).is_current
@@ -200,12 +199,10 @@ def test_converted_memory_takes_every_owned_correction_and_lifecycle_action(
                 merged = merge_records(
                     store,
                     [first, extra.id],
-                    reason='consolidated after the move',
-                    winner=merge_winner,
-                    winner_created=True,
-                    activate_winner=True,
-                    author=MemoryAuthor(client='test-runtime'),
-                    expected_revisions=reviewed_revisions(store, [first, extra.id], winner=merge_winner, winner_created=True),
+                    CorrectionRequest(
+                        reason='consolidated after the move', author=MemoryAuthor(client='test-runtime'),
+                        expected_revisions=reviewed_revisions(store, [first, extra.id], winner=merge_winner, winner_created=True),
+                    ), replacement=Replacement(merge_winner, created=True, activate=True),
                 )
                 assert merged['winner_id'] == memory_id(winner_body)
                 assert store.get(first).superseded_by == merged['winner_id']

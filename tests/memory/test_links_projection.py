@@ -17,6 +17,7 @@ from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.store import MemoryStore
@@ -235,8 +236,9 @@ def test_canonical_link_revision_follows_committed_links_not_projection_or_label
     )
     cited = store.database.links_revision(())
     assert cited > annotated
-    supersede_record(store, record.id, reason='This claim has been withdrawn.',
-        expected_revisions=reviewed_revisions(store, record.id),
+    supersede_record(store, record.id, CorrectionRequest(
+        reason='This claim has been withdrawn.', expected_revisions=reviewed_revisions(store, record.id),
+    ),
     )
     assert store.database.links_revision(()) > cited
 

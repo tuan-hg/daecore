@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.cli.commands.retrieval.search import cmd_search
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.retrieval.contracts import RetrievalResponse
 from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.memory_store import store_config
@@ -101,8 +102,10 @@ def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_auth
     with closing(MemoryStore(store_config(tmp_path), encryption_key=b'r' * 32)) as store:
         prior = store.remember('Original wording.', now=at).record
         winner = store.remember('Corrected wording.', now=at + timedelta(seconds=1)).record
-        supersede_record(store, prior.id, winner=winner, reason='Corrected.', now=at + timedelta(seconds=2),
+        supersede_record(store, prior.id, CorrectionRequest(
+            reason='Corrected.', now=at + timedelta(seconds=2),
             expected_revisions=reviewed_revisions(store, prior.id, winner=winner),
+        ), replacement=Replacement(winner),
         )
         payload = inspect_evidence(winner.id, store=store)
     rendered = render_inspection_markdown(payload)
@@ -245,8 +248,10 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     with closing(MemoryStore(store_config(tmp_path))) as store:
         at = datetime(2026, 10, 22, 2, 52, tzinfo=UTC)
         record = store.remember('An evening memory.', now=at).record
-        correction = supersede_record(store, record.id, reason='An accidental retirement.', now=at,
-                                       expected_revisions=reviewed_revisions(store, record.id))
+        correction = supersede_record(store, record.id, CorrectionRequest(
+            reason='An accidental retirement.', now=at,
+            expected_revisions=reviewed_revisions(store, record.id),
+        ))
         revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=1))
         inspection = inspect_evidence(record.id, store=store)
     # A memory carried from another device names when it was first and last seen there.
@@ -296,9 +301,11 @@ def test_available_correction_details_use_the_same_local_date_as_the_required_su
     with closing(MemoryStore(store_config(tmp_path))) as store:
         winner = store.remember('The consolidated installer decision.', now=at).record
         priors = [store.remember(f'Prior installer decision {number}.', now=at).record for number in range(5)]
-        merge_records(store, [record.id for record in priors], winner=winner, reason='One supported decision.',
-                      now=at + timedelta(seconds=1), expected_revisions=reviewed_revisions(
-                          store, [record.id for record in priors], winner=winner))
+        merge_records(store, [record.id for record in priors], CorrectionRequest(
+            reason='One supported decision.', now=at + timedelta(seconds=1),
+            expected_revisions=reviewed_revisions(
+                          store, [record.id for record in priors], winner=winner),
+        ), replacement=Replacement(winner))
         inspection = inspect_evidence(winner.id, store=store)
     _evening(monkeypatch)
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',

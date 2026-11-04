@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from tests._helpers.evidence_ids import shown
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.replies import rendered
@@ -13,8 +14,10 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def _retire(store, target, *, winner=None):
-    return supersede_record(store, target.id, reason='The old policy stopped applying.', winner=winner,
-                            expected_revisions=reviewed_revisions(store, target.id, winner=winner))
+    return supersede_record(store, target.id, CorrectionRequest(
+        reason='The old policy stopped applying.',
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner),
+    ), replacement=Replacement(winner) if winner is not None else None)
 
 
 def test_refusal_and_inspection_offer_the_same_token_and_identical_retry_replays_adoption(served):

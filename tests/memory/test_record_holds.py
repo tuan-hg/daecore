@@ -15,6 +15,7 @@ from daecore.memory.canonical.record_holds import (
     payload_sha256,
     release_hold,
 )
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.schema import (
@@ -342,8 +343,9 @@ def test_a_released_retired_record_is_not_projected_as_current(tmp_path) -> None
     with _scope():
         store = MemoryStore(store_config(tmp_path))
         record = store.remember('A claim later retired.').record
-        supersede_record(store, record.id, reason='It no longer holds.',
-                         expected_revisions=reviewed_revisions(store, record.id))
+        supersede_record(store, record.id, CorrectionRequest(
+            reason='It no longer holds.', expected_revisions=reviewed_revisions(store, record.id),
+        ))
         conn = store.database._connection()
         with store._locked():
             _hold_from_a_prior_runtime(conn, record.id)

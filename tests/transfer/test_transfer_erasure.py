@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from tests.transfer._harness import DESTINATION_USER
 
 
@@ -85,10 +86,14 @@ def test_withholding_an_intermediate_keeps_the_surviving_chain_and_its_recovery_
     at = utc_now() - timedelta(minutes=5)
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         a, b, c = [store.remember(text, now=at).record for text in ('Route A.', 'Route B.', 'Route C.')]
-        first = supersede_record(store, a.id, winner=b, reason='First change.', now=at + timedelta(minutes=1),
-                                 expected_revisions=reviewed_revisions(store, a.id, winner=b))
-        supersede_record(store, b.id, winner=c, reason='Second change.', now=at + timedelta(minutes=2),
-                         expected_revisions=reviewed_revisions(store, b.id, winner=c))
+        first = supersede_record(store, a.id, CorrectionRequest(
+            reason='First change.', now=at + timedelta(minutes=1),
+            expected_revisions=reviewed_revisions(store, a.id, winner=b),
+        ), replacement=Replacement(b))
+        supersede_record(store, b.id, CorrectionRequest(
+            reason='Second change.', now=at + timedelta(minutes=2),
+            expected_revisions=reviewed_revisions(store, b.id, winner=c),
+        ), replacement=Replacement(c))
     homes.seal_destination_erasure(b.id, b.incarnation_id, succession=TERMINAL_SUCCESSION)
 
     outcome, _sent = homes.receive()
@@ -150,8 +155,10 @@ def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_c
             store.database.commit_record_events([a], [event])
         else:
             b = store.remember('Intermediate absent from the transferred source.', now=at).record
-            supersede_record(store, a.id, winner=b, reason='First correction.', now=at + timedelta(minutes=1),
-                             expected_revisions=reviewed_revisions(store, a.id, winner=b))
+            supersede_record(store, a.id, CorrectionRequest(
+                reason='First correction.', now=at + timedelta(minutes=1),
+                expected_revisions=reviewed_revisions(store, a.id, winner=b),
+            ), replacement=Replacement(b))
             store.database.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0,
                                         retained_successions={b.id: hint.as_proof()})
             assert store.get(a.id).succession == hint

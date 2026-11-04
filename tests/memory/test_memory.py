@@ -7,6 +7,7 @@ from unittest import mock
 
 import pytest
 
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.records.lifecycle import SHORT_DORMANCY, Attention, TierMode
@@ -182,8 +183,10 @@ def test_remember_refuses_an_exact_inactive_revision(tmp_path) -> None:
     content = 'A corrected statement must not be reaffirmed while inactive.'
     with _store(tmp_path) as store:
         record = store.remember(content).record
-        supersede_record(store, record.id, reason='the statement is no longer true',
+        supersede_record(store, record.id, CorrectionRequest(
+            reason='the statement is no longer true',
             expected_revisions=reviewed_revisions(store, record.id),
+        ),
         )
         before = store.get(record.id).to_dict()
 

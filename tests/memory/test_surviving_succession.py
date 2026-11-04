@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.correction import CurrentReplacementRequiredError, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import correction_state_conflicts, resolve_successor
 from daecore.memory.forget import FORGET_DELAY, execute_due_forgets, plan_forget, schedule_forget
 from daecore.memory.records.succession import (
@@ -26,9 +27,10 @@ _NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
 
 
 def _replace(store, old, new, minute):
-    return supersede_record(store, old.id, winner=new, reason='The configuration changed.',
-                            now=_NOW + timedelta(minutes=minute),
-                            expected_revisions=reviewed_revisions(store, old.id, winner=new))
+    return supersede_record(store, old.id, CorrectionRequest(
+        reason='The configuration changed.', now=_NOW + timedelta(minutes=minute),
+        expected_revisions=reviewed_revisions(store, old.id, winner=new),
+    ), replacement=Replacement(new))
 
 
 def test_scheduled_erasure_preserves_a_later_predecessors_current_successor(tmp_path):

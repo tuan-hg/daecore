@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.server import packets
 from daecore.server.rendering import ReplyView
 from tests._helpers.evidence_ids import shown
@@ -160,11 +161,14 @@ def test_reason_citations_keep_their_event_owner_and_known_problem_when_referenc
     tools, _base, store = served
     evidence, prior, winner = [store.remember(text).record for text in (
         'The measured evidence contains detailed source wording.', 'An earlier installer choice.', 'A later installer choice.')]
-    operation = supersede_record(store, prior.id, winner=winner, reason='Measured requirement.',
-                                 reason_citations=(CitationInput(evidence.id),),
-                                 expected_revisions=reviewed_revisions(store, prior.id, winner=winner))
-    supersede_record(store, evidence.id, reason='The evidence no longer applies.',
-                     expected_revisions=reviewed_revisions(store, evidence.id))
+    operation = supersede_record(store, prior.id, CorrectionRequest(
+        reason='Measured requirement.', reason_citations=(CitationInput(evidence.id),),
+        expected_revisions=reviewed_revisions(store, prior.id, winner=winner),
+    ), replacement=Replacement(winner))
+    supersede_record(store, evidence.id, CorrectionRequest(
+        reason='The evidence no longer applies.',
+        expected_revisions=reviewed_revisions(store, evidence.id),
+    ))
     result = tools['inspect'](id=winner.id)
     packet, view = serialized(result)
     baseline, adaptive = _read(packet, view, automatic=False), rendered(result)

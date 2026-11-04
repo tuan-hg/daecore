@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.continuity_provenance import (
     CONTINUITY_NATIVE_RECORDS_KEY,
@@ -68,9 +69,10 @@ def test_unknown_absorption_shape_cannot_hide_later_author_work(store, canonical
 
     target = store.remember('The earlier policy.').record
     winner = store.remember('The independently saved policy.', author=MemoryAuthor(workspace_id='ws-original')).record
-    correction = supersede_record(store, target.id, winner=winner, reason='An accidental correction.',
-                                   author=MemoryAuthor(workspace_id='ws-correction'),
-                                   expected_revisions=reviewed_revisions(store, target.id, winner=winner))
+    correction = supersede_record(store, target.id, CorrectionRequest(
+        reason='An accidental correction.', author=MemoryAuthor(workspace_id='ws-correction'),
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner),
+    ), replacement=Replacement(winner))
     store.database.commit_record_events([store.get(winner.id)], [MemoryEvent(
         record_id=winner.id, event_type=MemoryEventType.REINFORCED,
         metadata={CONTINUITY_NATIVE_RECORDS_KEY: 1, 'lifecycle_credit': False, **change},

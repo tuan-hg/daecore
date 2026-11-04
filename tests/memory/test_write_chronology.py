@@ -6,6 +6,7 @@ import pytest
 
 from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.records.schema import format_time
 from daecore.memory.store import MemoryStore
@@ -98,8 +99,9 @@ def test_removing_the_last_citation_does_not_erase_its_time_fence(store):
 
 def test_revert_cannot_rewrite_a_period_from_before_its_correction(store):
     target = store.remember('A claim later retired.', now=EARLY).record
-    correction = supersede_record(store, target.id, reason='No longer correct.', now=LATE,
-        expected_revisions=reviewed_revisions(store, target.id),
+    correction = supersede_record(store, target.id, CorrectionRequest(
+        reason='No longer correct.', now=LATE, expected_revisions=reviewed_revisions(store, target.id),
+    ),
     )
     before = store.get(target.id).to_dict(), len(store.list_events())
     with pytest.raises(ValueError, match='clock'):
@@ -111,12 +113,15 @@ def test_retirement_checks_event_time_at_fractional_second_precision(store):
     created_at = EARLY + timedelta(microseconds=1)
     target = store.remember('A local retirement must follow creation.', now=created_at).record
     with pytest.raises(ValueError, match='clock'):
-        supersede_record(store, target.id, reason='Too early.', now=EARLY,
-            expected_revisions=reviewed_revisions(store, target.id),
+        supersede_record(store, target.id, CorrectionRequest(
+            reason='Too early.', now=EARLY, expected_revisions=reviewed_revisions(store, target.id),
+        ),
         )
     assert store.get(target.id).is_current
-    supersede_record(store, target.id, reason='Correct instant.', now=created_at + timedelta(microseconds=1),
+    supersede_record(store, target.id, CorrectionRequest(
+        reason='Correct instant.', now=created_at + timedelta(microseconds=1),
         expected_revisions=reviewed_revisions(store, target.id),
+    ),
     )
     assert store.get(target.id).invalid_at == created_at + timedelta(microseconds=1)
 
@@ -200,8 +205,9 @@ def test_pending_replacement_checks_its_target_before_saving_anything(store):
 def test_suggested_candidate_clock_does_not_block_independent_creation(store, retired):
     candidate = store.remember('A later-dated candidate.', now=LATE).record
     if retired:
-        supersede_record(store, candidate.id, reason='Retired.', now=LATE,
-            expected_revisions=reviewed_revisions(store, candidate.id),
+        supersede_record(store, candidate.id, CorrectionRequest(
+            reason='Retired.', now=LATE, expected_revisions=reviewed_revisions(store, candidate.id),
+        ),
         )
     before = store.get(candidate.id).to_dict()
     store.configure_similar_memory_probe(threshold=0.9, probe=lambda _content: [(candidate.id, 1.0)])

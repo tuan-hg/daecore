@@ -14,6 +14,7 @@ from daecore.memory import index_projection
 from daecore.memory.annotation_writes import annotate_record, edit_annotation
 from daecore.memory.consent import consent_state
 from daecore.memory.correction import merge_records, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
@@ -159,7 +160,9 @@ def test_unprojected_retirements_do_not_consume_incoming_link_pages(world, store
         record = store.remember(f'Obsolete note {number}: [guide](docs/guide.md).').record
         index_projection.project_record(conn, record, [0.25] * DIMENSIONS)
         conn.commit()
-        supersede_record(store, record.id, reason='No longer applies.', expected_revisions=reviewed_revisions(store, record.id))
+        supersede_record(store, record.id, CorrectionRequest(
+            reason='No longer applies.', expected_revisions=reviewed_revisions(store, record.id),
+        ))
     after = _shown(_walk(conn, store, 'docs/guide.md', direction='incoming', limits=limits))
     assert after == before
 
@@ -232,7 +235,7 @@ def test_a_stale_citation_is_counted_never_followed(world, store):
 def test_retirement_makes_an_owned_citation_stale_in_both_directions(world, store):
     conn, memories = world
     target, citer = memories['first'].id, memories['citer'].id
-    supersede_record(store, target, reason='No longer applies.', expected_revisions=reviewed_revisions(store, target))
+    supersede_record(store, target, CorrectionRequest(reason='No longer applies.', expected_revisions=reviewed_revisions(store, target)))
     for root, direction in ((target, 'incoming'), (citer, 'outgoing')):
         pages = _walk(conn, store, root, direction=direction, history=True)
         assert set(_items(pages)) == {root}
@@ -244,11 +247,15 @@ def test_history_labels_each_correction_even_when_the_winner_already_existed(wor
     winner = store.remember('The consolidated account already exists.').record
     merged = [store.remember(f'Fragment {number} of the old account.').record for number in range(2)]
     replaced = store.remember('A separate mistaken account.').record
-    merge_records(store, [record.id for record in merged], winner=winner, reason='Combine these fragments.',
+    merge_records(store, [record.id for record in merged], CorrectionRequest(
+        reason='Combine these fragments.',
         expected_revisions=reviewed_revisions(store, [record.id for record in merged], winner=winner),
+    ), replacement=Replacement(winner),
     )
-    supersede_record(store, replaced.id, winner=winner, reason='Use the existing account.',
+    supersede_record(store, replaced.id, CorrectionRequest(
+        reason='Use the existing account.',
         expected_revisions=reviewed_revisions(store, replaced.id, winner=winner),
+    ), replacement=Replacement(winner),
     )
     expected = {record.id: 'merge' for record in merged} | {replaced.id: 'replace'}
     assert set(_items(_walk(conn, store, winner.id, direction='incoming'))) == {winner.id}
@@ -269,8 +276,10 @@ def test_history_walk_preserves_an_erased_intermediates_route_without_inventing_
     conn, _memories = world
     a, b, c = [store.remember(text).record for text in ('Route starts here.', 'Removed intermediate.', 'Surviving successor.')]
     for prior, winner in ((a, b), (b, c)):
-        supersede_record(store, prior.id, winner=winner, reason='Configuration changed.',
-                         expected_revisions=reviewed_revisions(store, prior.id, winner=winner))
+        supersede_record(store, prior.id, CorrectionRequest(
+            reason='Configuration changed.',
+            expected_revisions=reviewed_revisions(store, prior.id, winner=winner),
+        ), replacement=Replacement(winner))
     store.database.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0)
     for root, direction, reached in ((a.id, 'outgoing', c.id), (c.id, 'incoming', a.id)):
         items = _items(_walk(conn, store, root, direction=direction, history=True))
@@ -300,10 +309,12 @@ def test_a_readoption_link_is_distinct_from_the_original_retirement(world, store
 
     conn, _memories = world
     a, b = [store.remember(text).record for text in ('Original policy.', 'Later policy.')]
-    supersede_record(store, a.id, winner=b, reason='Use the later policy.',
-                     expected_revisions=reviewed_revisions(store, a.id, winner=b))
-    supersede_record(store, b.id, reason='Neither policy applies now.',
-                     expected_revisions=reviewed_revisions(store, b.id))
+    supersede_record(store, a.id, CorrectionRequest(
+        reason='Use the later policy.', expected_revisions=reviewed_revisions(store, a.id, winner=b),
+    ), replacement=Replacement(b))
+    supersede_record(store, b.id, CorrectionRequest(
+        reason='Neither policy applies now.', expected_revisions=reviewed_revisions(store, b.id),
+    ))
     review = review_retirement(store.database, a.id)
     result = store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The original policy applies again.'))
     for root, direction, reached in ((b.id, 'outgoing', a.id), (a.id, 'incoming', b.id)):
@@ -510,8 +521,9 @@ def test_hidden_evidence_changes_nothing_a_page_shows_while_narrowing_or_withdra
     assert hidden.id in _items(_walk(conn, store, guide, consent=ADMITTED))
     widened = _items(_walk(conn, store, guide, workspaces=(WS, OTHER)))
     assert _doc('docs/elsewhere.md', workspace=OTHER) in widened
-    supersede_record(store, memories['same_words'].id, reason='Withdrawn.',
-        expected_revisions=reviewed_revisions(store, memories['same_words'].id),
+    supersede_record(store, memories['same_words'].id, CorrectionRequest(
+        reason='Withdrawn.', expected_revisions=reviewed_revisions(store, memories['same_words'].id),
+    ),
     )
     assert memories['same_words'].id not in _items(_walk(conn, store, guide))
 
@@ -856,8 +868,10 @@ def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_pat
         assert [item.item for item in first.items] == [root.id, withdrawn.id, middle.id]
         assert first.cursor
         if withdrawal == 'retire':
-            supersede_record(store, withdrawn.id, reason='This step is no longer evidence.',
+            supersede_record(store, withdrawn.id, CorrectionRequest(
+                reason='This step is no longer evidence.',
                 expected_revisions=reviewed_revisions(store, withdrawn.id),
+            ),
             )
         elif withdrawal == 'hold':
             from daecore.memory.canonical.record_holds import PayloadFailure, create_hold

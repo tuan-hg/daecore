@@ -8,6 +8,7 @@ import pytest
 
 from daecore.config import load_config
 from daecore.memory.correction import CorrectionDependencyError, revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import correction_state_conflicts
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType
@@ -25,9 +26,10 @@ def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         at = utc_now()
         original, winner = [store.remember(body, now=at).record for body in ('The earlier policy.', 'The later policy.')]
-        correction = supersede_record(store, original.id, winner=winner, reason='The policy changed.',
-                                       now=at,
-                                       expected_revisions=reviewed_revisions(store, original.id, winner=winner))
+        correction = supersede_record(store, original.id, CorrectionRequest(
+            reason='The policy changed.', now=at,
+            expected_revisions=reviewed_revisions(store, original.id, winner=winner),
+        ), replacement=Replacement(winner))
         source = {record.id: record for record in store.list_records(include_inactive=True)}
         assert correction_state_conflicts(source, store.list_events()) == set()
         ordered_ids = [event.event_id for event in store.list_events()]
@@ -49,8 +51,10 @@ def test_transfer_cannot_make_undo_safe_by_dropping_a_later_deliberate_save(home
         original = store.remember('The original procedure.').record
         replacement = store.remember('The replacement procedure.', _pending_winner_for=original.id).record
         correction = supersede_record(
-            store, original.id, winner=replacement, winner_created=True, activate_winner=True,
-            reason='The original correction.', expected_revisions=reviewed_revisions(store, original.id),
+            store, original.id, CorrectionRequest(
+                reason='The original correction.',
+                expected_revisions=reviewed_revisions(store, original.id),
+            ), replacement=Replacement(replacement, created=True, activate=True),
         )
         store.remember(replacement.content)
         with pytest.raises(CorrectionDependencyError):
@@ -75,9 +79,10 @@ def test_undo_preserves_an_independent_copy_absorbed_during_transfer(homes, crea
         replacement = store.remember('The independently supported procedure.', author=MemoryAuthor(workspace_id='ws-original'),
                                      _pending_winner_for=original.id if created else None).record
         correction = supersede_record(
-            store, original.id, winner=replacement, winner_created=created, activate_winner=created,
-            reason='The original correction.', author=MemoryAuthor(workspace_id='ws-correction'),
-            expected_revisions=reviewed_revisions(store, original.id, winner=replacement, winner_created=created),
+            store, original.id, CorrectionRequest(
+                reason='The original correction.', author=MemoryAuthor(workspace_id='ws-correction'),
+                expected_revisions=reviewed_revisions(store, original.id, winner=replacement, winner_created=created),
+            ), replacement=Replacement(replacement, created=created, activate=created),
         )
     homes.add_native_records([replacement.content], seeded=seeded)
     homes.prepare_destination()

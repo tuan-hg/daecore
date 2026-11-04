@@ -14,6 +14,7 @@ from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.citations import (
     CitationInput,
     citations_revision_for,
@@ -252,8 +253,9 @@ def graph(served):
     ids.old = _remember(served, 'The port is 3001.')
     ids.cites_old = _remember(served, 'Deploys use the old port.', ids.old)
     ids.new = _remember(served, 'The port is 3000.')
-    supersede_record(served.store, ids.old, reason='The port moved.', winner=served.store.get(ids.new),
-        expected_revisions=reviewed_revisions(served.store, [ids.old, ids.new]),
+    supersede_record(served.store, ids.old, CorrectionRequest(
+        reason='The port moved.', expected_revisions=reviewed_revisions(served.store, [ids.old, ids.new]),
+    ), replacement=Replacement(served.store.get(ids.new)),
     )
     with closing(connections.open_db(served.base)) as conn:
         delete_document(conn, WS, 'docs/notes.md')
@@ -362,8 +364,9 @@ def test_incoming_id_mentions_filter_before_paging_and_ignore_stale_source_revis
     source = _remember(served, f'The installer points to {target[:12]}.')
     assert _listed(served, {'type': 'links_to', 'direction': 'in'}) == {target}
     assert _listed(served, {'type': 'links_to', 'direction': 'out'}) == {source}
-    supersede_record(served.store, source, reason='No longer needed.',
-        expected_revisions=reviewed_revisions(served.store, source),
+    supersede_record(served.store, source, CorrectionRequest(
+        reason='No longer needed.', expected_revisions=reviewed_revisions(served.store, source),
+    ),
     )
     # No projection drain: canonical visibility must win over the old derived edge.
     assert _listed(served, {'type': 'links_to', 'direction': 'in'}) == set()

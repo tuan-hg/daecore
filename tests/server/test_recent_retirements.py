@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.store import MemoryStore
 from daecore.server.packets import activity_packet, reply_body
 from daecore.server.reads.recent_context import recent_context_snapshot
@@ -36,8 +37,10 @@ def recent(tmp_path, native_text_searcher):
 def test_a_pure_retirement_has_its_time_and_reason_and_disappears_on_revert(recent):
     store, read = recent
     record = store.remember('The old claim should not be supplied as current evidence.', now=NOW).record
-    result = supersede_record(store, record.id, reason='This claim was disproved.', now=NOW + timedelta(seconds=1),
+    result = supersede_record(store, record.id, CorrectionRequest(
+        reason='This claim was disproved.', now=NOW + timedelta(seconds=1),
         expected_revisions=reviewed_revisions(store, record.id),
+    ),
     )
     reply = read()
     (item,) = reply['items']
@@ -57,8 +60,10 @@ def test_retirements_page_in_order_alongside_current_activity(recent, monkeypatc
     for index in range(12):
         record = store.remember(f'Retired claim number {index}.', now=NOW).record
         identities.append(shown(record.id))
-        supersede_record(store, record.id, reason=f'Claim {index} was disproved.', now=NOW + timedelta(seconds=index + 1),
+        supersede_record(store, record.id, CorrectionRequest(
+            reason=f'Claim {index} was disproved.', now=NOW + timedelta(seconds=index + 1),
             expected_revisions=reviewed_revisions(store, record.id),
+        ),
         )
     current = store.remember('The current finding.', now=NOW + timedelta(seconds=20)).record
     hydrated = []
@@ -82,12 +87,15 @@ def test_retiring_again_at_the_same_instant_reports_only_the_standing_reason(rec
     store, read = recent
     record = store.remember('A claim with a mistaken first retirement.', now=NOW).record
     at = NOW + timedelta(seconds=1)
-    earlier = supersede_record(store, record.id, reason='The first reason was mistaken.', now=at,
+    earlier = supersede_record(store, record.id, CorrectionRequest(
+        reason='The first reason was mistaken.', now=at,
         expected_revisions=reviewed_revisions(store, record.id),
+    ),
     )
     revert_correction(store, earlier['correction_id'], now=at)
-    supersede_record(store, record.id, reason='The standing reason.', now=at,
-        expected_revisions=reviewed_revisions(store, record.id),
+    supersede_record(store, record.id, CorrectionRequest(
+        reason='The standing reason.', now=at, expected_revisions=reviewed_revisions(store, record.id),
+    ),
     )
     (item,) = read()['items']
     assert item['activity_kind'] == 'retired' and item['reason'] == 'The standing reason.'
@@ -99,8 +107,10 @@ def test_retirements_tied_in_time_use_ids_to_continue_without_repeats(recent):
     for index in range(12):
         record = store.remember(f'A simultaneous retirement {index}.', now=NOW).record
         identities.append(record.id)
-        supersede_record(store, record.id, reason='A common correction.', now=NOW + timedelta(seconds=1),
+        supersede_record(store, record.id, CorrectionRequest(
+            reason='A common correction.', now=NOW + timedelta(seconds=1),
             expected_revisions=reviewed_revisions(store, record.id),
+        ),
         )
     first = read()
     second = read(cursor=first['cursor'])
@@ -110,8 +120,10 @@ def test_retirements_tied_in_time_use_ids_to_continue_without_repeats(recent):
 def test_the_registered_tool_validates_and_renders_a_retirement(served):
     tools, _base, store = served
     record = store.remember('A claim the agent must stop using.', now=NOW).record
-    supersede_record(store, record.id, reason='The source corrected this claim.', now=NOW + timedelta(seconds=1),
+    supersede_record(store, record.id, CorrectionRequest(
+        reason='The source corrected this claim.', now=NOW + timedelta(seconds=1),
         expected_revisions=reviewed_revisions(store, record.id),
+    ),
     )
     (item,) = rendered(tools['recent_context']())['items']
     assert item['id'] == shown(record.id) and item['activity_kind'] == 'retired'
