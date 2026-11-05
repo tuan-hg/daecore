@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,10 +34,7 @@ def _config(tmp_path):
 
 
 def _claude_project_dir_name(project_root):
-    return ''.join(
-        '-' if char in {':', '\\', '/', ' '} else char
-        for char in str(project_root.resolve())
-    )
+    return re.sub(r'[^a-zA-Z0-9]', '-', str(project_root.resolve()))
 
 
 def _reconciliation(

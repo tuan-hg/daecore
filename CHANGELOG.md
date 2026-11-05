@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: Claude Code memory import finds all of it (2026-11-05).** Every Markdown
+  file in a memory folder is now imported; a file outside four filename prefixes
+  used to be skipped with no notice. Import follows `CLAUDE_CONFIG_DIR`, and reads
+  the folder `autoMemoryDirectory` names in Claude's user settings as a source you
+  connect once. A workspace whose path holds a character such as `_` or `.` now
+  keeps its name on the imported memory.
 - **Added: `daecore sources -v` names what it cannot place (2026-11-05).** Each
   agent app's memory folder now has declared rules for what is memory and what
   is left out on purpose. Anything else is listed, including a new Codex store

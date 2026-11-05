@@ -1,13 +1,15 @@
 """Native-memory source discovery, host scanning, and workspace mapping."""
 from __future__ import annotations
 
+import json
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
-from daecore import file_probe
+from daecore import file_probe, file_read
 from daecore.filesystem_walk import (
     TraversalIncompleteError,
     TraversalLimits,
@@ -28,9 +30,11 @@ from daecore.memory.native_providers import (
     provider_for_kind,
     validate_provider_identity,
 )
+from daecore.paths import claude_config_home
 from daecore.workspace.identity import root_key
 
 _ALWAYS_SKIPPED_DIRS = frozenset({'.git', '__pycache__'})
+_MAX_CLAUDE_SETTINGS_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -325,14 +329,13 @@ def refresh_consented_native_memory_sources() -> list[NativeMemorySource]:
 
 
 def _discover_claude_sources(
-    root: Path,
+    projects_root: Path,
     *,
     project_root: Path | None,
     include_empty: bool,
     registry: object | None = None,
     budget: _DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
-    projects_root = root / '.claude' / 'projects'
     if not file_probe.path_is_dir(projects_root):
         return []
     registered_workspaces = _claude_project_workspaces(registry)
@@ -436,8 +439,12 @@ def _store_files(kind: str, root: Path) -> _StoreFiles:
 
 
 def _encode_claude_project_dir(project_root: Path) -> str:
-    text = str(Path(project_root).expanduser().resolve())
-    return ''.join('-' if char in {':', '\\', '/', ' '} else char for char in text)
+    """Claude Code's folder name for a project: every other character becomes a dash.
+
+    Claude shortens names over 200 characters with a hash of its own, so those
+    keep their memory but match no workspace.
+    """
+    return re.sub(r'[^a-zA-Z0-9]', '-', str(Path(project_root).expanduser().resolve()))
 
 
 def _claude_project_workspaces(
@@ -702,13 +709,55 @@ def _discover_claude(
     registry: object | None = None,
     budget: _DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
-    return _discover_claude_sources(
-        root,
+    claude_home = claude_config_home(root)
+    budget = budget or _DiscoveryBudget.production()
+    sources = _discover_claude_sources(
+        claude_home / 'projects',
         project_root=project_root,
         include_empty=include_empty,
         registry=registry,
         budget=budget,
     )
+    custom = None if project_root is not None else _claude_custom_folder(claude_home, root)
+    if (
+        custom is None
+        or not file_probe.path_is_dir(custom)
+        or any(root_key(source.path) == root_key(custom) for source in sources)
+    ):
+        return sources
+    source = refresh_native_memory_source(NativeMemorySource(
+        kind=SOURCE_CLAUDE,
+        path=custom,
+        files=(),
+        # One folder for every project: it belongs to no workspace, and its
+        # consent is its own. The prefix keeps it apart from a project at the
+        # same path, because an encoded absolute path never starts with it.
+        workspace_id=None,
+        consent_key=f'imported:{SOURCE_CLAUDE}:custom-{_encode_claude_project_dir(custom)}',
+    ), budget=budget)
+    return [*sources, source] if source.files or include_empty else sources
+
+
+def _claude_custom_folder(claude_home: Path, user_home: Path) -> Path | None:
+    """Where user settings point Claude's memory, under the rules Claude applies to the value."""
+    try:
+        settings = json.loads(file_read.read_bounded_regular(
+            claude_home / 'settings.json', max_bytes=_MAX_CLAUDE_SETTINGS_BYTES,
+        ))
+    except (OSError, ValueError, RecursionError):
+        return None
+    value = settings.get('autoMemoryDirectory') if isinstance(settings, dict) else None
+    if not isinstance(value, str) or not value or '\0' in value:
+        return None
+    if value.startswith(('~/', '~\\')):
+        below = os.path.normpath(value[2:] or os.curdir)
+        if below == os.curdir or below.split(os.sep)[0] == os.pardir:
+            return None
+        value = os.path.join(user_home, value[2:])
+    folder = os.path.normpath(value).rstrip('/\\')
+    if not os.path.isabs(folder) or len(folder) < 3 or folder.startswith('\\\\'):
+        return None
+    return Path(folder)
 
 
 def _discover_codex(
@@ -755,11 +804,12 @@ def _codex_source(codex_home: Path, name: str) -> NativeMemorySource:
 
 
 def _claude_memory(relative: tuple[str, ...]) -> str | None:
+    """Claude names topic files freely, so every Markdown file but its index is memory."""
     name = relative[-1]
-    for prefix in ('feedback', 'user', 'reference', 'project'):
-        if name.startswith(f'{prefix}_') and name.endswith('.md'):
-            return prefix
-    return None
+    if name == 'MEMORY.md' or not name.lower().endswith('.md'):
+        return None
+    prefix = name.partition('_')[0]
+    return prefix if prefix in ('feedback', 'user', 'reference', 'project') else 'topic'
 
 
 def _codex_memory(relative: tuple[str, ...]) -> str | None:
@@ -768,7 +818,11 @@ def _codex_memory(relative: tuple[str, ...]) -> str | None:
     return None
 
 
-_CLAUDE_STORE = _StoreFiles(_claude_memory, known_files=frozenset({'MEMORY.md'}))
+_CLAUDE_STORE = _StoreFiles(
+    _claude_memory,
+    known_files=frozenset({'.consolidate-lock', 'MEMORY.md'}),
+    known_dirs=frozenset({'proposals'}),
+)
 _CODEX_STORES = {
     'memories': _StoreFiles(
         _codex_memory,

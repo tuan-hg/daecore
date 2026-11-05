@@ -7,6 +7,7 @@ historic false skips in native-import audit runs.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -126,7 +127,7 @@ def test_discovery_reads_only_native_memory_dirs_and_known_files(tmp_path, monke
     (claude_memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
     (claude_memory / 'project_state.md').write_text('Current project state.', encoding='utf-8')
     (claude_memory / 'MEMORY.md').write_text('Index only.', encoding='utf-8')
-    (claude_memory / 'random.md').write_text('Unknown native filename.', encoding='utf-8')
+    (claude_memory / 'debugging.md').write_text('A topic Claude named freely.', encoding='utf-8')
     (claude_memory / 'binary.bin').write_bytes(b'content')
 
     codex_memory = fake_home / '.codex' / 'memories'
@@ -145,6 +146,7 @@ def test_discovery_reads_only_native_memory_dirs_and_known_files(tmp_path, monke
     claude = next(source for source in sources if source.kind == SOURCE_CLAUDE)
     codex = next(source for source in sources if source.kind == SOURCE_CODEX)
     assert {item.basename for item in claude.files} == {
+        'debugging.md',
         'feedback_rules.md',
         'project_state.md',
     }
@@ -1493,6 +1495,9 @@ def test_a_store_names_only_what_its_rules_do_not_cover(tmp_path, monkeypatch):
     (claude_memory / 'drafts').mkdir(parents=True)
     (claude_memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
     (claude_memory / 'MEMORY.md').write_text('Index only.', encoding='utf-8')
+    (claude_memory / '.consolidate-lock').write_text('', encoding='utf-8')
+    (claude_memory / 'proposals').mkdir()
+    (claude_memory / 'proposals' / 'skill.md').write_text('Not memory.', encoding='utf-8')
     (claude_memory / 'notes.txt').write_text('Stray.', encoding='utf-8')
     # A folder counts once, however many files it holds.
     (claude_memory / 'drafts' / 'one.txt').write_text('Stray.', encoding='utf-8')
@@ -1549,3 +1554,125 @@ def test_live_events_follow_the_rules_a_scan_follows(tmp_path, monkeypatch):
     assert not is_importable_native_memory_file(source, codex_memory / 'skills' / 'memory_summary.md')
     assert not is_importable_native_memory_file(source, codex_memory)
     assert not is_importable_native_memory_file(source, tmp_path / 'memory_summary.md')
+
+
+def test_claude_memory_is_every_markdown_file_but_its_index(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    (claude_memory / 'topics').mkdir(parents=True)
+    (claude_memory / 'MEMORY.md').write_text('Index only.', encoding='utf-8')
+    (claude_memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+    (claude_memory / 'debugging.md').write_text('Check the lock first.', encoding='utf-8')
+    (claude_memory / 'topics' / 'api-conventions.md').write_text('Plural paths.', encoding='utf-8')
+
+    (source,) = discover_native_memory_sources(fake_home)
+    _grant_consent(source)
+    report = import_native_memory_sources(_config(tmp_path), [source])
+
+    assert source.prefix_counts == {'feedback': 1, 'topic': 2}
+    assert source.unrecognized == ()
+    assert report.records_imported == 3
+
+
+def test_claude_discovery_follows_its_configuration_directory(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    relocated = tmp_path / 'profile'
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(relocated))
+    moved = relocated / 'projects' / '-tmp-project' / 'memory'
+    moved.mkdir(parents=True)
+    (moved / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+    left_behind = fake_home / '.claude' / 'projects' / '-tmp-other' / 'memory'
+    left_behind.mkdir(parents=True)
+    (left_behind / 'feedback_old.md').write_text('Not this profile.', encoding='utf-8')
+
+    (source,) = discover_native_memory_sources(fake_home)
+
+    assert source.path == moved
+
+
+def test_a_workspace_path_with_punctuation_keeps_its_attribution(tmp_path, monkeypatch):
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    project = tmp_path / 'my_app.v2'
+    project.mkdir()
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-sample', display_name='my_app', root_path=str(project),
+    ))
+    claude_memory = fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'
+    claude_memory.mkdir(parents=True)
+    (claude_memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+
+    (source,) = discover_native_memory_sources(fake_home)
+
+    assert source.workspace_id == 'ws-sample'
+
+
+def _claude_settings(fake_home, text):
+    (fake_home / '.claude').mkdir(exist_ok=True)
+    (fake_home / '.claude' / 'settings.json').write_text(text, encoding='utf-8')
+
+
+def test_claudes_custom_memory_folder_is_a_source_of_its_own(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    custom = fake_home / 'shared-notes'
+    custom.mkdir()
+    (custom / 'debugging.md').write_text('Check the lock first.', encoding='utf-8')
+    project = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    project.mkdir(parents=True)
+    (project / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+    _claude_settings(fake_home, json.dumps({'autoMemoryDirectory': '~/shared-notes'}))
+
+    older, shared = discover_native_memory_sources(fake_home)
+
+    # Earlier project folders keep being read beside the one Claude writes now.
+    assert older.path == project
+    assert shared.path == custom and shared.workspace_id is None
+    assert shared.consent_key != older.consent_key
+    _grant_consent(shared)
+    assert import_native_memory_sources(_config(tmp_path), [shared]).records_imported == 1
+
+
+def test_a_custom_memory_folder_stays_apart_from_a_project_at_the_same_path(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    custom = fake_home / 'shared-notes'
+    custom.mkdir()
+    (custom / 'debugging.md').write_text('Check the lock first.', encoding='utf-8')
+    project = fake_home / '.claude' / 'projects' / _claude_project_dir_name(custom) / 'memory'
+    project.mkdir(parents=True)
+    (project / 'debugging.md').write_text('Use Decimal for money.', encoding='utf-8')
+    _claude_settings(fake_home, json.dumps({'autoMemoryDirectory': '~/shared-notes'}))
+
+    older, shared = discover_native_memory_sources(fake_home)
+
+    assert (older.path, shared.path) == (project, custom)
+    # One consent would give both folders' debugging.md a single identity.
+    assert shared.consent_key != older.consent_key
+    _grant_consent(older)
+    _grant_consent(shared)
+    assert import_native_memory_sources(_config(tmp_path), [older, shared]).records_imported == 2
+
+
+@pytest.mark.parametrize('value', ['notes', '~/', '~/..', '~/../notes', '', 7, None, 'C:'])
+def test_a_custom_memory_folder_claude_would_refuse_is_ignored(tmp_path, monkeypatch, value):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    monkeypatch.chdir(fake_home)
+    (fake_home / 'notes').mkdir()
+    (fake_home / 'notes' / 'debugging.md').write_text('Not a valid target.', encoding='utf-8')
+    (tmp_path / 'notes').mkdir()
+    (tmp_path / 'notes' / 'debugging.md').write_text('Not a valid target.', encoding='utf-8')
+    _claude_settings(fake_home, json.dumps({'autoMemoryDirectory': value}))
+
+    assert discover_native_memory_sources(fake_home) == []
+
+
+def test_unreadable_claude_settings_leave_the_project_folders_working(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    project = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    project.mkdir(parents=True)
+    (project / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+    _claude_settings(fake_home, '{not json')
+
+    (source,) = discover_native_memory_sources(fake_home)
+
+    assert source.path == project

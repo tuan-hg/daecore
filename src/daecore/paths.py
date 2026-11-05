@@ -55,17 +55,18 @@ def codex_config_home() -> Path:
     return Path.home() / ".codex"
 
 
-def claude_config_home() -> Path:
+def claude_config_home(user_home: Path | None = None) -> Path:
     """Claude Code's user configuration directory.
 
-    ``CLAUDE_CONFIG_DIR`` relocates the whole ``~/.claude`` tree.  Keeping
-    that resolution here prevents setup, repair, and cleanup from writing a
-    default-profile file that the active Claude profile never reads.
+    ``CLAUDE_CONFIG_DIR`` relocates the whole ``~/.claude`` tree, memory
+    included.  Keeping that resolution here prevents setup, repair, cleanup and
+    import from using a default-profile path the active Claude profile never
+    reads.
     """
     override = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".claude"
+    return (user_home or Path.home()) / ".claude"
 
 
 def claude_user_mcp_config_path() -> Path:

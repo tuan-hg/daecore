@@ -282,14 +282,14 @@ wording while keeping the connection, edit the original memory file and sync.
 The [approval reference](reference/approvals.md#source-connections) covers scripts
 and JSON output.
 
-Claude Code discovery scans `~/.claude/projects/<encoded-project>/memory/`,
-even when `CLAUDE_CONFIG_DIR` relocates its host configuration. Codex sources come from
-`<CODEX_HOME>/memories/`, defaulting to `~/.codex/memories/`.
-Claude Code imports `feedback_*.md`, `user_*.md`, `reference_*.md` and
-`project_*.md`; Codex imports `memory_summary.md` and `raw_memories.md`.
-Index files such as `MEMORY.md`,
-rollout summaries, skills and extensions are excluded; Daecore does not import
-arbitrary directories as agent memory. `daecore sources -v` shows the actual
+Claude Code discovery scans `projects/<encoded-project>/memory/` under its
+configuration folder, `~/.claude` unless `CLAUDE_CONFIG_DIR` moves it. It also reads
+the folder `autoMemoryDirectory` names in Claude's user settings. That one folder
+holds every project's memory, so it belongs to no workspace and you connect it once.
+Codex sources come from `<CODEX_HOME>/memories/`, defaulting to `~/.codex/memories/`.
+Claude Code imports every Markdown file except its `MEMORY.md` index; Codex imports
+`memory_summary.md` and `raw_memories.md`. Codex rollout summaries, skills and
+extensions are excluded; Daecore does not import arbitrary directories as agent memory. `daecore sources -v` shows the actual
 paths and any unavailable sources. It also names anything in a memory folder that
 Daecore has no rule for, such as a new Codex store folder, which can mean the app
 changed where it keeps memory. Files Daecore leaves out on purpose are not listed.
