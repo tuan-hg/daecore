@@ -79,7 +79,8 @@ def memory_packet(first_recorded=None):
                'lineage': {**correction_facts(record.id, [mem_ref('prior')], 'Fixed', at=_AT.isoformat()),
                            'scope': 'component'},
                'delivered_queries': {'total': 0, 'returned': 0, 'truncated': False, 'rows': []},
-               'expanded_bodies': {mem_ref('prior'): 'Earlier exact body.'}}
+               'expanded_bodies': {mem_ref('prior'): 'Earlier exact body.'},
+               'other_wording': True}
     packet = inspection_result(outcome='served', duration_ms=1, inspection=payload).packet
     packet['notices'] = [{'code': 'test_notice', 'message': 'A meaningful notice.'}]
     return packet
@@ -299,6 +300,7 @@ def test_bodies_are_disclosed_without_loading_them_and_empty_sections_stay_empty
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert 'bodies' in result['more']
     packet['inspection']['lineage'] = None
+    packet['inspection']['other_wording'] = False
     del packet['inspection']['read_facts']['correction']
     packet['inspection']['events'] = {'total': 0, 'returned': 0, 'continuation': None, 'rows': []}
     result = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras())

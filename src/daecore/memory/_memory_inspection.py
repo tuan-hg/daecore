@@ -198,10 +198,11 @@ def _owned_history(store, observation, *, read, state, view: MemoryView) -> dict
         # Lineage pages stay valid while this memory and its relationships are unchanged.
         history['read_state'] = [observation.memory_revision, lineage.pop('membership')]
         history['lineage'] = lineage
+    # Asked of the walk ``bodies`` reads, so the offer cannot differ from what it returns.
     if view.include_bodies:
         history.update(_chain_bodies(store, record, read))
+        history['other_wording'] = bool(history['expanded_bodies'])
     else:
-        # Asked of the walk ``bodies`` reads, so the offer cannot differ from what it returns.
         history['other_wording'] = next(_chain_observations(store, record, read), None) is not None
     return history
 
