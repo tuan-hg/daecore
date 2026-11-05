@@ -45,6 +45,30 @@ def test_current_route_and_each_reason_are_independent(store):
         assert [event['reason'] for event in lineage['events']] == ['First decision.', 'Second decision.']
 
 
+def test_a_summary_says_when_a_chain_goes_further_back(store):
+    a, b, c = [_save(store, text) for text in ('Use port 3001.', 'Use port 3002.', 'Use port 3003.')]
+    _replace(store, a, b, 'First decision.')
+    _replace(store, b, c, 'Second decision.', day=2)
+    with store.database.query_snapshot() as reader:
+        read = MemoryRead(reader)
+        newest = read.facts(reader.observe_record(c.id))['correction']
+        # The summary shows the last step and says more lies behind it.
+        assert [event['replaces'] for event in newest['events']] == [[b.id]]
+        assert newest['older_history'] is True and 'complete' not in newest
+        # A is the oldest, and B's summary already shows that step.
+        assert 'older_history' not in read.facts(reader.observe_record(b.id))['correction']
+        assert 'older_history' not in read.facts(reader.observe_record(a.id))['correction']
+
+
+def test_an_undone_step_is_not_older_history(store):
+    a, b, c = [_save(store, text) for text in ('Port one.', 'Port two.', 'Port three.')]
+    undone = _replace(store, a, b, 'A mistaken decision.')
+    revert_correction(store, undone['correction_id'], now=NOW + timedelta(days=2))
+    _replace(store, b, c, 'The real decision.', day=3)
+    with store.database.query_snapshot() as reader:
+        assert 'older_history' not in MemoryRead(reader).facts(reader.observe_record(c.id))['correction']
+
+
 def test_reused_winner_and_deliberate_return_keep_distinct_decisions(store):
     a, b, c = [_save(store, text) for text in ('First wording.', 'Chosen wording.', 'Third wording.')]
     first = _replace(store, a, b, 'Choose B.')
@@ -83,7 +107,7 @@ def test_wide_merge_relationships_are_exact_and_pageable_without_bodies(store):
         read = MemoryRead(reader)
         record = reader.get_record(winner.id)
         summary = read.summary(record)
-        assert summary['relationships_total'] == 41 and not summary['complete']
+        assert summary['relationships_total'] == 41 and summary['relationships_shown'] < 41
         first = read.lineage(record)
         second = read.lineage(record, after=first['after'])
         assert not first['complete'] and second['complete']

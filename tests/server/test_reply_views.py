@@ -366,7 +366,7 @@ def test_a_correction_whose_replaced_memories_were_forgotten_says_so(surviving, 
     event = result['correction']['events'][0]
     assert result['corrected'] is True and event.get('replaced_forgotten') == shown
     assert event['replaces'] == []  # No current visibility proof exists for metadata-only IDs.
-    assert result['correction']['complete'] is False
+    assert result['correction']['relationships_total'] is None
 
 
 def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creator():

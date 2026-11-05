@@ -1332,7 +1332,6 @@ name a known condition when it changes the answer. `workspaces` (default
 searched in every workspace. `id_prefix` (default all three): `mem_`,
 `imp_`, `corp_`. `recorded_from`, `recorded_to` (default none): inclusive
 YYYY-MM-DD local days; undated passages fall outside a range.
-There is no size or limit argument.
 
 Reading the reply: items 1 to 10 arrive whole and 11 to 20 as excerpts
 of about 500 bytes; any cut is marked `shortened` with `original_chars`,
@@ -1342,16 +1341,15 @@ when it arrived whole; inspect a shortened one first. Every item keeps
 `recorded_at` and `time_basis`: memory save or source-written time,
 a passage's own or document date, else `first_indexed`. A replacement keeps
 `first_recorded_at`; `corrected` and `correction` name what it replaced
-and why; `annotations` (only with notes): `total`, dated `items` shown,
-`hint` if some are cut.
+and why, `older_history` that more lies further back; `annotations` (only
+with notes): `total`, dated `items` shown, `hint` if some are cut.
 `support` flags a citation whose source `changed`, is `gone` or probably
 `moved`, with its edge id, repair tool and tokens (`more`: further flags;
 `unavailable`: support could not be checked): check the source, then
 repair the citation or correct the claim. `support.names` lists up to five
-distinct names seen after saving and missing for at least 24 hours of
-complete workspace scans, with missing dates, exact `total` and a `details`
-inspection call. Truncated previews are marked. This never changes ranking
-or proves the claim wrong; check current code before correcting.
+names missing from complete workspace scans for at least 24 hours, with
+dates, exact `total` and a `details` inspection call. This never changes
+ranking or proves the claim wrong; check current code before correcting.
 `links` names a memory's
 `cites` and `links_to`, `file_links` the links in a passage's file.
 `workspace` and `origin_workspaces` name origins, not where an item
@@ -1363,8 +1361,8 @@ empty result does not prove absence.
 Refusals: a query over about 80 words (`query_too_long`): shorten it to
 one question; past 4,000 characters it is `invalid_request`. An unknown
 argument such as `limit` is rejected before the search with the
-accepted arguments listed: drop it. An unknown workspace: use a name the
-refusal lists; a malformed or reversed date range: correct it. When
+accepted arguments listed: drop it. An unknown workspace or a malformed
+or reversed date range: correct it as the refusal says. When
 search is busy or still starting, the refusal is `retryable`: retry
 shortly. Every refusal says whether a retry can help and, where one
 exists, the `action` to take.

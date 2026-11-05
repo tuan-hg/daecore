@@ -81,7 +81,7 @@ def test_required_correction_facts_outlive_the_optional_target_but_not_the_deliv
     before = deepcopy(bundle)
     result = packaged(bundle)
     assert len(result['items']) == 20
-    assert all(item['corrected'] and item['correction']['complete'] for item in result['items'])
+    assert all(item['corrected'] and item['correction']['events'] for item in result['items'])
     assert rendered_size(result) <= composer.RESPONSE_BUDGET_BYTES
     monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 5000)
     with pytest.raises(composer.CompositionBudgetExceeded, match='required recall metadata'):
@@ -148,7 +148,7 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
     # The forgotten memories are counted, never named; a reason that was only
     # an erased id leaves the count alone.
     correction = packet['items'][0]['correction']
-    assert correction['complete'] is False and correction['relationships_total'] is None
+    assert correction['relationships_total'] is None
     event = correction['events'][0]
     assert event['replaced_forgotten'] == len(erased)
     assert event['reason'] == (None if state == 'reason-erased' else reason)

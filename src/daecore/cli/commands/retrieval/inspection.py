@@ -200,10 +200,11 @@ def render_inspection_markdown(payload: dict) -> str:
             for key, label in (('replaced_by', 'immediate replacement'), ('current_id', 'current successor')):
                 if correction.get(key):
                     lines.append(f"- {label}: `{shown(correction[key])}`")
-            for event in (lineage or correction).get('events', ()):
+            history = lineage or correction
+            for event in history.get('events', ()):
                 lines.append(f"- `{shown(event['correction_id'])}` {event['operation']} at `{event['at']}`: {event['reason']}")
                 lines.append(f"  replaces: {', '.join(shown(item) for item in event['replaces']) or 'unavailable'}")
-            if not (lineage or correction).get('complete', True):
+            if history.get('relationships_shown') != history.get('relationships_total'):
                 lines.append('- More correction relationships remain; use the inspect tool with include=["lineage"].')
             lines.append('')
         elif payload.get('lineage_note'):

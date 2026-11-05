@@ -54,7 +54,7 @@ class CorrectionSummary(TypedDict):
     events_total: int | None
     relationships_shown: int
     relationships_total: int | None
-    complete: bool
+    older_history: NotRequired[bool]
     history: dict[str, Any]
     links_without_history: NotRequired[list[CorrectionRoute]]
 
@@ -199,7 +199,7 @@ class MemoryRead:
                 if rows.total <= LINEAGE_RELATIONSHIPS and (rows.total > SUMMARY_RELATIONSHIPS or
                         any(event.get('reason_citations_total') for event in summary['events'])):
                     expanded = {**summary, 'events': self._relationships(rows.rows, references=True),
-                                'relationships_shown': len(rows.rows), 'complete': True}
+                                'relationships_shown': len(rows.rows)}
                     if missing := _unattributed(rows.rows):
                         expanded['links_without_history'] = missing
                     facts['details'] = {'correction': expanded}
@@ -249,13 +249,14 @@ class MemoryRead:
             'resolution': 'unavailable' if resolution.state == 'pending' else resolution.state,
             'events': self._relationships(selected), 'events_total': rows.corrections,
             'relationships_shown': len(selected), 'relationships_total': rows.total,
-            'complete': len(selected) == rows.total,
             'history': {'tool': 'inspect', 'id': record.id, 'include': ['lineage', 'bodies']},
         }
         if missing := _unattributed(selected):
             summary['links_without_history'] = missing
+        if self._reaches_further_back(record, selected):
+            summary['older_history'] = True
         if retained is not None:
-            summary.update(events_total=None, relationships_total=None, complete=False)
+            summary.update(events_total=None, relationships_total=None)
             if retained.get('correction_id') and retained.get('at'):
                 summary['events'] = [{
                     'correction_id': retained['correction_id'], 'at': retained['at'],
@@ -273,6 +274,11 @@ class MemoryRead:
         if resolution.state == 'current' and resolution.last_available.id != record.id:
             summary['current_id'] = resolution.last_available.id
         return summary
+
+    def _reaches_further_back(self, record, rows) -> bool:
+        """Whether a memory shown as replaced by this one replaced another in turn."""
+        replaced = {row['predecessor'] for row in rows if record.id in (row['replacement'], row['current_replacement'])}
+        return any(self.reader.is_a_replacement(identity) for identity in sorted(replaced - {record.id}))
 
     def lineage(self, record, *, after: int = 0) -> dict[str, Any]:
         page = self.reader.correction_relationships(record.id, after=after,

@@ -133,6 +133,13 @@ def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
     return CorrectionRows(tuple(dict(row) for row in rows), int(counts[0]), int(counts[1]), digest)
 
 
+def is_a_replacement(conn, reference: str) -> bool:
+    """Whether retained history shows this memory replacing another."""
+    row = conn.execute(_relations_sql(component=False) + ' SELECT 1 FROM selected '
+                       'WHERE replacement=:root OR current_replacement=:root LIMIT 1', {'root': reference}).fetchone()
+    return row is not None
+
+
 def correction_chain(conn, reference: str) -> tuple[str, ...]:
     """Every other retained memory lineage connects to ``reference``, by id."""
     rows = conn.execute(_relations_sql(component=True) + ' SELECT id FROM connected WHERE id<>:root ORDER BY id',

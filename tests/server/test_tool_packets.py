@@ -840,7 +840,7 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
         event = presented['correction']['events'][0]
         assert sorted(event['replaces']) == sorted(shown(record.id) for record in originals)
         assert event['reason'] == reason and event['correction_id'] == changed['correction_id']
-        assert presented['correction']['complete'] is True
+        assert presented['correction']['relationships_shown'] == presented['correction']['relationships_total']
         assert 'replace earlier memories' in packet['inspection_hint']
     assert logged[-1]['inspection_hint_reasons'] == (['correction_lineage'] if winner else [])
 

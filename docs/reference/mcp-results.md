@@ -85,7 +85,7 @@ neighborhood adds no context block; a failed lookup is reported as unknown.
 | A was replaced by B, then B by C | A's immediate `replaced_by` and resolved `current_id` are different facts. Follow the reported history route for intermediate decisions. |
 | Several inputs were merged | Each relationship belongs to its correction event. A merge is not presented as one linear chain. |
 | A was withdrawn without a replacement | A remains inspectable history but has no current replacement. |
-| The visible history is bounded or incomplete | Counts, `complete`, the resolution state and continuation distinguish what was shown from what is known. No intermediate record is mislabeled as the current conclusion. |
+| The visible history is bounded or incomplete | Counts, `older_history`, the resolution state and continuation distinguish what was shown from what is known. No intermediate record is mislabeled as the current conclusion. |
 | An accidental correction was canceled | Its detour disappears from effective lineage. A replacement created by that correction is deleted and cannot be inspected; minimal cancellation audit remains. |
 
 Ordinary recall and graph walks exclude superseded or withdrawn bodies. Explicit
