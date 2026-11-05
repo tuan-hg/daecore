@@ -99,7 +99,8 @@ def resolve_citation_target(
         if record is None or not record.is_current:
             raise CitationError(
                 'citation_target_unavailable',
-                f'{canonical} is not a current memory and cannot be cited',
+                f'{canonical} is not a current memory and cannot be cited; '
+                'inspect it to find what replaced it, and cite that',
             )
         if not record.is_owned and memory_context_filter_reason(record, consent=(consent or _consent_snapshot())()):
             raise CitationError(
@@ -120,7 +121,8 @@ def resolve_citation_target(
     if resolved is None:
         raise CitationError(
             'citation_target_unavailable',
-            f'{parsed.text} is not a current source occurrence and cannot be cited',
+            f'{parsed.text} is not a current source occurrence and cannot be cited; '
+            'find the passage again with recall or browse and cite the id it has now',
         )
     return CitationTarget(
         id=str(resolved['id']),
