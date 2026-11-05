@@ -96,9 +96,9 @@ class FrozenReads:
         self._forget_thread = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='daecore-frozen-read')
         self._store = self._searcher = self._model = None
-        # The health report captured when the view opened, with the operator's figures;
-        # the health tool serves it, trimmed to each request, for the whole window.
-        self.captured_health = None
+        # The window's health report, with the operator's figures. The first request
+        # builds it on the snapshot worker; the health tool trims it to each request.
+        self.health_report = None
 
     @classmethod
     def open(cls, serving, capability, *, owner_check=None):
@@ -133,9 +133,7 @@ class FrozenReads:
             self._stack.enter_context(self._searcher.read_snapshot(frozen=True))
             if self._store is not None:
                 self._store.database.attach_query_snapshot(self._searcher.conn, include_metadata=True)
-        with read_posture.bind(self):
-            self.check('health')
-            self.captured_health = deepcopy(admin.health.__wrapped__(telemetry=True))
+        self.check('health')
 
     def config(self):
         return self._config

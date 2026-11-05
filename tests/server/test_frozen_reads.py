@@ -213,7 +213,7 @@ def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(f
     else:
         from daecore.server.tools import admin
 
-        # The health tool copies the report its view captured, inside the worker.
+        # The health tool copies its window's report, inside the worker.
         copy = admin.deepcopy
 
         def delayed(value):
@@ -520,12 +520,15 @@ def test_an_idle_forget_releases_the_view_without_a_request(frozen_world, monkey
                 break
 
 
-def test_health_upkeep_uses_the_captured_snapshot(frozen_world):
+def test_health_upkeep_is_read_once_when_the_window_is_first_asked(frozen_world):
     world = frozen_world
-    assert world.health_reads == [1]
-    # The capture read citations through the shared reader, its erasure check included.
+    # Opening the window builds no report: an update would wait for one nobody may read.
+    assert world.health_reads == []
+    # The first request reads citations through the shared reader, its erasure check included.
     assert 'citations' in internal_packet(world.view.call('health'))
-    assert len(world.health_reads) == 1, 'health reopened live evidence instead of using the captured packet'
+    assert world.health_reads == [1]
+    assert 'citations' in internal_packet(world.view.call('health'))
+    assert world.health_reads == [1], 'health reopened live evidence instead of using the window report'
 
 
 def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen_world):
@@ -535,10 +538,10 @@ def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen
     default = internal_packet(world.view.call('health'))
     full = internal_packet(world.view.call('health', telemetry=True))
     assert not set(TELEMETRY) & default.keys() and {'performance', 'faults', 'storage'} <= full.keys()
-    # One captured report, trimmed to each request: only the figures and the timing differ.
+    # One report, trimmed to each request: only the figures and the timing differ.
     assert ({key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')}
             == {key: value for key, value in default.items() if key != 'duration_ms'})
-    assert len(world.health_reads) == 1, 'health reopened live evidence instead of using the captured packet'
+    assert len(world.health_reads) == 1, 'health reopened live evidence instead of using the window report'
 
 
 @pytest.mark.parametrize('tool', ['browse', 'health'])

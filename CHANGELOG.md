@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: an update no longer pauses to build a health report (2026-11-05).**
+  An update's read window now builds its `health` report when `health` is first
+  called, and serves that report until the window closes. Opening the window no
+  longer waits for a report nobody may ask for. The report's telemetry figures
+  describe that first call, not the moment the window opened.
+
 - **Fixed: a linked worktree inside a workspace is no longer indexed
   (2026-11-05).** Discovery, the name scan and the file watcher now skip it
   whatever the ignore rules say, so a worktree under `.claude/worktrees/` no

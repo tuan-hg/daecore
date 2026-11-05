@@ -188,11 +188,18 @@ def health(
     Health reports the problems it finds in `notices` rather than refusing
     over them.
     """
-    captured = getattr(read_posture.current(), 'captured_health', None)
-    if captured is not None:
-        # An update window serves the report its view captured when it opened.
-        return _shown(deepcopy(captured), telemetry)
+    view = read_posture.current()
+    if view is None:
+        return _shown(_report(), telemetry)
+    # An update window builds one report, when it is first asked for, and serves it
+    # for the rest of the window.
+    if view.health_report is None:
+        view.health_report = _report()
+    return _shown(deepcopy(view.health_report), telemetry)
 
+
+def _report() -> PendingToolResult:
+    """The whole health report, the operator's figures included."""
     from daecore.observability.rolling import FAULTS, health_windows
     from daecore.security.lock_state import snapshot as lock_snapshot
     from daecore.server.readiness import INDEX_FAULT_REPAIR
@@ -354,4 +361,4 @@ def health(
                          'degraded' if notices or not index_expected or memory_state != 'ready' else 'healthy')
     readiness = HealthReadiness(memory=memory_state, index=index_state,
                                 chunk_count=profile.chunk_count if index_state in {'ready', 'building'} and profile is not None else 0)
-    return _shown(PendingToolResult(packet, meta={HEALTH_READINESS_META_KEY: readiness.as_metadata()}), telemetry)
+    return PendingToolResult(packet, meta={HEALTH_READINESS_META_KEY: readiness.as_metadata()})
