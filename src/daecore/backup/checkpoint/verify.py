@@ -11,6 +11,8 @@ import stat
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +53,20 @@ from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
 
 class CheckpointInUse(CheckpointError):
     """An active reader or restore plan still depends on this artifact."""
+
+
+@dataclass(frozen=True, slots=True)
+class CreationEvidence:
+    """What a creator learned from the source of the private copy it is checking.
+
+    ``ledger_proven`` says it proved the assurance ledger on that very state,
+    so the copy is checked for physical integrity and semantic equality
+    instead of replaying that history. ``whole_digests`` holds each project's
+    digest of all its tables, which no manifest carries.
+    """
+
+    ledger_proven: bool
+    whole_digests: Mapping[str, str]
 
 
 @contextlib.contextmanager
@@ -465,7 +481,12 @@ def _verify_meta(
 
 
 def _verify_project(
-    path: Path, master_key: bytes, expected: dict[str, Any], *, immutable: bool = False,
+    path: Path,
+    master_key: bytes,
+    expected: dict[str, Any],
+    *,
+    immutable: bool = False,
+    whole_sha256: str | None = None,
 ) -> None:
     from daecore.memory.canonical.store_schema import (
         open_store_snapshot,
@@ -476,6 +497,8 @@ def _verify_project(
     with open_store_snapshot(
         path, derive_project_key(master_key, expected['id']), immutable=immutable,
     ) as conn:
+        if not verify_page_integrity(conn):
+            raise CheckpointError(f"checkpoint project {expected['id']} cipher integrity failed")
         identity = read_encrypted_store_identity(conn)
     comparisons = {
         "schema_version": str(identity["schema_version"]),
@@ -485,7 +508,8 @@ def _verify_project(
         "projection_outbox_count": int(identity["projection_outbox_count"]),
         "projection_outbox_max_seq": int(identity["projection_outbox_max_seq"]),
     }
-    if any(comparisons[key] != expected[key] for key in comparisons):
+    if (any(comparisons[key] != expected[key] for key in comparisons)
+            or (whole_sha256 is not None and identity["whole_sha256"] != whole_sha256)):
         raise CheckpointError(
             f"checkpoint project {expected['id']} semantic identity differs"
         )
@@ -533,20 +557,23 @@ def _verify_payload(
     manifest: dict[str, Any],
     master_key: bytes | None,
     *,
-    immutable: bool,
-    ledger_proven: bool = False,
+    creation: CreationEvidence | None = None,
 ) -> ScratchVerification:
+    immutable = creation is not None
     meta = manifest["canonical"]["meta"]
     if meta["included"]:
         assert master_key is not None
         _verify_meta(
             root / meta["path"], master_key, meta,
-            immutable=immutable, ledger_proven=ledger_proven,
+            immutable=immutable, ledger_proven=immutable and creation.ledger_proven,
         )
     record_count = 0
     for project in manifest["canonical"]["projects"]:
         assert master_key is not None
-        _verify_project(root / project["path"], master_key, project, immutable=immutable)
+        _verify_project(
+            root / project["path"], master_key, project, immutable=immutable,
+            whole_sha256=creation.whole_digests[project["id"]] if immutable else None,
+        )
         record_count += int(project["record_count"])
     evidence = digest_json(
         {
@@ -595,22 +622,20 @@ def _verify_checkpoint(
     *,
     master_key: bytes | None,
     scratch_root: Path | str | None,
-    immutable: bool = False,
     expected_manifest_digest: str | None = None,
-    ledger_proven: bool = False,
+    creation: CreationEvidence | None = None,
 ) -> ScratchVerification:
     """Read a checkpoint independently; only its creator may avoid a scratch copy.
 
-    A creator that fully proved the assurance ledger on the very state it
-    copied passes ``ledger_proven``; the copy is then checked for physical
-    integrity and semantic equality instead of replaying that history again.
-    Scratch verification always proves the ledger itself.
+    A creator passes its ``creation`` evidence, and this is the one check of
+    its copy, on the files it will publish. Scratch verification always proves
+    the ledger itself.
     """
     with checkpoint_access(checkpoint):
         root = Path(checkpoint)
         if not file_probe.path_is_dir(root):
             raise CheckpointError("checkpoint directory does not exist")
-        stamps = _file_stamps(root) if immutable else None
+        stamps = _file_stamps(root) if creation is not None else None
         manifest, _manifest_digest = load_manifest(root)
         if expected_manifest_digest is not None and _manifest_digest != expected_manifest_digest:
             raise CheckpointError('checkpoint changed during verification')
@@ -629,13 +654,11 @@ def _verify_checkpoint(
         preparing_scratch = False
         try:
             identity = manifest["identity"]
-            if immutable:
+            if creation is not None:
                 # The creator owns these already-published database files in
                 # its private stage. A fresh immutable open checks the actual
                 # destination, without copying or creating WAL/SHM files.
-                result = _verify_payload(
-                    root, manifest, master_key, immutable=True, ledger_proven=ledger_proven,
-                )
+                result = _verify_payload(root, manifest, master_key, creation=creation)
                 if identity["included"]:
                     _validate_identity(root / identity["path"], identity["home_id"])
                 if _file_stamps(root) != stamps:
@@ -663,7 +686,7 @@ def _verify_checkpoint(
                     scratch.mkdir(mode=0o700)
                     _copy_to_scratch(root, scratch, manifest)
                     preparing_scratch = False
-                    result = _verify_payload(scratch, manifest, master_key, immutable=False)
+                    result = _verify_payload(scratch, manifest, master_key)
                     if identity["included"]:
                         _validate_identity(root / identity["path"], identity["home_id"])
                 cleanup = work.cleanup
@@ -744,6 +767,6 @@ def collect_verification_scratch(
 
 
 __all__ = [
-    'checkpoint_access', 'CheckpointInUse', 'load_manifest',
+    'checkpoint_access', 'CheckpointInUse', 'CreationEvidence', 'load_manifest',
     'verify_checkpoint', 'reap_stale_checkpoint_scratch', 'collect_verification_scratch',
 ]

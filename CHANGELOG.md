@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: a backup checks each copy once (2026-11-05).** A checkpoint's copy
+  was read back twice before it was published. One read now covers both checks:
+  its pages, database integrity and every fingerprint, including the comparison of
+  query tables only the first read made. A copy that fails any of them is still
+  never published. Verifying a saved checkpoint now also checks the pages of its
+  memory store copy.
+
 - **Changed: an update's backup reuses the store read taken when Daecore paused
   (2026-11-05).** The pause already reads and checks the whole memory store, and
   nothing can change it during the update, so the backup no longer reads it again.

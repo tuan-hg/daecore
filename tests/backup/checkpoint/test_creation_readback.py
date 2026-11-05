@@ -80,30 +80,81 @@ def _count_ledger_proofs(monkeypatch) -> list[str]:
     return proofs
 
 
-def test_update_checkpoint_proves_the_ledger_once_and_reads_each_source_once(
+def _main_file(conn) -> str:
+    return Path(next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main')).name
+
+
+def _count_row_reads(monkeypatch) -> list[str]:
+    """Which database each pass over a database's rows reads."""
+    from daecore import sqlite_identity
+
+    reads: list[str] = []
+    digests = sqlite_identity.semantic_database_digests
+
+    def count(conn, views):
+        reads.append(_main_file(conn))
+        return digests(conn, views)
+
+    monkeypatch.setattr(sqlite_identity, 'semantic_database_digests', count)
+    return reads
+
+
+def test_update_checkpoint_proves_the_ledger_once_and_reads_each_store_and_copy_once(
     tmp_path, monkeypatch,
 ):
-    from daecore.storage import encrypted_snapshot
-
     home = tmp_path / 'home'
     owner = _prepared(home)
     proofs = _count_ledger_proofs(monkeypatch)
-    digests = []
-    digest = encrypted_snapshot.semantic_database_digest
-
-    def count_digest(conn, **kwargs):
-        digests.append(True)
-        return digest(conn, **kwargs)
-
-    monkeypatch.setattr(encrypted_snapshot, 'semantic_database_digest', count_digest)
+    reads = _count_row_reads(monkeypatch)
     owner.ensure_pre_mutation()
     # The live meta store's inspection proves the ledger chain together with
     # the projection replay. The copy must match that state's semantic digest,
     # so its verification does not replay the same history again.
     assert proofs == ['verify_projection_consistency_boundary']
-    # Copying digests only the two copies: each source reuses the digest its
-    # inspection already took.
-    assert len(digests) == 2
+    # Each source is read while it is inspected, and each copy while it is verified.
+    assert sorted(reads) == ['meta.enc', 'meta.enc', 'store.enc', 'store.enc']
+
+
+def test_a_held_store_leaves_only_its_copy_to_read(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    held = _held_read(home)
+    reads = _count_row_reads(monkeypatch)
+    owner.ensure_pre_mutation(held_store=held)
+    assert sorted(reads) == ['meta.enc', 'meta.enc', 'store.enc']
+
+
+def test_a_copy_differing_only_in_derived_tables_refuses_the_checkpoint(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    backup = engine.backup_encrypted_store
+    changed = []
+
+    def change_derived_rows(source, destination, key, **kwargs):
+        copied = backup(source, destination, key, **kwargs)
+        if Path(source).name == 'store.enc':
+            conn = database.open_encrypted_db(copied, key)
+            changed.append(conn.execute('DELETE FROM record_queries').rowcount)
+            conn.commit()
+            conn.close()
+        return copied
+
+    monkeypatch.setattr(engine, 'backup_encrypted_store', change_derived_rows)
+    with pytest.raises(CheckpointError, match='project ws-checkpoint semantic identity differs'):
+        owner.ensure_pre_mutation()
+    assert changed and changed[0] > 0, 'the fixture must hold a derived row to change'
+    assert not list(owner.managed_root.glob('cp-*'))
+
+
+def test_a_project_copy_failing_its_page_check_refuses_the_checkpoint(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    check = verify.verify_page_integrity
+    monkeypatch.setattr(verify, 'verify_page_integrity',
+                        lambda conn: _main_file(conn) != 'store.enc' and check(conn))
+    with pytest.raises(CheckpointError, match='project ws-checkpoint cipher integrity failed'):
+        owner.ensure_pre_mutation()
+    assert not list(owner.managed_root.glob('cp-*'))
 
 
 @pytest.mark.parametrize('trigger', ['explicit', 'managed'])

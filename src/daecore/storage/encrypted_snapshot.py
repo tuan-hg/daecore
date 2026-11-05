@@ -82,7 +82,7 @@ def backup_encrypted_store(
     key: bytes,
     *,
     owner_home: Path | None = None,
-    expected_digest: str | None = None,
+    caller_verifies: bool = False,
 ) -> Path:
     """Create a consistent SQLCipher online snapshot and publish it atomically.
 
@@ -91,10 +91,11 @@ def backup_encrypted_store(
     writer may continue committing without a split main-file/WAL race. The
     destination is checkpointed, cipher-verified, and compared with the pinned
     source using a full user-table semantic digest before durable publication.
-    A caller that already took that digest of the same source passes it as
-    ``expected_digest``; a source changed since then refuses the copy.
     Ciphertext bytes are not expected to match because the destination has its
     own page encryption state.
+
+    A caller whose destination is private, and that proves all of this on it
+    before anything relies on it, passes ``caller_verifies`` to skip both reads.
 
     Raises :class:`BackupRestoreError` if the source does not exist, the online
     snapshot/checkpoint fails, or the destination fails integrity or semantic
@@ -104,12 +105,38 @@ def backup_encrypted_store(
     if not file_probe.path_exists(source_path):
         raise BackupRestoreError(f'encrypted store not found: {source_path}')
     return _copy_encrypted_store(None, source_path, dest_path, key, owner_home=owner_home,
-                                 expected_digest=expected_digest)
+                                 caller_verifies=caller_verifies)
+
+
+def _verify_snapshot(partial_path: Path, key: bytes, source_digest: str) -> None:
+    """Check both physical cipher integrity and logical snapshot equivalence."""
+    from daecore.storage.database import open_encrypted_db, verify_page_integrity
+
+    try:
+        conn_verify = open_encrypted_db(partial_path, key, mode='recovery-ro')
+        try:
+            if not verify_page_integrity(conn_verify):
+                raise BackupRestoreError(
+                    f'cipher_integrity_check failed on backup at {partial_path}'
+                )
+            destination_digest = semantic_database_digest(conn_verify)
+            if destination_digest != source_digest:
+                raise BackupRestoreError(
+                    'backup semantic digest differs from the pinned source snapshot'
+                )
+        finally:
+            conn_verify.close()
+    except BackupRestoreError:
+        raise
+    except Exception as exc:
+        raise BackupRestoreError(
+            f'post-backup integrity verification failed for {partial_path}: {exc}'
+        ) from exc
 
 
 def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes,
-                          *, owner_home: Path | None, expected_digest: str | None = None) -> Path:
-    from daecore.storage.database import open_encrypted_db, verify_page_integrity
+                          *, owner_home: Path | None, caller_verifies: bool = False) -> Path:
+    from daecore.storage.database import open_encrypted_db
 
     dest_path = Path(dest_path)
 
@@ -140,7 +167,8 @@ def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes
             try:
                 if source is None:
                     source = readers.enter_context(EncryptedStoreSnapshot(source_path, key))._connection
-                source_digest = expected_digest or semantic_database_digest(source)
+                if not caller_verifies:
+                    source_digest = semantic_database_digest(source)
                 destination = open_encrypted_db(
                     partial_path,
                     key,
@@ -170,27 +198,8 @@ def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes
                     f'online SQLCipher snapshot of {source_path} failed: {exc}'
                 ) from exc
 
-            # Verify both physical cipher integrity and logical snapshot equivalence.
-            try:
-                conn_verify = open_encrypted_db(partial_path, key, mode='recovery-ro')
-                try:
-                    if not verify_page_integrity(conn_verify):
-                        raise BackupRestoreError(
-                            f'cipher_integrity_check failed on backup at {partial_path}'
-                        )
-                    destination_digest = semantic_database_digest(conn_verify)
-                    if destination_digest != source_digest:
-                        raise BackupRestoreError(
-                            'backup semantic digest differs from the pinned source snapshot'
-                        )
-                finally:
-                    conn_verify.close()
-            except BackupRestoreError:
-                raise
-            except Exception as exc:
-                raise BackupRestoreError(
-                    f'post-backup integrity verification failed for {partial_path}: {exc}'
-                ) from exc
+            if source_digest is not None:
+                _verify_snapshot(partial_path, key, source_digest)
 
             # The staged database is self-contained; no independently-copied WAL is
             # published alongside it.

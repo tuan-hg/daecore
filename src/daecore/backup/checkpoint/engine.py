@@ -53,6 +53,7 @@ from . import inspection
 from . import inventory as checkpoint_inventory
 from .verify import (
     CheckpointInUse,
+    CreationEvidence,
     _verify_checkpoint,
     checkpoint_access,
     load_manifest,
@@ -418,12 +419,12 @@ class CanonicalCheckpointEngine:
                     destination,
                     derive_meta_key(self.master_key),
                     owner_home=self.home,
-                    expected_digest=source.meta.semantic_sha256,
+                    caller_verifies=True,
                 )
             except BackupRestoreError as exc:
                 raise CheckpointError(str(exc)) from exc
             # Reuse the captured identity as the expected manifest. The
-            # independent destination verifier below must reproduce it before
+            # independent destination verifier must reproduce it before
             # publication; an intervening source change still refuses.
             expected = source.meta
             _remove_staged_database_sidecars(destination)
@@ -452,7 +453,7 @@ class CanonicalCheckpointEngine:
                     destination,
                     derive_project_key(self.master_key, project.project_id),
                     owner_home=self.home,
-                    expected_digest=project.whole_sha256,
+                    caller_verifies=True,
                 )
             except BackupRestoreError as exc:
                 raise CheckpointError(str(exc)) from exc
@@ -611,8 +612,10 @@ class CanonicalCheckpointEngine:
                     stage,
                     master_key=self.master_key,
                     scratch_root=None,
-                    immutable=True,
-                    ledger_proven=trigger is CheckpointTrigger.PRE_MUTATION,
+                    creation=CreationEvidence(
+                        ledger_proven=trigger is CheckpointTrigger.PRE_MUTATION,
+                        whole_digests={item.project_id: item.whole_sha256 for item in source.projects},
+                    ),
                 )
                 # A fully built, independently verified checkpoint that has not been
                 # published. Dying here must leave the previous ring intact and the
