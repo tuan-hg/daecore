@@ -157,6 +157,32 @@ def test_install_can_defer_daemon_restart(transition, monkeypatch, no_restart, d
     assert choice.installed()
 
 
+def _observing(monkeypatch, config, alive):
+    """The real observer over one owed memory, with each status probe answered from `alive`."""
+    with closing(MemoryStore(config)) as store:
+        store.remember('Waiting for the installed worker.')
+    choice.publish_installation(True)
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
+    probes = iter(alive)
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': next(probes)})
+    monkeypatch.setattr(setup.time, 'sleep', lambda _seconds: None)
+
+
+def test_one_missed_status_probe_does_not_end_the_observer(transition, monkeypatch, capsys):
+    config, _ = transition
+    _observing(monkeypatch, config, [False, True, False, True])
+    with pytest.raises(StopIteration):
+        _observe_labels(config)
+    assert 'Labeling paused' not in capsys.readouterr().err
+
+
+def test_daecore_stopping_ends_the_observer_with_a_partial_result(transition, monkeypatch, capsys):
+    config, _ = transition
+    _observing(monkeypatch, config, [True, *[False] * setup._MISSES_BEFORE_STOPPED])
+    assert _observe_labels(config) == exit_codes.PARTIAL
+    assert 'Labeling paused' in capsys.readouterr().err
+
+
 def test_observer_interrupt_does_not_stop_daemon(transition, monkeypatch):
     # Restore the actual observer; the interrupt happens after a real owed count.
     config, events = transition

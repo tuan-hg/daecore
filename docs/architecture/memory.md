@@ -111,7 +111,9 @@ and stays owed; a busy accelerator or a model being staged costs no attempt.
 A managed installation record selects the agent interface at startup.
 `daecore update --models --classifier install` verifies the model before
 enabling it, then labels existing text in the background; stopping the progress
-display leaves that work running. `remove` records absence before purging labels
+display leaves that work running. Labeling runs only while Daecore does, so with
+no agent connected it pauses when the daemon exits and resumes at its next start.
+`remove` records absence before purging labels
 and retries, and reclaims only model files no other runtime needs. A generation
 check prevents a batch started before removal from repopulating those tables.
 Saved text, history and backups remain intact. When absent, tools omit classifier
