@@ -285,7 +285,7 @@ def _two_refusable_notes(tmp_path):
     notes = []
     for folder in folders:
         folder.mkdir(parents=True)
-        notes.append(folder / 'raw_memories.md')
+        notes.append(folder / 'MEMORY.md')
         notes[-1].write_text('A note.', encoding='utf-8')
     sources = [
         native_import.NativeMemorySource(

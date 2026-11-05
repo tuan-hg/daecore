@@ -18,7 +18,7 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path, monkeypatch)
     fake_home = _wire_home(monkeypatch, tmp_path)
     memory = fake_home / '.codex' / 'memories'
     memory.mkdir(parents=True)
-    (memory / 'raw_memories.md').write_text('A note whose parsed chunk arrives blank.', encoding='utf-8')
+    (memory / 'MEMORY.md').write_text('A note whose parsed chunk arrives blank.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     config = _config(tmp_path)

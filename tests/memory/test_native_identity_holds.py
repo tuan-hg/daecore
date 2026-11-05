@@ -36,7 +36,7 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 class _Mirror:
     """One consented Codex memory directory, synced on demand."""
 
-    FILE = 'raw_memories.md'
+    FILE = 'MEMORY.md'
 
     def __init__(self, tmp_path, monkeypatch) -> None:
         home = _wire_home(monkeypatch, tmp_path)

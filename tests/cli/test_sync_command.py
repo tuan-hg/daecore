@@ -371,7 +371,7 @@ def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
         path=tmp_path / 'codex',
         readable=True,
     )
-    skipped = SkippedItem(tmp_path / 'codex' / 'raw_memories.md', 'over the 16777216-byte limit for one file')
+    skipped = SkippedItem(tmp_path / 'codex' / 'MEMORY.md', 'over the 16777216-byte limit for one file')
     with (
         _catchup_home(tmp_path, monkeypatch, native=(native,)),
         patch(
@@ -393,7 +393,7 @@ def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
         [lane] = [lane for lane in payload['lanes'] if lane['lane_id'] == 'imported:codex']
         assert (lane['ok'], lane['detail'], lane['warnings']) == (True, 'current', [f'skipped {skipped}'])
     else:
-        assert 'skipped' in out and 'raw_memories.md' in out
+        assert 'skipped' in out and 'MEMORY.md' in out
 
 
 def test_hard_refresh_is_one_failed_corpus_lane(tmp_path, monkeypatch, capsys):

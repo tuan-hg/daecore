@@ -520,7 +520,7 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
     folder = tmp_path / 'notes'
     folder.mkdir()
     text = '# Notes\n\nThe installer writes its log beside the binary.\n'
-    (folder / 'raw_memories.md').write_bytes(text.encode())
+    (folder / 'MEMORY.md').write_bytes(text.encode())
     grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
                                            path=folder, segment_key='', files=())])
     consent = consent_state()
@@ -530,13 +530,13 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
     imported = make_record(text, id=derive(EvidenceKind.IMPORTED, uid), origin=Origin.IMPORTED,
                            origin_subtype='codex', metadata={
         IMPORTED_SOURCE_UID_KEY: uid, SOURCE_ID_KEY: scope,
-        SOURCE_RELATIVE_PATH_KEY: 'raw_memories.md', CONTENT_HASH_KEY: 'sha256:' + digest,
-        SOURCE_PATH_KEY: str(folder / 'raw_memories.md'),
+        SOURCE_RELATIVE_PATH_KEY: 'MEMORY.md', CONTENT_HASH_KEY: 'sha256:' + digest,
+        SOURCE_PATH_KEY: str(folder / 'MEMORY.md'),
     })
     citer = make_record('The installer has a log we can check.')
     citation = build_citation_entry(source_record=citer, source_quote=None, target_quote=None, now=utc_now(),
                                     target=CitationTarget(id=imported.id, content=text, document=DocumentTarget(
-                                        scope, 'raw_memories.md', outline_document(text, markdown=True), digest, near=text)))
+                                        scope, 'MEMORY.md', outline_document(text, markdown=True), digest, near=text)))
     citer = replace(citer, citations=[citation])
     set_exact_record_state(store, [citer, imported])
     with closing(connections.open_db(base)) as conn:

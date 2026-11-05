@@ -41,7 +41,7 @@ def _import(tmp_path, monkeypatch, text=NOTE):
     home = _wire_home(monkeypatch, tmp_path)
     folder = home / '.codex' / 'memories'
     folder.mkdir(parents=True)
-    note = folder / 'raw_memories.md'
+    note = folder / 'MEMORY.md'
     note.write_bytes(text.encode('utf-8'))
     source = discover_native_memory_sources(home)[0]
     _grant_consent(source)
@@ -162,12 +162,12 @@ def test_a_mirrored_file_becomes_one_document_holding_its_records(tmp_path, monk
     _project(path, records)
 
     stored, members, faults = _mirrored(path)
-    document = stored['raw_memories.md']
+    document = stored['MEMORY.md']
     assert document.workspace_id == records[0].metadata['_daecore_source_id']
     assert document.input_sha256 == hashlib.sha256(note.read_bytes()).hexdigest()
     assert document.text == normalize_document_text(NOTE)
     assert [entry.title for entry in document.entries[1:]] == ['Native Memory', 'First', 'Second']
-    assert members == {'raw_memories.md': {record.id for record in records}}
+    assert members == {'MEMORY.md': {record.id for record in records}}
     assert faults == []
 
 
@@ -184,8 +184,8 @@ def test_a_file_changed_since_its_sync_has_no_document_until_the_next_sync(tmp_p
     _sync(home, cfg)
     _project(path, _records(cfg))
     stored, members, faults = _mirrored(path)
-    assert 'Gamma context' in stored['raw_memories.md'].text
-    assert members['raw_memories.md'] == {record.id for record in _records(cfg)}
+    assert 'Gamma context' in stored['MEMORY.md'].text
+    assert members['MEMORY.md'] == {record.id for record in _records(cfg)}
     assert faults == []
 
 
@@ -235,13 +235,13 @@ def test_a_resynced_file_rebuilds_its_document_from_the_new_bytes(tmp_path, monk
     # new bytes at once and holds only the records imported from them.
     _project(path, [second])
     stored, members, faults = _mirrored(path)
-    assert stored['raw_memories.md'].input_sha256 != before['raw_memories.md'].input_sha256
-    assert 'Delta context' in stored['raw_memories.md'].text
-    assert members['raw_memories.md'] == {second.id}
+    assert stored['MEMORY.md'].input_sha256 != before['MEMORY.md'].input_sha256
+    assert 'Delta context' in stored['MEMORY.md'].text
+    assert members['MEMORY.md'] == {second.id}
     assert faults == []
 
     _project(path, [first])
-    assert _mirrored(path)[1]['raw_memories.md'] == {first.id, second.id}
+    assert _mirrored(path)[1]['MEMORY.md'] == {first.id, second.id}
 
 
 def test_a_host_file_is_never_read_past_the_largest_file_the_importer_mirrors(tmp_path, monkeypatch):
@@ -265,7 +265,7 @@ def test_a_record_leaving_the_index_leaves_its_document_and_the_last_takes_it(tm
     with closing(connections.open_db(path)) as conn:
         index_projection.remove_record(conn, first.id)
         conn.commit()
-    assert _mirrored(path)[1] == {'raw_memories.md': {second.id}}
+    assert _mirrored(path)[1] == {'MEMORY.md': {second.id}}
 
     with closing(connections.open_db(path)) as conn:
         index_projection.remove_record(conn, second.id)
@@ -363,7 +363,7 @@ def test_a_failed_full_projection_removes_restored_mirrored_documents(tmp_path, 
     records = _records(cfg)
     path = _index(tmp_path)
     _full_project(path, [records])
-    assert _mirrored(path)[1] == {'raw_memories.md': {record.id for record in records}}
+    assert _mirrored(path)[1] == {'MEMORY.md': {record.id for record in records}}
 
     def interrupted():
         yield records[:1]
@@ -375,7 +375,7 @@ def test_a_failed_full_projection_removes_restored_mirrored_documents(tmp_path, 
     with closing(connections.open_db(path)) as conn:
         assert conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL').fetchone()[0] == 0
     _full_project(path, [records])
-    assert _mirrored(path)[1] == {'raw_memories.md': {record.id for record in records}}
+    assert _mirrored(path)[1] == {'MEMORY.md': {record.id for record in records}}
 
 
 def _citation_status(path):

@@ -39,7 +39,7 @@ def test_an_unchanged_import_takes_the_fast_path(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    (codex_memory / 'raw_memories.md').write_text(
+    (codex_memory / 'MEMORY.md').write_text(
         'Stable native memory.', encoding='utf-8',
     )
     cfg = _config(tmp_path)
@@ -58,7 +58,7 @@ def test_import_exposes_file_sized_mutation_checkpoints(tmp_path, monkeypatch):
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
     (codex_memory / 'memory_summary.md').write_text('Summary.', encoding='utf-8')
-    (codex_memory / 'raw_memories.md').write_text('Raw memory.', encoding='utf-8')
+    (codex_memory / 'MEMORY.md').write_text('Raw memory.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     checkpoints = []
@@ -76,4 +76,4 @@ def test_import_exposes_file_sized_mutation_checkpoints(tmp_path, monkeypatch):
     )
 
     assert report.records_imported == 2
-    assert checkpoints == ['memory_summary.md', 'raw_memories.md', None]
+    assert checkpoints == ['MEMORY.md', 'memory_summary.md', None]

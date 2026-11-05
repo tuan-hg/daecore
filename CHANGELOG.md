@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: Codex memory import reads what Codex keeps (2026-11-05).** Import now
+  reads `memories_v2/` as well as `memories/` under one connection, so a Codex home
+  with only the newer folder is no longer missed. From `memories/` it takes the
+  consolidated `MEMORY.md` handbook and no longer takes `raw_memories.md`, a
+  temporary input Codex prunes; records from that file are withdrawn at the next
+  syncs while the file itself is untouched. From `memories_v2/` it takes the session
+  recaps, which are that folder's only detail.
 - **Changed: a registered workspace's Claude Code memory connects by itself
   (2026-11-05).** It connects at the next sync, whether Claude ran there before or
   after `daecore add`, and `daecore add` says so. A source you disconnected, or left

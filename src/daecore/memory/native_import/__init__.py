@@ -3,11 +3,11 @@
 This is the cross-runtime import path. It intentionally reads only
 the dedicated host memory directories:
 
-* ``~/.claude/projects/<encoded-project>/memory/``
-* ``~/.codex/memories/`` or ``$CODEX_HOME/memories/``
+* ``projects/<encoded-project>/memory/`` under Claude Code's configuration
+  folder, and the folder ``autoMemoryDirectory`` names in its user settings
+* ``memories/`` and ``memories_v2/`` under ``$CODEX_HOME`` or ``~/.codex``
 
-It does not scan rule files, instructions, skills, rollout summaries, or
-arbitrary project docs.
+It does not scan rule files, instructions, skills or arbitrary project docs.
 
 Imports land as Daecore generated-memory records. They are normalized through
 the universal parser so large or structured native files become stable memory

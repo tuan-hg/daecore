@@ -114,7 +114,7 @@ def _import_native_file(root: Path, monkeypatch, text: str):
     fake_home = _wire_home(monkeypatch, root)
     memory = fake_home / '.codex' / 'memories'
     memory.mkdir(parents=True)
-    (memory / 'raw_memories.md').write_bytes(text.encode('utf-8'))
+    (memory / 'MEMORY.md').write_bytes(text.encode('utf-8'))
     source = native_import.discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     config = _config(root)

@@ -164,7 +164,7 @@ def test_a_mirrored_memory_citation_travels_whole_but_an_unconverted_link_refuse
     imported = 'imp_' + 'd' * 64
     note_file = f'{DECIMAL_NOTE}\n'
     target = CitationTarget(id=imported, content=DECIMAL_NOTE, document=DocumentTarget(
-        scope=CODEX_CONSENT_KEY, path='raw_memories.md', outline=outline_document(note_file, markdown=True),
+        scope=CODEX_CONSENT_KEY, path='MEMORY.md', outline=outline_document(note_file, markdown=True),
         input_digest=hashlib.sha256(note_file.encode()).hexdigest(), near=DECIMAL_NOTE,
     ))
 
@@ -1430,7 +1430,7 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
     from tests._helpers.serving_index import create_index
     from tests.transfer._harness import canonical_mutation
 
-    native_files = {'raw_memories.md': DECIMAL_NOTE}
+    native_files = {'MEMORY.md': DECIMAL_NOTE}
     seeded = homes.seed_source(native_files=native_files)
     (native_id,) = seeded['imported_ids']
     citing_id = homes.remember_on_source(

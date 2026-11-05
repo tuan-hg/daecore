@@ -210,7 +210,7 @@ def test_sources_does_not_scan_or_advertise_removed_consent_commands(
 ) -> None:
     memories = tmp_path / 'user-home' / '.codex' / 'memories'
     memories.mkdir(parents=True)
-    (memories / 'raw_memories.md').write_text('remembered', encoding='utf-8')
+    (memories / 'MEMORY.md').write_text('remembered', encoding='utf-8')
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     monkeypatch.setenv('HOME', str(tmp_path / 'user-home'))
     monkeypatch.setenv('USERPROFILE', str(tmp_path / 'user-home'))
@@ -459,7 +459,7 @@ def test_sources_names_native_items_the_daemon_could_not_mirror(tmp_path, monkey
         policy_readable=True,
         daemon_alive=True,
         watcher={'native_memory': {
-            'state': 'active', 'skipped': ['C:/memories/raw_memories.md: passage 3 is too large'],
+            'state': 'active', 'skipped': ['C:/memories/MEMORY.md: passage 3 is too large'],
             'skipped_count': 4,
         }},
         sources=(),
@@ -472,7 +472,7 @@ def test_sources_names_native_items_the_daemon_could_not_mirror(tmp_path, monkey
     out = capsys.readouterr().out
     # A size refusal is a warning: syncing again cannot repair it.
     assert rc == exit_codes.OK
-    assert 'raw_memories.md: passage 3 is too large' in out
+    assert 'MEMORY.md: passage 3 is too large' in out
     assert '3 more not shown' in out
 
 

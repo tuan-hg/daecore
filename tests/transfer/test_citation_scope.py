@@ -9,7 +9,7 @@ def test_split_source_citations_keep_their_scope_across_a_real_transfer(tmp_path
     paragraphs = [f'Paragraph {n}: ' + 'Keep the deployment checks together. ' * 24 for n in range(24)]
     long_file = '# Policy\n\n' + '\n\n'.join(paragraphs) + '\n\nEXCEPTION: Never deploy during a freeze.'
     seeded = homes.seed_source(native_files={
-        'raw_memories.md': long_file,
+        'MEMORY.md': long_file,
         'memory_summary.md': '# Short policy\n\nCheck the release signature.',
     })
     imported = homes.read_store(homes.source, SOURCE_USER)['records']

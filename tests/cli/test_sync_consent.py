@@ -424,7 +424,7 @@ def test_connect_names_an_item_too_large_to_mirror_and_still_completes(
     source = _source(tmp_path)
     (source.path / 'memory_summary.md').write_text('A summary that fits.', encoding='utf-8')
     persist_native_discovery([source], complete_scan=True)
-    skipped = SkippedItem(source.path / 'raw_memories.md', 'over the 16777216-byte limit for one file')
+    skipped = SkippedItem(source.path / 'MEMORY.md', 'over the 16777216-byte limit for one file')
     config = _config(tmp_path)
 
     def import_with_a_skip(_config, sources):

@@ -55,7 +55,7 @@ def test_parser_amplified_input_is_split_below_the_ceiling(tmp_path, monkeypatch
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    (codex_memory / 'raw_memories.md').write_text(
+    (codex_memory / 'MEMORY.md').write_text(
         '# ' + ('T' * 200000) + '\n\n## Body\n\nshort body line\n',
         encoding='utf-8',
     )
@@ -95,7 +95,7 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
     fake_home = _wire_home(monkeypatch, tmp_path)
     memory = fake_home / '.codex' / 'memories'
     memory.mkdir(parents=True)
-    source_file = memory / 'raw_memories.md'
+    source_file = memory / 'MEMORY.md'
     source_file.write_text('Last verified native mirror.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
@@ -135,7 +135,7 @@ def test_a_note_grown_past_the_file_limit_is_named_and_its_source_completes(tmp_
     fake_home = _wire_home(monkeypatch, tmp_path)
     memory = fake_home / '.codex' / 'memories'
     memory.mkdir(parents=True)
-    grown = memory / 'raw_memories.md'
+    grown = memory / 'MEMORY.md'
     grown.write_text('A note that grew after discovery listed it.', encoding='utf-8')
     grown = grown.resolve()
     (memory / 'memory_summary.md').write_text('A summary that fits.', encoding='utf-8')
@@ -182,7 +182,7 @@ def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    source_file = codex_memory / 'raw_memories.md'
+    source_file = codex_memory / 'MEMORY.md'
     source_file.write_text('Native memory that will be removed.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
@@ -232,7 +232,7 @@ def test_an_unreadable_epoch_neither_confirms_nor_resets_a_pending_removal(tmp_p
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    source_file = codex_memory / 'raw_memories.md'
+    source_file = codex_memory / 'MEMORY.md'
     source_file.write_text('Native memory behind an unreliable mount.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
@@ -270,7 +270,7 @@ def test_a_returning_file_resets_its_pending_removal(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    source_file = codex_memory / 'raw_memories.md'
+    source_file = codex_memory / 'MEMORY.md'
     source_file.write_text('Native memory that briefly disappears.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
@@ -315,7 +315,7 @@ def test_positive_file_removal_deletes_notes_and_restoration_starts_without_them
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    source_file = codex_memory / 'raw_memories.md'
+    source_file = codex_memory / 'MEMORY.md'
     source_file.write_text('Native memory that can reappear.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
@@ -371,7 +371,7 @@ def test_missing_source_directory_is_transient_and_preserves_annotations(
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    source_file = codex_memory / 'raw_memories.md'
+    source_file = codex_memory / 'MEMORY.md'
     source_file.write_text('Native memory from a removable source.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
@@ -411,7 +411,7 @@ def test_one_unreadable_file_does_not_block_another_files_withdrawal(
     memory = fake_home / '.codex' / 'memories'
     memory.mkdir(parents=True)
     blocked = memory / 'memory_summary.md'
-    removed = memory / 'raw_memories.md'
+    removed = memory / 'MEMORY.md'
     blocked.write_text('Keep this mirror while the file is unreadable.', encoding='utf-8')
     removed.write_text('Withdraw this deleted mirror.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
@@ -448,7 +448,7 @@ def test_one_unreadable_file_does_not_block_another_files_withdrawal(
     assert report.skipped == []
     assert len(report.errors) == 1
     assert by_path['memory_summary.md'].is_current is True
-    assert by_path['raw_memories.md'].is_current is False
+    assert by_path['MEMORY.md'].is_current is False
 
 
 def test_unreadable_directory_preserves_only_its_mirrored_subtree(
@@ -635,7 +635,7 @@ def test_corrupt_consent_never_deletes_an_imported_projection(
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    (codex_memory / 'raw_memories.md').write_text(
+    (codex_memory / 'MEMORY.md').write_text(
         'Projection must survive an unreadable consent ledger.',
         encoding='utf-8',
     )
@@ -669,7 +669,7 @@ def test_memory_search_reads_consent_once_for_the_whole_imported_population(
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    (codex_memory / 'raw_memories.md').write_text(
+    (codex_memory / 'MEMORY.md').write_text(
         '# Notes\n\n## One\nShared query token alpha.\n\n'
         '## Two\nShared query token beta.',
         encoding='utf-8',
@@ -705,7 +705,7 @@ def test_memory_evaluation_reuses_one_consent_snapshot_for_its_hits(
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    (codex_memory / 'raw_memories.md').write_text(
+    (codex_memory / 'MEMORY.md').write_text(
         '# Notes\n\n## One\nShared evaluation token alpha.\n\n'
         '## Two\nShared evaluation token beta.',
         encoding='utf-8',
@@ -763,7 +763,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    (codex_memory / 'raw_memories.md').write_text(
+    (codex_memory / 'MEMORY.md').write_text(
         'Revoked native evidence must stop serving before mirror cleanup.',
         encoding='utf-8',
     )
@@ -889,7 +889,7 @@ def test_native_mirror_removal_deletes_only_the_reviewed_source(
     )
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    (codex_memory / 'raw_memories.md').write_text(
+    (codex_memory / 'MEMORY.md').write_text(
         'Codex-specific durable note.',
         encoding='utf-8',
     )
@@ -949,7 +949,7 @@ def test_revoked_source_cannot_repopulate_a_reviewed_native_mirror(
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    source_file = codex_memory / 'raw_memories.md'
+    source_file = codex_memory / 'MEMORY.md'
     source_file.write_text('# Notes\n\n## One\nInitial note.', encoding='utf-8')
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
@@ -983,7 +983,7 @@ def test_mirror_removal_refuses_when_consent_state_disappears(
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    (codex_memory / 'raw_memories.md').write_text(
+    (codex_memory / 'MEMORY.md').write_text(
         'A mirror that still requires consent authority.',
         encoding='utf-8',
     )
@@ -1131,7 +1131,7 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
-    (codex_memory / 'raw_memories.md').write_text(
+    (codex_memory / 'MEMORY.md').write_text(
         'The staging cluster uses port 3001.',
         encoding='utf-8',
     )
@@ -1181,7 +1181,7 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     after.close()
     assert owned.citations == []
     # The locators into the note file go with their entries.
-    for revoked in (imported.id, quote, 'raw_memories.md'):
+    for revoked in (imported.id, quote, 'MEMORY.md'):
         assert revoked not in repr(owned.to_dict())
         for event in events:
             assert revoked not in repr(event.to_dict()), event.to_dict()

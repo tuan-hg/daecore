@@ -212,7 +212,7 @@ def test_an_item_too_large_to_mirror_warns_without_failing_installation(
     monkeypatch,
     capsys,
 ):
-    skipped = SkippedItem(native_source.path / "raw_memories.md", "over the 16777216-byte limit for one file")
+    skipped = SkippedItem(native_source.path / "MEMORY.md", "over the 16777216-byte limit for one file")
     monkeypatch.setattr(
         "daecore.memory.native_import.import_native_memory_sources",
         lambda *_a, **_kw: NativeImportReport(skipped=[skipped]),
@@ -222,7 +222,7 @@ def test_an_item_too_large_to_mirror_warns_without_failing_installation(
     assert result.exit_code == 0, result.readiness
     assert native.note == "selected native-memory sources imported"
     err = capsys.readouterr().err
-    assert "skipped" in err and "raw_memories.md" in err
+    assert "skipped" in err and "MEMORY.md" in err
 
 
 @pytest.mark.parametrize("cancel", [False, True])

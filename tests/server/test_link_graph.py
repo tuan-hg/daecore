@@ -577,7 +577,7 @@ def test_imported_local_annotation_links_follow_consent_and_current_revision(wor
     home = _wire_home(monkeypatch, tmp_path)
     folder = home / '.codex' / 'memories'
     folder.mkdir(parents=True)
-    (folder / 'raw_memories.md').write_text('# Imported\n\nLocal context.\n', encoding='utf-8')
+    (folder / 'MEMORY.md').write_text('# Imported\n\nLocal context.\n', encoding='utf-8')
     source = discover_native_memory_sources(home)[0]
     _grant_consent(source)
     record = make_record('Imported body links belong to the mirrored file.', origin=Origin.IMPORTED)
@@ -668,14 +668,14 @@ RAW_NOTES = (
     '# Native Memory\n\n## First\nAlpha context, see [[memory_summary]] and [summary](memory_summary.md).\n\n'
     '## Second\nBeta context for the second section.\n'
 )
-SUMMARY_NOTES = '# Summary\n\nThe summary of everything, see [[raw_memories]].\n'
+SUMMARY_NOTES = '# Summary\n\nThe summary of everything, see [[MEMORY]].\n'
 
 
 def test_imported_memory_files_are_walked_while_their_source_is_admitted(tmp_path, monkeypatch):
     home = _wire_home(monkeypatch, tmp_path)
     folder = home / '.codex' / 'memories'
     folder.mkdir(parents=True)
-    (folder / 'raw_memories.md').write_bytes(RAW_NOTES.encode('utf-8'))
+    (folder / 'MEMORY.md').write_bytes(RAW_NOTES.encode('utf-8'))
     (folder / 'memory_summary.md').write_bytes(SUMMARY_NOTES.encode('utf-8'))
     source = discover_native_memory_sources(home)[0]
     _grant_consent(source)
@@ -690,7 +690,7 @@ def test_imported_memory_files_are_walked_while_their_source_is_admitted(tmp_pat
         for record in records:
             index_projection.project_record(conn, record, [0.25] * DIMENSIONS, consent=admitted)
         conn.commit()
-        raw, summary = document_id(scope, 'raw_memories.md'), document_id(scope, 'memory_summary.md')
+        raw, summary = document_id(scope, 'MEMORY.md'), document_id(scope, 'memory_summary.md')
         alpha = next(record.id for record in records if 'Alpha context' in record.content)
         assert summary in _items(_walk(conn, native, raw, consent=admitted, workspaces=(), direction='outgoing'))
         assert raw in _items(_walk(conn, native, summary, consent=admitted, workspaces=(), direction='incoming'))
@@ -906,7 +906,7 @@ def test_an_imported_memory_follows_only_the_links_inside_its_own_passage(tmp_pa
         f'Alpha opens, see [summary](memory_summary.md). {filler}\n\n'
         f'Beta follows, see [its heading](memory_summary.md#summary). {filler}\n'
     )
-    (folder / 'raw_memories.md').write_bytes(notes.encode('utf-8'))
+    (folder / 'MEMORY.md').write_bytes(notes.encode('utf-8'))
     (folder / 'memory_summary.md').write_bytes(SUMMARY_NOTES.encode('utf-8'))
     source = discover_native_memory_sources(home)[0]
     _grant_consent(source)

@@ -12,7 +12,7 @@ def test_discovery_keeps_a_long_file_inside_its_native_source(tmp_path):
     home = tmp_path / ('nested-' * 20) / ('nested-' * 20)
     folder = home / '.codex' / 'memories'
     folder.mkdir(parents=True)
-    path = folder / 'raw_memories.md'
+    path = folder / 'MEMORY.md'
     path.write_text('A retained source observation.', encoding='utf-8')
     assert len(str(path)) > 260
     sources = discover_native_memory_sources(home)

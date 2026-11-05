@@ -813,8 +813,18 @@ def _claude_memory(relative: tuple[str, ...]) -> str | None:
 
 
 def _codex_memory(relative: tuple[str, ...]) -> str | None:
-    if relative in (('memory_summary.md',), ('raw_memories.md',)):
+    """The first store's consolidated output: its summary and its handbook."""
+    if relative in (('memory_summary.md',), ('MEMORY.md',)):
         return relative[0].removesuffix('.md')
+    return None
+
+
+def _codex_v2_memory(relative: tuple[str, ...]) -> str | None:
+    """The second store has no handbook: its summary points into per-session recaps."""
+    if relative == ('memory_summary.md',):
+        return 'memory_summary'
+    if len(relative) == 2 and relative[0] == 'rollout_summaries' and relative[1].endswith('.md'):
+        return 'rollout_summary'
     return None
 
 
@@ -824,10 +834,16 @@ _CLAUDE_STORE = _StoreFiles(
     known_dirs=frozenset({'proposals'}),
 )
 _CODEX_STORES = {
+    # ``raw_memories.md`` is only the input to consolidation, and Codex prunes it.
     'memories': _StoreFiles(
         _codex_memory,
-        known_files=frozenset({'MEMORY.md', 'phase2_workspace_diff.md'}),
+        known_files=frozenset({'phase2_workspace_diff.md', 'raw_memories.md'}),
         known_dirs=frozenset({'.codex-baseline', 'extensions', 'rollout_summaries', 'skills'}),
+    ),
+    'memories_v2': _StoreFiles(
+        _codex_v2_memory,
+        known_files=frozenset({'phase2_workspace_diff.md'}),
+        known_dirs=frozenset({'.codex-baseline', 'extensions', 'skills'}),
     ),
 }
 _NO_MEMORY_RULES = _StoreFiles(lambda _relative: None)

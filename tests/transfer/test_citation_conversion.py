@@ -29,7 +29,7 @@ OWNED = OwnedCopy(memory_id(WORDS), {'incarnation_id': 'a' * 32, 'content_revisi
 
 def _file(text: str = NOTE_FILE) -> MirroredFile:
     return MirroredFile(
-        'imported:codex', 'raw_memories.md', hashlib.sha256(text.encode()).hexdigest(),
+        'imported:codex', 'MEMORY.md', hashlib.sha256(text.encode()).hexdigest(),
         outline_document(text, markdown=True),
     )
 

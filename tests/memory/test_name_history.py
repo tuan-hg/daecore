@@ -262,7 +262,7 @@ def test_imports_keep_unchanged_history_and_remove_replaced_or_revoked_evidence(
     home = _wire_home(monkeypatch, tmp_path)
     directory = home / '.codex' / 'memories'
     directory.mkdir(parents=True)
-    path = directory / 'raw_memories.md'
+    path = directory / 'MEMORY.md'
     path.write_text('## Instructions\n\nUse `old.py`.\n', encoding='utf-8')
     source, = discover_native_memory_sources(home)
     _grant_consent(source)

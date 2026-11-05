@@ -364,7 +364,7 @@ def test_an_import_leaving_a_record_pending_removal_asks_for_its_second_look(mon
 
     sync.sync_sources(None, [source, other], startup=False)
     sync.sync_sources(None, [source, other], startup=False)
-    sync.apply_event(source.path / 'raw_memories.md', (source,))
+    sync.apply_event(source.path / 'MEMORY.md', (source,))
 
     # The scheduled pass and the file event each left a record waiting in one
     # source, which alone is owed a look; the clean pass owes nothing.

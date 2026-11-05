@@ -26,7 +26,7 @@ def imported(tmp_path, monkeypatch, request):
     folder = (home / '.codex' / 'memories' if request.param == 'codex'
               else home / '.claude' / 'projects' / 'C--example' / 'memory')
     folder.mkdir(parents=True)
-    path = folder / ('raw_memories.md' if request.param == 'codex' else 'feedback_dates.md')
+    path = folder / ('MEMORY.md' if request.param == 'codex' else 'feedback_dates.md')
     path.write_text(TEXT, encoding='utf-8')
     os.utime(path, (FIRST.timestamp(), FIRST.timestamp()))
     source = discover_native_memory_sources(home)[0]

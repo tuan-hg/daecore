@@ -39,7 +39,7 @@ def _import(tmp_path, monkeypatch, text=NOTE):
     home = _wire_home(monkeypatch, tmp_path)
     folder = home / '.codex' / 'memories'
     folder.mkdir(parents=True)
-    note = folder / 'raw_memories.md'
+    note = folder / 'MEMORY.md'
     note.write_bytes(text.encode('utf-8'))
     source = discover_native_memory_sources(home)[0]
     _grant_consent(source)
@@ -74,7 +74,7 @@ def test_a_citation_of_mirrored_memory_is_a_locator_into_its_note_file(tmp_path,
     (entry,) = record.citations
     scope = mirror.metadata['_daecore_source_id']
     locator = locator_from_binding(entry['target_binding'], quote=BETA, span=entry['target_span'])
-    assert (locator.scope, locator.path, locator.cited) == (scope, 'raw_memories.md', 'section')
+    assert (locator.scope, locator.path, locator.cited) == (scope, 'MEMORY.md', 'section')
     assert locator.heading.path == ('Native Memory', 'Second')
     # The span is in the file's normalized text, not in the mirrored passage.
     start, end = entry['target_span']
@@ -87,7 +87,7 @@ def test_a_citation_of_mirrored_memory_is_a_locator_into_its_note_file(tmp_path,
         row = store.database._connection().execute(
             "SELECT document_id FROM canonical_citations WHERE owner_kind = 'record' AND owner_id = ?", (record.id,),
         ).fetchone()
-        assert row[0] == document_id(scope, 'raw_memories.md')
+        assert row[0] == document_id(scope, 'MEMORY.md')
 
 
 def test_a_note_file_changed_since_its_sync_refuses_citations_until_the_next_sync(tmp_path, monkeypatch):
