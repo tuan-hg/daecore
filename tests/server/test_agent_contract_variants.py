@@ -19,7 +19,13 @@ from daecore.agent_use.capabilities import (
     render_compact_capability_summary,
 )
 from daecore.agent_use.features import AgentFeatures, current_features
-from daecore.server.application import create_application
+from daecore.server.application import create_application, resource_capabilities
+from daecore.server.result_catalog import result_catalog
+
+CLASSIFIER_WORDS = re.compile(
+    r'\b(classifier|classification|facets?|focus|focus_strength|labels?|strict_labels?|roles?|scores?|traps?)\b',
+    re.IGNORECASE,
+)
 
 
 def listed(app):
@@ -71,7 +77,7 @@ def test_constructing_another_variant_cannot_change_a_contract(order):
     assert not re.search(r'\b(classifier|classification|facets?|roles|focus|focus_strength|unscored)\b', text)
 
 
-def test_installed_reference_is_byte_identical():
+def test_reference_is_the_default_contract_byte_for_byte():
     # Root maintenance scripts and eval/scripts are distinct owners. Import this
     # executable by its file so test order cannot choose an eval package.
     root = Path(__file__).resolve().parents[2]
@@ -79,6 +85,43 @@ def test_installed_reference_is_byte_identical():
     gen_mcp_doc = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gen_mcp_doc)
     assert gen_mcp_doc.render().encode('utf-8') == (root / 'docs/reference/mcp-tools.md').read_bytes()
+
+
+def _classifier_words(value):
+    """Classifier concepts a surface names; a key set to `false` forbids its name."""
+    if isinstance(value, dict):
+        words = [word for key, item in value.items() if item is not False for word in _classifier_words(key)]
+        return words + [word for item in value.values() for word in _classifier_words(item)]
+    if isinstance(value, list):
+        return [word for item in value for word in _classifier_words(item)]
+    return CLASSIFIER_WORDS.findall(value) if isinstance(value, str) else []
+
+
+@pytest.mark.parametrize('installed', [False, True])
+def test_only_the_classifier_contract_names_its_concepts(installed):
+    features = AgentFeatures(classifier_installed=installed)
+    app = create_application(features)
+    functions = {tool.name: tool.fn for tool in app._tool_manager.list_tools()}
+    words = _classifier_words([
+        [tool.model_dump() for tool in asyncio.run(app.list_tools())], app.instructions,
+        json.loads(resource_capabilities(features)),
+        result_catalog(functions, features, include_schemas=True),
+    ])
+    assert bool(words) is installed, words[:10]
+
+
+@pytest.mark.parametrize('tool, arguments', [
+    ('inspect', {'id': 'mem_12345678', 'include': ['context']}),
+    ('fetch_stats', {'include': ['citations', 'citations']}),
+])
+def test_a_refusal_offers_only_what_this_contract_accepts(tool, arguments):
+    async def refusal(installed):
+        async with Client(create_application(AgentFeatures(classifier_installed=installed))) as client:
+            return (await client.call_tool(tool, arguments)).content[0].text
+
+    assert 'accepted' in asyncio.run(refusal(False))
+    assert not CLASSIFIER_WORDS.search(asyncio.run(refusal(False)))
+    assert CLASSIFIER_WORDS.search(asyncio.run(refusal(True)))
 
 
 @pytest.mark.parametrize('installed', [True, False])

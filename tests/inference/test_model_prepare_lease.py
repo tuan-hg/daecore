@@ -56,6 +56,9 @@ def test_a_reused_model_check_leases_every_ready_bundle_or_none(monkeypatch) -> 
 
 
 def test_prepare_leases_the_ready_release_reranker(monkeypatch) -> None:
+    from daecore.classifier.installation import publish_installation
+
+    publish_installation(True)
     config = SimpleNamespace(
         embedder_model=model_policy.DEFAULT_EMBED_MODEL,
         reranker_model=model_policy.DEFAULT_RERANKER_MODEL,

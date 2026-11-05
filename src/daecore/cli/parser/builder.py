@@ -28,7 +28,7 @@ from daecore.cli.parser.visibility import (
 )
 
 
-def build_parser(*, classifier_installed: bool = True) -> argparse.ArgumentParser:
+def build_parser(*, classifier_installed: bool = False) -> argparse.ArgumentParser:
     """Construct the top-level CLI parser with every subcommand wired."""
     parser = _SuggestiveParser(prog='daecore')
     # `--version` prints `daecore.__version__`, the `_version.py` value the

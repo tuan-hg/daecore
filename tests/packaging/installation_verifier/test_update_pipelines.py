@@ -9,7 +9,7 @@ from installation_verifier import update_pipeline
 
 def complete_pipeline():
     return {
-        "schema": 4,
+        "schema": 5,
         "memory_records": 2,
         "memory_events": 2,
         "memory_chunks": 2,
@@ -50,6 +50,7 @@ def complete_pipeline():
         "drift": [],
         "pending_projection": 0,
         "pending_withdrawals": 0,
+        "classifier_installed": True,
         "classifier_placements": [
             {
                 "role": "bulk_classification",
@@ -79,6 +80,7 @@ def complete_pipeline():
         ("drift", ["schema"]),
         ("pending_projection", 1),
         ("pending_withdrawals", 1),
+        ("classifier_installed", None),
         ("classifier_placements", []),
         ("event_order_sha256", "e" * 64),
         ("stored_records", {"mem_a": "a2" * 32, "mem_b": "a3" * 32}),
@@ -114,6 +116,49 @@ def test_embedding_change_still_requires_a_valid_vector_for_every_corpus_chunk()
     after.update(embedding_identity={'model': 'new'}, valid_corpus_vectors=2)
     assert update_pipeline.pipeline_problems(before, after, candidate=True) == [
         'some corpus vectors are missing or invalid',
+    ]
+
+
+def _two_model_pipeline():
+    return {**complete_pipeline(), "classifier_installed": False, "classifier_placements": []}
+
+
+def test_a_two_model_installation_owes_no_classifier_placement():
+    before = _two_model_pipeline()
+    assert update_pipeline.pipeline_problems(before, copy.deepcopy(before), candidate=True) == []
+
+
+def test_an_update_cannot_lose_an_installed_classifier():
+    assert update_pipeline.pipeline_problems(complete_pipeline(), _two_model_pipeline(), candidate=True) == [
+        'the classifier choice changed',
+    ]
+
+
+def test_a_rollback_cannot_change_the_classifier_choice():
+    before = complete_pipeline()
+    before.update(valid_corpus_vectors=None, classifier_placements=None)
+    assert update_pipeline.pipeline_problems(before, {**before, "classifier_installed": False}, candidate=False) == [
+        'the classifier choice changed',
+    ]
+
+
+@pytest.mark.parametrize('record, chosen', [(None, False), ({'installed': False}, False), ({'installed': True}, True)])
+def test_the_probe_reads_the_choice_from_the_file_every_runtime_keeps(monkeypatch, tmp_path, record, chosen):
+    from installation_verifier import update_probe
+
+    from daecore.classifier.installation import installation_path
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    if record is not None:
+        installation_path().write_text(json.dumps(record), encoding='utf-8')
+    assert update_probe._classifier_installed() is chosen
+
+
+def test_placements_without_an_installed_classifier_cannot_pass():
+    before = _two_model_pipeline()
+    after = {**before, "classifier_placements": complete_pipeline()["classifier_placements"]}
+    assert update_pipeline.pipeline_problems(before, after, candidate=True) == [
+        'classifier placements exist without an installed classifier',
     ]
 
 

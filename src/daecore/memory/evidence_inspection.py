@@ -120,7 +120,7 @@ def _memory_view(page: dict[str, Any], options: InspectionOptions) -> MemoryView
 
     classifier_installed = installed() if options.classifier_installed is None else options.classifier_installed
     if page and page.get('classifier_installed') is not classifier_installed:
-        raise InvalidContinuation('classifier capability changed; call inspect again without a cursor')
+        raise InvalidContinuation('the available sections changed; call inspect again without a cursor')
     return MemoryView(
         contract=current_contract() if classifier_installed else None,
         classifier_installed=classifier_installed,

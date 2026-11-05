@@ -136,7 +136,7 @@ def test_option_value_errors_are_not_filtered_as_command_suggestions(capsys):
     import pytest
 
     with pytest.raises(SystemExit):
-        build_parser().parse_args(['search', 'needle', '--focus', 'working'])
+        build_parser(classifier_installed=True).parse_args(['search', 'needle', '--focus', 'working'])
     rendered = capsys.readouterr().err
     assert 'invalid choice' in rendered
     assert 'unknown command' not in rendered

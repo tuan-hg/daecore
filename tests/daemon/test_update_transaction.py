@@ -1111,12 +1111,27 @@ def test_only_supported_optional_model_degradation_can_commit(
         for name in ("embedder", "reranker", "classifier")
     )
     monkeypatch.setattr(
-        "daecore.inference.model_preparation.prepare_models", lambda config, **kwargs: PrepareResult(outcomes)
+        "daecore.inference.model_preparation.prepare_models",
+        lambda config, **kwargs: PrepareResult(outcomes, classifier_requested=True),
     )
     transaction._execute(item.payload, item.directory)
     assert json.loads((item.directory / "result.json").read_text())["status"] == expected
     assert not read_maintenance_status().active
     assert runtime.current_target() == (item.candidate if expected == "committed" else item.old)
+
+
+def test_a_two_model_preparation_can_commit(installation, monkeypatch):
+    from daecore.inference.model_preparation import PrepareResult, RolePrepareOutcome
+
+    item = installation
+    item.payload["skip_models"] = False
+    outcomes = tuple(RolePrepareOutcome(name, "ready", name + " proof") for name in ("embedder", "reranker"))
+    monkeypatch.setattr(
+        "daecore.inference.model_preparation.prepare_models", lambda config, **kwargs: PrepareResult(outcomes)
+    )
+    transaction._execute(item.payload, item.directory)
+    assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
+    assert runtime.current_target() == item.candidate
 
 
 def test_update_preimage_shortfall_refuses_before_cutover_without_deleting_recovery(installation, monkeypatch):
@@ -1219,7 +1234,7 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
         prepared.append(gpu[0])
         return PrepareResult(tuple(
             RolePrepareOutcome(role, reranker[0] if role == 'reranker' else 'ready', role)
-            for role in ('embedder', 'reranker', 'classifier')))
+            for role in ('embedder', 'reranker')))
 
     def lease(config):
         leased.append(gpu[0])
@@ -1348,6 +1363,8 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     from daecore.classifier.installation import publish_installation
 
     reranker[0] = 'ready'
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        publish_installation(True)
     before_choice = update()['model_fingerprint']
     with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
         publish_installation(False)

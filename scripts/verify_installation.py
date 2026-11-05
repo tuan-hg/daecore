@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 import build_release as release_custody  # noqa: E402
 from installation_verifier import (  # noqa: E402
+    classifier_switch,
     daemon_lifecycle,
     lifecycle,
     measurements,
@@ -766,9 +767,11 @@ def _exercise_release(
     if index_published and args.accelerator == 'metal':
         # The lifecycle wrote and indexed the zarvintel memory.
         memory_readback.record_relevance_mapping(drive, mode='metal', token='zarvintel')
-    adopted = index_published and removal.exercise_removal(drive)
+    # After the measurements, which describe the default installation.
+    switched = classifier_switch.exercise_classifier_switch(drive, index_published=index_published)
+    adopted = switched and removal.exercise_removal(drive)
     _remove_completely(drive, args, tooling_root=tooling_root, passed=adopted,
-                       reason='the release exercise did not re-adopt its retained memory')
+                       reason='the release exercise did not prove the classifier switch or re-adopt its retained memory')
 
 
 #: How each closed profile is driven. Each exercise records in its result

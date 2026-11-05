@@ -147,7 +147,7 @@ def _validate_subparser_action(
         )
 
 
-def _policy_for(path: tuple[str, ...], *, classifier_installed: bool = True) -> Mapping[str, VisibilityClass]:
+def _policy_for(path: tuple[str, ...], *, classifier_installed: bool = False) -> Mapping[str, VisibilityClass]:
     policy = _GROUP_VISIBILITY.get(path)
     if policy is None:
         where = ' '.join(path) or '<root>'
@@ -177,7 +177,7 @@ def command_routes(
         top_level_handlers = _build_command_handlers()
 
     routes: list[CommandRoute] = []
-    classifier_installed = getattr(parser, '_dc_classifier_installed', True)
+    classifier_installed = getattr(parser, '_dc_classifier_installed', False)
 
     def walk(
         node: argparse.ArgumentParser,
@@ -225,7 +225,7 @@ def command_routes(
 def _finalize_group(
     action: argparse._SubParsersAction,
     path: tuple[str, ...],
-    *, classifier_installed: bool = True,
+    *, classifier_installed: bool = False,
 ) -> None:
     policy = _policy_for(path, classifier_installed=classifier_installed)
     # Usage lines name a placeholder; the inventory lives in the designed help
@@ -265,7 +265,7 @@ def _inherit_description(parser: argparse.ArgumentParser) -> None:
                     child.description = text
 
 
-def finalize_surface(parser: argparse.ArgumentParser, *, classifier_installed: bool = True) -> None:
+def finalize_surface(parser: argparse.ArgumentParser, *, classifier_installed: bool = False) -> None:
     """Finalize help for every group and refuse an incompletely wired tree.
 
     Called once at the end of ``build_parser``. Walking the built tree means a

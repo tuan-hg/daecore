@@ -105,6 +105,12 @@ def _ok(result, *, tool: str) -> bool:
             and (tool not in {'recent_context', 'recall'} or isinstance(payload.get('items', []), list)))
 
 
+def _recall_offers_focus(tools) -> bool:
+    """Whether recall carries the argument only the classifier's contract offers."""
+    return any(tool.name == "recall" and "focus" in (tool.input_schema.get("properties") or {})
+               for tool in tools)
+
+
 def _initial_result(first_call: str) -> dict[str, object]:
     return {
         "initialized": False,
@@ -149,6 +155,7 @@ async def _probe(
                 result["required_tools_present"] = {
                     "health", "recall", "recent_context"
                 }.issubset(names)
+                result["recall_offers_focus"] = _recall_offers_focus(listed.tools)
 
                 # This is deliberately the first tools/call and is invoked once.
                 # If it fails, the probe fails; no verifier-side retry can make a

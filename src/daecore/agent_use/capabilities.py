@@ -17,7 +17,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
 
-from daecore.agent_use.features import INSTALLED_FEATURES, AgentFeatures
+from daecore.agent_use.features import CORE_FEATURES, AgentFeatures
 
 # The compact summary shares the MCP instruction block with the constitution
 # identity and procedure and the common routes. The summary carries only what
@@ -378,7 +378,7 @@ def _require_feature_owned_guidance(feature_declarations: tuple[Any, ...]) -> No
 
 def build_adoption_snapshot(
     *,
-    features: AgentFeatures = INSTALLED_FEATURES,
+    features: AgentFeatures = CORE_FEATURES,
     resolve_install_intent: bool = False,
     home_dir: Path | str | None = None,
     registered_mcp_tools: Iterable[str] | None = None,
@@ -652,18 +652,12 @@ COMMON_ROUTES = (
     "Empty, slow or refused retrieval: `health`; a lost write's result: repeat the identical call within "
     "the hour.",
 )
-# Routes that need the optional classifier's labels.
-CLASSIFIER_ROUTES = (
-    'Known traps or constraints before risky work: `browse` with filters {"label": "trap"} or '
-    '{"label": "constraint"}.',
-)
 
 
-def render_common_routes(features: AgentFeatures) -> str:
+def render_common_routes() -> str:
     """The instruction block's routes; each tool's own description stays its full contract."""
-    routes = (*COMMON_ROUTES, *(CLASSIFIER_ROUTES if features.classifier_installed else ()))
     lines = ["COMMON ROUTES (each tool's own description is its full contract):"]
-    lines.extend(f"- {route}" for route in routes)
+    lines.extend(f"- {route}" for route in COMMON_ROUTES)
     return "\n".join(lines) + "\n"
 
 
@@ -678,7 +672,6 @@ __all__ = [
     "AgentCapability",
     "AgentOperation",
     "AgentSurface",
-    "CLASSIFIER_ROUTES",
     "COMMON_ROUTES",
     "MAX_CAPABILITY_RESOURCE_BYTES",
     "MAX_COMPACT_SUMMARY_BYTES",

@@ -58,7 +58,7 @@ class PrepareResult:
 
     roles: tuple[RolePrepareOutcome, ...]
     cache: CacheCollectionReport | None = None
-    classifier_requested: bool = True
+    classifier_requested: bool = False
 
     @property
     def state(self) -> str:
@@ -336,7 +336,7 @@ class PreparePlan:
         )
 
 
-def preparation_plan(config, *, classifier_requested: bool | None = None) -> PreparePlan:
+def preparation_plan(config) -> PreparePlan:
     """Resolve the owed transfers for `config` from exact on-disk evidence.
 
     Reads through :func:`daecore.inference.model_status.model_role_statuses`
@@ -347,14 +347,11 @@ def preparation_plan(config, *, classifier_requested: bool | None = None) -> Pre
     install never re-streams every bundle; the staging engine re-proves
     under its lock before fetching anything.
     """
-    from daecore.classifier.installation import requested_for_preparation
     from daecore.inference.model_status import model_role_statuses
     from daecore.paths import models_home
 
     transfers: list[PlannedTransfer] = []
-    classifier_requested = requested_for_preparation() if classifier_requested is None else classifier_requested
-    for record in model_role_statuses(config, trust_persisted_stamp=True,
-                                      classifier_installed=classifier_requested):
+    for record in model_role_statuses(config, trust_persisted_stamp=True):
         if record.state in ('verified', 'not-applicable'):
             continue
         owed = (*record.missing, *record.corrupt)
@@ -385,7 +382,7 @@ def _null_observe(role: str, detail: str):
     yield lambda outcome: None
 
 
-def prepare_models(config, *, observe=None, collect, classifier_requested: bool | None = None) -> PrepareResult:
+def prepare_models(config, *, observe=None, collect) -> PrepareResult:
     """Prepare every configured role; report what actually happened.
 
     THE preparation orchestration: setup and update both run their roles
@@ -408,13 +405,13 @@ def prepare_models(config, *, observe=None, collect, classifier_requested: bool 
     recorded. Collection must know the runtimes that runtime custody selects,
     which loading code never imports, so every caller supplies it already
     bound."""
-    from daecore.classifier.installation import publish_installation, requested_for_preparation
+    from daecore.classifier.installation import installed
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     from daecore.private_files import ControlCustodyError, custody_refusal
     from daecore.storage.index import model_policy
 
     observe = observe or _null_observe
-    classifier_requested = requested_for_preparation() if classifier_requested is None else classifier_requested
+    classifier_requested = installed()
 
     def result_for(outcomes, *, cache=None):
         return PrepareResult(tuple(outcomes), cache=cache, classifier_requested=classifier_requested)
@@ -470,15 +467,11 @@ def prepare_models(config, *, observe=None, collect, classifier_requested: bool 
 
     _run('reranker', reranker, lambda: prepare_reranker(reranker), _classify_reranker)
     if classifier_requested:
-        outcome = _run(
+        _run(
             'classifier', 'classifier', prepare_classifier,
             lambda exc: RolePrepareOutcome('classifier', PREPARE_DEGRADED,
                                            f'check failed ({exc}); labeling is degraded'),
         )
-        if outcome.state == PREPARE_READY:
-            publish_installation(True)
-    else:
-        publish_installation(False)
     prepared = result_for(outcomes)
     if prepared.state == PREPARE_FAILED:
         return prepared

@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal, TypedDict, get_args
 
+from daecore.agent_use.features import AgentFeatures, current_features
+from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
 from daecore.evidence_dates import ContentDate
 from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryDecisionFacts
@@ -176,13 +178,18 @@ def detail_policy(tool: str, reference: str | None = None) -> DetailPolicy | Non
     return {'fetch_stats': STATS_DETAIL, 'browse': BROWSE_DETAIL}.get(tool)
 
 
-def include_sections(tool: str, reference: str | None = None) -> tuple[str, ...]:
+def include_sections(tool: str, reference: str | None = None, *,
+                     features: AgentFeatures | None = None) -> tuple[str, ...]:
+    """The sections a contract accepts; without features, every section."""
     policy = detail_policy(tool, reference)
-    return policy.sections if policy is not None else ()
+    sections = policy.sections if policy is not None else ()
+    if features is not None and not features.classifier_installed:
+        return tuple(name for name in sections if name not in CLASSIFIER_ONLY_SECTIONS)
+    return sections
 
 
 def validate_include(tool: str, include, reference: str | None = None) -> frozenset[str]:
-    allowed = include_sections(tool, reference)
+    allowed = include_sections(tool, reference, features=current_features())
     if include is None:
         return frozenset()
     valid = (isinstance(include, list) and all(isinstance(name, str) for name in include)

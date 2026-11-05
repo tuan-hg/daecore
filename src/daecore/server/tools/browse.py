@@ -171,13 +171,13 @@ def browse(
 
     Use for questions about all, which, when, who or how something changed:
     every record naming an identifier, what a host or model recorded on a day,
-    traps or constraints before risky work, a topic's history, or when
-    `recall` misses exact terms or returns a full 20. Not for the best few answers (`recall`), counts alone (`fetch_stats`,
+    a topic's history, or when `recall` misses exact terms or returns a full 20.
+    Not for the best few answers (`recall`), counts alone (`fetch_stats`,
     same filters) or one record in full (`inspect`).
 
     Effective use: for every record holding given words or an identifier,
     filter with `contains`, request `totals` first, and follow `cursor` until
-    none returns; past about 60, narrow by date, label or workspace first.
+    none returns; past about 60, narrow by date or workspace first.
     Other wording needs another search. For how a decision changed, use order
     `oldest_first` with filters {"contains": "retry limit", "state": "all"};
     retired items show `current: false`, `retired_at` and `replaced_by`. For

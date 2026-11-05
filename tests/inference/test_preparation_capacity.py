@@ -69,8 +69,8 @@ def test_preparation_probes_existing_model_ancestor_and_preserves_unknown(tmp_pa
 
     monkeypatch.setattr(shutil, 'disk_usage', probe)
     config = object()
-    plan = preparation_plan(config, classifier_requested=False)
-    assert status_calls == [(config, {'trust_persisted_stamp': True, 'classifier_installed': False})]
+    plan = preparation_plan(config)
+    assert status_calls == [(config, {'trust_persisted_stamp': True})]
     assert probes == [tmp_path]
     assert not model_root.exists()
     assert plan.transfers == (PlannedTransfer(

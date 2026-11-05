@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from daecore.agent_use.constitution import render_constitution
-from daecore.agent_use.features import INSTALLED_FEATURES, AgentFeatures
+from daecore.agent_use.features import CORE_FEATURES, AgentFeatures
 from daecore.config import SetupConfig
 from daecore.paths import relay_script_path
 from daecore.relay_support.spawn_broker import find_executable
@@ -39,7 +39,7 @@ class RenderParams:
     mcp_command: str
     mcp_json_args: str
     daecore_command: str
-    features: AgentFeatures = INSTALLED_FEATURES
+    features: AgentFeatures = CORE_FEATURES
 
     @cached_property
     def _mapping(self) -> dict[str, str]:

@@ -168,7 +168,6 @@ def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda():
     assert notice is not None
     assert "GPU acceleration ready (Vulkan)" in notice
     assert "Embedding: Vulkan" in notice
-    assert "Classification: Vulkan." in notice
     assert "Reranking: Vulkan" in notice
     assert "CUDA is recommended on this NVIDIA GPU" in notice
     assert "it also accelerates query embedding." in notice
@@ -270,7 +269,7 @@ def test_gpu_ready_notice_reports_cuda_embedding():
 
     assert notice is not None
     assert "GPU acceleration ready (CUDA)" in notice
-    assert "Embedding: CUDA. Classification: CUDA. Reranking: CUDA." in notice
+    assert "Embedding: CUDA. Reranking: CUDA." in notice
     assert "Admission" not in notice
     assert "recommended" not in notice
 
@@ -290,9 +289,18 @@ def test_cpu_notice_explains_the_nvidia_recommendation_without_changing_selectio
     from daecore.inference.profile import profile_for_mode
 
     notice = model_runtime_notice("cpu", gpu_detail="NVIDIA GeForce RTX 3060 Ti")
-    assert "Embedding: CPU. Classification: CPU. Reranking: off." in notice
+    assert "Embedding: CPU. Reranking: off." in notice
     assert "CUDA is recommended" in notice
     assert profile_for_mode("cpu").mode == "cpu"
+
+
+def test_the_notice_names_classification_only_when_the_classifier_is_installed(configuration_authority):
+    from daecore.classifier.installation import publish_installation
+    from daecore.inference.accelerator import model_runtime_notice
+
+    assert "Classification" not in model_runtime_notice("cpu")
+    publish_installation(True)
+    assert "Embedding: CPU. Classification: CPU. Reranking: off." in model_runtime_notice("cpu")
 
 
 def _linux_drm(tmp_path, monkeypatch, *adapters):

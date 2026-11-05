@@ -54,7 +54,6 @@ class InstallOptions:
     plan_file: Path | None = None
     interactive_host_selection: bool = False
     force: bool = False
-    without_classifier: bool = False
 
 
 @dataclass

@@ -27,13 +27,26 @@ def config():
     )
 
 
-def test_prepare_models_reports_full_readiness(model_home, config, monkeypatch, prepared_model_ownership):
+@pytest.fixture
+def classifier_installed(model_home, configuration_authority):
+    """A managed installation that chose the optional classifier."""
+    from daecore.classifier.installation import publish_installation
+
+    return publish_installation(True)
+
+
+def test_prepare_models_reports_full_readiness(
+    model_home, config, monkeypatch, prepared_model_ownership, classifier_installed,
+):
+    from daecore.classifier.installation import read_installation
+
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
     monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: None)
     result = prepare_models(config, collect=CacheCollectionReport)
     assert result.state == PREPARE_READY
     assert [outcome.state for outcome in result.roles] == [PREPARE_READY] * 3
+    assert read_installation() == classifier_installed, 'preparation only reads the choice'
 
 
 def test_embedder_failure_fails_the_run_and_stops(model_home, config, monkeypatch):
@@ -85,6 +98,7 @@ def test_a_failed_queue_lock_names_its_repair_on_the_failing_row(model_home, con
     assert outcome.detail.endswith(f'{fault.action}.')
 
 
+@pytest.mark.usefixtures('classifier_installed')
 def test_provider_unavailable_reranker_is_supported_degradation(
     model_home, config, monkeypatch, prepared_model_ownership,
 ):
@@ -104,6 +118,7 @@ def test_provider_unavailable_reranker_is_supported_degradation(
     assert by_role['classifier'].state == PREPARE_READY
 
 
+@pytest.mark.usefixtures('classifier_installed')
 def test_other_reranker_failure_is_a_failure_not_a_degradation(
     model_home, config, monkeypatch,
 ):
@@ -120,6 +135,7 @@ def test_other_reranker_failure_is_a_failure_not_a_degradation(
     assert by_role['classifier'].state == PREPARE_READY
 
 
+@pytest.mark.usefixtures('classifier_installed')
 def test_classifier_failure_degrades_but_names_its_cause(
     model_home, config, monkeypatch, prepared_model_ownership,
 ):
@@ -136,6 +152,7 @@ def test_classifier_failure_degrades_but_names_its_cause(
     assert 'checksum mismatch' in classifier.detail
 
 
+@pytest.mark.usefixtures('classifier_installed')
 def test_a_broken_failure_classifier_reports_the_original_fault(
     model_home, config, monkeypatch,
 ):
@@ -176,6 +193,7 @@ def test_prepare_models_refuses_disallowed_ids_before_any_work(
         prepare_models(config, collect=CacheCollectionReport)
 
 
+@pytest.mark.usefixtures('classifier_installed')
 def test_prepare_models_reports_every_outcome_through_the_observer(
     model_home, config, monkeypatch,
 ):
@@ -356,6 +374,20 @@ def test_prepare_models_leaves_unrelated_model_home_files_alone(
     assert graph.read_bytes() == b'operator bytes'
     assert marker.is_file()
 
+
+
+def test_a_new_installation_prepares_two_models_and_records_no_choice(
+    model_home, config, monkeypatch, prepared_model_ownership,
+):
+    from daecore.classifier.installation import ClassifierInstallation, read_installation
+
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: pytest.fail('the classifier is opt-in'))
+    result = prepare_models(config, collect=CacheCollectionReport)
+    assert result.state == PREPARE_READY and result.servable
+    assert [row.role for row in result.roles] == ['embedder', 'reranker']
+    assert read_installation() == ClassifierInstallation(False, 0)
 
 
 def test_removed_classifier_is_not_prepared_or_reenabled_by_model_repair(model_home, config, monkeypatch, prepared_model_ownership):

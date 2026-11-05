@@ -871,16 +871,3 @@ def test_retired_editable_runtime_environment_cannot_authorize_host_writes(wired
     assert cli.run(cli.parse_args(['--host', 'codex', '--yes'])) == 2
     assert 'editable/source Daecore runtime' in capsys.readouterr().err
     assert not wired.codex_config.exists()
-
-
-@pytest.mark.parametrize('args', [['--without-classifier'], ['--without-classifier', '--host', 'codex', '--yes']])
-def test_classifier_omission_is_a_full_setup_choice(args):
-    parsed = cli.parse_args(args)
-    assert parsed.bootstrap and parsed.without_classifier
-
-
-@pytest.mark.parametrize('args', [['--check'], ['--guide'], ['--accelerator', 'cpu'], ['--skip', 'models']])
-def test_classifier_omission_refuses_a_mode_that_cannot_apply_it(args):
-    with pytest.raises(SystemExit) as refusal:
-        cli.parse_args(['--without-classifier', *args])
-    assert refusal.value.code == 2

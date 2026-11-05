@@ -141,13 +141,13 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
     # store while another live process is between runtime/index pointer moves.
     _reassert_execution_profile()
 
-    from daecore.classifier.installation import installed
+    from daecore.classifier.installation import read_installation
     from daecore.daemon.classifier_setup import reconcile_absence
     from daecore.daemon.quiescence import background_mutation_unit
 
-    # A durable negative choice fences old workers. Finish its purge before
-    # opening the content plane, including after an interrupted removal.
-    if not installed():
+    # An interrupted removal has already fenced old workers. Finish its purge
+    # before opening the content plane.
+    if read_installation().cleanup_pending:
         with background_mutation_unit('classifier-installation') as admitted:
             if not admitted:
                 raise RuntimeError('classifier installation recovery is waiting for maintenance or enablement')

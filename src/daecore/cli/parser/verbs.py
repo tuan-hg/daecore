@@ -238,9 +238,9 @@ def _wire_versioning_verbs(sub):
     update_p.add_argument('--yes', action='store_true', help='Approve classifier removal without prompting')
     update_p.add_argument(
         '--skip-models', action='store_true', dest='skip_models',
-        help='Skip downloading and verifying models; classification stays '
-             'unavailable until daecore update --models prepares them. Not '
-             'allowed with an accelerator change or profile repair',
+        help='Skip downloading and verifying models until daecore update '
+             '--models prepares them. Not allowed with an accelerator '
+             'change or profile repair',
     )
     sub.add_parser(
         'restart',
@@ -295,7 +295,7 @@ def _wire_versioning_verbs(sub):
     detail = sources_p.add_mutually_exclusive_group()
     detail.add_argument('--path', help='Explain a stored file decision; relative to cwd, or the root with -w')
     detail.add_argument('--all', action='store_true', help='Show every stored file decision; requires -w WORKSPACE')
-    sources_p.add_argument('-v', '--verbose', action='store_true', help='Include classifier evidence')
+    sources_p.add_argument('-v', '--verbose', action='store_true', help='Include folders and the evidence behind file decisions')
     sources_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
     sources_p.set_defaults(_skip_autonomous_housekeeping=True)
 
@@ -319,7 +319,7 @@ def _wire_versioning_verbs(sub):
     doctor_p.set_defaults(_skip_autonomous_housekeeping=True)
 
 
-def _wire_daemon_verbs(sub, *, classifier_installed: bool = True):
+def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
     """Daemon and ad-hoc search: serve, search."""
     serve_p = sub.add_parser(
         'serve',

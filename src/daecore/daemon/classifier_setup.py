@@ -11,7 +11,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from daecore import exit_codes, term
+from daecore import exception_text, exit_codes, term
 from daecore.classifier import installation
 
 
@@ -27,8 +27,16 @@ def label_count(config) -> int:
 
 
 def reconcile_absence(config):
-    """Purge active derived data; finish any removal interrupted after its choice was recorded."""
-    from daecore.inference.model.cache import collect_model_cache, release_runtime_bundle_family
+    """Purge active derived data; finish any removal interrupted after its choice was recorded.
+
+    The purge must finish before the absent contract serves. Model files need
+    not: cleanup that fails stays pending and comes back in the returned report.
+    """
+    from daecore.inference.model.cache import (
+        CacheCollectionReport,
+        collect_model_cache,
+        release_runtime_bundle_family,
+    )
     from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
@@ -47,10 +55,13 @@ def reconcile_absence(config):
     if state.cleanup_pending:
         from daecore.daemon.runtime import lease_runtime_targets
 
-        family = CLASSIFIER_BUNDLE.managed_bundle().bundle
-        release_runtime_bundle_family(family)
-        cache = collect_model_cache(runtime_targets=lease_runtime_targets, grace_seconds=0,
-                                    only_bundles=frozenset({family}))
+        try:
+            family = CLASSIFIER_BUNDLE.managed_bundle().bundle
+            release_runtime_bundle_family(family)
+            cache = collect_model_cache(runtime_targets=lease_runtime_targets, grace_seconds=0,
+                                        only_bundles=frozenset({family}))
+        except Exception as exc:  # noqa: BLE001 - leftover model files must not stop a service that no longer uses them
+            cache = CacheCollectionReport(errors=(exception_text.reason(exc),))
         if not cache.errors:
             installation.complete_cleanup(state.generation)
     return removed, cache

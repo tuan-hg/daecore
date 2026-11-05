@@ -249,11 +249,7 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
     from daecore.enablement import sentinel_path
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.classifier.installation import publish_installation
     from daecore.config import ResourcesConfig
-
-    # Isolate drift publication from the separate absent-classifier recovery gate.
-    publish_installation(True)
 
     monkeypatch.setattr(serving_context(), 'config', lambda: SimpleNamespace(
         repo_root=tmp_path, index_path=tmp_path / 'index.enc', memory_root=tmp_path / 'memory', resources=ResourcesConfig(),
@@ -290,12 +286,45 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
 
 
 
-def test_absent_classifier_recovery_refuses_disabled_content_startup(monkeypatch):
+def test_interrupted_classifier_removal_refuses_disabled_content_startup(monkeypatch):
+    from daecore.classifier.installation import publish_installation
     from daecore.enablement import sentinel_path
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
 
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        publish_installation(True)
+        publish_installation(False, cleanup_pending=True)
     serving = isolated_content_plane(monkeypatch)
     sentinel_path(scope='user').parent.mkdir(parents=True, exist_ok=True)
     sentinel_path(scope='user').write_text('disabled', encoding='utf-8')
     monkeypatch.setattr(serving, 'run_background', lambda *_a: pytest.fail('blocked startup launched content work'))
     with pytest.raises(RuntimeError, match='classifier installation recovery'):
         server_boot.common_boot(start_lifecycle_services=False)
+
+
+def test_model_cleanup_that_fails_does_not_stop_a_start(monkeypatch):
+    from daecore.classifier.installation import publish_installation, read_installation
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    def refuse(_family):
+        raise RuntimeError('could not publish model runtime lease')
+
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        publish_installation(True)
+        publish_installation(False, cleanup_pending=True)
+    isolated_content_plane(monkeypatch)
+    monkeypatch.setattr('daecore.inference.model.cache.release_runtime_bundle_family', refuse)
+    notes = []
+    monkeypatch.setattr(server_boot, 'stderr_note', notes.append)
+    server_boot.common_boot(start_lifecycle_services=False)
+    assert read_installation().cleanup_pending
+    assert 'daecore: classifier model cleanup remains incomplete; run daecore update --models --classifier remove' in notes
+
+
+def test_a_start_with_no_removal_pending_does_no_classifier_work(monkeypatch):
+    isolated_content_plane(monkeypatch)
+    monkeypatch.setattr('daecore.daemon.classifier_setup.reconcile_absence',
+                        lambda _config: pytest.fail('a default start opened the store for the classifier'))
+    server_boot.common_boot(start_lifecycle_services=False)

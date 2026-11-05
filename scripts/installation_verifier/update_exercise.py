@@ -460,7 +460,7 @@ def _candidate_pipelines_match(drive, active_python: Path, before_state: dict, a
     pipelines_match = not convergence_problems
     runner.check(
         drive, 'candidate_pipeline_convergence', pipelines_match,
-        passed='the candidate preserved every canonical record and event and verified classifier placement, projection, and vector identity',
+        passed='the candidate preserved every canonical record and event and verified projection, vector identity and any installed classifier placement',
         failed='candidate content, provider, or projection readback did not match',
         data={
             **after_probe.receipt_evidence(), **update_pipeline.pipeline_evidence(after_state),

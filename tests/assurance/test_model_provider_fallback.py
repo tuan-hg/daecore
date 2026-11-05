@@ -26,6 +26,7 @@ def test_unsupported_registered_reranker_is_typed_degradation() -> None:
         ready_models=2,
         artifact_ready_models=2,
         classifier_ready=True,
+        classifier_installed=True,
         reranker_applicable=False,
         valid_policy=True,
         identity_digest="a" * 64,

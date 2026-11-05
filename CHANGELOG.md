@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: a new installation runs without the classifier (2026-11-04).**
+  Daecore now installs two models by default. No test showed that labels help
+  agents, and the classifier added a download of about 460 MB. Installations
+  that already have it keep it. To add it, run
+  `daecore update --models --classifier install`. The
+  `daecore setup --without-classifier` option is gone, and agents are no longer
+  told to browse by label before risky work.
+
 - **Fixed: a slow read no longer takes Daecore down for every session
   (2026-11-04).** A read that ran past its 30-second deadline had five seconds
   to finish before the daemon exited, which dropped every connected session and

@@ -93,11 +93,11 @@ def _checked(fn, result, *, tool: str) -> dict:
     body = json.loads(result.content[0].text)
     from jsonschema import Draft202012Validator
 
-    from daecore.agent_use.features import INSTALLED_FEATURES
+    from daecore.agent_use.features import AgentFeatures
     from daecore.server.result_catalog import public_result_schema
 
     Draft202012Validator(public_result_schema(tool, get_type_hints(fn)['return'],
-                                              view.features or INSTALLED_FEATURES)).validate(body)
+                                              view.features or AgentFeatures(classifier_installed=True))).validate(body)
     assert not {'tool', 'ok'} & body.keys()
     assert result.is_error is (not packet['ok'])
     if packet['ok']:

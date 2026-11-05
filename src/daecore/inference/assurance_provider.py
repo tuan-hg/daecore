@@ -32,7 +32,7 @@ class ModelInventory:
     identity_digest: str
     work_bytes: int
     reranker_applicable: bool = True
-    classifier_installed: bool = True
+    classifier_installed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

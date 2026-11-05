@@ -514,13 +514,6 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     """
     if refuse_user_site_install(flow):
         raise InstallPreparationError(1)
-    if opts.without_classifier:
-        from daecore.classifier.installation import installed
-
-        if installed():
-            term.step('fail', 'The classifier is already installed',
-                      fix='daecore update --models --classifier remove', stream=sys.stderr)
-            raise InstallPreparationError(2)
     fs_plan = fs_safety._resolve_fs_install_plan(opts)
     if fs_plan.refusal:
         flow.stage('preflight', 'Verifying local storage', detail='refused')

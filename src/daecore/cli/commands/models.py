@@ -73,7 +73,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
     # resolve bundles through the same status/registry authority, so what is
     # shown is what is staged. A provable shortfall refuses here, before any
     # download starts; an unknown size is reported as unknown, never invented.
-    from daecore.classifier.installation import requested_for_preparation
+    from daecore.classifier.installation import installed
     from daecore.inference.model_preparation import preparation_plan
 
     plan = preparation_plan(config)
@@ -134,7 +134,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
             flow.stage(
                 'resolved',
                 'Resolving model bundles',
-                detail=f'{embedder} · {reranker}' + (' · classifier' if requested_for_preparation() else ''),
+                detail=f'{embedder} · {reranker}' + (' · classifier' if installed() else ''),
             )
             flow.stage(
                 'preflight',

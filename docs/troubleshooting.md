@@ -220,8 +220,9 @@ strict setup and rebuild operations refuse the invalid file.
 
 ### Content labels are missing or pending
 
-The passage classifier is optional. When it is absent, tools omit label fields
-and filters. Install it with `daecore update --models --classifier install`.
+The passage classifier is optional and off by default. Without it, tools omit
+label fields and filters. Install it with
+`daecore update --models --classifier install`.
 `daecore status` shows the installed models and background labeling progress;
 Doctor reports failed labeling or inputs waiting to retry.
 

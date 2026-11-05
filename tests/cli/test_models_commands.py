@@ -32,6 +32,15 @@ def _setup_operation():
     with operation_scope('daecore.cli.install', initiator=Initiator.CLI):
         yield
 
+
+@pytest.fixture
+def classifier_installed():
+    """A managed installation that chose the optional classifier."""
+    from daecore.classifier.installation import publish_installation
+
+    return publish_installation(True)
+
+
 _CONFIG = SimpleNamespace(
     resources=ResourcesConfig(),
     embedder_model='daecore/embeddinggemma-300m-memory-ft-v2',
@@ -76,6 +85,7 @@ def _prepare_patches(stack, plan=None):
     return embedder, reranker, classifier
 
 
+@pytest.mark.usefixtures('classifier_installed')
 def test_prepare_probes_every_role_on_every_invocation(capsys):
     """Byte verification never substitutes for the functional probe: a bundle
     that hash-verifies can still fail to construct a session after a runtime
@@ -144,6 +154,7 @@ def test_embedder_failure_fails_the_run_with_the_detail_and_retry(capsys):
     assert captured.err == ''
 
 
+@pytest.mark.usefixtures('classifier_installed')
 def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
@@ -161,6 +172,7 @@ def test_provider_unavailable_reranker_exits_degraded_not_ok(capsys):
     classifier.assert_called_once()
 
 
+@pytest.mark.usefixtures('classifier_installed')
 def test_hard_reranker_failure_is_failure_not_degradation(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
@@ -177,6 +189,7 @@ def test_hard_reranker_failure_is_failure_not_degradation(capsys):
     classifier.assert_called_once()
 
 
+@pytest.mark.usefixtures('classifier_installed')
 def test_classifier_staging_failure_is_warn_and_degraded_exit(capsys):
     """A classifier that cannot stage (network/checksum) is a visible WARN and
     an honest degraded exit — never a success shape — because facet stamping

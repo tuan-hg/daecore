@@ -499,8 +499,8 @@ def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
     packet = browse_packet({'items': rows, 'cursor': None, 'order': 'newest_first',
                             'population': {'id_prefix': ['mem_', 'imp_', 'corp_'], 'filters': {}}}, duration_ms=1)
     before = copy.deepcopy(packet)
-    hidden = browse_view(packet, include=frozenset())
-    full = browse_view(packet, include=frozenset({'record_facts'}))
+    hidden = browse_view(packet, include=frozenset(), classifier_installed=True)
+    full = browse_view(packet, include=frozenset({'record_facts'}), classifier_installed=True)
     assert hidden['more'] == ['record_facts']
     assert full['record_facts'] == [{'id': rows[0]['id'], 'classification': 'pending', 'citations': 0},
                                     {'id': rows[1]['id'], 'tier': 'short'}]
@@ -530,7 +530,7 @@ def test_failure_packet_is_preserved_without_any_view_requirements(view):
               'code': 'unavailable', 'error': 'Unavailable', 'retryable': False,
               'notices': [], 'requested_id': 'bad', 'action': 'retry'}
     options = ({'extras': InspectionExtras()} if view is inspection_view
-               else {'workspace_names': {}} if view is stats_view else {})
+               else {'workspace_names': {}} if view is stats_view else {'classifier_installed': False})
     assert view(packet, include=frozenset(), **options) == packet
 
 

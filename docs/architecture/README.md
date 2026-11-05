@@ -70,6 +70,18 @@ before search selection. These distinctions let a reusable decision travel
 across workspaces without treating every document in every workspace as part of
 every query.
 
+## The optional classifier
+
+The passage classifier is off by default, and its parts stay behind four seams.
+The `classifier` package holds the installation record, the vocabulary, what the
+classifier reads, what a label means and what labels add to the agent contract.
+Tool source states the core contract; with the classifier installed, the
+application widens each tool from that package. The model itself is one role
+under `inference/roles`, background labeling and the install switch are daemon
+jobs, and the canonical store holds the derived labels. Readers go through
+`classifier/labels.py` and never reach the model, so a better model changes the
+model role and a new use changes the package. `tests/architecture` enforces this.
+
 ## Settings and package boundaries
 
 The dependency-free `runtime_contracts` module owns accelerator mode names,

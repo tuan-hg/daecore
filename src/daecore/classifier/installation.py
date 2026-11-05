@@ -1,8 +1,8 @@
 """Managed classifier installation state, shared by preparation and serving.
 
-Only setup and update publish this record. Model files alone do not install a
-capability: the positive state follows a successful functional probe. A missing
-record is an uninstalled capability; setup still requests installation by default.
+Only the update command publishes this record. Model files alone do not install
+a capability: the positive state follows a successful functional probe. The
+classifier is opt-in, so a missing record means not installed.
 """
 from __future__ import annotations
 
@@ -58,12 +58,6 @@ def installed(home_dir: Path | None = None) -> bool:
     return (read_installation() if home_dir is None else read_installation(home_dir)).installed
 
 
-def requested_for_preparation() -> bool:
-    """Setup's initial default, or the choice retained by a managed installation."""
-    state = read_installation()
-    return state.generation == 0 or state.installed
-
-
 def _write(state: ClassifierInstallation) -> ClassifierInstallation:
     if not atomic_write_bytes(installation_path(),
                               (json.dumps({'schema': INSTALLATION_SCHEMA_VERSION, **asdict(state)}, sort_keys=True) + '\n').encode()):
@@ -112,4 +106,4 @@ def complete_cleanup(generation: int) -> None:
 
 
 __all__ = ['ClassifierInstallation', 'ClassifierInstallationError', 'complete_cleanup', 'installation_path',
-           'installed', 'publish_installation', 'read_installation', 'requested_for_preparation']
+           'installed', 'publish_installation', 'read_installation']

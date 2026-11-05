@@ -21,7 +21,7 @@ class AgentFeatures:
             raise TypeError('classifier_installed must be a boolean')
 
 
-INSTALLED_FEATURES = AgentFeatures(classifier_installed=True)
+CORE_FEATURES = AgentFeatures(classifier_installed=False)
 
 _CURRENT: ContextVar[AgentFeatures | None] = ContextVar('agent_features', default=None)
 

@@ -133,6 +133,22 @@ def test_interrupted_remove_is_durably_absent_and_startup_recovery_converges(tra
         assert store.database.facet_label_retries(contract=CONTRACT) == {}
 
 
+def test_model_cleanup_that_fails_stays_pending_and_reports_instead_of_raising(transition, monkeypatch, capsys):
+    config, events = transition
+    _labeled_store(config)[0].close()
+
+    def refuse(_family):
+        raise RuntimeError('could not publish model runtime lease')
+
+    monkeypatch.setattr('daecore.inference.model.cache.release_runtime_bundle_family', refuse)
+    assert setup.configure_classifier('remove', assume_yes=True) == exit_codes.PARTIAL
+    state = choice.read_installation()
+    assert not state.installed and state.cleanup_pending
+    assert setup.label_count(config) == 0
+    assert 'could not publish model runtime lease' in capsys.readouterr().out
+    assert events == ['stop', 'restart']
+
+
 @pytest.mark.parametrize('no_restart,disabled', [(True, False), (False, True)])
 def test_install_can_defer_daemon_restart(transition, monkeypatch, no_restart, disabled):
     monkeypatch.setattr('daecore.enablement.is_disabled', lambda **_kw: disabled)

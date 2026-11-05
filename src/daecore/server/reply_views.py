@@ -330,7 +330,7 @@ def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mappin
     return _result(packet, view, StatsView)
 
 
-def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: bool = True) -> dict:
+def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: bool) -> dict:
     if not packet['ok']:
         return deepcopy(packet)
     items, facts = [], []

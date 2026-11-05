@@ -55,7 +55,9 @@ def test_capability_resource_is_content_free_and_intent_resolved(
     assert payload["intent_status"] == "absent"
     assert payload["intent_revision"] == 0
     assert payload["constitution_identity"] == constitution_identity()
-    assert payload["catalog_digest"] == build_adoption_snapshot().catalog_digest
+    assert payload["catalog_digest"] == build_adoption_snapshot(
+        features=server_application.AgentFeatures(classifier_installed=True),
+    ).catalog_digest
     assert len(payload["capabilities"]) == 11
     encoded = server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True))
     assert len(encoded.encode("utf-8")) <= MAX_CAPABILITY_RESOURCE_BYTES
@@ -125,7 +127,7 @@ def test_server_instructions_are_bounded_and_point_to_on_demand_detail() -> None
     # everything the model must see has to land inside that window.
     assert len(instructions.encode("utf-8")) <= server.MCP_INSTRUCTIONS_MAX_BYTES
     assert "daecore://capabilities" in instructions
-    assert build_adoption_snapshot().catalog_digest[:16] in instructions
+    assert build_adoption_snapshot(features=server.mcp.agent_features).catalog_digest[:16] in instructions
     assert "for the full constitution and capability map" in instructions.lower()
 
 

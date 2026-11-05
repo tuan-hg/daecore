@@ -10,7 +10,7 @@ for your source files. Start with [usage](usage.md) and
 Retrieval can miss useful evidence or return irrelevant passages. Candidate
 selection, document structure and query context affect what a reranker can see.
 Read result notices and inspect source passages before relying on an answer;
-classification and relevance scores do not establish that the content is true.
+relevance scores and optional labels do not establish that the content is true.
 
 The release's model artifacts are pinned. There is no supported per-installation
 model registry or arbitrary embedder/reranker selection. The published models

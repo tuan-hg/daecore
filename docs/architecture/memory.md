@@ -89,12 +89,13 @@ second ranking. Use the returned identity to inspect the saved record when you
 need to check the write itself, and distinguish that check from proving normal
 search publication has finished.
 
-## Label content roles in the background
+## Optional labels
 
-Labels describe the role a passage appears to play, such as a decision,
-constraint, mechanism or procedure. You do not need to add those tags to a
-`remember` request, and a `type:` line in the text is ordinary text. Saving,
-importing, indexing and recall never call or wait for the classifier.
+The passage classifier is optional and off by default. Installed, it labels the
+role a passage appears to play, such as a decision, constraint, mechanism or
+procedure. You do not need to add those tags to a `remember` request, and a
+`type:` line in the text is ordinary text. Saving, importing, indexing and recall
+never call or wait for the classifier.
 
 Labels are derived data kept beside canonical memory. Each is keyed by the exact
 text the classifier read and by the classifier contract: the model, its input
@@ -107,13 +108,16 @@ waits longer after each failure, up to a day,
 and stays owed; a busy accelerator or a model being staged costs no attempt.
 `daecore memory reclassify` runs the same batches in the foreground.
 
-The classifier is optional. Its managed installation record selects the agent
-interface at startup. `daecore update --models --classifier install` verifies
-the model before enabling it; `remove` records absence before purging labels
-and retries. A generation check prevents a batch started before removal from
-repopulating those tables. Saved text, history and backups remain intact.
-When absent, tools omit classifier parameters, fields and historical
-classification events. Those events remain retained history.
+A managed installation record selects the agent interface at startup.
+`daecore update --models --classifier install` verifies the model before
+enabling it, then labels existing text in the background; stopping the progress
+display leaves that work running. `remove` records absence before purging labels
+and retries, and reclaims only model files no other runtime needs. A generation
+check prevents a batch started before removal from repopulating those tables.
+Saved text, history and backups remain intact. When absent, tools omit classifier
+parameters, fields and historical classification events. Those events remain
+retained history. Rolling back to a runtime that requires the classifier can
+label the text again.
 
 The `labels` field lists labels under the current classifier contract.
 Inspection also shows the stored scores, the classifier identity and a
@@ -303,8 +307,8 @@ Import reads are bounded and validate the source files. Unsafe or unreadable
 inputs, oversized bodies and invalid text are reported; a file changed during
 parsing is not accepted as a stable read. Parsing maps source content into
 memory records, which then use the durable publication queue to reach search.
-Import never runs the classifier; the background labeler labels imported text
-as it does saved memory.
+Import never runs the classifier. When it is installed, the background labeler
+labels imported text as it does saved memory.
 
 Imported dates describe the section's text, not the first time Daecore imported
 its file. At the sync that first sees that text, the section takes the source

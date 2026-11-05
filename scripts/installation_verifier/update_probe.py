@@ -48,6 +48,14 @@ def _provenance(state):
     return None if state is None else _digest({key: getattr(state, key) for key in _PROVENANCE})
 
 
+def _classifier_installed():
+    """The recorded choice, read as a file: a predecessor may keep its reader elsewhere."""
+    from daecore import paths
+
+    record = paths.home() / 'classifier-installation.json'
+    return record.is_file() and json.loads(record.read_text(encoding='utf-8'))['installed'] is True
+
+
 def snapshot(*, probe_models=False, verify_vectors=True):
     from daecore.storage.index.generations import GenerationLeaseHeldError
 
@@ -68,7 +76,6 @@ def _snapshot(*, probe_models, verify_vectors):
     from daecore.daemon.maintenance.status import read_maintenance_status
     from daecore.daemon.update_state import read_pending_update_state, read_update_state
     from daecore.inference import profile
-    from daecore.inference.roles import classifier
     from daecore.memory.index_projection import _projection_matches
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
@@ -224,7 +231,8 @@ def _snapshot(*, probe_models, verify_vectors):
         pointer = read_pointer(config.index_path)
         selection = profile.load_state_strict()
         result = {
-            "schema": 4,
+            "schema": 5,
+            "classifier_installed": _classifier_installed(),
             "maintenance_active": read_maintenance_status().active,
             "memory_records": len(records),
             "memory_events": len(events),
@@ -278,11 +286,13 @@ def _snapshot(*, probe_models, verify_vectors):
             "profile_mode": profile.active_profile().profile.mode,
         }
         if probe_models:
+            from daecore.inference.roles import classifier
+
             placements = []
-            for role in (profile.ModelRole.BULK_CLASSIFICATION,):
+            for role in (profile.ModelRole.BULK_CLASSIFICATION,) if result["classifier_installed"] else ():
                 instance = classifier.load_default(role=role)
                 if instance is None:
-                    raise RuntimeError("required classifier is unavailable")
+                    raise RuntimeError("the installed classifier is unavailable")
                 instance.classify(
                     "A verified synthetic mechanism preserves accepted memory during an update."
                 )

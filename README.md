@@ -275,20 +275,13 @@ covers supported formats and operating environments.
 
 ## Models and evaluation
 
-Three published models run locally through ONNX Runtime. Daecore combines
-EmbeddingGemma vectors with Rust/Tantivy keyword search, uses Ettin to rerank
-candidates on supported GPU profiles, and uses GLiClass to describe the role of
-a passage, such as a decision or constraint. Classification does not establish
-that a passage is true.
+Two published models run locally through ONNX Runtime. Daecore combines
+EmbeddingGemma vectors with Rust/Tantivy keyword search and uses Ettin to rerank
+candidates on supported GPU profiles.
 
-The passage classifier is optional and installed by default. Use
-`daecore setup --without-classifier` for an initial setup without it, or
-`daecore update --models --classifier install` / `remove` to change the choice.
-Installation labels existing text in the background; stopping the progress
-display leaves that work running. Removal clears derived labels and retry state,
-keeps saved text and backups, and reclaims only model files no other runtime needs.
-Agents then receive tools without classifier-specific options or fields.
-Rolling back to a runtime that requires the classifier can label the text again.
+An optional classifier adds descriptive labels to results. It is off by default
+because labels have not been shown to improve agent results. Install it with
+`daecore update --models --classifier install`.
 
 Local inference requires no LLM API key. Any subscription or API costs for the
 connected agent are separate.
@@ -297,7 +290,7 @@ connected agent are separate.
 |---|---|---|
 | EmbeddingGemma 300M | Meaning-based retrieval | [Hugging Face](https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2) |
 | Ettin 150M | Candidate reranking | [Hugging Face](https://huggingface.co/Daecore/ettin-150m-memory-reranker-ft-v1) |
-| GLiClass | Passage classification | [Hugging Face](https://huggingface.co/Daecore/gliclass-knowledge-classifier-v2) |
+| GLiClass (optional) | Passage labels | [Hugging Face](https://huggingface.co/Daecore/gliclass-knowledge-classifier-v2) |
 
 The following are **component measurements on development panels reused during
 model development**:
@@ -306,11 +299,9 @@ model development**:
 |---|---|---:|---:|
 | [Retriever](https://github.com/tuan-hg/daecore/blob/main/eval/retrieval/cards/embeddinggemma-300m-memory-retriever-v2.md) | Ranking quality, nDCG@10 | 0.4418 | 0.5621 |
 | [Reranker](https://github.com/tuan-hg/daecore/blob/main/eval/retrieval/cards/ettin-150m-memory-reranker-v1.md) | Relevant results in the first three, precision@3 | 59.76% | 80.03% |
-| [Classifier](https://github.com/tuan-hg/daecore/blob/main/eval/classifier/model-card.md) | Average precision across five passage roles | 0.7709 | 0.9676 |
 
 The retriever panel contains 925 answerable queries over 82,719 passages; the
-reranker comparison uses 873 answerable candidate pools. The classifier panel
-contains 1,300 passages, and a trained word-feature baseline scores 0.9384.
+reranker comparison uses 873 answerable candidate pools.
 
 The data is mostly generated and model-judged, without a human reference panel.
 The retrieval models also lose ground on some public benchmarks. These results

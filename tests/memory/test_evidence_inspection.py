@@ -620,7 +620,7 @@ def test_absent_inspection_hides_historical_classifier_events_without_erasing_th
         assert {event['event_type'] for event in absent['events']['rows']} == {'created', 'reinforced'}
         assert absent['events']['total'] == 2
         assert [event.to_dict() for event in store.subject_events_for_record(record.id)] == before
-        with pytest.raises(InvalidContinuation, match='capability changed'):
+        with pytest.raises(InvalidContinuation, match='available sections changed'):
             inspect_evidence(record.id, store=store, options=InspectionOptions(classifier_installed=False, cursor=full['events']['continuation']))
 
 

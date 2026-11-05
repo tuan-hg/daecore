@@ -93,9 +93,8 @@ degradation instead of discarding otherwise usable candidates.
 
 CPU and GPU profiles determine which inference tasks run on which devices. The
 CPU profile deliberately serves fusion order without a reranker. A profile with
-GPU support can place corpus embedding, query embedding, reranking and
-classification differently; selecting a GPU profile does not mean every task
-runs on the GPU. Configuration also permits reranking to be disabled. These are
+GPU support can place corpus embedding, query embedding and reranking
+differently; selecting a GPU profile does not mean every task runs on the GPU. Configuration also permits reranking to be disabled. These are
 different conditions from an enabled reranker failing during a request, and the
 response should be read with that distinction in mind.
 
@@ -172,8 +171,8 @@ deployment procedure has changed since indexing, check the file through your
 host's file tools before relying on the excerpt. Correct a document claim at
 its source; use memory correction tools for an owned memory.
 
-The optional `focus` makes the same evidence easier to read for a particular
-purpose, such as a decision, constraint or procedure. It changes neither source
+With the optional classifier installed, `focus` makes the same evidence easier
+to read for a particular purpose, such as a decision, constraint or procedure. It changes neither source
 wording nor ranking. Classification labels describe the kind of content a
 passage appears to contain; they do not certify it. Missing current
 classification is unknown, not proof that a passage lacks a particular role.

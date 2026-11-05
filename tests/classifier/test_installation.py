@@ -9,7 +9,6 @@ from daecore.classifier.installation import (
     installed,
     publish_installation,
     read_installation,
-    requested_for_preparation,
 )
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
@@ -21,10 +20,9 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_absent_record_is_not_installed_but_initial_setup_defaults_to_install(home):
+def test_absent_record_is_not_installed(home):
     assert read_installation() == ClassifierInstallation(False, 0)
     assert not installed()
-    assert requested_for_preparation()
     assert not (home / 'classifier-installation.json').exists()
 
 
@@ -33,7 +31,7 @@ def test_remove_and_reinstall_advance_the_generation_and_retain_the_choice(home)
         assert publish_installation(True) == ClassifierInstallation(True, 1)
         assert publish_installation(False) == ClassifierInstallation(False, 2)
         assert publish_installation(False) == ClassifierInstallation(False, 2)
-        assert not requested_for_preparation()
+        assert not installed()
         assert publish_installation(True) == ClassifierInstallation(True, 3)
     assert read_installation() == ClassifierInstallation(True, 3)
 
@@ -48,8 +46,6 @@ def test_malformed_record_never_becomes_a_default_choice(home, value):
     (home / 'classifier-installation.json').write_text(json.dumps(value), encoding='utf-8')
     with pytest.raises(ClassifierInstallationError):
         installed()
-    with pytest.raises(ClassifierInstallationError):
-        requested_for_preparation()
 
 
 def test_pending_removal_cannot_be_cleared_by_preparation_or_overwritten_by_install(home):

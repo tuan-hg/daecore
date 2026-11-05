@@ -90,7 +90,7 @@ def _source_rows(row, dot, *, verbose):
         # What `daecore sync disconnect` takes.
         folders.append(f"reference: {row['source_ref']}")
     rows = [(_name(row, dot), f' {dot} '.join(details)), *(('', folder) for folder in folders)]
-    # Files the intake classifier kept although it was unsure; nobody is asked to review them.
+    # Files the intake check kept although it was unsure; nobody is asked to review them.
     unsure = ((row['decisions'] or {}).get('summary') or {}).get('flagged_files')
     if verbose and unsure:
         rows.append(('', f"{term.count(unsure, 'file')} kept with low confidence"))
@@ -138,7 +138,7 @@ def _render_decisions(row, dot, *, verbose) -> None:
         if verbose and item['entry_kind'] == 'admission' and phrase != item['reason']:
             detail += f" {dot} {item['reason']}"
         if verbose and item['margin'] is not None:
-            detail += f" {dot} classifier margin {item['margin']}"
+            detail += f" {dot} intake margin {item['margin']}"
         term.step('warn' if item['needs_attention'] else 'info',
                   item['source_path'], detail=detail, stream=sys.stdout)
     if decisions['entries_truncated']:

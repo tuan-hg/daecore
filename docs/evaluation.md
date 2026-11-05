@@ -11,13 +11,12 @@ will make fewer mistakes, finish tasks faster or succeed on your documents.
 |---|---|---|
 | [EmbeddingGemma retriever](https://github.com/tuan-hg/daecore/blob/main/eval/retrieval/cards/embeddinggemma-300m-memory-retriever-v2.md) | Dense retrieval, with separate full-pipeline and smaller-vector comparisons. | The task panel uses questions with known useful evidence. Public dense-retrieval checks use SciFact, FiQA, NFCorpus, SciDocs and ArguAna. The card reports both task-specific gains and public-benchmark losses relative to upstream. |
 | [Ettin reranker](https://github.com/tuan-hg/daecore/blob/main/eval/retrieval/cards/ettin-150m-memory-reranker-v1.md) | Ordering within fixed candidate pools, separately from full-pipeline retrieval. | The component headline selects pools containing useful evidence; it cannot measure passages that retrieval missed. Public reranking checks use FiQA and SciFact. The card reports a loss on FiQA and a small gain on SciFact. |
-| [GLiClass classifier](https://github.com/tuan-hg/daecore/blob/main/eval/classifier/model-card.md) | Independent knowledge-facet scores, compared with upstream and a trained word-feature baseline. | The panel uses generated passages from document families excluded from training, with model-assigned labels and an emphasis on difficult cases. It is not a sample of natural traffic or a measure of factual truth. |
+| [GLiClass classifier](https://github.com/tuan-hg/daecore/blob/main/eval/classifier/model-card.md), optional and off by default | Independent knowledge-facet scores, compared with upstream and a trained word-feature baseline. | The panel uses generated passages from document families excluded from training, with model-assigned labels and an emphasis on difficult cases. It is not a sample of natural traffic or a measure of factual truth. |
 
 The task-specific retrieval panels are mostly generated and model-judged, without
 a human reference panel. These are **development panels reused during model
-development**, not untouched final tests. Public retrieval benchmarks informed development too. The classifier's
-family separation is useful evidence about that split, but reuse and model-made
-labels still limit the conclusion. Private evaluation data is not published.
+development**, not untouched final tests. Public retrieval benchmarks informed development too.
+Reuse and model-made labels limit the conclusion. Private evaluation data is not published.
 The cards own the detailed metrics, exclusions and runtime qualifications.
 
 Dense retrieval, fixed-pool reranking and a full retrieval pipeline answer

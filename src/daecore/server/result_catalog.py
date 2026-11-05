@@ -13,7 +13,7 @@ from typing import get_type_hints
 
 from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI
 from daecore.agent_use.features import AgentFeatures
-from daecore.classifier.agent_contract import CLASSIFIER_ONLY_PATHS, CLASSIFIER_ONLY_SECTIONS
+from daecore.classifier.agent_contract import CLASSIFIER_ONLY_PATHS
 from daecore.evidence_dates import ContentDate
 from daecore.server import packets
 from daecore.server.reply_contracts import (
@@ -163,9 +163,7 @@ def _success(tool, packet_type, view_type=None, *, reference=None, features):
     if not features.classifier_installed:
         _remove(schema, CLASSIFIER_ONLY_PATHS.get(tool, ()))
     if 'more' in properties:
-        sections = include_sections(tool, reference)
-        if not features.classifier_installed:
-            sections = tuple(name for name in sections if name not in CLASSIFIER_ONLY_SECTIONS)
+        sections = include_sections(tool, reference, features=features)
         properties['more'] = {'type': 'array', 'items': {'enum': list(sections)}, 'minItems': 1, 'uniqueItems': True}
     if tool == 'fetch_stats':
         schema['oneOf'] = [

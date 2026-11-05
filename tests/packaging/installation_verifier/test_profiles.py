@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from installation_verifier import (
+    classifier_switch,
     daemon_lifecycle,
     daemon_readiness,
     doctor_readback,
@@ -161,7 +162,7 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
 ) -> None:
     """A sandbox kept for diagnosis must still hold the failed installation."""
     for module, name in ((lifecycle, "exercise_quick"), (update_exercise, "exercise_update"),
-                         (removal, "exercise_removal")):
+                         (classifier_switch, "exercise_classifier_switch"), (removal, "exercise_removal")):
         monkeypatch.setattr(module, name, lambda *_args, **_kwargs: False)
     monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args: True)
     monkeypatch.setattr(measurements, "measure_envelope", lambda *_args, **_kwargs: None)
@@ -182,6 +183,21 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
 
     assert [claim["name"] for claim in claims] == list(profiles.FULL_REMOVAL_SCENARIOS)
     assert {claim["status"] for claim in claims} == {"not_run"}
+
+
+def test_a_failed_classifier_switch_keeps_the_installation_for_diagnosis(verify_installation, monkeypatch) -> None:
+    monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args: True)
+    monkeypatch.setattr(measurements, "measure_envelope", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(classifier_switch, "exercise_classifier_switch", lambda *_args, **_kwargs: False)
+    for name in ("exercise_removal", "exercise_full_removal"):
+        monkeypatch.setattr(removal, name, lambda *_args, **_kwargs: pytest.fail("a failed switch must stay"))
+    claims = []
+    drive = SimpleNamespace(receipt=SimpleNamespace(open_claim=lambda **claim: claims.append(claim)))
+    args = SimpleNamespace(accelerator="cpu")
+    verify_installation._EXERCISES[profiles.RELEASE](
+        drive, args, verify_installation._ExerciseResult(), tooling_root=Path("tooling"),
+    )
+    assert [claim["name"] for claim in claims] == list(profiles.FULL_REMOVAL_SCENARIOS)
 
 
 def test_update_publishes_the_models_it_kept_before_the_purge(verify_installation, tmp_path, monkeypatch) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 from daecore.agent_use.capabilities import render_common_routes
+from daecore.agent_use.features import CORE_FEATURES
 
 
 def test_server_instructions_carry_identity_procedure_and_capability_map() -> None:
@@ -21,10 +22,9 @@ def test_server_instructions_carry_identity_procedure_and_capability_map() -> No
     )
     from daecore.server.application import (
         MCP_INSTRUCTIONS_MAX_BYTES,
-        AgentFeatures,
         create_application,
     )
-    mcp = create_application(AgentFeatures(classifier_installed=True))
+    mcp = create_application(CORE_FEATURES)
 
     snapshot = build_adoption_snapshot()
     instructions = mcp.instructions
@@ -33,7 +33,7 @@ def test_server_instructions_carry_identity_procedure_and_capability_map() -> No
     for sentence in PROCEDURE_SENTENCES:
         assert sentence in instructions
     assert render_compact_capability_summary(snapshot) in instructions
-    assert render_common_routes(AgentFeatures(classifier_installed=True)) in instructions
+    assert render_common_routes() in instructions
     assert "Daecore is your durable memory across sessions, models and hosts" in instructions
     assert "this conversation is your working context" in instructions
     # Priority order inside the window a cutting host leaves: identity, then
@@ -50,15 +50,14 @@ def test_instruction_budget_leaves_room_for_the_full_summary_budget() -> None:
     from daecore.agent_use.capabilities import MAX_COMPACT_SUMMARY_BYTES
     from daecore.server.application import (
         MCP_INSTRUCTIONS_MAX_BYTES,
-        AgentFeatures,
         create_application,
     )
-    mcp = create_application(AgentFeatures(classifier_installed=True))
+    mcp = create_application(CORE_FEATURES)
 
     prefix = mcp.instructions.split("DAECORE CAPABILITY MAP")[0]
     assert (
         len(prefix.encode("utf-8")) + MAX_COMPACT_SUMMARY_BYTES + 1
-        + len(render_common_routes(AgentFeatures(classifier_installed=True)).encode("utf-8"))
+        + len(render_common_routes().encode("utf-8"))
         <= MCP_INSTRUCTIONS_MAX_BYTES
     )
 
@@ -93,29 +92,26 @@ def _route_words(route: str, tools: set[str]):
 def test_every_route_names_only_what_the_tool_it_names_defines() -> None:
     """Routes are an accelerator, so every argument, value and reply field a route
     names must belong to the tool it names there, and every tool has a route.
-    Classifier routes are checked against the classifier profile, the rest
-    against the profile without it."""
+    Both contracts show the routes, so they are checked against the smaller."""
     import asyncio
 
-    from daecore.agent_use.capabilities import CLASSIFIER_ROUTES, COMMON_ROUTES
-    from daecore.server.application import AgentFeatures, create_application
+    from daecore.agent_use.capabilities import COMMON_ROUTES
+    from daecore.server.application import create_application
     from daecore.server.result_catalog import result_catalog
     from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
 
     tools = set(PUBLIC_MCP_TOOL_NAMES)
     shared = {"mem_", "imp_", "corp_", "doc_", "corr_", "edge_"}
-    for installed, routes in ((False, COMMON_ROUTES), (True, CLASSIFIER_ROUTES)):
-        features = AgentFeatures(classifier_installed=installed)
-        application = create_application(features)
-        functions = {tool.name: tool.fn for tool in application._tool_manager.list_tools()}
-        replies = result_catalog(functions, features, include_schemas=True)["tools"]
-        inputs = {tool.name: tool.input_schema for tool in asyncio.run(application.list_tools())}
-        vocabulary = {name: shared | tools | _schema_words([inputs[name], replies[name]["schema"]])
-                      for name in tools}
-        everything = set().union(*vocabulary.values())
-        for route in routes:
-            for tool, word in _route_words(route, tools):
-                assert word in (vocabulary[tool] if tool else everything), (route, tool, word)
+    application = create_application(CORE_FEATURES)
+    functions = {tool.name: tool.fn for tool in application._tool_manager.list_tools()}
+    replies = result_catalog(functions, CORE_FEATURES, include_schemas=True)["tools"]
+    inputs = {tool.name: tool.input_schema for tool in asyncio.run(application.list_tools())}
+    vocabulary = {name: shared | tools | _schema_words([inputs[name], replies[name]["schema"]])
+                  for name in tools}
+    everything = set().union(*vocabulary.values())
+    for route in COMMON_ROUTES:
+        for tool, word in _route_words(route, tools):
+            assert word in (vocabulary[tool] if tool else everything), (route, tool, word)
     named = {word for route in COMMON_ROUTES for _tool, word in _route_words(route, set())}
     assert tools <= named
 
