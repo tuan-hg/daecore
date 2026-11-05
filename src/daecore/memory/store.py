@@ -480,15 +480,6 @@ class MemoryStore:
         with self._observation_snapshot() as reader:
             return reader.observe_records()
 
-    def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
-        """Reverse supersession edge — records superseded BY ``record_id``.
-
-        Reads the durable database (chain edges are committed at supersede);
-        inspection uses it to show what a memory replaced. Returns
-        terminal/superseded rows; never the record itself.
-        """
-        return self._database.predecessors_of(record_id)
-
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
         """Stored records; the default view is every CURRENT revision.
 

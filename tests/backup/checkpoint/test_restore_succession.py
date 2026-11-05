@@ -87,7 +87,7 @@ def test_restore_preserves_surviving_succession_without_recreating_a_missing_bod
             recreated = restored.remember(c.content).record
             assert recreated.incarnation_id != c.incarnation_id
             assert resolve_successor(a_now, restored.get).state == 'unavailable'
-            assert restored.predecessors_of(recreated.id) == []
+            assert restored.database.predecessor_ids(recreated.id, after='', limit=1, consent={}) == []
             assert plan_forget(config, reference=recreated.id).record_ids == (recreated.id,)
         records = {record.id: record for record in restored.list_records(include_inactive=True)}
         assert correction_state_conflicts(records, restored.list_events()) == set()

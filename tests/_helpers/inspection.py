@@ -45,9 +45,6 @@ class CurrentInspectionStore:
     def correction_relationships(self, _identity, **_page):
         return SimpleNamespace(rows=(), total=0, corrections=0)
 
-    def predecessors_of(self, _identity):
-        return []
-
     def correction_chain(self, _identity):
         return ()
 

@@ -338,13 +338,13 @@ def test_successor_instance_changes_invalidate_query_and_link_views(tmp_path):
     prior.succession = SuccessionEndpoint('unavailable', winner.id, '0' * 64)
     commit_test_records(database, [prior, winner])
     query_revision, links_revision = database.query_revision(), database.links_revision(())
-    assert database.predecessors_of(winner.id) == []
+    assert database.predecessor_ids(winner.id, after='', limit=1, consent={}) == []
 
     # The content ID is unchanged, but this bound relation reaches a different
     # saved instance. Readers must restart even if a writer suppresses projection.
     prior.succession = SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
     database.commit_correction([prior], [], enqueue_projection=False)
-    assert [record.id for record in database.predecessors_of(winner.id)] == [prior.id]
+    assert database.predecessor_ids(winner.id, after='', limit=1, consent={}) == [prior.id]
     assert database.query_revision() == query_revision + 1
     assert database.links_revision(()) == links_revision + 1
 

@@ -298,7 +298,7 @@ def test_an_unavailable_successor_hint_never_links_a_later_save_with_identical_w
     a = make_record('A retained historical route.', successor=old)
     a.succession = SuccessionEndpoint('unavailable', old.id, old.incarnation_id)
     commit_test_records(store.database, [a])
-    assert store.predecessors_of(now.id) == []
+    assert store.database.predecessor_ids(now.id, after='', limit=1, consent={}) == []
     for root, direction in ((a.id, 'outgoing'), (now.id, 'incoming')):
         assert set(_items(_walk(conn, store, root, direction=direction, history=True))) == {root}
 

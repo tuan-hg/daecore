@@ -207,26 +207,6 @@ class RecordReads:
         record = self._decode_or_hold(row)
         return observe(record, row) if record is not None else None
 
-    def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
-        """Records whose ``superseded_by`` points at ``record_id`` — the reverse
-        supersession edge, used to walk a correction chain backward from a head.
-
-        Served from ``idx_records_superseded_by`` so it stays cheap as the
-        tombstone set grows. Usually 0 or 1 row; >1 only under content-addressed
-        convergence (two records corrected to the same winner id), which the
-        caller resolves deterministically. Returns terminal/superseded rows
-        (those ARE the predecessors); never the record itself.
-        """
-        conn = self._connection()
-        rows = conn.execute(
-            'SELECT r.id, r.payload FROM records r JOIN record_queries p ON p.id=r.id '
-            f'JOIN record_queries w ON {succession_join_sql("p", "w")} WHERE w.id=? '
-            'AND r.id NOT IN (SELECT record_id FROM record_holds)',
-            (record_id,),
-        ).fetchall()
-        decoded = [self._decode_or_hold(row) for row in rows]
-        return [record for record in decoded if record is not None]
-
     def record_exists(self, record_id: str) -> bool:
         """Identity-level presence check — held rows included.
 
