@@ -114,8 +114,9 @@ def remember(
     `citations_revision` that later edits take. Readoption adds
     `adoption_event_id`: an audit handle, not an undo target. `outgoing_links`
     lists up to five citations and written links; mentions are not evidence.
-    New memories list up to three `related_memories` with their similarity;
-    one with notes carries `annotations` counting them, read with `inspect`.
+    New memories list up to three owned `related_memories` with their
+    similarity, never imported memory or documents; one with notes carries
+    `annotations` counting them, read with `inspect`.
     Recall preserves selected passages and marks any cut. An identical retry
     within an hour replays the committed result (`retry.replayed`).
 
