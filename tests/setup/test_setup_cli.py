@@ -737,7 +737,7 @@ def test_interactive_picker_offers_one_user_scope_group(wired, monkeypatch, caps
     selected = {host.host: host.enabled for host in plan.host_plans}
 
     assert selected == {'claude': False, 'cursor': False, 'codex': True, 'copilot': False,
-                        'opencode': False, 'antigravity': False, 'shared': True}
+                        'opencode': False, 'antigravity': False, 'devin': False, 'shared': True}
     assert captured['message'] == 'Select hosts to set up:'
     assert captured['instruction'] == '↑↓ move  ·  space toggle  ·  enter confirm'
     choices = captured['choices']

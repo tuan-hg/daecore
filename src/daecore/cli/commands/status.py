@@ -396,10 +396,11 @@ def _render_details(snapshot, stream):
             (row['name'], f"{term.count(row['calls'], 'call')} {dot} "
                           f"{term.format_duration_ms_with_seconds(row['duration_ms'] / row['calls'])} avg.")
             for row in _busiest_first(lifetime['by_tool'])]], stream=stream)
-        from daecore.cli.client_names import client_label
+        from daecore.cli.client_names import client_label, explain_same_app
 
         term.panel('Agent apps', [(client_label(row['name']), term.count(row['calls'], 'call'))
                                   for row in _busiest_first(lifetime['by_agent'])], stream=stream)
+        explain_same_app((row['name'] for row in lifetime['by_agent']), stream=stream)
         # JSON keeps the full coverage statement; the screen keeps what changes a reading.
         term.step('info', 'Recorded MCP calls only', detail='times exclude network delivery', stream=stream)
     term.panel('Service', [

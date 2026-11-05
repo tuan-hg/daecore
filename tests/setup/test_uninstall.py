@@ -18,6 +18,7 @@ import pytest
 
 from daecore import exit_codes
 from daecore.cli.commands.setup import cmd_uninstall
+from daecore.setup.hosts import host_integration
 from daecore.setup.uninstall import (
     apply_uninstall,
     build_uninstall_plan,
@@ -41,6 +42,7 @@ def fake_home(monkeypatch, tmp_path):
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('APPDATA', str(home / 'AppData' / 'Roaming'))
     monkeypatch.setenv('CODEX_HOME', str(home / '.codex'))
     monkeypatch.setenv('COPILOT_HOME', str(home / '.copilot'))
     if os.name == 'nt':
@@ -198,6 +200,8 @@ def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
         '.config/opencode/daecore-continuity.md', '.config/opencode/opencode.json',
         '.gemini/config/mcp_config.json', '.gemini/config/rules/daecore-continuity.md',
     ))
+    expected.update((fake_home / '.devin/rules/daecore-continuity.md',
+                     host_integration('devin').root() / 'mcp_config.json'))
     expected.update(fake_home / '.gemini/config/skills/daecore-management' / relative
                     for relative in ('SKILL.md', 'references/connect-any-host.md',
                                      'references/maintain.md', 'references/diagnose.md'))
@@ -208,7 +212,7 @@ def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
 
     plan = build_uninstall_plan()
 
-    assert len(plan) == 29
+    assert len(plan) == 31
     assert {item.target_path for item in plan} == expected
 
 

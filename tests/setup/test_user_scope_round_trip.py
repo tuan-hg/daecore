@@ -9,6 +9,7 @@ unowned or edited file does to the run, and what survives removal.
 from __future__ import annotations
 
 import json
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -40,6 +41,7 @@ def user_env(tmp_path, monkeypatch, relay_renderer) -> dict[str, Path]:
     home.mkdir()
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('APPDATA', str(home / 'AppData' / 'Roaming'))
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(claude_home))
     monkeypatch.setenv('CODEX_HOME', str(codex_home))
     monkeypatch.setenv('COPILOT_HOME', str(copilot_home))
@@ -72,6 +74,8 @@ def _expected_targets(env: dict[str, Path]) -> set[Path]:
         home / '.config/opencode/opencode.json',
         home / '.gemini/config/mcp_config.json',
         home / '.gemini/config/rules/daecore-continuity.md',
+        home / '.devin/rules/daecore-continuity.md',
+        (home / 'AppData/Roaming' if os.name == 'nt' else home / '.config') / 'devin/mcp_config.json',
         *(home / '.gemini/config/skills/daecore-management' / relative
           for relative in ('SKILL.md', 'references/connect-any-host.md', 'references/maintain.md', 'references/diagnose.md')),
         home / '.agents/skills/daecore-management/SKILL.md',

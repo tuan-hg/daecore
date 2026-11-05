@@ -1,0 +1,20 @@
+{
+  "patches": [
+    {
+      "op": "upsert-by-key",
+      "path": "/mcpServers/daecore",
+      "sentinel": "devin.mcp.daecore@1",
+      "value": {
+        "_daecore_owned": "devin.mcp.daecore@1",
+        "command": "{{mcp_command}}",
+        "args": {{mcp_json_args}},
+        "env": {
+          "DAECORE_CLI": "{{daecore_command}}",
+          "DAECORE_CLIENT_NAME": "devin",
+          "DAECORE_DAEMON_PORT": "{{daemon_port}}",
+          "DAECORE_SPAWN_TIMEOUT": "60"
+        }
+      }
+    }
+  ]
+}

@@ -122,6 +122,15 @@ def test_clients_are_listed_as_they_named_themselves_and_the_cli_by_name():
     assert lines[start + 5] == '  · 4 saved without a recorded client'
 
 
+def test_devin_and_rmcp_are_explained_only_when_both_appear():
+    note = 'Both devin and rmcp are Devin CLI'
+    counts = [{'name': 'devin', 'count': 3}, {'name': 'rmcp', 'count': 2}]
+    both = _changed(clients={'state': 'available', 'counts': counts, 'unknown': 0})
+    assert any(note in line for line in _screen(both))
+    alone = _changed(clients={'state': 'available', 'counts': counts[1:], 'unknown': 0})
+    assert not any(note in line for line in _screen(alone))
+
+
 def test_the_writing_model_is_its_own_distribution():
     lines = _screen()
     start = lines.index('Written by · 18 memories with a recorded model')

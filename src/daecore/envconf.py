@@ -351,6 +351,12 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_DAEMON_PORT', int, 7424,
         'Daemon HTTP port', OwnerCategory.DAEMON,
     ),
+    'DAECORE_CLIENT_NAME': EnvVar(
+        'DAECORE_CLIENT_NAME', str, None,
+        "Name the relay records for its host in place of the client's own; "
+        'setup sets it where a client sends only its library name',
+        OwnerCategory.DAEMON,
+    ),
     'DAECORE_SPAWN_TIMEOUT': EnvVar(
         'DAECORE_SPAWN_TIMEOUT', float, 60.0,
         'Daemon spawn /health probe timeout (sec); ONNX cold start can take '

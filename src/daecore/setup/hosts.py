@@ -62,7 +62,8 @@ class ArtifactSpec:
     """One managed target file under a host's user configuration root."""
 
     relpath: str
-    """Installed path relative to the host root, POSIX-separated."""
+    """Installed path relative to the host root, POSIX-separated. With `target`
+    set this is only the row's label."""
     kind: str
     """Merge engine selector: `markdown-section`, `json-patch`,
     `toml-block`, or `whole-file-js`."""
@@ -141,6 +142,11 @@ def _home() -> Path:
     return Path.home()
 
 
+def _xdg_config_home() -> Path:
+    xdg = os.environ.get('XDG_CONFIG_HOME', '').strip()
+    return Path(xdg).expanduser() if xdg else _home() / '.config'
+
+
 def opencode_config_home() -> Path:
     """OpenCode's user-level root; never select a project configuration."""
     override = os.environ.get('OPENCODE_CONFIG_DIR', '').strip()
@@ -150,8 +156,7 @@ def opencode_config_home() -> Path:
 
 
 def _opencode_global_home() -> Path:
-    xdg = os.environ.get('XDG_CONFIG_HOME', '').strip()
-    return (Path(xdg).expanduser() if xdg else _home() / '.config') / 'opencode'
+    return _xdg_config_home() / 'opencode'
 
 
 def opencode_config_path() -> Path:
@@ -197,6 +202,25 @@ def _detect_antigravity() -> tuple[bool, str]:
     root = _antigravity_home()
     found = file_probe.path_is_dir(root) or file_probe.path_is_dir(_home() / '.gemini' / 'antigravity-cli')
     return found, f'Antigravity user configuration: `{root}`.'
+
+
+def devin_config_home() -> Path:
+    """Devin's user configuration root, shared by the CLI and Devin Desktop."""
+    if os.name == 'nt':
+        appdata = os.environ.get('APPDATA', '').strip()
+        return (Path(appdata) if appdata else _home() / 'AppData' / 'Roaming') / 'devin'
+    return _xdg_config_home() / 'devin'
+
+
+def _devin_rule_path() -> Path:
+    # Rule files load from the home directory, not the configuration root.
+    return _home() / '.devin' / 'rules' / 'daecore-continuity.md'
+
+
+def _detect_devin() -> tuple[bool, str]:
+    root = devin_config_home()
+    # Devin writes config.json on first run; setup can create the folder itself.
+    return file_probe.path_is_file(root / 'config.json'), f'Devin user configuration: `{root}`.'
 
 
 def _detect_claude() -> tuple[bool, str]:
@@ -433,10 +457,6 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
             ),
         ),
     ),
-)
-
-
-HOST_INTEGRATIONS += (
     HostIntegration(
         key='opencode', title='OpenCode',
         summary='continuity instructions + MCP in the user configuration',
@@ -482,6 +502,31 @@ HOST_INTEGRATIONS += (
                 removal=RemovalSpec(kind='delete-file', sentinels=('shared.skill.daecore-management@1',)),
                 rationale='Daecore setup guidance for Antigravity CLI',
             ) for relative in SKILL_DOCUMENTS),
+        ),
+    ),
+    HostIntegration(
+        key='devin', title='Devin CLI',
+        summary='always-on continuity rule + user MCP configuration',
+        root=devin_config_home, detect=_detect_devin,
+        artifacts=(
+            # A wholly Daecore-named rule: the global AGENTS.md is the user's,
+            # and `read_config_from.agents_standard = false` stops it loading.
+            # Devin also reads the shared ~/.agents/skills copy, so it needs no
+            # skill row of its own.
+            ArtifactSpec(
+                relpath='.devin/rules/daecore-continuity.md', kind='skill-file',
+                template='devin/continuity.md',
+                removal=RemovalSpec(kind='delete-file', sentinels=('devin.rules.continuity@1',)),
+                rationale='Daecore always-on rule for Devin CLI',
+                target=_devin_rule_path,
+            ),
+            ArtifactSpec(
+                relpath='mcp_config.json', kind='jsonc-patch', template='devin/mcp.json.patch',
+                removal=RemovalSpec(kind='jsonc-remove-by-key',
+                                    sentinels=('devin.mcp.daecore@1',),
+                                    json_paths=('/mcpServers/daecore',)),
+                rationale='Daecore MCP entry for Devin CLI',
+            ),
         ),
     ),
 )

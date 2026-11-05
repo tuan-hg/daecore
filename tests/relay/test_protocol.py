@@ -144,6 +144,22 @@ def test_stamp_daemon_meta_uses_captured_initialize():
     assert meta["io.modelcontextprotocol/clientCapabilities"] == {"roots": {}}
 
 
+@pytest.mark.parametrize('supplied,expected', [('devin', 'devin'), ('  ', 'rmcp'), (None, 'rmcp')])
+def test_a_setup_supplied_client_name_replaces_only_the_hosts_name(monkeypatch, supplied, expected):
+    relay = _load_relay()
+    if supplied is None:
+        monkeypatch.delenv('DAECORE_CLIENT_NAME', raising=False)
+    else:
+        monkeypatch.setenv('DAECORE_CLIENT_NAME', supplied)
+    state = relay._RelayState()
+    state.observe_downstream({'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {
+        'protocolVersion': '2025-06-18', 'clientInfo': {'name': 'rmcp', 'version': '9'}, 'capabilities': {},
+    }})
+    frame = {'jsonrpc': '2.0', 'id': 5, 'method': 'tools/list', 'params': {}}
+    relay._stamp_daemon_meta(frame, state)
+    assert frame['params']['_meta']['io.modelcontextprotocol/clientInfo'] == {'name': expected, 'version': '9'}
+
+
 def test_stamp_daemon_meta_synthesizes_identity_without_initialize():
     relay = _load_relay()
     frame = {"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {}}

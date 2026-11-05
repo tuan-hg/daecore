@@ -1,9 +1,11 @@
 """Released host formats and shared configuration survive setup and removal."""
 import json
+import os
 
 import pytest
 
-from daecore.setup.hosts import host_integration, opencode_config_path
+from daecore.setup.detection import detect_all
+from daecore.setup.hosts import devin_config_home, host_integration, opencode_config_path
 from daecore.setup.merge import jsonc
 from daecore.setup.merge.json_patch import JsonPatchEngine
 from daecore.setup.merge.types import MergeAction
@@ -23,6 +25,7 @@ def isolate(tmp_path, monkeypatch):
         monkeypatch.setenv(name, str(tmp_path))
     for name in ('XDG_CONFIG_HOME', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG'):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'AppData' / 'Roaming'))
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'memory'))
 
 
@@ -202,3 +205,83 @@ def test_instruction_reference_refresh_preserves_neighbor_comments():
     assert updated.action == MergeAction.STALE_REFRESH
     assert '/* personal rules */ "user.md"' in updated.payload
     assert jsonc.loads(updated.payload)['instructions'] == ['user.md', 'new-root/owned.md']
+
+
+def _devin_plan(params):
+    return next(plan for plan in build_plan(enabled_hosts={'devin': True}, render_params=params)
+                if plan.host == 'devin')
+
+
+def _devin_mcp_config(text):
+    root = devin_config_home()
+    root.mkdir(parents=True)
+    path = root / 'mcp_config.json'
+    path.write_text(text)
+    return path
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows configuration root')
+def test_devin_configuration_follows_appdata_on_windows(tmp_path, monkeypatch):
+    assert devin_config_home() == tmp_path / 'AppData' / 'Roaming' / 'devin'
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'redirected'))
+    assert devin_config_home() == tmp_path / 'redirected' / 'devin'
+    monkeypatch.delenv('APPDATA')
+    assert devin_config_home() == tmp_path / 'AppData' / 'Roaming' / 'devin'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX configuration root')
+def test_devin_configuration_follows_xdg_on_posix(tmp_path, monkeypatch):
+    assert devin_config_home() == tmp_path / '.config' / 'devin'
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'xdg'))
+    assert devin_config_home() == tmp_path / 'xdg' / 'devin'
+
+
+def test_devin_detection_needs_the_file_devin_writes_not_setups_own_output():
+    _devin_mcp_config('{}')
+    assert not detect_all()['devin'].detected
+    (devin_config_home() / 'config.json').write_text('{"version":1}')
+    assert detect_all()['devin'].detected
+
+
+def test_devin_rule_is_daecores_own_always_on_file_and_user_instructions_stay_untouched(tmp_path, params):
+    host = _devin_plan(params)
+    assert host.planning_error is None
+    assert {item.target_path for item in host.items} == {
+        tmp_path / '.devin' / 'rules' / 'daecore-continuity.md', devin_config_home() / 'mcp_config.json',
+    }
+    rule = next(item for item in host.items if item.target_path.name == 'daecore-continuity.md')
+    payload = rule.merge_plan.payload
+    assert payload.startswith('---\ntrigger: always_on\n')
+    assert 'devin.rules.continuity@1' in payload
+    assert 'Continuity constitution' in payload
+
+
+def test_devin_preserves_servers_and_comments_through_refresh_and_removal(params):
+    original = '{ // preferences\n"mcpServers": {"other": {"command": "other", "args": ["--x"]}},}\n'
+    path = _devin_mcp_config(original)
+    item = next(item for item in _devin_plan(params).items if item.target_path == path)
+    payload = item.merge_plan.payload
+    assert '// preferences' in payload
+    servers = jsonc.loads(payload)['mcpServers']
+    assert servers['other'] == {'command': 'other', 'args': ['--x']}
+    assert servers['daecore']['command'] == 'C:/python/python.exe'
+    assert servers['daecore']['args'] == ['C:/test/relay.py']
+    # Devin's client sends only its library's name, so its connection is labelled.
+    assert servers['daecore']['env']['DAECORE_CLIENT_NAME'] == 'devin'
+    path.write_text(payload)
+    again = next(item for item in _devin_plan(params).items if item.target_path == path)
+    assert again.merge_plan.action == MergeAction.NOOP
+    removal = host_integration('devin').artifacts[1].removal
+    [removed] = resolve_uninstall_plan([UninstallItem(target_path=path, kind=removal.kind,
+        sentinels=list(removal.sentinels), json_paths=list(removal.json_paths))])
+    remaining = removed.payload.decode()
+    assert '// preferences' in remaining
+    assert jsonc.loads(remaining) == jsonc.loads(original)
+
+
+def test_devin_keeps_a_daecore_server_the_user_configured(params):
+    original = '{"mcpServers":{"daecore":{"command":"personal"}}}'
+    path = _devin_mcp_config(original)
+    item = next(item for item in _devin_plan(params).items if item.target_path == path)
+    assert item.merge_plan.action == MergeAction.ORPHAN_FILE_NO_MARKER
+    assert path.read_text() == original

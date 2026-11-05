@@ -1,7 +1,11 @@
 """Attribution stays stable across real SDK request proxies and concurrency."""
+import os
+import subprocess
+import sys
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +13,63 @@ from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSI
 
 from daecore.server import attribution
 from tests._helpers.mcp_context import request_context
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+# The relay's own stamp, through the real SDK server, to the attribution reader.
+_RELAYED_CLIENT = r"""
+import asyncio, json
+import anyio
+from mcp.server.mcpserver import MCPServer, Context
+from daecore.relay_support.transport import _RelayState, _stamp_daemon_meta
+from daecore.server.attribution import extract_agent_attribution, memory_producer_id
+from daecore.server.response_write import serve_stdio
+
+server = MCPServer('attribution-probe')
+
+@server.tool()
+def producer(ctx: Context) -> str:
+    return memory_producer_id(extract_agent_attribution(ctx)[0])
+
+async def main():
+    incoming, read = anyio.create_memory_object_stream(8)
+    outgoing, written = anyio.create_memory_object_stream(8)
+    class Input:
+        def __aiter__(self): return self
+        async def __anext__(self):
+            try: return await read.receive()
+            except anyio.EndOfStream: raise StopAsyncIteration
+    class Output:
+        async def write(self, line):
+            self.frame = json.loads(line)
+            return len(line)
+        async def flush(self):
+            await outgoing.send(self.frame)
+    task = asyncio.create_task(serve_stdio(server, stdin=Input(), stdout=Output()))
+    state = _RelayState()
+    state.observe_downstream({'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {
+        'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'rmcp', 'version': '9'}}})
+    frame = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'producer', 'arguments': {}}}
+    _stamp_daemon_meta(frame, state)
+    await incoming.send(json.dumps(frame) + '\n')
+    answer = await asyncio.wait_for(written.receive(), 10)
+    print('producer=' + answer['result']['content'][0]['text'])
+    await incoming.aclose()
+    await asyncio.wait_for(task, 10)
+
+anyio.run(main)
+"""
+
+
+@pytest.mark.parametrize('label,producer', [('devin', 'devin'), (None, 'rmcp')])
+def test_the_name_the_relay_stamps_is_the_one_the_real_server_attributes(tmp_path, label, producer):
+    env = {**os.environ, 'PYTHONPATH': str(_ROOT / 'src'), 'DAECORE_HOME': str(tmp_path / 'home')}
+    env.pop('DAECORE_CLIENT_NAME', None)
+    if label is not None:
+        env['DAECORE_CLIENT_NAME'] = label
+    run = subprocess.run([sys.executable, '-c', _RELAYED_CLIENT], env=env, capture_output=True,
+                         text=True, timeout=60, check=False)
+    assert f'producer={producer}' in run.stdout, (run.stdout, run.stderr[-4000:])
 
 
 @pytest.mark.parametrize('version', HANDSHAKE_PROTOCOL_VERSIONS + MODERN_PROTOCOL_VERSIONS)

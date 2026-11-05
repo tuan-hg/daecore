@@ -322,6 +322,18 @@ def test_verbose_names_one_provider_when_a_models_jobs_agree(providers, expected
     assert row.endswith(f'ready · {expected}')
 
 
+@pytest.mark.parametrize('names,shown', [(('devin', 'rmcp'), True), (('rmcp',), False), (('devin',), False)])
+def test_agent_apps_explains_devin_and_rmcp_only_when_both_appear(names, shown, capsys):
+    rows = [{'name': name, 'calls': 2, 'duration_ms': 10.0} for name in names]
+    snapshot = replace(status_snapshot(), tool_usage={
+        'state': 'available', 'started_at': 1700000000, 'coverage': 'Recorded MCP calls only.',
+        'recent': {'calls': 0, 'tools': 0, 'complete_window': True},
+        'all_time': {'calls': 2, 'duration_ms': 10.0, 'by_tool': rows, 'by_agent': rows, 'by_outcome': []},
+    })
+    render_status(snapshot, verbose=True)
+    assert ('Both devin and rmcp are Devin CLI' in capsys.readouterr().out) is shown
+
+
 def test_verbose_names_where_the_classifier_labels(capsys):
     snapshot = status_snapshot()
     snapshot = replace(snapshot, models=replace(snapshot.models, roles=(

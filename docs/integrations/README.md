@@ -16,9 +16,48 @@ install the host applications.
 | GitHub Copilot | `--host copilot` | [CLI and VS Code Agent Host paths](copilot.md) |
 | OpenCode | `--host opencode` | [User configuration, instructions and JSONC](opencode.md) |
 | Antigravity CLI | `--host antigravity` | [CLI rules and shared MCP configuration](antigravity.md) |
+| Devin CLI | `--host devin` | [Global rule, MCP configuration and imported connections](devin.md) |
 
 You can select an undetected host to prepare its files. For scripted host
 selection and memory consent, use [setup approvals](../reference/approvals.md#setup-and-unattended-runs).
+
+## What a built-in helper adds
+
+Any MCP-compatible host can use every Daecore tool. A built-in helper does the
+wiring for you and keeps it current:
+
+| | Built-in helper | Other MCP host |
+|---|---|---|
+| Daecore's tools | Available | Available |
+| Connection | Written by setup | Added by you from `daecore setup --guide` |
+| Shared instructions | Loaded from a managed file | Only if you copy them into a user-level instruction file |
+| Updates | `daecore update` refreshes managed content | Manual |
+| Changed or stale files | Reported by `daecore setup --check` and Doctor | Not checked |
+| Removal | `daecore uninstall` removes only Daecore's content | Manual |
+| Attribution and usage counts | Recorded | Recorded |
+
+The shared instructions are the main difference. Without them an agent can reach
+the tools, but may not be told when to use them.
+
+## How agents are named
+
+Daecore records the name each agent's MCP client gives itself, whether or not the
+host has a built-in helper. The name describes the client; Daecore does not verify
+it, and it grants no access. The same name appears everywhere:
+
+- `daecore status` lists MCP calls per name under **Agent apps**.
+- `daecore memory health` lists saved memories per name under **Saved from**, and
+  per model under **Written by**.
+- An agent can filter `browse` by `created_by` or group `fetch_stats` by
+  `creator_client`.
+
+One app can appear under two names, because a client can change its name between
+versions and a record keeps the name it was saved under. Where a client sends only
+its library's name, setup supplies a better one. Devin CLI is the only such host
+today, and `rmcp` and `devin` are [the same app](devin.md#how-devin-appears-in-attribution).
+
+The model comes from the agent's own declaration. Codex also sends it with each
+call, and Daecore prefers that report.
 
 ## Shared host instructions
 

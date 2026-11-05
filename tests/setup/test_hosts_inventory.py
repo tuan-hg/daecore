@@ -37,6 +37,7 @@ _ARTIFACT_KINDS = {'markdown-section', 'json-patch', 'jsonc-patch', 'toml-block'
 # JS comment). Both carry an `@<version>` suffix that the registry key omits.
 _SENTINEL_FIELD_RE = re.compile(r'"sentinel"\s*:\s*"([^"@]+)@\d+"')
 _OWNED_MARKER_RE = re.compile(r'_daecore_owned"?\s*:\s*"?([^"@\s]+)@\d+')
+_PATCH_PATH_RE = re.compile(r'"path"\s*:\s*"([^"]+)"')
 
 
 def _template_files() -> set[str]:
@@ -59,7 +60,7 @@ def _parsed(raw: str) -> SentinelKey:
 
 
 def test_host_keys_are_the_supported_integrations_in_order():
-    assert HOST_KEYS == ('claude', 'cursor', 'codex', 'copilot', 'opencode', 'antigravity')
+    assert HOST_KEYS == ('claude', 'cursor', 'codex', 'copilot', 'opencode', 'antigravity', 'devin')
     assert tuple(entry.key for entry in HOST_INTEGRATIONS) == HOST_KEYS
     for key in HOST_KEYS:
         assert host_integration(key).key == key
@@ -153,6 +154,21 @@ def test_every_removal_sentinel_names_a_key_a_template_installs():
     assert removed <= installed
 
 
+def test_every_json_removal_path_is_one_its_template_patches():
+    """Removal falls back to these paths when a host strips the ownership
+    marker, so a row that drifts from its template strands the entry."""
+    for integration in MANAGED_INTEGRATIONS:
+        for artifact in integration.artifacts:
+            if artifact.kind not in {'json-patch', 'jsonc-patch'}:
+                continue
+            template = template_root().joinpath(
+                *artifact.template.split('/')
+            ).read_text(encoding='utf-8')
+            assert set(artifact.removal.json_paths) <= set(_PATCH_PATH_RE.findall(template)), (
+                f'{integration.key}:{artifact.relpath}'
+            )
+
+
 def test_every_installed_sentinel_is_removable_or_an_explicit_keep():
     """A template-installed sentinel outside its artifact's removal aim is
     content uninstall can never unwind. Coverage counts direct sentinel aims,
@@ -192,6 +208,7 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
     home.mkdir()
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'appdata-elsewhere'))
     monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'codex-elsewhere'))
     monkeypatch.setenv('COPILOT_HOME', str(tmp_path / 'copilot-elsewhere'))
 
@@ -203,7 +220,7 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
     ]
 
     # Every row, Copilot's own skill copy for its relocated home included.
-    assert len(targets) == 30
+    assert len(targets) == 32
     for target in targets:
         assert target.is_relative_to(tmp_path), target
 
@@ -350,6 +367,8 @@ def test_detection_probes_read_each_host_root_and_never_write(
     (home / '.config' / 'opencode').mkdir(parents=True)
     (home / '.config' / 'opencode' / 'opencode.json').write_text('{}')
     (home / '.gemini' / 'antigravity-cli').mkdir(parents=True)
+    host_integration('devin').root().mkdir(parents=True)
+    (host_integration('devin').root() / 'config.json').write_text('{}')
 
     populated = detect_all()
 

@@ -7151,7 +7151,9 @@ def _client_identity_from_state(state: _RelayState) -> tuple[dict, dict]:
 
     Sourced from the host's captured initialize so the daemon sees the true
     runtime; a synthesized relay identity covers frames sent before any
-    handshake was observed (the discover probe, a cold re-attach).
+    handshake was observed (the discover probe, a cold re-attach). A host whose
+    client sends only its library's name is labelled by setup through
+    ``DAECORE_CLIENT_NAME``, which replaces the name alone.
     """
     init = state.initialize_request if state is not None else None
     params = init.get("params") if isinstance(init, dict) else None
@@ -7161,7 +7163,8 @@ def _client_identity_from_state(state: _RelayState) -> tuple[dict, dict]:
         info = {"name": "daecore-relay", "version": str(RELAY_PROTOCOL_VERSION)}
     if not isinstance(caps, dict):
         caps = {}
-    return info, caps
+    name = os.environ.get("DAECORE_CLIENT_NAME", "").strip()
+    return ({**info, "name": name} if name else info), caps
 
 
 def _stamp_daemon_meta(frame: dict, state: _RelayState) -> dict:

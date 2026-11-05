@@ -48,6 +48,7 @@ Env contract:
   DAECORE_DAEMON_PORT        port hint when no pidfile yet (default: 7424)
   DAECORE_SPAWN_TIMEOUT      seconds to wait for spawn (default: 60)
   DAECORE_HOME               override pidfile dir (default: ~/.daecore)
+  DAECORE_CLIENT_NAME        name recorded for the host (default: its client's own)
 """
 from __future__ import annotations
 

@@ -24,6 +24,12 @@ Notable changes to Daecore are recorded here. The format follows
   other host. Devin Desktop's local agent reads the same files but has not been
   qualified. See [Devin CLI](docs/integrations/devin.md).
 
+- **Added: setup can name a host whose client sends only its library's name
+  (2026-11-05).** Devin CLI's client calls itself `rmcp`, so its connection now
+  records as `devin`. A connection Devin imports from another host still records
+  as `rmcp`; `daecore status` and `daecore memory health` say the two are the same
+  app when both appear.
+
 - **Fixed: removing Daecore restores a commented host file exactly (2026-11-05).**
   Setup no longer leaves a blank line when it edits an OpenCode, Antigravity or
   Devin configuration, and uninstall no longer leaves blank lines or a trailing

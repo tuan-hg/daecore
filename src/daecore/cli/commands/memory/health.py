@@ -100,7 +100,7 @@ def _render_creators(section, title: str, noun: str, label, *, stream, dot: str)
 
 
 def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
-    from daecore.cli.client_names import client_label
+    from daecore.cli.client_names import client_label, explain_same_app
 
     stream = stream or sys.stdout
     dot = term.glyph('·', stream)
@@ -153,6 +153,7 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     # The client a memory arrived through and the model that wrote it are
     # separate facts; each is listed exactly as it was recorded.
     _render_creators(report['clients'], 'Saved from', 'client', client_label, stream=stream, dot=dot)
+    explain_same_app((item['name'] for item in report['clients'].get('counts', ())), stream=stream)
     _render_creators(report['models'], 'Written by', 'model', str, stream=stream, dot=dot)
 
     changes = report['changes']

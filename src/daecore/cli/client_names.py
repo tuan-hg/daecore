@@ -1,11 +1,20 @@
-"""How a recorded client is named on screen: exactly as it named itself.
+"""How a recorded client is named on screen: exactly as it was recorded.
 
-MCP clients name themselves when they connect, and Daecore records that name.
-Screens show it unchanged rather than guessing which app it belongs to. Only
-Daecore's own identities read differently: its command line records its
-writes as ``operator``, and a client that sent no name is recorded as ``unknown``.
+MCP clients name themselves when they connect, and Daecore records that name,
+or the name setup supplied for a host it connected. Screens show it unchanged
+rather than guessing which app it belongs to. Only Daecore's own identities read
+differently: its command line records its writes as ``operator``, and a client
+that sent no name is recorded as ``unknown``.
+
+Devin CLI's client sends only ``rmcp``, its library's name, so setup labels
+Devin's own connection ``devin``. A connection Devin imports from another host
+keeps ``rmcp``, so screens explain the pair where both appear.
 """
 from __future__ import annotations
+
+from collections.abc import Iterable
+
+from daecore import term
 
 _OWN = {'operator': 'CLI', 'unknown': 'unnamed client'}
 
@@ -15,4 +24,11 @@ def client_label(name: str) -> str:
     return _OWN.get(name, name)
 
 
-__all__ = ['client_label']
+def explain_same_app(names: Iterable[str], *, stream) -> None:
+    """Say when two recorded names on screen are one app reached two ways."""
+    if {'devin', 'rmcp'} <= set(names):
+        term.step('info', 'Both devin and rmcp are Devin CLI',
+                  detail='its own connection, and one imported from another host', stream=stream)
+
+
+__all__ = ['client_label', 'explain_same_app']

@@ -538,6 +538,7 @@ def _daecore_env_isolation(tmp_path):
         'CODEX_HOME',
         'COPILOT_HOME',
         'CLAUDE_CONFIG_DIR',
+        'APPDATA',
         'LOCALAPPDATA',
         'XDG_CONFIG_HOME',
         'XDG_RUNTIME_DIR',
@@ -577,6 +578,8 @@ def _daecore_env_isolation(tmp_path):
         **_test_admission,
         'HOME': str(isolated_home),
         'USERPROFILE': str(isolated_home),
+        # Devin's user configuration lives here on Windows, outside the home.
+        'APPDATA': str(isolated_home / 'AppData' / 'Roaming'),
         # The uninstall/startup control plane is intentionally independent of
         # DAECORE_HOME. Tests must isolate the platform base explicitly so a
         # real user-wide lifecycle or transaction record is never observed.

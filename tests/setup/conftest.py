@@ -28,8 +28,8 @@ def relay_renderer(tmp_path, monkeypatch):
 def wired(tmp_path, monkeypatch, relay_renderer):
     """An isolated user environment with every host root redirected.
 
-    All four hosts write under the user home or one of the two host-home
-    overrides, so redirecting those three roots is the whole isolation.
+    Every host writes under the user home, %APPDATA% or one of the two
+    host-home overrides, so redirecting those roots is the whole isolation.
     """
     home = tmp_path / 'home'
     home.mkdir()
@@ -37,6 +37,7 @@ def wired(tmp_path, monkeypatch, relay_renderer):
     copilot = tmp_path / 'copilot'
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setenv('APPDATA', str(home / 'AppData' / 'Roaming'))
     monkeypatch.setenv('CODEX_HOME', str(codex))
     monkeypatch.setenv('COPILOT_HOME', str(copilot))
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'daecore-home'))

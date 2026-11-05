@@ -37,7 +37,9 @@ Health does not run models or replace Doctor's integrity checks.
 
 Status counts recorded MCP requests from agent apps and scripts, including
 retries, refusals and failures. A batch inspection can therefore add many calls
-without a corresponding number of chat messages. Failed calls appear as a
+without a corresponding number of chat messages. Agent apps are listed under
+[the names their clients recorded](integrations/README.md#how-agents-are-named).
+Failed calls appear as a
 historical alert grouped by tool and recorded reason; they do not establish a
 current installation fault. Older counters may say `reason not recorded`.
 

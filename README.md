@@ -136,6 +136,7 @@ while preserving unrelated configuration.
 | GitHub Copilot | `daecore setup --host copilot` | [Copilot CLI and VS Code](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/copilot.md) |
 | OpenCode | `daecore setup --host opencode` | [OpenCode](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/opencode.md) |
 | Antigravity CLI | `daecore setup --host antigravity` | [Antigravity CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/antigravity.md) |
+| Devin CLI | `daecore setup --host devin` | [Devin CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/devin.md) |
 | Other MCP agents | `daecore setup --guide` | [Manual connection](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#setup-skill-and-other-mcp-hosts) |
 
 The helpers configure applications already installed. Other compatible clients
