@@ -402,7 +402,7 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
     search_p.add_argument(
         '--include-bodies',
         action='store_true',
-        help='With --inspect, include exact predecessor and successor bodies',
+        help='With --inspect, include the wording of every other memory in its correction history',
     )
     search_p.add_argument(
         '--cursor',

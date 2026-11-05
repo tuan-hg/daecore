@@ -625,11 +625,10 @@ def test_absent_inspection_hides_historical_classifier_events_without_erasing_th
 
 
 @pytest.mark.parametrize('hide', ['still_pending', 'another_saved_instance', 'not_consented'])
-def test_a_successor_this_read_may_not_show_is_neither_named_nor_counted(tmp_path, monkeypatch, hide):
+def test_a_successor_this_read_may_not_show_is_neither_named_nor_read(tmp_path, monkeypatch, hide):
     from dataclasses import replace
 
     from daecore.memory.correction import supersede_record
-    from daecore.memory.records.succession import SuccessionEndpoint
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
@@ -645,19 +644,19 @@ def test_a_successor_this_read_may_not_show_is_neither_named_nor_counted(tmp_pat
     options = InspectionOptions(include_bodies=True)
     visible = inspect_evidence(original.id, store=store, options=options)
     assert visible['retirement']['replaced_by'] == winner.id
-    assert visible['related_bodies_total'] == 1 and winner.id in visible['expanded_bodies']
+    assert winner.id in visible['expanded_bodies']
 
     if hide == 'still_pending':
         set_exact_record_state(store, [replace(store.get(winner.id), pending_winner_for=original.id)])
     elif hide == 'another_saved_instance':
-        route = SuccessionEndpoint('successor', winner.id, 'f' * 64)
-        set_exact_record_state(store, [replace(store.get(original.id), succession=route)])
+        # The same words saved again: one id, but not the copy the correction named.
+        set_exact_record_state(store, [replace(store.get(winner.id), incarnation_id='f' * 64)])
     else:
         monkeypatch.setattr('daecore.memory.policy.record_is_consented', lambda record, _consent: record.id != winner.id)
 
     hidden = inspect_evidence(original.id, store=store, options=options)
     assert 'replaced_by' not in hidden['retirement']
-    assert hidden['related_bodies_total'] == 0 and winner.id not in hidden['expanded_bodies']
+    assert winner.id not in hidden['expanded_bodies']
 
 
 class _FailingNeighbours:

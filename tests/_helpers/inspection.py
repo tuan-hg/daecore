@@ -48,11 +48,8 @@ class CurrentInspectionStore:
     def predecessors_of(self, _identity):
         return []
 
-    def predecessor_count(self, _identity, *, consent):
-        return 0
-
-    def predecessor_ids(self, _identity, **_page):
-        return []
+    def correction_chain(self, _identity):
+        return ()
 
     def subject_events_for_record(self, identity):
         return deepcopy(self._events) if identity == self._record.id else []

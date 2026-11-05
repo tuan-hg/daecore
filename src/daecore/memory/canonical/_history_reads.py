@@ -144,6 +144,12 @@ class HistoryReads:
 
         return correction_rows(self._connection(), record_id, **page)
 
+    def correction_chain(self, record_id: str) -> tuple[str, ...]:
+        """The other memories in this one's correction history, earlier or later."""
+        from daecore.memory.canonical.correction_reads import correction_chain
+
+        return correction_chain(self._connection(), record_id)
+
     def latest_transition_for_record(self, record_id: str, *, after: int = 0) -> tuple[int, MemoryEvent] | None:
         """Last correction, inverse or adoption touching a record, by append order.
 

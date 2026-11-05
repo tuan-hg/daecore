@@ -76,7 +76,6 @@ def memory_packet(first_recorded=None):
                'lifecycle': {'effective_tier': 'short', 'attention': 'active', 'credited_deliveries': 0},
                'read_facts': {'current': True, 'corrected': True,
                               'correction': correction_facts(record.id, [mem_ref('prior')], 'Fixed', at=_AT.isoformat())},
-               'related_bodies_total': 1,
                'lineage': {**correction_facts(record.id, [mem_ref('prior')], 'Fixed', at=_AT.isoformat()),
                            'scope': 'component'},
                'delivered_queries': {'total': 0, 'returned': 0, 'truncated': False, 'rows': []},
@@ -300,7 +299,7 @@ def test_bodies_are_disclosed_without_loading_them_and_empty_sections_stay_empty
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert 'bodies' in result['more']
     packet['inspection']['lineage'] = None
-    packet['inspection']['related_bodies_total'] = 0
+    del packet['inspection']['read_facts']['correction']
     packet['inspection']['events'] = {'total': 0, 'returned': 0, 'continuation': None, 'rows': []}
     result = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras())
     assert 'bodies' not in result['more']

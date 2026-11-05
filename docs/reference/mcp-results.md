@@ -73,8 +73,9 @@ explicit expansion request, but still permits useful automatic detail. Diagnosti
 hashes, raw scores and delivery logs require their `include` sections even in a
 small reply. Inspecting any retained memory directly returns its own full body,
 including superseded wording, without `include` or a continuation.
-`include=["bodies"]` only adds other related records to that inspection; those
-records can also be inspected directly by their own IDs. A known empty source
+`include=["bodies"]` adds the wording of every other memory in its correction
+history; those records can also be inspected directly by their own IDs. A known
+empty source
 neighborhood adds no context block; a failed lookup is reported as unknown.
 
 ## Follow corrections without treating old wording as current

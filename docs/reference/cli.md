@@ -218,7 +218,7 @@ Search memory and workspace files in the same order your agents' recall uses, or
 | `-w, --workspace WORKSPACE` | Workspace name or NAME@SUFFIX; repeat to include more workspaces |
 | `--all` | Search files from every enabled workspace |
 | `--type TYPE` | Show only memory, or only workspace files (corpus). Choices: `memory`, `corpus`. |
-| `--include-bodies` | With --inspect, include exact predecessor and successor bodies |
+| `--include-bodies` | With --inspect, include the wording of every other memory in its correction history |
 | `--cursor CURSOR` | With --inspect, continue a retained event page |
 | `-v, --verbose` | Show the served request and exact ranking identity |
 | `--json` | Emit a JSON result |

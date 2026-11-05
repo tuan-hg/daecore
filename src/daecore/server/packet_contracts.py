@@ -596,7 +596,6 @@ class InspectionPayload(TypedDict, total=False):
     memory_revisions: dict[str, str]
     read_facts: dict[str, Any]
     read_state: list[Any]
-    related_bodies_total: int
     kind: str
     lane: str
     record: dict[str, Any]

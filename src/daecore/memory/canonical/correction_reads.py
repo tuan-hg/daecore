@@ -23,17 +23,14 @@ class CorrectionRows:
     membership: str | None = None
 
 
-def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
-                    component: bool = False, newest: bool = False) -> CorrectionRows:
-    """Page retained relationships, with counts from this same read transaction.
+def _relations_sql(*, component: bool) -> str:
+    """The retained relationships around ``:root``, ending in ``selected``.
 
     Ordinary cues query only corrections touching the named record. Explicit
     lineage follows the connected component, including merge branches and
     successive decisions that reuse a content ID. UNION terminates revisits;
     neither timestamps nor a linear predecessor list establish that graph.
     """
-    if type(after) is not int or after.bit_length() > 63 or type(limit) is not int or not 1 <= limit <= 64:
-        raise ValueError('invalid correction relationship page')
     visible, _ = canonical_selection_sql({})
     # Ordinary evidence cards must not scan unrelated correction history.
     # Existing subject/reference/successor indexes identify the operations
@@ -114,6 +111,15 @@ def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
         common += """, selected AS (SELECT * FROM relations WHERE correction_id IN (
             SELECT correction_id FROM relations WHERE predecessor=:root OR replacement=:root OR current_replacement=:root)
             OR (correction_id IS NULL AND (predecessor=:root OR current_replacement=:root)))"""
+    return common
+
+
+def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
+                    component: bool = False, newest: bool = False) -> CorrectionRows:
+    """Page retained relationships, with counts from this same read transaction."""
+    if type(after) is not int or after.bit_length() > 63 or type(limit) is not int or not 1 <= limit <= 64:
+        raise ValueError('invalid correction relationship page')
+    common = _relations_sql(component=component)
     parameters = {'root': reference, 'after': after, 'limit': limit}
     membership = (",group_concat(json_array(position,predecessor,correction_id,operation,at,reason,reason_citations,"
                   "replacement,current_replacement,unavailable),char(10) ORDER BY position)" if component else '')
@@ -125,3 +131,10 @@ def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
                         parameters).fetchall()
     digest = hashlib.sha256((counts[2] or '').encode('utf-8')).hexdigest() if component else None
     return CorrectionRows(tuple(dict(row) for row in rows), int(counts[0]), int(counts[1]), digest)
+
+
+def correction_chain(conn, reference: str) -> tuple[str, ...]:
+    """Every other retained memory lineage connects to ``reference``, by id."""
+    rows = conn.execute(_relations_sql(component=True) + ' SELECT id FROM connected WHERE id<>:root ORDER BY id',
+                        {'root': reference}).fetchall()
+    return tuple(str(row[0]) for row in rows)

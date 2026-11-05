@@ -9,7 +9,7 @@ import pytest
 
 from daecore.documents.identity import document_id, heading_id
 from daecore.documents.outline import outline_document
-from daecore.memory.correction import merge_records
+from daecore.memory.correction import merge_records, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
@@ -123,6 +123,88 @@ def _family(store, contents):
     ), replacement=Replacement(winner),
     )
     return winner, targets
+
+
+def _replace(store, target, winner):
+    return supersede_record(store, target.id, CorrectionRequest(
+        reason='A later decision.',
+        expected_revisions=reviewed_revisions(store, target.id, winner=store.get(winner.id)),
+    ), replacement=Replacement(store.get(winner.id)))
+
+
+def _chain(store, *words):
+    records = [store.remember(f'The {word} statement.').record for word in words]
+    for before, after in zip(records, records[1:], strict=False):
+        _replace(store, before, after)
+    return records
+
+
+def _wording(*records):
+    return {shown(record.id): record.content for record in records}
+
+
+def test_one_request_reads_every_version_of_a_chain(served):
+    tools, _base, store = served
+    first, second, third, last = _chain(store, 'first', 'second', 'third', 'last')
+    newest = rendered(tools['inspect'](id=last.id, include=['lineage', 'bodies']))
+    assert newest['bodies'] == _wording(first, second, third)
+    assert newest['body_dates'].keys() == newest['bodies'].keys()
+    assert newest['lineage']['relationships_total'] == 3
+    # From inside a chain the versions on both sides count.
+    middle = rendered(tools['inspect'](id=second.id, include=['bodies']))
+    assert middle['bodies'] == _wording(first, third, last)
+
+
+def test_a_merge_reads_each_target_from_either_side(served):
+    tools, _base, store = served
+    winner, targets = _family(store, ['One view.', 'Another view.'])
+    assert rendered(tools['inspect'](id=winner.id, include=['bodies']))['bodies'] == _wording(*targets)
+    assert rendered(tools['inspect'](id=targets[0].id, include=['bodies']))['bodies'] == _wording(targets[1], winner)
+
+
+def _older_correction(store):
+    """A correction saved before events named a replacement's exact copy, its stored link gone."""
+    from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
+    from tests._helpers.evidence_ids import corr_ref
+    from tests._helpers.records import make_created_event, make_record, make_superseded_event
+
+    winner = make_record('The wording that replaced it.')
+    target = make_record('The older wording.', invalid_at=winner.created_at, succession=UNAVAILABLE_SUCCESSION)
+    store.database.commit_record_events([target, winner], [
+        *(make_created_event(record.id, at=record.created_at) for record in (target, winner)),
+        make_superseded_event(target.id, winner_id=winner.id, at=winner.created_at,
+                              correction_id=corr_ref('older-correction'), authored=True),
+    ])
+    return target, winner
+
+
+def test_a_correction_without_its_stored_link_still_shows_its_wording(served):
+    tools, _base, store = served
+    target, winner = _older_correction(store)
+    assert 'bodies' in rendered(tools['inspect'](id=winner.id))['more']
+    assert rendered(tools['inspect'](id=winner.id, include=['bodies']))['bodies'] == _wording(target)
+    assert rendered(tools['inspect'](id=target.id, include=['bodies']))['bodies'] == _wording(winner)
+
+
+def test_a_retirement_with_no_replacement_offers_no_other_wording(served):
+    tools, _base, store = served
+    retired = store.remember('A claim retired outright.').record
+    supersede_record(store, retired.id, CorrectionRequest(
+        reason='It no longer applies.', expected_revisions=reviewed_revisions(store, retired.id)))
+    assert 'bodies' not in rendered(tools['inspect'](id=retired.id))['more']
+    assert not rendered(tools['inspect'](id=retired.id, include=['bodies'])).get('bodies')
+
+
+def test_an_undone_correction_leaves_no_wording_behind(served):
+    from daecore.memory.correction import revert_correction
+
+    tools, _base, store = served
+    kept = store.remember('The statement that stays.').record
+    mistaken = store.remember('The statement replaced by mistake.').record
+    operation = _replace(store, mistaken, kept)
+    revert_correction(store, operation['correction_id'])
+    assert 'bodies' not in rendered(tools['inspect'](id=kept.id))['more']
+    assert not rendered(tools['inspect'](id=kept.id, include=['bodies'])).get('bodies')
 
 
 def test_every_related_body_is_reachable_past_the_first_32(served):

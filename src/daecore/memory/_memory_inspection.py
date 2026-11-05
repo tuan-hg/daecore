@@ -100,7 +100,7 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     payload['names'] = read.names_details(record)
     payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)
-    payload.update(_owned_history(store, observation, read=read, state=state, view=view, consent=consent)
+    payload.update(_owned_history(store, observation, read=read, state=state, view=view)
                    if record.is_owned else _MIRRORED_HISTORY)
     return payload
 
@@ -185,16 +185,13 @@ def _events_payload(events, memory_id: str, view: MemoryView) -> dict[str, Any]:
     }
 
 
-def _owned_history(store, observation, *, read, state, view: MemoryView, consent) -> dict[str, Any]:
+def _owned_history(store, observation, *, read, state, view: MemoryView) -> dict[str, Any]:
     """What only owned memory has: retirement, lifecycle, deliveries and its correction chain."""
     record = observation.record
     history = _retirement_sections(store, observation)
     history['lifecycle'] = _lifecycle_payload(record, now=view.now, state=state)
     history['delivered_queries'] = _delivered_queries_payload(store, record.id, limit=view.delivered_limit)
-    count = store.predecessor_count(record.id, consent=consent)
-    successor = _visible_successor(store, record, read)
-    history['related_bodies_total'] = count + int(successor is not None)
-    if 'retirement' in history and successor is None:
+    if 'retirement' in history and not _shows_successor(store, record, read):
         history['retirement'].pop('replaced_by', None)
     if view.lineage_after is not None:
         lineage = read.lineage(record, after=view.lineage_after)
@@ -202,7 +199,7 @@ def _owned_history(store, observation, *, read, state, view: MemoryView, consent
         history['read_state'] = [observation.memory_revision, lineage.pop('membership')]
         history['lineage'] = lineage
     if view.include_bodies:
-        history.update(_related_bodies(store, record, successor, count=count, consent=consent))
+        history.update(_chain_bodies(store, record, read))
     return history
 
 
@@ -215,27 +212,26 @@ def _retirement_sections(store, observation) -> dict[str, Any]:
     return {}
 
 
-def _visible_successor(store, record: MemoryRecord, read):
-    """The memory that replaced ``record``, when this read may show it as such."""
+def _shows_successor(store, record: MemoryRecord, read) -> bool:
+    """Whether this read may show what replaced ``record`` as its replacement."""
     from daecore.memory.records.succession import successor_matches
 
     successor = store.observe_record(record.superseded_by) if record.superseded_by else None
-    if successor is not None and (not successor_matches(record, successor.record)
-                                  or not read.admit(successor.record) or successor.record.pending_winner_for):
-        return None
-    return successor
+    return (successor is not None and successor_matches(record, successor.record)
+            and read.admit(successor.record) and not successor.record.pending_winner_for)
 
 
-def _related_bodies(store, record: MemoryRecord, successor, *, count: int, consent) -> dict[str, Any]:
-    """Bodies stay exact for correction and audit diffing. The CLI reads
-    them whole; the MCP adapter pages this fresh set by body identity."""
-    related = [store.observe_record(identity)
-               for identity in store.predecessor_ids(record.id, after='', limit=count, consent=consent)]
-    if successor is not None:
-        related.append(successor)
-    related = [observed for observed in related if observed is not None]
+def _chain_bodies(store, record: MemoryRecord, read) -> dict[str, Any]:
+    """The exact wording of every other memory in ``record``'s correction history.
+
+    The chain is lineage's, so a step shows here exactly when lineage shows it.
+    Bodies stay exact for correction and audit diffing. The CLI reads them
+    whole; the MCP adapter pages this fresh set by body identity.
+    """
+    related = [store.observe_record(identity) for identity in store.correction_chain(record.id)]
+    related = [observed for observed in related if observed is not None and read.admit(observed.record)]
     return {
-        'expanded_bodies': dict(sorted((observed.record.id, observed.record.content) for observed in related)),
+        'expanded_bodies': {observed.record.id: observed.record.content for observed in related},
         'body_dates': {
             observed.record.id: memory_date(observed.record.origin, observed.record.created_at,
                                             observed.record.metadata)

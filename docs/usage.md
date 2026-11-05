@@ -80,8 +80,9 @@ through: inspect their returned passages instead.
 
 For document text, collect pages in `offset_chars` order using the returned
 `cursor` as the next call's `cursor`. Keep the id and `include` unchanged;
-an indexed text change invalidates the cursor. For a memory's earlier and
-replacement wording, request `include: ["bodies"]`. Related bodies page whole, with an
+an indexed text change invalidates the cursor. For the wording of every other
+memory in a correction history, earlier or later, request `include: ["bodies"]`.
+Related bodies page whole, with an
 oversized body alone; if `events` is requested too, one continuation advances
 both sections without restarting the finished one. Concurrent additions to the
 related bodies may require a restart to see them all.

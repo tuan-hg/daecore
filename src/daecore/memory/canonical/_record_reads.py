@@ -443,17 +443,6 @@ class RecordReads:
         ).fetchall()
         return [str(row[0]) for row in rows]
 
-    def predecessor_count(self, record_id: str, *, consent: dict) -> int:
-        """Count the same visible predecessor population without reading bodies."""
-        from daecore.memory.policy import canonical_selection_sql
-
-        eligible, parameters = canonical_selection_sql(consent, alias='p')
-        row = self._connection().execute(
-            f'SELECT COUNT(*) FROM record_queries p JOIN record_queries w ON {succession_join_sql("p", "w")} '
-            f'WHERE w.id=? AND {eligible}', (record_id, *parameters),
-        ).fetchone()
-        return int(row[0])
-
     def transfer_population_is_empty(self) -> bool:
         """Whether every canonical family that a transfer publishes is empty."""
         return _transfer.population_is_empty(self._connection())

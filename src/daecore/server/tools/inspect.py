@@ -69,8 +69,9 @@ def inspect(
         'the retained component, '
         'including merge branches, reasons and dates); '
         'lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
-        'predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata '
-        'and continuity); names (every exact missing name, its workspaces and observation dates, paged). '
+        'wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); '
+        'provenance (workspace, origin, stored metadata and continuity); names (every exact missing name, its '
+        'workspaces and observation dates, paged). '
         'Passage: context (surrounding indexed passages), hashes (identities), occurrence '
         '(source occurrence details). Keep include '
         'unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the '
@@ -101,9 +102,10 @@ def inspect(
     tokens. Find ids with `recall`, `browse` or `recent_context`; follow
     connections with `explore_link`.
 
-    Effective use: request ["lineage"] for correction reasons, dates and
-    branches, then ["bodies"] for earlier wording; ["provenance", "events"]
-    for authorship; ["occurrence"] for passage location. Follow `cursor`
+    Effective use: request ["lineage", "bodies"] to see how a memory changed:
+    correction reasons, dates and branches, and every other retained wording;
+    ["provenance", "events"] for authorship; ["occurrence"] for passage
+    location. Follow `cursor`
     until absent, keeping `include` unchanged. Events, lineage, bodies and
     names share it; bodies page up to 32 whole records toward 24,000 bytes,
     dated in `body_dates`. Items keep `recorded_at` and `time_basis`.

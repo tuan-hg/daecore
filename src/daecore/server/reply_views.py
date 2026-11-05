@@ -151,6 +151,17 @@ def _events(section: dict, *, citations: list[dict]) -> dict:
     return {**section, 'rows': rows}
 
 
+def _names_another_memory(identity: str, correction: dict | None) -> bool:
+    """Whether a correction summary shows wording other than this memory's own."""
+    if correction is None:
+        return False
+    named = {route[key] for route in correction.get('links_without_history', ()) for key in ('id', 'replaced_by')}
+    for event in correction['events']:
+        named.update(event['replaces'])
+        named.add(event.get('replacement'))
+    return bool(named - {identity, None})
+
+
 def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtras, calendar) -> dict:
     record = payload['record']
     owned = record['id'].startswith('mem_')
@@ -227,7 +238,8 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     select_details(MEMORY_DETAIL, view, sections, include, availability={
         'events': bool(events and events.get('rows')),
         'delivered_queries': bool((payload.get('delivered_queries') or {}).get('rows')),
-        'bodies': bool(payload.get('expanded_bodies') or payload.get('related_bodies_total')),
+        'bodies': bool(payload.get('expanded_bodies')
+                       or _names_another_memory(record['id'], payload.get('read_facts', {}).get('correction'))),
         'lineage': bool(payload.get('read_facts', {}).get('correction') or lineage),
         'names': bool((payload.get('names') or {}).get('total')),
     })
