@@ -62,6 +62,7 @@ class SourceRecord:
     indexed_count: int | None
     watcher: dict[str, Any]
     repair: str | None
+    unrecognized: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -481,6 +482,7 @@ def _native_consent_record(
             ),
         },
         repair=repair,
+        unrecognized=discovered.unrecognized if discovered is not None else (),
     )
 
 
@@ -517,6 +519,7 @@ def _native_discovered_record(
             f'{command_argument(discovered.source_ref)}'
             if usable else None
         ),
+        unrecognized=discovered.unrecognized,
     )
 
 

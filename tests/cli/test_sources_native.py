@@ -63,6 +63,7 @@ def _consent_snapshot(
     *,
     readable: bool = True,
     daemon_alive: bool = True,
+    unrecognized: tuple[str, ...] = (),
 ):
     discovered = SimpleNamespace(
         consent_key='imported:codex',
@@ -71,6 +72,7 @@ def _consent_snapshot(
         readable=readable,
         scan_complete=True,
         paths=('C:/native/codex',),
+        unrecognized=unrecognized,
     )
     return _snapshot(
         consent=[_codex_consent()],
@@ -91,6 +93,7 @@ def test_unreadable_registry_keeps_native_evidence_and_unknown_consent_has_no_co
     discovered = SimpleNamespace(
         consent_key='imported:codex', source_id='src_test', source_ref='codex', kind='codex',
         workspace_id=None, readable=True, scan_complete=True, paths=('C:/native/codex',),
+        unrecognized=(),
     )
     with (
         patch('daecore.workspace.registry.load_registry', side_effect=ValueError('damaged registry')),
@@ -342,6 +345,7 @@ def test_unreadable_unconnected_source_is_informational_not_drift(capsys):
             workspace_id='ws-test',
             readable=False,
             paths=('C:/native/claude',),
+            unrecognized=(),
         )],
         watcher={'native_memory': {'state': 'active'}},
     ).sources
@@ -482,3 +486,28 @@ def test_a_workspace_waiting_for_the_index_rebuild_is_pending_without_a_repair()
     (record,) = [source for source in snapshot.sources if source.kind == 'corpus']
 
     assert record.lifecycle == LIFECYCLE_PENDING and record.repair is None
+
+
+def test_only_the_verbose_view_names_what_a_memory_folder_holds_unrecognized(capsys):
+    snapshot = _consent_snapshot('active', unrecognized=('a.txt', 'b/', 'c', 'd', 'e', 'f', 'g'))
+    with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
+        cmd_sources(SimpleNamespace(json=False))
+        quiet = capsys.readouterr().out
+        cmd_sources(SimpleNamespace(json=False, verbose=True))
+        verbose = ' '.join(capsys.readouterr().out.split())
+
+    assert 'not recognized' not in quiet
+    assert 'not recognized: a.txt, b/, c, d, e and 2 more' in verbose
+
+
+def test_an_unconnected_folder_names_what_daecore_cannot_read_in_it(capsys):
+    discovered = SimpleNamespace(
+        consent_key='imported:codex', source_id='src_test', source_ref='codex', kind='codex',
+        workspace_id=None, readable=True, scan_complete=True, paths=('C:/codex/memories_v9',),
+        unrecognized=('memories_v9/',),
+    )
+    snapshot = _snapshot(discovery=[discovered])
+    with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
+        cmd_sources(SimpleNamespace(json=False, verbose=True))
+
+    assert 'not recognized: memories_v9/' in ' '.join(capsys.readouterr().out.split())

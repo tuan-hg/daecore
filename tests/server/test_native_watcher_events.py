@@ -44,7 +44,7 @@ def native_events(watched_corpus, monkeypatch):
 def native_file(source, name='feedback_choice.md'):
     path = source.path / name
     path.write_text('# A useful preference\n', encoding='utf-8')
-    assert native_import.is_importable_native_memory_file(source.kind, path)
+    assert native_import.is_importable_native_memory_file(source, path)
     return path
 
 
@@ -281,10 +281,10 @@ def test_a_size_refusal_finishes_the_scope_without_a_retry(native_events, monkey
 
 def _two_refusable_notes(tmp_path):
     """Two Codex folders with one note each, a size refusal for each note, and a bare sync."""
-    folders = [tmp_path / 'a', tmp_path / 'b']
+    folders = [tmp_path / 'a' / 'memories', tmp_path / 'b' / 'memories']
     notes = []
     for folder in folders:
-        folder.mkdir()
+        folder.mkdir(parents=True)
         notes.append(folder / 'raw_memories.md')
         notes[-1].write_text('A note.', encoding='utf-8')
     sources = [

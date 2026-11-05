@@ -21,7 +21,7 @@ from daecore.paths import home
 from daecore.sync.identity import consent_identity_fields
 from daecore.time_utils import parse_time, utc_now
 
-DISCOVERY_SCHEMA_VERSION = 2
+DISCOVERY_SCHEMA_VERSION = 3
 DISCOVERY_FILENAME = 'native-discovery.json'
 FULL_DISCOVERY_INTERVAL_SECONDS = 24 * 60 * 60
 _DISCOVERY_WRITE_LOCK = threading.RLock()
@@ -44,6 +44,8 @@ class DiscoveredNativeSource:
     readable: bool
     scan_complete: bool
     discovered_at: str
+    # What the source's folders hold that no store rule covers.
+    unrecognized: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -220,6 +222,7 @@ def _persist_native_discovery_locked(
                 'readable': row.readable,
                 'scan_complete': row.scan_complete,
                 'discovered_at': row.discovered_at,
+                'unrecognized': list(row.unrecognized),
             }
             for row in rows
         ],
@@ -319,6 +322,9 @@ def _project_discovery_rows(
                 bool(getattr(item, 'scan_complete', True)) for item in source_group
             ) and not missing_persisted_path,
             discovered_at=now,
+            unrecognized=tuple(sorted({
+                name for item in source_group for name in getattr(item, 'unrecognized', ())
+            })),
         )
         if not complete_scan and prior is not None:
             current_segments = dict(row.segments)
@@ -349,6 +355,8 @@ def _project_discovery_rows(
                 readable=row.readable or prior.readable,
                 # A scan that re-read every path of the source judges it whole.
                 scan_complete=row.scan_complete and (all_observed or prior.scan_complete),
+                # Only a full scan looks beside the folders, so only it clears a name.
+                unrecognized=tuple(sorted({*row.unrecognized, *prior.unrecognized})),
             )
         if prior is not None and replace(row, discovered_at=prior.discovered_at) == prior:
             row = replace(row, discovered_at=prior.discovered_at)
@@ -376,6 +384,7 @@ def _row_from_payload(row: object) -> DiscoveredNativeSource:
         'readable',
         'scan_complete',
         'discovered_at',
+        'unrecognized',
     }
     if set(row) != expected_keys:
         raise TypeError('discovery row fields do not match the current schema')
@@ -396,6 +405,11 @@ def _row_from_payload(row: object) -> DiscoveredNativeSource:
         raise TypeError('readable must be true or false')
     if type(row.get('scan_complete')) is not bool:
         raise TypeError('scan_complete must be true or false')
+    unrecognized = row.get('unrecognized')
+    if not isinstance(unrecognized, list) or any(
+        not isinstance(name, str) or not name for name in unrecognized
+    ):
+        raise TypeError('unrecognized must be a string array')
     paths = row.get('paths')
     if (
         not isinstance(paths, list)
@@ -448,6 +462,7 @@ def _row_from_payload(row: object) -> DiscoveredNativeSource:
         readable=row['readable'],
         scan_complete=row['scan_complete'],
         discovered_at=str(row['discovered_at']),
+        unrecognized=tuple(unrecognized),
     )
 
 

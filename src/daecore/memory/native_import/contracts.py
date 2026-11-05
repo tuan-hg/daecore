@@ -53,6 +53,9 @@ class NativeMemorySource:
     # files unsafe to reconcile; blocked_files preserves only those rows.
     withdrawal_safe: bool | None = None
     blocked_files: tuple[Path, ...] = ()
+    # Items the store's rules neither read nor expect, named for the operator:
+    # the first sign that a host changed where it keeps memory.
+    unrecognized: tuple[str, ...] = ()
     # Claude can create one physical project directory for each cwd used inside
     # a workspace.  Those directories share one workspace-level consent unit,
     # while this key keeps same-named files in different directories distinct.

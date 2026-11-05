@@ -290,7 +290,9 @@ Claude Code imports `feedback_*.md`, `user_*.md`, `reference_*.md` and
 Index files such as `MEMORY.md`,
 rollout summaries, skills and extensions are excluded; Daecore does not import
 arbitrary directories as agent memory. `daecore sources -v` shows the actual
-paths and any unavailable sources.
+paths and any unavailable sources. It also names anything in a memory folder that
+Daecore has no rule for, such as a new Codex store folder, which can mean the app
+changed where it keeps memory. Files Daecore leaves out on purpose are not listed.
 
 After consent, changed supported files update the mirror. An unavailable source
 is reported and retained, not treated as deleted. Missing records are withdrawn

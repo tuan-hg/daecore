@@ -21,6 +21,7 @@ from daecore.memory.consent import consent_state
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
+    is_importable_native_memory_file,
 )
 from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS, SOURCE_CLAUDE, SOURCE_CODEX
 from daecore.memory.records.coordinates import Origin
@@ -1483,3 +1484,68 @@ def test_large_native_file_preserves_parser_chunks(tmp_path, monkeypatch):
         for record in records
     )
     assert all(record.metadata['_daecore_parser'] == 'auto' for record in records)
+
+
+def test_a_store_names_only_what_its_rules_do_not_cover(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    monkeypatch.setenv('CODEX_HOME', str(fake_home / '.codex'))
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    (claude_memory / 'drafts').mkdir(parents=True)
+    (claude_memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+    (claude_memory / 'MEMORY.md').write_text('Index only.', encoding='utf-8')
+    (claude_memory / 'notes.txt').write_text('Stray.', encoding='utf-8')
+    # A folder counts once, however many files it holds.
+    (claude_memory / 'drafts' / 'one.txt').write_text('Stray.', encoding='utf-8')
+    (claude_memory / 'drafts' / 'two.txt').write_text('Stray.', encoding='utf-8')
+    codex_memory = fake_home / '.codex' / 'memories'
+    for folder in ('.codex-baseline', 'extensions', 'rollout_summaries', 'skills', 'runtime-test'):
+        (codex_memory / folder).mkdir(parents=True)
+        (codex_memory / folder / 'item.md').write_text('Not memory.', encoding='utf-8')
+    (codex_memory / 'memory_summary.md').write_text('Summary.', encoding='utf-8')
+    (codex_memory / 'phase2_workspace_diff.md').write_text('Diff.', encoding='utf-8')
+
+    claude, codex = discover_native_memory_sources(fake_home)
+
+    assert claude.unrecognized == ('drafts/', 'notes.txt')
+    assert codex.unrecognized == ('runtime-test/',)
+
+
+def test_a_new_codex_store_folder_is_named_beside_the_stores_daecore_reads(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    monkeypatch.setenv('CODEX_HOME', str(fake_home / '.codex'))
+    (fake_home / '.codex' / 'memories').mkdir(parents=True)
+    (fake_home / '.codex' / 'memories' / 'memory_summary.md').write_text('Summary.', encoding='utf-8')
+    (fake_home / '.codex' / 'memories_v9').mkdir()
+    (fake_home / '.codex' / 'memories_1.sqlite').write_text('not a folder', encoding='utf-8')
+
+    (codex,) = discover_native_memory_sources(fake_home)
+
+    assert codex.path.name == 'memories'
+    assert codex.unrecognized == ('memories_v9/',)
+
+
+def test_a_codex_home_daecore_cannot_read_is_still_reported(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    monkeypatch.setenv('CODEX_HOME', str(fake_home / '.codex'))
+    (fake_home / '.codex' / 'memories_v9').mkdir(parents=True)
+    (fake_home / '.codex' / 'memories_v9' / 'memory_summary.md').write_text('New.', encoding='utf-8')
+
+    assert discover_native_memory_sources(fake_home) == []
+    (codex,) = discover_native_memory_sources(fake_home, include_empty=True)
+
+    assert codex.files == () and codex.unrecognized == ('memories_v9/',)
+
+
+def test_live_events_follow_the_rules_a_scan_follows(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    monkeypatch.setenv('CODEX_HOME', str(fake_home / '.codex'))
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'memory_summary.md').write_text('Summary.', encoding='utf-8')
+    (source,) = discover_native_memory_sources(fake_home)
+
+    assert is_importable_native_memory_file(source, codex_memory / 'memory_summary.md')
+    assert not is_importable_native_memory_file(source, codex_memory / 'phase2_workspace_diff.md')
+    assert not is_importable_native_memory_file(source, codex_memory / 'skills' / 'memory_summary.md')
+    assert not is_importable_native_memory_file(source, codex_memory)
+    assert not is_importable_native_memory_file(source, tmp_path / 'memory_summary.md')

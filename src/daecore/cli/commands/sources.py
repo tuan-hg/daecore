@@ -14,6 +14,8 @@ from daecore.status.sources import (
 )
 from daecore.workspace.scope import WorkspaceSelectorError
 
+_NAMES_SHOWN = 5
+
 
 def _state(row) -> str:
     """A connected source's state; folders that are not connected are listed apart."""
@@ -74,6 +76,15 @@ def _name(row, dot) -> str:
     return app if row['display_attribution'] == app else f"{app} {dot} {row['display_attribution']}"
 
 
+def _unrecognized(row) -> str | None:
+    """What a memory folder holds that Daecore has no rule for, which can mean the app moved it."""
+    names = row.get('unrecognized') or ()
+    if not names:
+        return None
+    more = f' and {len(names) - _NAMES_SHOWN} more' if len(names) > _NAMES_SHOWN else ''
+    return f"not recognized: {', '.join(names[:_NAMES_SHOWN])}{more}"
+
+
 def _source_rows(row, dot, *, verbose):
     """One panel row per source; -v adds its folders and low-confidence files."""
     details = [_state(row)]
@@ -89,6 +100,8 @@ def _source_rows(row, dot, *, verbose):
     elif verbose:
         # What `daecore sync disconnect` takes.
         folders.append(f"reference: {row['source_ref']}")
+        if unknown := _unrecognized(row):
+            folders.append(unknown)
     rows = [(_name(row, dot), f' {dot} '.join(details)), *(('', folder) for folder in folders)]
     # Files the intake check kept although it was unsure; nobody is asked to review them.
     unsure = ((row['decisions'] or {}).get('summary') or {}).get('flagged_files')
@@ -108,6 +121,8 @@ def _render_unconnected(found, *, verbose, listed) -> None:
             if row['availability'] != 'available':
                 folders[-1] += ' (folder unavailable)'
             rows.extend([(_app(row), folders[0]), *(('', folder) for folder in folders[1:])])
+            if unknown := _unrecognized(row):
+                rows.append(('', unknown))
             if row['repair']:
                 rows.append(('', f"connect: {row['repair']}"))
         term.panel('Found, not connected', rows, stream=sys.stdout)

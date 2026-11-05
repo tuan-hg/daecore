@@ -39,6 +39,27 @@ wiring for you and keeps it current:
 The shared instructions are the main difference. Without them an agent can reach
 the tools, but may not be told when to use them.
 
+## Which hosts' own memory can be imported
+
+Some hosts keep a memory of their own. Daecore can mirror it only when it is a
+file on your machine: it reads the file, follows its edits and deletions, and
+never writes back. Daecore holds no cloud credentials, so memory kept on a
+vendor's servers stays there. Agents on those hosts can still save to Daecore
+directly.
+
+| Host | Where its memory lives | Imported |
+|---|---|---|
+| Claude Code | Local files | Yes |
+| Codex | Local files, once memories are turned on | Yes |
+| GitHub Copilot | GitHub's servers, plus local files in VS Code | No. GitHub offers no way to read the server copy, and VS Code's files have no documented location |
+| Cursor | Cursor's servers | No. There is no local copy |
+| Devin CLI | Devin's cloud agent only | No. There is no local copy or documented way to read it |
+| Antigravity CLI | Knowledge Items, in an undocumented local format | Not yet |
+| OpenCode | None built in | Nothing to import |
+
+Connecting a host never imports its memory by itself; see
+[agent memory imports](../usage.md#agent-memory-imports).
+
 ## How agents are named
 
 Daecore records the name each agent's MCP client gives itself, whether or not the

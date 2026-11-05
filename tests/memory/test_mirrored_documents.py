@@ -88,15 +88,16 @@ def test_whole_file_date_uses_the_matching_local_receipt_not_a_section_date(tmp_
 def _many_files(tmp_path, monkeypatch):
     from daecore.memory.mirrored_documents import MAX_CACHED_FILES
 
-    home, cfg, note = _import(tmp_path, monkeypatch)
-    notes = [note]
-    for number in range(MAX_CACHED_FILES):
-        folder = note.parent / f'folder-{number}'
-        folder.mkdir()
-        path = folder / note.name
-        path.write_bytes(NOTE.encode())
-        notes.append(path)
-    _sync(home, cfg)
+    home = _wire_home(monkeypatch, tmp_path)
+    folder = home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    folder.mkdir(parents=True)
+    notes = [folder / f'feedback_{number}.md' for number in range(MAX_CACHED_FILES + 1)]
+    for note in notes:
+        note.write_bytes(NOTE.encode())
+    source = discover_native_memory_sources(home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source])
     return cfg, notes
 
 

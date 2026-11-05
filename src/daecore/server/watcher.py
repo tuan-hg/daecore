@@ -525,7 +525,7 @@ class WatcherService:
             try:
                 from daecore.memory.native_import import is_importable_native_memory_file
 
-                if is_importable_native_memory_file(route.kind, path):
+                if is_importable_native_memory_file(route, path):
                     # The route's files are read again before every attempt.
                     native_queue = self._watch_queues.native_queue(config)
                     if native_queue is not None:
@@ -712,7 +712,7 @@ class WatcherService:
             return False
         try:
             from daecore.memory.native_import import is_importable_native_memory_file
-            return is_importable_native_memory_file(source.kind, path)
+            return is_importable_native_memory_file(source, path)
         except Exception:  # noqa: BLE001 - an unclassifiable path is left to corpus routing
             return False
 

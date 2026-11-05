@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: `daecore sources -v` names what it cannot place (2026-11-05).** Each
+  agent app's memory folder now has declared rules for what is memory and what
+  is left out on purpose. Anything else is listed, including a new Codex store
+  folder, so a change in where an app keeps memory no longer goes unnoticed. The
+  integrations guide also lists which hosts' memory can be imported, and why the
+  others cannot.
 - **Changed: a backup checks each copy once (2026-11-05).** A checkpoint's copy
   was read back twice before it was published. One read now covers both checks:
   its pages, database integrity and every fingerprint, including the comparison of

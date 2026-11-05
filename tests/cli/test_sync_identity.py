@@ -265,6 +265,32 @@ def test_a_partial_scan_of_every_source_path_judges_its_completeness(
     assert read_native_discovery()[0].scan_complete is (not was_complete)
 
 
+def test_unrecognized_items_persist_and_a_partial_scan_keeps_the_other_folders(tmp_path, monkeypatch):
+    from daecore.sync.discovery import persist_native_discovery, read_native_discovery
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+
+    def folder(name, *unrecognized):
+        return SimpleNamespace(
+            kind='codex', consent_key='imported:codex', workspace_id=None,
+            path=tmp_path / 'codex' / name, files=(), readable=True, scan_complete=True,
+            segment_key=name, unrecognized=unrecognized,
+        )
+
+    persist_native_discovery([folder('one', 'stray.txt'), folder('two', 'other/')], complete_scan=True)
+    assert read_native_discovery()[0].unrecognized == ('other/', 'stray.txt')
+
+    # A watcher reads only the folders it was given, so it never speaks for
+    # another one, or for a new store folder beside them.
+    persist_native_discovery([folder('one')], complete_scan=False)
+    assert read_native_discovery()[0].unrecognized == ('other/', 'stray.txt')
+    persist_native_discovery([folder('one'), folder('two')], complete_scan=False)
+    assert read_native_discovery()[0].unrecognized == ('other/', 'stray.txt')
+
+    persist_native_discovery([folder('one'), folder('two')], complete_scan=True)
+    assert read_native_discovery()[0].unrecognized == ()
+
+
 @pytest.mark.parametrize('kind', ['codex', 'claude-code'])
 def test_a_partial_scan_keeps_a_missing_consented_path_incomplete(tmp_path, monkeypatch, kind):
     from daecore.memory.consent import record_import_complete
@@ -355,7 +381,7 @@ def test_discovery_refuses_identity_fields_it_could_not_have_minted(
         read_native_discovery()
 
 
-@pytest.mark.parametrize('version', [1, 3])
+@pytest.mark.parametrize('version', [2, 4])
 def test_discovery_discards_noncurrent_identity_semantics_without_rewriting(tmp_path, monkeypatch, version):
     from daecore.sync.discovery import discovery_path, read_native_discovery_state
 

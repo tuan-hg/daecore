@@ -30,8 +30,26 @@ from daecore.memory.native_providers import (
 )
 from daecore.workspace.identity import root_key
 
-_SKIP_DIR_NAMES = {'.git', 'rollout_summaries', 'skills', 'extensions', '__pycache__'}
-_TEXT_SUFFIXES = {'.md', '.txt', '.json', '.jsonl'}
+_ALWAYS_SKIPPED_DIRS = frozenset({'.git', '__pycache__'})
+
+
+@dataclass(frozen=True)
+class _StoreFiles:
+    """What one native store holds; scanning, routing and reporting all ask here.
+
+    ``memory`` names the memory a file holds, from its path inside the store, or
+    returns None. ``known_files`` and ``known_dirs`` are the host's other
+    contents. Anything else is unrecognized, which is the first sign that a
+    host changed where it keeps memory.
+    """
+
+    memory: Callable[[tuple[str, ...]], str | None]
+    known_files: frozenset[str] = frozenset()
+    known_dirs: frozenset[str] = frozenset()
+
+    @property
+    def skipped_dirs(self) -> frozenset[str]:
+        return _ALWAYS_SKIPPED_DIRS | self.known_dirs
 
 
 @dataclass
@@ -199,21 +217,102 @@ def consented_native_memory_routes() -> list[NativeMemorySource]:
 
 def refresh_native_memory_source(
     source: NativeMemorySource,
+    *,
+    budget: _DiscoveryBudget | None = None,
 ) -> NativeMemorySource:
-    """Refresh one consent route's current files immediately before import."""
-    files, readable, scan_complete, withdrawal_safe, blocked_files = (
-        _scan_importable_files(
-            source.path,
-            source.kind,
+    """Read one source's current files immediately before import."""
+    store = _store_files(source.kind, source.path)
+    memory_dir = source.path
+    root = _safe_resolve(memory_dir)
+    if root is None:
+        return replace(
+            source, files=(), readable=False, scan_complete=False,
+            withdrawal_safe=False, blocked_files=(), unrecognized=(),
         )
-    )
+    items: list[NativeMemoryFile] = []
+    readable = True
+    complete = True
+    withdrawal_safe = True
+    blocked_files: list[Path] = []
+    unrecognized: set[str] = set()
+    seen_files: set[str] = set()
+    budget = budget or _DiscoveryBudget.production()
+    traversal = walk_files(memory_dir, recursive=True, skip_dirs=store.skipped_dirs, containment_root=root,
+                           limits=TraversalLimits(files=max(1, budget.files), directories=max(1, budget.directories)))
+    if traversal.report.error and traversal.report.error.startswith('Traversal'):
+        # A truncated census must not look like deleted native memories or
+        # authorize partial reconciliation. No source payload has been read.
+        raise TraversalIncompleteError(traversal.report, source=memory_dir)
+    budget.consume(memory_dir, files=traversal.report.files_seen, directories=traversal.report.directories_seen)
+    complete = traversal.report.complete
+    for issue in traversal.report.issues:
+        if issue.affects_completeness or issue.reason.startswith('resolves outside'):
+            complete = False
+            blocked_files.append(memory_dir / issue.rel_path)
+            if issue.rel_path in {'', '.'}:
+                readable = False
+                withdrawal_safe = False
+    for item in traversal.files:
+        path = item.path
+        try:
+            is_file = file_probe.path_is_file(path)
+        except OSError:
+            complete = False
+            # The inaccessible entry may be a directory. Preserve any mirrored
+            # rows below it without making unrelated deletions ambiguous.
+            blocked_files.append(Path(os.path.abspath(path)))
+            continue
+        if not is_file:
+            continue
+        resolved = _safe_resolve(path)
+        if resolved is None:
+            complete = False
+            blocked_files.append(Path(os.path.abspath(path)))
+            continue
+        if not _is_within(resolved, root):
+            # An import-shaped symlink that escapes the source is not evidence
+            # that a previously mirrored file at this lexical path was deleted.
+            if is_importable_native_memory_file(source, path):
+                complete = False
+                blocked_files.append(Path(os.path.abspath(path)))
+            continue
+        resolved_key = root_key(resolved)
+        if resolved_key in seen_files:
+            continue
+        seen_files.add(resolved_key)
+        rel_parts = resolved.relative_to(root).parts
+        if any(part in store.skipped_dirs for part in rel_parts[:-1]):
+            continue
+        label = store.memory(rel_parts)
+        if label is None:
+            if rel_parts[-1] not in store.known_files:
+                # A folder counts once, however many files it holds.
+                unrecognized.add(f'{rel_parts[0]}/' if len(rel_parts) > 1 else rel_parts[0])
+            continue
+        try:
+            stat = resolved.stat()
+        except OSError:
+            complete = False
+            blocked_files.append(resolved)
+            continue
+        if stat.st_size > MAX_NATIVE_MEMORY_BYTES:
+            # Too large to read whole: its earlier mirrors stay as they are, and
+            # the import names it as skipped without holding the source pending.
+            blocked_files.append(resolved)
+            continue
+        items.append(NativeMemoryFile(
+            path=resolved,
+            basename=resolved.name,
+            prefix=label,
+        ))
     return replace(
         source,
-        files=tuple(files),
+        files=tuple(items),
         readable=readable,
-        scan_complete=scan_complete,
+        scan_complete=complete,
         withdrawal_safe=withdrawal_safe,
         blocked_files=tuple(blocked_files),
+        unrecognized=tuple(sorted(unrecognized)),
     )
 
 
@@ -279,172 +378,61 @@ def _discover_claude_sources(
         memory_dir = project_dir / 'memory'
         if not file_probe.path_is_dir(memory_dir):
             continue
-        (
-            files,
-            readable,
-            scan_complete,
-            withdrawal_safe,
-            blocked_files,
-        ) = _scan_importable_files(memory_dir, SOURCE_CLAUDE, budget=budget)
-        if files or include_empty:
-            workspace_id = workspace[0] if workspace is not None else None
-            consent_segment = workspace[1] if workspace is not None else encoded_project
-            persisted = workspace_consent_keys.get(workspace_id or '')
-            consent_key = (
-                persisted[0]
-                if persisted is not None
-                else f'imported:{SOURCE_CLAUDE}:{consent_segment}'
+        workspace_id = workspace[0] if workspace is not None else None
+        consent_segment = workspace[1] if workspace is not None else encoded_project
+        persisted = workspace_consent_keys.get(workspace_id or '')
+        consent_key = (
+            persisted[0]
+            if persisted is not None
+            else f'imported:{SOURCE_CLAUDE}:{consent_segment}'
+        )
+        proposed_segment = workspace[2] if workspace is not None else ''
+        segment_key = (
+            _persisted_segment_for_path(
+                persisted[1], memory_dir, default=proposed_segment,
             )
-            proposed_segment = workspace[2] if workspace is not None else ''
-            segment_key = (
-                _persisted_segment_for_path(
-                    persisted[1], memory_dir, default=proposed_segment,
-                )
-                if persisted is not None
-                else proposed_segment
-            )
-            sources.append(NativeMemorySource(
-                kind=SOURCE_CLAUDE,
-                path=memory_dir,
-                files=tuple(files),
-                workspace_id=workspace_id,
-                consent_key=consent_key,
-                readable=readable,
-                scan_complete=scan_complete,
-                withdrawal_safe=withdrawal_safe,
-                blocked_files=tuple(blocked_files),
-                segment_key=segment_key,
-            ))
+            if persisted is not None
+            else proposed_segment
+        )
+        source = refresh_native_memory_source(NativeMemorySource(
+            kind=SOURCE_CLAUDE,
+            path=memory_dir,
+            files=(),
+            workspace_id=workspace_id,
+            consent_key=consent_key,
+            segment_key=segment_key,
+        ), budget=budget)
+        if source.files or include_empty:
+            sources.append(source)
     _reject_segment_collisions(sources)
     return sources
 
 
-def _discover_codex_source(root: Path, *, include_empty: bool,
-                           budget: _DiscoveryBudget | None = None) -> NativeMemorySource | None:
-    override = os.environ.get('CODEX_HOME')
-    codex_home = Path(override).expanduser() if override else root / '.codex'
-    memory_dir = codex_home / 'memories'
-    if not file_probe.path_is_dir(memory_dir):
-        return None
-    (
-        files,
-        readable,
-        scan_complete,
-        withdrawal_safe,
-        blocked_files,
-    ) = _scan_importable_files(memory_dir, SOURCE_CODEX, budget=budget)
-    if not files and not include_empty:
-        return None
-    return NativeMemorySource(
-        kind=SOURCE_CODEX,
-        path=memory_dir,
-        files=tuple(files),
-        workspace_id=None,
-        consent_key=f'imported:{SOURCE_CODEX}',
-        readable=readable,
-        scan_complete=scan_complete,
-        withdrawal_safe=withdrawal_safe,
-        blocked_files=tuple(blocked_files),
-    )
-
-
-def is_importable_native_memory_file(kind: str, path: Path | str) -> bool:
-    """Return true if ``path`` is a known native-memory file for ``kind``."""
-    candidate = Path(path)
-    if candidate.name == 'MEMORY.md':
+def is_importable_native_memory_file(source: NativeMemorySource, path: Path | str) -> bool:
+    """Return true if ``path`` holds memory in this source's store."""
+    relative = _parts_below(source.path, path)
+    if relative is None:
         return False
-    if candidate.suffix.lower() not in _TEXT_SUFFIXES:
+    store = _store_files(source.kind, source.path)
+    if any(part in store.skipped_dirs for part in relative[:-1]):
         return False
-    return _map_native_file(kind, candidate.name) is not None
+    return store.memory(relative) is not None
 
 
-def _scan_importable_files(
-    memory_dir: Path,
-    kind: str,
-    *,
-    budget: _DiscoveryBudget | None = None,
-) -> tuple[list[NativeMemoryFile], bool, bool, bool, tuple[Path, ...]]:
-    root = _safe_resolve(memory_dir)
-    if root is None:
-        return [], False, False, False, ()
-    items: list[NativeMemoryFile] = []
-    readable = True
-    complete = True
-    withdrawal_safe = True
-    blocked_files: list[Path] = []
-    seen_files: set[str] = set()
-    budget = budget or _DiscoveryBudget.production()
-    traversal = walk_files(memory_dir, recursive=True, skip_dirs=_SKIP_DIR_NAMES, containment_root=root,
-                           limits=TraversalLimits(files=max(1, budget.files), directories=max(1, budget.directories)))
-    if traversal.report.error and traversal.report.error.startswith('Traversal'):
-        # A truncated census must not look like deleted native memories or
-        # authorize partial reconciliation. No source payload has been read.
-        raise TraversalIncompleteError(traversal.report, source=memory_dir)
-    budget.consume(memory_dir, files=traversal.report.files_seen, directories=traversal.report.directories_seen)
-    complete = traversal.report.complete
-    for issue in traversal.report.issues:
-        if issue.affects_completeness or issue.reason.startswith('resolves outside'):
-            complete = False
-            blocked_files.append(memory_dir / issue.rel_path)
-            if issue.rel_path in {'', '.'}:
-                readable = False
-                withdrawal_safe = False
-    for item in traversal.files:
-        path = item.path
-        try:
-            is_file = file_probe.path_is_file(path)
-        except OSError:
-            complete = False
-            # The inaccessible entry may be a directory. Preserve any mirrored
-            # rows below it without making unrelated deletions ambiguous.
-            blocked_files.append(Path(os.path.abspath(path)))
-            continue
-        if not is_file:
-            continue
-        resolved = _safe_resolve(path)
-        if resolved is None:
-            complete = False
-            blocked_files.append(Path(os.path.abspath(path)))
-            continue
-        if not _is_within(resolved, root):
-            # An import-shaped symlink that escapes the source is not evidence
-            # that a previously mirrored file at this lexical path was deleted.
-            if is_importable_native_memory_file(kind, path):
-                complete = False
-                blocked_files.append(Path(os.path.abspath(path)))
-            continue
-        resolved_key = root_key(resolved)
-        if resolved_key in seen_files:
-            continue
-        seen_files.add(resolved_key)
-        rel_parts = resolved.relative_to(root).parts
-        if any(part in _SKIP_DIR_NAMES for part in rel_parts[:-1]):
-            continue
-        if not is_importable_native_memory_file(kind, resolved):
-            continue
-        mapped = _map_native_file(kind, resolved.name)
-        assert mapped is not None
-        try:
-            stat = resolved.stat()
-        except OSError:
-            complete = False
-            blocked_files.append(resolved)
-            continue
-        if stat.st_size > MAX_NATIVE_MEMORY_BYTES:
-            # Too large to read whole: its earlier mirrors stay as they are, and
-            # the import names it as skipped without holding the source pending.
-            blocked_files.append(resolved)
-            continue
-        items.append(NativeMemoryFile(
-            path=resolved,
-            basename=resolved.name,
-            prefix=mapped,
-        ))
-    return items, readable, complete, withdrawal_safe, tuple(blocked_files)
+def _parts_below(root: Path, path: Path | str) -> tuple[str, ...] | None:
+    """Path parts of ``path`` beneath ``root``, compared as text without touching the disk."""
+    try:
+        relative = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+    except ValueError:  # Windows: another drive.
+        return None
+    parts = Path(relative).parts
+    if not parts or parts[0] in {os.curdir, os.pardir}:
+        return None
+    return parts
 
 
-def _map_native_file(kind: str, filename: str) -> str | None:
-    return _DISCOVERY[provider_for_kind(kind).kind][1](filename)
+def _store_files(kind: str, root: Path) -> _StoreFiles:
+    return _DISCOVERY[provider_for_kind(kind).kind][1](root)
 
 
 def _encode_claude_project_dir(project_root: Path) -> str:
@@ -702,8 +690,8 @@ class _Discoverer(Protocol):
     ) -> list[NativeMemorySource]: ...
 
 
-# Which of a provider's files hold memory, named by the prefix that marks them.
-_FileClassifier = Callable[[str], str | None]
+# The store a provider keeps in one folder.
+_StoreResolver = Callable[[Path], _StoreFiles]
 
 
 def _discover_claude(
@@ -732,28 +720,78 @@ def _discover_codex(
     budget: _DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
     del project_root, registry
-    source = _discover_codex_source(root, include_empty=include_empty, budget=budget)
-    return [] if source is None else [source]
+    override = os.environ.get('CODEX_HOME')
+    codex_home = Path(override).expanduser() if override else root / '.codex'
+    # Codex versions its store by folder, so a new sibling is a new layout.
+    folders = sorted(path.name for path in file_probe.path_glob(codex_home, 'memories*/'))
+    sources = []
+    for name in folders:
+        if name not in _CODEX_STORES:
+            continue
+        source = refresh_native_memory_source(_codex_source(codex_home, name), budget=budget)
+        if source.files or include_empty:
+            sources.append(source)
+    unknown = tuple(f'{name}/' for name in folders if name not in _CODEX_STORES)
+    if not unknown:
+        return sources
+    if sources:
+        first = sources[0]
+        sources[0] = replace(first, unrecognized=tuple(sorted({*first.unrecognized, *unknown})))
+        return sources
+    # Codex keeps nothing Daecore can read, which is the case most worth naming.
+    return [replace(_codex_source(codex_home, unknown[0].rstrip('/')), unrecognized=unknown)]
 
 
-def _classify_claude_file(filename: str) -> str | None:
+def _codex_source(codex_home: Path, name: str) -> NativeMemorySource:
+    return NativeMemorySource(
+        kind=SOURCE_CODEX,
+        path=codex_home / name,
+        files=(),
+        workspace_id=None,
+        consent_key=f'imported:{SOURCE_CODEX}',
+        # The first store's records predate segments and keep their identity.
+        segment_key='' if name == 'memories' else name,
+    )
+
+
+def _claude_memory(relative: tuple[str, ...]) -> str | None:
+    name = relative[-1]
     for prefix in ('feedback', 'user', 'reference', 'project'):
-        if filename.startswith(f'{prefix}_') and filename.endswith('.md'):
+        if name.startswith(f'{prefix}_') and name.endswith('.md'):
             return prefix
     return None
 
 
-def _classify_codex_file(filename: str) -> str | None:
-    if filename in ('memory_summary.md', 'raw_memories.md'):
-        return filename.removesuffix('.md')
+def _codex_memory(relative: tuple[str, ...]) -> str | None:
+    if relative in (('memory_summary.md',), ('raw_memories.md',)):
+        return relative[0].removesuffix('.md')
     return None
+
+
+_CLAUDE_STORE = _StoreFiles(_claude_memory, known_files=frozenset({'MEMORY.md'}))
+_CODEX_STORES = {
+    'memories': _StoreFiles(
+        _codex_memory,
+        known_files=frozenset({'MEMORY.md', 'phase2_workspace_diff.md'}),
+        known_dirs=frozenset({'.codex-baseline', 'extensions', 'rollout_summaries', 'skills'}),
+    ),
+}
+_NO_MEMORY_RULES = _StoreFiles(lambda _relative: None)
+
+
+def _claude_store(_root: Path) -> _StoreFiles:
+    return _CLAUDE_STORE
+
+
+def _codex_store(root: Path) -> _StoreFiles:
+    return _CODEX_STORES.get(root.name, _NO_MEMORY_RULES)
 
 
 # Each catalog provider's discovery: where its storage is found and which of
 # its files are memory. It registers exactly the providers the catalog lists.
-_DISCOVERY: dict[str, tuple[_Discoverer, _FileClassifier]] = {
-    SOURCE_CLAUDE: (_discover_claude, _classify_claude_file),
-    SOURCE_CODEX: (_discover_codex, _classify_codex_file),
+_DISCOVERY: dict[str, tuple[_Discoverer, _StoreResolver]] = {
+    SOURCE_CLAUDE: (_discover_claude, _claude_store),
+    SOURCE_CODEX: (_discover_codex, _codex_store),
 }
 if set(_DISCOVERY) != {provider.kind for provider in NATIVE_MEMORY_PROVIDERS}:
     raise RuntimeError('native-memory discovery must register exactly the catalog providers')
