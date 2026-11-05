@@ -1,5 +1,6 @@
 """Host settings edits preserve user comments, values and spelling."""
 import itertools
+import re
 
 import pytest
 
@@ -23,6 +24,30 @@ def test_object_removal_and_insertion_keep_valid_punctuation(source):
         wanted = {key: index for index, key in enumerate(keys)}
         wanted['new'] = [True, None, 'escaped\\"//']
         assert jsonc.loads(jsonc.rewrite(source, wanted)) == wanted
+
+
+@pytest.mark.parametrize('source', [
+    '{\n  // keep\n  "servers": {\n    "mine": {"command": "a"}\n  }\n}\n',
+    '{\n  "servers": {\n    "mine": 1 // about mine\n  },\n  "theme": "dark"\n}\n',
+    '{\r\n  "servers": {\r\n    "mine": 1\r\n  }\r\n}\r\n',
+])
+def test_adding_then_removing_keys_restores_a_multiline_document_byte_for_byte(source):
+    wanted = jsonc.loads(source)
+    wanted['servers']['daecore'] = {'command': 'relay', 'args': ['x']}
+    wanted['_stamp'] = 'abc'
+    added = jsonc.rewrite(source, wanted)
+    assert not re.search(r'^[ \t]*\r?$\n', added, re.MULTILINE), 'setup left a blank line'
+    assert jsonc.rewrite(added, jsonc.loads(source)) == source
+
+
+@pytest.mark.parametrize('source,wanted,expected', [
+    ('{\n  "a": 1, // about a\n  "b": 2\n}', {'a': 1}, '{\n  "a": 1 // about a\n}'),
+    ('{\n  "a": 1, // about a\n  "b": 2 }', {'a': 1}, '{\n  "a": 1 // about a\n   }'),
+    ('{\n  "a": 1,\n  "b": 2, // about b\n  "c": 3\n}', {'a': 1, 'c': 3},
+     '{\n  "a": 1,\n   // about b\n  "c": 3\n}'),
+])
+def test_removal_never_joins_a_comment_to_the_text_after_it(source, wanted, expected):
+    assert jsonc.rewrite(source, wanted) == expected
 
 
 def test_instruction_list_preserves_comments_when_appended_and_removed():

@@ -124,29 +124,43 @@ def rewrite(text: str, value: object) -> str:
     def encode(item):
         return json.dumps(item, ensure_ascii=False, indent=2, allow_nan=False)
 
-    def remove(node, indexes):
-        remaining = [i for i in range(len(node.children)) if i not in indexes]
-        for i in indexes:
-            _key, start, child, comma = node.children[i]
-            edits.append((start, child.end if comma is None else comma + 1, ''))
-        # If the final removed item supplied the only valid following comma,
-        # an earlier retained item may keep its comma: JSONC allows it.
-        return remaining
+    def own_lines_start(start, end):
+        """The line break before an item alone on its lines, else ``start``.
 
-    def append(node, items, remaining=None):
+        Text sharing those lines keeps the break, so removal cannot join a
+        comment to whatever follows it.
+        """
+        before = text[:start].rstrip(' \t')
+        if before.endswith('\n') and text[end:].lstrip(' \t').startswith(('\n', '\r\n')):
+            return len(before) - (2 if before.endswith('\r\n') else 1)
+        return start
+
+    def splice(node, removed, items):
+        """Drop children and append items; each undoes the other in a multi-line document."""
+        children = node.children
+        kept = [i for i in range(len(children)) if i not in removed]
+        for i in removed:
+            _key, start, child, comma = children[i]
+            end = child.end if comma is None else comma + 1
+            edits.append((own_lines_start(start, end), end, ''))
+        last = children[kept[-1]] if kept else None
         if not items:
+            # The final item needed no comma after it, so the one before the
+            # removed tail is left separating nothing.
+            if last is not None and kept[-1] != len(children) - 1 and children[-1][3] is None:
+                edits.append((last[3], last[3] + 1, ''))
             return
-        # Insert before the closing delimiter, after any user comments.
-        at = node.end - 1
+        # Insert after the last content: user comments stay above the new
+        # items, and an existing line break still leads to the delimiter.
+        at = len(text[:node.end - 1].rstrip())
         line_start = text.rfind('\n', 0, node.start) + 1
         indent = re.match(r'[ \t]*', text[line_start:]).group() + '  '
-        remaining = list(range(len(node.children))) if remaining is None else remaining
-        last = node.children[remaining[-1]] if remaining else None
         if last is not None and last[3] is None:
             end = last[2].end
             edits.append((end, end, ','))
         added = ',\n'.join(indent + item.replace('\n', '\n' + indent) for item in items)
-        edits.append((at, at, '\n' + added + '\n' + indent[:-2]))
+        closing = '' if '\n' in text[at:node.end - 1] else '\n' + indent[:-2]
+        edits.append((at, at, '\n' + added + closing))
 
     def visit(node, new):
         if _same_value(node.value, new):
@@ -159,8 +173,7 @@ def rewrite(text: str, value: object) -> str:
                     indexes.add(i)
                 else:
                     visit(child, new[key])
-            remaining = remove(node, indexes)
-            append(node, [json.dumps(key) + ': ' + encode(item) for key, item in new.items() if key not in old_keys], remaining)
+            splice(node, indexes, [json.dumps(key) + ': ' + encode(item) for key, item in new.items() if key not in old_keys])
         elif isinstance(node.value, list) and isinstance(new, list):
             # Instruction lists are appended or pruned; retain the original
             # spelling and comments of every surviving value in order.
@@ -185,8 +198,7 @@ def rewrite(text: str, value: object) -> str:
                     edits.append((node.start, node.end, encode(new)))
                     break
             else:
-                remaining = remove(node, deleted)
-                append(node, added, remaining)
+                splice(node, deleted, added)
         else:
             edits.append((node.start, node.end, encode(new)))
 
