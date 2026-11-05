@@ -70,6 +70,10 @@ a passage its own or its document's date. A passage known only by
 filters. `time_precision: "day"` means no time within that day is known. These
 dates do not reconstruct when an event mentioned in the text happened.
 
+A corrected memory counts by the day its replacement was saved, so an end date
+before that leaves it out, along with anything written up later. Recall says so
+when `recorded_to` is in the past; a start date alone leaves out neither.
+
 ### Read beyond a preview
 
 `inspect` accepts the short ids returned by read tools. It reads a `mem_` or

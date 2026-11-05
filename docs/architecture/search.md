@@ -245,7 +245,9 @@ to the day carries `time_precision: "day"` and sorts at its local midnight.
 Recall, browse and statistics use the same inclusive local-day bounds,
 `recorded_from` and `recorded_to`; those bounds belong inside `filters` for the
 exact tools. Dates mentioned in a
-memory's prose do not change its recorded date.
+memory's prose do not change its recorded date, and a corrected memory counts by
+the day its replacement was saved. An end date therefore also leaves out later
+corrections and write-ups, which recall's `later_records_excluded` notice says.
 
 A continuation can remain even after a short or empty page, because confirmation
 work is bounded and some records may be unreadable. Continue using the returned

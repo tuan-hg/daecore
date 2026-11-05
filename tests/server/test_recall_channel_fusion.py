@@ -875,6 +875,26 @@ def test_a_recall_period_ranks_only_evidence_dated_inside_it(fused_recall):
     assert 'no_memory_index_rows' not in json.dumps(empty)
 
 
+def test_an_end_date_in_the_past_says_what_it_leaves_out(fused_recall, monkeypatch):
+    fused_recall()
+    query = 'how does the deploy pipeline work?'
+    states = []
+    monkeypatch.setattr('daecore.observability.rolling.record_recall',
+                        lambda **fields: states.append(fields['state']))
+
+    def codes(**dates):
+        packet = shown_packet(server_tools_recall.recall(query, **dates))
+        return [notice['code'] for notice in packet.get('notices', ())]
+
+    assert 'later_records_excluded' in codes(recorded_to='2000-01-01')
+    # It describes the question asked, not reduced coverage.
+    assert states[-1] != 'degraded'
+    # Nothing is saved after an end date still to come, and a start date drops nothing later.
+    assert 'later_records_excluded' not in codes(recorded_to='2999-01-01')
+    assert 'later_records_excluded' not in codes(recorded_from='2000-01-01')
+    assert 'later_records_excluded' not in codes()
+
+
 def test_recall_still_degrades_visibly_when_the_store_is_unavailable(
     fused_recall, monkeypatch,
 ):

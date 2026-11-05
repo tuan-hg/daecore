@@ -37,6 +37,10 @@ _MESSAGES = {
     'delivered_queries_unavailable': 'Delivery history could not be read; it is unknown here, not empty.',
     'labels_unavailable': 'Classifier labels could not be read; each role is unknown here, not absent.',
     'source_context_unavailable': SOURCE_CONTEXT_UNAVAILABLE,
+    'later_records_excluded': (
+        'Dates read when text was saved, so memories corrected after recorded_to and later write-ups are '
+        'left out. Drop recorded_to to include them.'
+    ),
     'link_support_unavailable': (
         'Some citation checks could not finish. Independently known support warnings remain visible; '
         'a missing warning does not establish that support is current.'
