@@ -15,6 +15,7 @@ from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
+from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
 from daecore.storage.index import connections
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from tests._helpers.evidence_ids import shown
@@ -164,28 +165,56 @@ def test_a_merge_reads_each_target_from_either_side(served):
     assert rendered(tools['inspect'](id=targets[0].id, include=['bodies']))['bodies'] == _wording(targets[1], winner)
 
 
-def _older_correction(store):
-    """A correction saved before events named a replacement's exact copy, its stored link gone."""
-    from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
+def _older_chain(store, *words):
+    """Corrections saved before events named a replacement's exact copy, their stored links gone."""
     from tests._helpers.evidence_ids import corr_ref
     from tests._helpers.records import make_created_event, make_record, make_superseded_event
 
-    winner = make_record('The wording that replaced it.')
-    target = make_record('The older wording.', invalid_at=winner.created_at, succession=UNAVAILABLE_SUCCESSION)
-    store.database.commit_record_events([target, winner], [
-        *(make_created_event(record.id, at=record.created_at) for record in (target, winner)),
-        make_superseded_event(target.id, winner_id=winner.id, at=winner.created_at,
-                              correction_id=corr_ref('older-correction'), authored=True),
+    newest = make_record(words[-1])
+    at = newest.created_at
+    records = [*(make_record(text, invalid_at=at, succession=UNAVAILABLE_SUCCESSION) for text in words[:-1]), newest]
+    store.database.commit_record_events(records, [
+        *(make_created_event(record.id, at=record.created_at) for record in records),
+        *(make_superseded_event(before.id, winner_id=after.id, at=at, correction_id=corr_ref(f'older-{index}'),
+                                authored=True)
+          for index, (before, after) in enumerate(zip(records, records[1:], strict=False))),
     ])
-    return target, winner
+    return records
 
 
 def test_a_correction_without_its_stored_link_still_shows_its_wording(served):
     tools, _base, store = served
-    target, winner = _older_correction(store)
+    target, winner = _older_chain(store, 'The older wording.', 'The wording that replaced it.')
     assert 'bodies' in rendered(tools['inspect'](id=winner.id))['more']
     assert rendered(tools['inspect'](id=winner.id, include=['bodies']))['bodies'] == _wording(target)
     assert rendered(tools['inspect'](id=target.id, include=['bodies']))['bodies'] == _wording(winner)
+
+
+def test_an_old_chain_with_no_stored_links_reads_whole_from_either_end(served):
+    tools, _base, store = served
+    oldest, middle, newest = _older_chain(store, 'The oldest wording.', 'The middle wording.', 'The newest wording.')
+    assert rendered(tools['inspect'](id=newest.id, include=['bodies']))['bodies'] == _wording(oldest, middle)
+    assert rendered(tools['inspect'](id=oldest.id, include=['bodies']))['bodies'] == _wording(middle, newest)
+
+
+def test_a_merge_stays_whole_when_only_its_correction_joins_the_targets(served):
+    from tests._helpers.evidence_ids import corr_ref
+    from tests._helpers.records import make_created_event, make_record, make_superseded_event
+
+    tools, _base, store = served
+    at = make_record('A clock for this history.').created_at
+    first = make_record('The first merged view.', invalid_at=at, succession=UNAVAILABLE_SUCCESSION)
+    second = make_record('The second merged view.', invalid_at=at, succession=UNAVAILABLE_SUCCESSION)
+    # The winner is gone, so the shared correction is all that links the two targets.
+    gone = make_record('The merged wording, since forgotten.')
+    identity = corr_ref('merge-without-a-winner')
+    store.database.commit_record_events([first, second], [
+        *(make_created_event(record.id, at=record.created_at) for record in (first, second)),
+        *(make_superseded_event(record.id, winner_id=gone.id, at=at, correction_id=identity, authored=False)
+          for record in (first, second)),
+    ])
+    assert rendered(tools['inspect'](id=first.id, include=['bodies']))['bodies'] == _wording(second)
+    assert rendered(tools['inspect'](id=second.id, include=['bodies']))['bodies'] == _wording(first)
 
 
 def test_a_forgotten_middle_version_still_offers_the_wording_around_it(served):

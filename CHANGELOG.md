@@ -13,8 +13,9 @@ Notable changes to Daecore are recorded here. The format follows
   `bodies` only when other wording exists. A corrected item's summary no longer
   has `complete`, which read as true for a partial history; it carries
   `older_history: true` when a chain continues past the steps shown. The
-  `related_bodies_total` field is gone. History reads are also about six times
-  faster in a store with 20,000 corrections.
+  `related_bodies_total` field is gone. Reading a history now takes time in
+  proportion to that memory's own history, however many corrections the store
+  holds.
 
 - **Fixed: recall says when an end date leaves records out (2026-11-05).** Date
   filters read when text was saved, so a past `recorded_to` also leaves out

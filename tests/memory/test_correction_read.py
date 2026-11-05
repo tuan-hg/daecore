@@ -1,6 +1,7 @@
 """Read cues bind reasons to decisions and page the whole retained component."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,6 +13,7 @@ from daecore.memory.read_facts import MemoryRead
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.remember import ReadoptionIntent
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_state import set_exact_record_state
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 10, 23, tzinfo=UTC)
@@ -147,17 +149,47 @@ def test_the_older_history_check_ignores_unrelated_memories(store):
     assert _steps(store, lambda reader: reader.replaced_memories(a.id)) <= alone + 2
 
 
+def test_reading_a_whole_history_ignores_unrelated_corrections(store):
+    a, b, c = [_save(store, f'Version {index} of the rule.') for index in range(3)]
+    _replace(store, a, b, 'First decision.')
+    _replace(store, b, c, 'Second decision.', day=2)
+
+    def read(reader):
+        reader.correction_chain(c.id)
+        reader.correction_relationships(c.id, limit=33, component=True)
+
+    alone = _steps(store, read)
+    for index in range(60):
+        _replace(store, _save(store, f'An unrelated old note {index}.'), _save(store, f'An unrelated new note {index}.'),
+                 'An unrelated decision.')
+    assert _steps(store, read) <= alone + 2
+
+
+def _long_chain(store, length):
+    """A chain saved in one write, oldest first, so a test can afford hundreds of steps."""
+    from tests._helpers.evidence_ids import corr_ref
+    from tests._helpers.records import make_created_event, make_record, make_superseded_event
+
+    records = [make_record(f'The last of {length} versions.', created_at=NOW, updated_at=NOW)]
+    events = [make_created_event(records[0].id, at=NOW)]
+    for step in range(length):
+        identity, when = corr_ref(f'chain-{length}-{step}'), NOW + timedelta(days=1, minutes=-step)
+        records.append(make_record(f'Version {step} of {length}.', created_at=NOW, updated_at=NOW, invalid_at=when,
+                                   successor=records[-1], closed_by=identity))
+        events += [make_created_event(records[-1].id, at=NOW),
+                   make_superseded_event(records[-1].id, winner_id=records[-2].id, at=when, correction_id=identity,
+                                         authored=False)]
+    store.database.commit_record_events(records, events)
+    return records[::-1]
+
+
 def test_reading_a_long_chain_grows_with_its_length_not_its_square(store):
-    versions = [_save(store, f'Version {index} of the rule.') for index in range(91)]
-    for index in range(30):
-        _replace(store, versions[index], versions[index + 1], 'The next version.', day=index + 1)
-    short = _steps(store, lambda reader: reader.correction_chain(versions[0].id))
-    for index in range(30, 90):
-        _replace(store, versions[index], versions[index + 1], 'The next version.', day=index + 1)
+    short, long = _long_chain(store, 100), _long_chain(store, 300)
     with store.database.query_snapshot() as reader:
-        assert len(reader.correction_chain(versions[0].id)) == 90
+        assert len(reader.correction_chain(long[0].id)) == 300
     # Three times the versions: the square would take nine times the work.
-    assert _steps(store, lambda reader: reader.correction_chain(versions[0].id)) <= short * 5
+    work = _steps(store, lambda reader: reader.correction_chain(long[0].id))
+    assert work <= _steps(store, lambda reader: reader.correction_chain(short[0].id)) * 4
 
 
 def test_a_fuller_summary_flags_older_history_among_the_steps_it_adds(store):
@@ -259,6 +291,19 @@ def test_legacy_link_survives_without_an_invented_correction_reason(store):
         assert lineage['links_without_history'] == summary['links_without_history']
 
 
+def test_a_chain_of_stored_links_reads_whole_from_either_end(store):
+    from tests._helpers.records import make_created_event, make_record
+
+    newest = make_record('Newest legacy wording.')
+    middle = make_record('Middle legacy wording.', successor=newest)
+    oldest = make_record('Oldest legacy wording.', successor=middle)
+    records = [oldest, middle, newest]
+    store.database.commit_record_events(records, [make_created_event(record.id, at=record.created_at) for record in records])
+    with store.database.query_snapshot() as reader:
+        assert set(reader.correction_chain(oldest.id)) == {middle.id, newest.id}
+        assert set(reader.correction_chain(newest.id)) == {oldest.id, middle.id}
+
+
 def test_a_link_with_no_correction_still_counts_as_older_history(store):
     from tests._helpers.records import make_created_event, make_record
 
@@ -270,6 +315,17 @@ def test_a_link_with_no_correction_still_counts_as_older_history(store):
     _replace(store, middle, newest, 'A later decision.')
     with store.database.query_snapshot() as reader:
         assert MemoryRead(reader).facts(reader.observe_record(newest.id))['correction']['older_history'] is True
+
+
+def test_a_stored_link_its_correction_no_longer_matches_is_still_shown(store):
+    a, b = [_save(store, text) for text in ('Port one.', 'Port two.')]
+    _replace(store, a, b, 'A decision.')
+    retired = store.get(a.id)
+    set_exact_record_state(store, [replace(retired, invalid_at=retired.invalid_at + timedelta(seconds=1))])
+    with store.database.query_snapshot() as reader:
+        lineage = MemoryRead(reader).lineage(reader.get_record(b.id))
+        assert lineage['relationships_total'] == 2
+        assert lineage['links_without_history'] == [{'id': a.id, 'replaced_by': b.id}]
 
 
 def test_one_known_corroborating_origin_survives_an_unknown_first_origin(store):

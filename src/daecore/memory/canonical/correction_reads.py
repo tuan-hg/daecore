@@ -23,6 +23,48 @@ class CorrectionRows:
     membership: str | None = None
 
 
+# The corrections and stored links a read loads. A read of one memory's own
+# history starts from the indexes that name it, so ordinary evidence cards never
+# touch unrelated correction history.
+_OWN_SCOPE = """scoped_corrections(correction_id) AS (
+        SELECT json_extract(e.payload,'$.metadata.correction_id') FROM events e WHERE e.record_id=:root
+        UNION SELECT json_extract(e.payload,'$.metadata.correction_id')
+            FROM durable_reference_index d JOIN events e ON e.event_id=d.owner_id
+            WHERE d.target_id=:root AND d.owner_kind='event'
+              AND json_extract(e.payload,'$.metadata.winner_id')=:root
+        UNION SELECT p.closed_by FROM record_queries p WHERE p.superseded_by=:root
+    ),
+    scoped_memories(id) AS (
+        SELECT :root UNION SELECT p.id FROM record_queries p WHERE p.superseded_by=:root
+    ),"""
+
+# A component read widens that scope one link at a time, so its cost follows the
+# chain and not the store. ``reached`` only decides what to load, and may hold
+# more than the component: it ignores undone corrections, saved copies and
+# visibility, which ``relations`` and ``connected`` alone judge. It must never
+# hold less, so every way those two join memories has an arm here, each over an
+# index that covers every event or record: a missing arm would hide history.
+_COMPONENT_SCOPE = """reached(memory, correction) AS MATERIALIZED (
+        SELECT :root, NULL
+        UNION SELECT NULL, json_extract(e.payload,'$.metadata.correction_id')
+            FROM reached r CROSS JOIN events e INDEXED BY idx_events_record_id
+                ON e.record_id=r.memory AND e.event_type='superseded'
+        UNION SELECT NULL, json_extract(e.payload,'$.metadata.correction_id')
+            FROM reached r CROSS JOIN events e INDEXED BY idx_events_winner
+                ON e.event_type='superseded' AND json_extract(e.payload,'$.metadata.winner_id')=r.memory
+        UNION SELECT e.record_id, NULL
+            FROM reached r CROSS JOIN events e INDEXED BY idx_events_correction
+                ON json_extract(e.payload,'$.metadata.correction_id')=r.correction AND e.event_type='superseded'
+        UNION SELECT json_extract(e.payload,'$.metadata.winner_id'), NULL
+            FROM reached r CROSS JOIN events e INDEXED BY idx_events_correction
+                ON json_extract(e.payload,'$.metadata.correction_id')=r.correction AND e.event_type='superseded'
+        UNION SELECT p.id, NULL FROM reached r CROSS JOIN record_queries p ON p.superseded_by=r.memory
+        UNION SELECT p.superseded_by, NULL FROM reached r CROSS JOIN record_queries p ON p.id=r.memory
+    ),
+    scoped_corrections(correction_id) AS (SELECT correction FROM reached WHERE correction IS NOT NULL),
+    scoped_memories(id) AS (SELECT memory FROM reached WHERE memory IS NOT NULL),"""
+
+
 def _relations_sql(*, component: bool) -> str:
     """The retained relationships around ``:root``, ending in ``selected``.
 
@@ -32,33 +74,14 @@ def _relations_sql(*, component: bool) -> str:
     neither timestamps nor a linear predecessor list establish that graph.
     """
     visible, _ = canonical_selection_sql({})
-    # Ordinary evidence cards must not scan unrelated correction history.
-    # Existing subject/reference/successor indexes identify the operations
-    # first, then the correction-id index reads only their participants.
-    direct = """direct_corrections(correction_id) AS (
-        SELECT json_extract(e.payload,'$.metadata.correction_id') FROM events e WHERE e.record_id=:root
-        UNION SELECT json_extract(e.payload,'$.metadata.correction_id')
-            FROM durable_reference_index d JOIN events e ON e.event_id=d.owner_id
-            WHERE d.target_id=:root AND d.owner_kind='event'
-              AND json_extract(e.payload,'$.metadata.winner_id')=:root
-        UNION SELECT p.closed_by FROM record_queries p WHERE p.superseded_by=:root
-    ),
-    direct_routes(id) AS (
-        SELECT :root UNION SELECT p.id FROM record_queries p WHERE p.superseded_by=:root
-    ),""" if not component else ''
-    event_source = ('direct_corrections selected_correction CROSS JOIN events e INDEXED BY idx_events_correction'
-                    if not component else 'events e')
-    event_scope = "AND json_extract(e.payload,'$.metadata.correction_id')=selected_correction.correction_id" if not component else ''
-    route_source = 'direct_routes scoped CROSS JOIN visible p ON p.id=scoped.id' if not component else 'visible p'
-    # Each step of a component walk reads every relationship, so it holds them once.
-    relations_held = 'MATERIALIZED' if component else 'NOT MATERIALIZED'
     common = f"""WITH RECURSIVE
-        {direct}
+        {_COMPONENT_SCOPE if component else _OWN_SCOPE}
         visible AS NOT MATERIALIZED (
             SELECT r.rowid,r.id,r.incarnation_id,r.superseded_by,r.successor_incarnation_id,r.closed_by,r.invalid_at
             FROM record_queries r WHERE {visible}
         ),
-        event_relations AS NOT MATERIALIZED (
+        -- Held once: every stored link checks these, so rereading them would cost the square.
+        event_relations AS MATERIALIZED (
             SELECT e.rowid AS position,e.record_id AS predecessor,
                 json_extract(e.payload,'$.metadata.correction_id') AS correction_id,
                 COALESCE(json_extract(e.payload,'$.metadata.mode'),
@@ -72,7 +95,8 @@ def _relations_sql(*, component: bool) -> str:
                 route.id AS current_replacement,
                 CASE WHEN json_extract(e.payload,'$.metadata.winner_id') IS NOT NULL AND w.id IS NULL
                           OR json_extract(e.payload,'$.metadata.winner_erased')=1 THEN 1 ELSE 0 END AS unavailable
-            FROM {event_source} JOIN visible p ON p.id=e.record_id
+            FROM scoped_corrections selected_correction CROSS JOIN events e INDEXED BY idx_events_correction
+            JOIN visible p ON p.id=e.record_id
             LEFT JOIN visible w ON w.id=json_extract(e.payload,'$.metadata.winner_id')
                 AND (json_extract(e.payload,'$.metadata.winner_incarnation_id') IS NULL
                      OR w.incarnation_id=json_extract(e.payload,'$.metadata.winner_incarnation_id'))
@@ -80,19 +104,19 @@ def _relations_sql(*, component: bool) -> str:
                 AND p.closed_by=json_extract(e.payload,'$.metadata.correction_id')
                 AND p.invalid_at=json_extract(e.payload,'$.created_at')
             WHERE e.event_type='superseded'
-                {event_scope}
-                AND json_extract(e.payload,'$.metadata.correction_id') IS NOT NULL
+                AND json_extract(e.payload,'$.metadata.correction_id')=selected_correction.correction_id
                 AND (json_extract(e.payload,'$.metadata.snapshot.incarnation_id') IS NULL
                      OR p.incarnation_id=json_extract(e.payload,'$.metadata.snapshot.incarnation_id'))
                 AND NOT EXISTS (SELECT 1 FROM events undo
                     WHERE json_extract(undo.payload,'$.metadata.correction_id')=
                           json_extract(e.payload,'$.metadata.correction_id')
                     AND undo.event_type='correction_reverted')
-        ), relations AS {relations_held} (
+        ), relations AS MATERIALIZED (
             SELECT * FROM event_relations
             UNION ALL
             SELECT -p.rowid,p.id,NULL,NULL,NULL,NULL,NULL,NULL,w.id,1
-            FROM {route_source} JOIN visible w ON p.superseded_by=w.id AND p.successor_incarnation_id=w.incarnation_id
+            FROM scoped_memories scoped CROSS JOIN visible p ON p.id=scoped.id
+            JOIN visible w ON p.superseded_by=w.id AND p.successor_incarnation_id=w.incarnation_id
             WHERE NOT EXISTS (SELECT 1 FROM event_relations e WHERE e.predecessor=p.id AND e.current_replacement=w.id)
         )
     """
