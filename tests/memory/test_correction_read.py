@@ -7,8 +7,10 @@ import pytest
 
 from daecore.memory.correction import merge_records, revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction_state import review_retirement
 from daecore.memory.read_facts import MemoryRead
 from daecore.memory.records.authorship import MemoryAuthor
+from daecore.memory.records.remember import ReadoptionIntent
 from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -67,6 +69,111 @@ def test_an_undone_step_is_not_older_history(store):
     _replace(store, b, c, 'The real decision.', day=3)
     with store.database.query_snapshot() as reader:
         assert 'older_history' not in MemoryRead(reader).facts(reader.observe_record(c.id))['correction']
+
+
+def test_a_back_and_forth_has_no_older_history(store):
+    x, y = [_save(store, text) for text in ('Use port 3001.', 'Use port 3002.')]
+    _replace(store, x, y, 'Move to the new port.')
+    _replace(store, y, x, 'Go back.', day=2)
+    with store.database.query_snapshot() as reader:
+        read = MemoryRead(reader)
+        # Each replaced the other, and both steps are already shown.
+        assert 'older_history' not in read.facts(reader.observe_record(x.id))['correction']
+        assert 'older_history' not in read.facts(reader.observe_record(y.id))['correction']
+
+
+def test_a_back_and_forth_still_flags_what_lies_behind_it(store):
+    w, x, y = [_save(store, text) for text in ('Port one.', 'Port two.', 'Port three.')]
+    _replace(store, w, x, 'First decision.')
+    _replace(store, x, y, 'Second decision.', day=2)
+    _replace(store, y, x, 'Go back.', day=3)
+    with store.database.query_snapshot() as reader:
+        assert MemoryRead(reader).facts(reader.observe_record(y.id))['correction']['older_history'] is True
+
+
+def test_a_readopted_memory_has_no_older_history(store):
+    a, b = [_save(store, text) for text in ('Port one.', 'Port two.')]
+    _replace(store, a, b, 'Replace it.')
+    supersede_record(store, b.id, CorrectionRequest(
+        reason='Neither applies.', now=NOW + timedelta(days=2), expected_revisions=reviewed_revisions(store, b.id)))
+    review = review_retirement(store.database, a.id)
+    store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The first one applies again.'))
+    with store.database.query_snapshot() as reader:
+        read = MemoryRead(reader)
+        assert 'older_history' not in read.facts(reader.observe_record(a.id))['correction']
+        assert 'older_history' not in read.facts(reader.observe_record(b.id))['correction']
+
+
+def test_a_fuller_summary_that_shows_the_older_step_drops_the_flag(store):
+    older, rule, later = [_save(store, text) for text in ('Older wording.', 'The rule.', 'Later wording.')]
+    _replace(store, older, rule, 'Adopt the rule.')
+    _replace(store, rule, older, 'Go back.', day=2)
+    _replace(store, older, later, 'Move on.', day=3)
+    _replace(store, later, rule, 'Return to the rule.', day=4)
+    for index in range(3):
+        _replace(store, _save(store, f'A side note {index}.'), rule, 'Fold it in.', day=5 + index)
+    with store.database.query_snapshot() as reader:
+        facts = MemoryRead(reader).facts(reader.observe_record(rule.id))
+        # The newest four steps stop short of the older wording; all six reach it.
+        assert facts['correction']['older_history'] is True
+        assert 'older_history' not in facts['details']['correction']
+
+
+def _steps(store, read):
+    """SQLite's work for one read, in units of 100 virtual machine steps."""
+    steps = 0
+
+    def progressed():
+        nonlocal steps
+        steps += 1
+        return 0
+
+    with store.database.query_snapshot() as reader:
+        conn = reader._connection()
+        conn.set_progress_handler(progressed, 100)
+        try:
+            read(reader)
+        finally:
+            conn.set_progress_handler(None, 0)
+    return steps
+
+
+def test_the_older_history_check_ignores_unrelated_memories(store):
+    a, b = [_save(store, text) for text in ('The first rule.', 'The rule that replaced it.')]
+    _replace(store, a, b, 'A decision.')
+    alone = _steps(store, lambda reader: reader.replaced_memories(a.id))
+    for index in range(300):
+        _save(store, f'An unrelated note {index}.')
+    assert _steps(store, lambda reader: reader.replaced_memories(a.id)) <= alone + 2
+
+
+def test_reading_a_long_chain_grows_with_its_length_not_its_square(store):
+    versions = [_save(store, f'Version {index} of the rule.') for index in range(91)]
+    for index in range(30):
+        _replace(store, versions[index], versions[index + 1], 'The next version.', day=index + 1)
+    short = _steps(store, lambda reader: reader.correction_chain(versions[0].id))
+    for index in range(30, 90):
+        _replace(store, versions[index], versions[index + 1], 'The next version.', day=index + 1)
+    with store.database.query_snapshot() as reader:
+        assert len(reader.correction_chain(versions[0].id)) == 90
+    # Three times the versions: the square would take nine times the work.
+    assert _steps(store, lambda reader: reader.correction_chain(versions[0].id)) <= short * 5
+
+
+def test_a_fuller_summary_flags_older_history_among_the_steps_it_adds(store):
+    oldest, winner = _save(store, 'The oldest wording.'), _save(store, 'The merged wording.')
+    targets = [_save(store, f'Merged view {index}.') for index in range(8)]
+    # Merges list their newest participants first, so the first target falls outside the short summary.
+    _replace(store, oldest, targets[0], 'An earlier decision.')
+    merge_records(store, [record.id for record in targets], CorrectionRequest(
+        reason='One shared decision.', now=NOW + timedelta(days=2),
+        expected_revisions=reviewed_revisions(store, [record.id for record in targets], winner=winner),
+    ), replacement=Replacement(winner))
+    with store.database.query_snapshot() as reader:
+        facts = MemoryRead(reader).facts(reader.observe_record(winner.id))
+        assert 'older_history' not in facts['correction']
+        assert facts['details']['correction']['relationships_shown'] == 8
+        assert facts['details']['correction']['older_history'] is True
 
 
 def test_reused_winner_and_deliberate_return_keep_distinct_decisions(store):
@@ -150,6 +257,19 @@ def test_legacy_link_survives_without_an_invented_correction_reason(store):
         lineage = read.lineage(reader.get_record(current.id))
         assert lineage['complete'] and lineage['relationships_total'] == 1
         assert lineage['links_without_history'] == summary['links_without_history']
+
+
+def test_a_link_with_no_correction_still_counts_as_older_history(store):
+    from tests._helpers.records import make_created_event, make_record
+
+    middle = make_record('Middle legacy wording.', created_at=NOW, updated_at=NOW)
+    oldest = make_record('Oldest legacy wording.', created_at=NOW, updated_at=NOW, successor=middle)
+    store.database.commit_record_events([oldest, middle], [make_created_event(record.id, at=record.created_at)
+                                                           for record in (oldest, middle)])
+    newest = _save(store, 'Newest wording.')
+    _replace(store, middle, newest, 'A later decision.')
+    with store.database.query_snapshot() as reader:
+        assert MemoryRead(reader).facts(reader.observe_record(newest.id))['correction']['older_history'] is True
 
 
 def test_one_known_corroborating_origin_survives_an_unknown_first_origin(store):

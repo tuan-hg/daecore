@@ -344,7 +344,7 @@ def test_successor_instance_changes_invalidate_query_and_link_views(tmp_path):
     # saved instance. Readers must restart even if a writer suppresses projection.
     prior.succession = SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
     database.commit_correction([prior], [], enqueue_projection=False)
-    assert database.predecessor_ids(winner.id, after='', limit=1, consent={}) == [prior.id]
+    assert database.predecessor_ids(winner.id, after='', limit=2, consent={}) == [prior.id]
     assert database.query_revision() == query_revision + 1
     assert database.links_revision(()) == links_revision + 1
 

@@ -144,11 +144,11 @@ class HistoryReads:
 
         return correction_rows(self._connection(), record_id, **page)
 
-    def is_a_replacement(self, record_id: str) -> bool:
-        """Whether this memory replaced another, so its history reaches further back."""
-        from daecore.memory.canonical.correction_reads import is_a_replacement
+    def replaced_memories(self, record_id: str) -> tuple[str, ...]:
+        """The memories this one replaced, so a reader can tell what lies further back."""
+        from daecore.memory.canonical.correction_reads import replaced_memories
 
-        return is_a_replacement(self._connection(), record_id)
+        return replaced_memories(self._connection(), record_id)
 
     def correction_chain(self, record_id: str) -> tuple[str, ...]:
         """The other memories in this one's correction history, earlier or later."""

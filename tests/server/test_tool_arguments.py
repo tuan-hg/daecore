@@ -151,6 +151,20 @@ def test_a_quoted_unknown_workspace_choice_is_still_refused():
         TypeAdapter(Workspaces).validate_python('"everything"')
 
 
+def test_a_tool_call_carrying_a_quoted_workspace_choice_reaches_the_tool(monkeypatch, tmp_path):
+    import daecore.server.application as srv
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
+
+    async def call_next(_ctx):
+        return 'dispatched'
+
+    ctx = SimpleNamespace(method='tools/call', params={
+        'name': 'recall', 'arguments': {'query': 'A question.', 'workspaces': '"all"'}})
+    assert asyncio.run(tool_requests.ToolRequestMiddleware(app.tool_arguments)(ctx, call_next)) == 'dispatched'
+
+
 @pytest.mark.parametrize(('tool', 'sent', 'message'), [
     ('browse', {'filters': {'state': 'gone'}}, "filters.state: Input should be 'current', 'retired' or 'all'"),
     ('browse', {'filters': {'stat': 'current'}}, 'filters.stat: Extra inputs are not permitted'),

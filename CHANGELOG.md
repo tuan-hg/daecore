@@ -6,6 +6,27 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: `inspect` shows a memory's whole history in one call (2026-11-05).**
+  `include: ["lineage", "bodies"]` now returns the wording of every other memory
+  in a correction history, earlier or later, not only the immediate neighbours.
+  Every corrected item's `history` cue names that call, and `more` offers
+  `bodies` only when other wording exists. A corrected item's summary no longer
+  has `complete`, which read as true for a partial history; it carries
+  `older_history: true` when a chain continues past the steps shown. The
+  `related_bodies_total` field is gone. History reads are also about six times
+  faster in a store with 20,000 corrections.
+
+- **Fixed: recall says when an end date leaves records out (2026-11-05).** Date
+  filters read when text was saved, so a past `recorded_to` also leaves out
+  replacements and write-ups saved later. Such a recall now carries a
+  `later_records_excluded` notice, and the tool description says what the dates
+  mean.
+
+- **Fixed: two refusals agents could not act on (2026-11-05).** A `workspaces`
+  choice sent with its quotes now reads as the word inside them. A refused
+  citation now says what to do next: cite the replacement `inspect` shows, find
+  a changed passage again, or cite other current evidence.
+
 - **Fixed: a busy Daecore no longer reads as stopped (2026-11-04).** When Daecore
   was too busy to answer its identity check within a second, commands treated it
   as not running: `status` said so, `refresh` and `sync` skipped the restart that

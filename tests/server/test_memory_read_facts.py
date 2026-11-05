@@ -57,6 +57,20 @@ def test_reused_winner_keeps_the_same_correction_after_later_activity(served):
         assert value == summaries[0]
 
 
+def test_every_read_says_when_a_chain_goes_further_back(served):
+    tools, base, store = served
+    first = store.remember('The installer runs once.').record
+    second = store.remember('The installer runs twice.').record
+    last = _remember(store, base, 'The installer runs three times.')
+    for target, winner in ((first.id, second.id), (second.id, last)):
+        supersede_record(store, target, CorrectionRequest(
+            reason='The retry requirement changed.',
+            expected_revisions=reviewed_revisions(store, target, winner=store.get(winner)),
+        ), replacement=Replacement(store.get(winner)))
+    for name, item in _views(tools, last):
+        assert item['correction']['older_history'] is True, name
+
+
 def test_known_source_problem_has_the_same_body_repair_handle_everywhere(served):
     tools, base, store = served
     memory_id = _remember(store, base, 'The installer guide requires two runs.',

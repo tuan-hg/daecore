@@ -42,11 +42,16 @@ def _relations_sql(*, component: bool) -> str:
             WHERE d.target_id=:root AND d.owner_kind='event'
               AND json_extract(e.payload,'$.metadata.winner_id')=:root
         UNION SELECT p.closed_by FROM record_queries p WHERE p.superseded_by=:root
+    ),
+    direct_routes(id) AS (
+        SELECT :root UNION SELECT p.id FROM record_queries p WHERE p.superseded_by=:root
     ),""" if not component else ''
     event_source = ('direct_corrections selected_correction CROSS JOIN events e INDEXED BY idx_events_correction'
                     if not component else 'events e')
     event_scope = "AND json_extract(e.payload,'$.metadata.correction_id')=selected_correction.correction_id" if not component else ''
-    route_scope = 'AND (p.id=:root OR p.superseded_by=:root)' if not component else ''
+    route_source = 'direct_routes scoped CROSS JOIN visible p ON p.id=scoped.id' if not component else 'visible p'
+    # Each step of a component walk reads every relationship, so it holds them once.
+    relations_held = 'MATERIALIZED' if component else 'NOT MATERIALIZED'
     common = f"""WITH RECURSIVE
         {direct}
         visible AS NOT MATERIALIZED (
@@ -83,13 +88,12 @@ def _relations_sql(*, component: bool) -> str:
                     WHERE json_extract(undo.payload,'$.metadata.correction_id')=
                           json_extract(e.payload,'$.metadata.correction_id')
                     AND undo.event_type='correction_reverted')
-        ), relations AS NOT MATERIALIZED (
+        ), relations AS {relations_held} (
             SELECT * FROM event_relations
             UNION ALL
             SELECT -p.rowid,p.id,NULL,NULL,NULL,NULL,NULL,NULL,w.id,1
-            FROM visible p JOIN visible w ON p.superseded_by=w.id AND p.successor_incarnation_id=w.incarnation_id
+            FROM {route_source} JOIN visible w ON p.superseded_by=w.id AND p.successor_incarnation_id=w.incarnation_id
             WHERE NOT EXISTS (SELECT 1 FROM event_relations e WHERE e.predecessor=p.id AND e.current_replacement=w.id)
-                {route_scope}
         )
     """
     if component:
@@ -133,11 +137,12 @@ def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
     return CorrectionRows(tuple(dict(row) for row in rows), int(counts[0]), int(counts[1]), digest)
 
 
-def is_a_replacement(conn, reference: str) -> bool:
-    """Whether retained history shows this memory replacing another."""
-    row = conn.execute(_relations_sql(component=False) + ' SELECT 1 FROM selected '
-                       'WHERE replacement=:root OR current_replacement=:root LIMIT 1', {'root': reference}).fetchone()
-    return row is not None
+def replaced_memories(conn, reference: str) -> tuple[str, ...]:
+    """The memories retained history shows this one replacing, by id."""
+    rows = conn.execute(_relations_sql(component=False) + ' SELECT DISTINCT predecessor FROM selected '
+                        'WHERE replacement=:root OR current_replacement=:root ORDER BY predecessor',
+                        {'root': reference}).fetchall()
+    return tuple(str(row[0]) for row in rows)
 
 
 def correction_chain(conn, reference: str) -> tuple[str, ...]:

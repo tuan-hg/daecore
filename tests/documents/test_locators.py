@@ -65,6 +65,12 @@ def test_words_that_cannot_be_placed_are_refused(outline, kwargs, code) -> None:
     assert refused.value.code == code
 
 
+@pytest.mark.parametrize('kwargs', [{'near': 'Words the guide never had.'}, {'entry': 9}])
+def test_words_gone_from_a_document_say_how_to_recover(outline, kwargs) -> None:
+    with pytest.raises(LocatorError, match='find the passage again with recall or browse'):
+        _locate(outline, **kwargs)
+
+
 def test_a_quote_matches_whatever_whitespace_separates_its_words(outline) -> None:
     locator = _locate(outline, quote='Verify  the\r\nchecksum.')
     assert GUIDE.encode('utf-8')[locator.span[0]:locator.span[1]] == b'Verify the checksum.'

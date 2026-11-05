@@ -200,8 +200,12 @@ class MemoryRead:
                         any(event.get('reason_citations_total') for event in summary['events'])):
                     expanded = {**summary, 'events': self._relationships(rows.rows, references=True),
                                 'relationships_shown': len(rows.rows)}
+                    # These rows may show what the short summary only pointed past.
+                    expanded.pop('older_history', None)
                     if missing := _unattributed(rows.rows):
                         expanded['links_without_history'] = missing
+                    if self._reaches_further_back(record, rows.rows):
+                        expanded['older_history'] = True
                     facts['details'] = {'correction': expanded}
             from daecore.memory.correction_state import adoption_fact
             from daecore.memory.records.contracts import MemoryEventType
@@ -276,9 +280,10 @@ class MemoryRead:
         return summary
 
     def _reaches_further_back(self, record, rows) -> bool:
-        """Whether a memory shown as replaced by this one replaced another in turn."""
+        """Whether a memory these rows show as replaced by this one replaced a memory they do not show."""
+        shown = {record.id} | {row[key] for row in rows for key in ('predecessor', 'replacement', 'current_replacement')}
         replaced = {row['predecessor'] for row in rows if record.id in (row['replacement'], row['current_replacement'])}
-        return any(self.reader.is_a_replacement(identity) for identity in sorted(replaced - {record.id}))
+        return any(set(self.reader.replaced_memories(identity)) - shown for identity in sorted(replaced - {record.id}))
 
     def lineage(self, record, *, after: int = 0) -> dict[str, Any]:
         page = self.reader.correction_relationships(record.id, after=after,

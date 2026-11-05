@@ -208,9 +208,16 @@ def test_a_refused_citation_target_says_how_to_recover(tmp_path) -> None:
     retired = store.remember('A claim later retired.').record
     supersede_record(store, retired.id, CorrectionRequest(
         reason='It no longer applies.', expected_revisions=reviewed_revisions(store, retired.id)))
-    with pytest.raises(CitationError, match='inspect it to find what replaced it') as old:
+    with pytest.raises(CitationError, match='if inspect shows a replacement') as old:
         store.remember('A claim citing the retired one.', citations=(CitationInput(retired.id),))
     assert old.value.code == 'citation_target_unavailable'
+    # Inspecting an erased memory would be refused too, so its refusal does not send a reader there.
+    erased = store.remember('A claim later erased.').record
+    with store._locked():
+        store.database.commit_erasure({erased.id: erased.incarnation_id})
+    with pytest.raises(CitationError, match='is not available and cannot be cited; cite other') as gone:
+        store.remember('A claim citing the erased one.', citations=(CitationInput(erased.id),))
+    assert gone.value.code == 'citation_target_unavailable'
 
 
 def test_an_unusable_citation_refuses_the_whole_write_before_any_effect(tmp_path) -> None:

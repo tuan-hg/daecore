@@ -11,7 +11,9 @@ from daecore.documents.identity import document_id, heading_id
 from daecore.documents.outline import outline_document
 from daecore.memory.correction import merge_records, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.records.schema import MemoryEvent
 from daecore.storage.index import connections
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
@@ -184,6 +186,29 @@ def test_a_correction_without_its_stored_link_still_shows_its_wording(served):
     assert 'bodies' in rendered(tools['inspect'](id=winner.id))['more']
     assert rendered(tools['inspect'](id=winner.id, include=['bodies']))['bodies'] == _wording(target)
     assert rendered(tools['inspect'](id=target.id, include=['bodies']))['bodies'] == _wording(winner)
+
+
+def test_a_forgotten_middle_version_still_offers_the_wording_around_it(served):
+    tools, _base, store = served
+    first, middle, last = _chain(store, 'first', 'middle', 'last')
+    with store._locked():
+        store.database.commit_erasure({middle.id: middle.incarnation_id})
+    assert 'bodies' in rendered(tools['inspect'](id=first.id))['more']
+    assert rendered(tools['inspect'](id=first.id, include=['bodies']))['bodies'] == _wording(last)
+
+
+def test_older_wording_past_the_short_summary_is_still_offered(served):
+    tools, _base, store = served
+    old = store.remember('The earliest wording of the rule.').record
+    rule = store.remember('The rule as it stands now.').record
+    _replace(store, old, rule)
+    for cycle in range(4):
+        supersede_record(store, rule.id, CorrectionRequest(
+            reason='It no longer applies.', expected_revisions=reviewed_revisions(store, rule.id)))
+        review = review_retirement(store.database, rule.id)
+        store.remember(rule.content, readopt=ReadoptionIntent(review.token, f'It applies again {cycle}.'))
+    assert 'bodies' in rendered(tools['inspect'](id=rule.id))['more']
+    assert rendered(tools['inspect'](id=rule.id, include=['bodies']))['bodies'] == _wording(old)
 
 
 def test_a_retirement_with_no_replacement_offers_no_other_wording(served):

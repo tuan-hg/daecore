@@ -102,8 +102,8 @@ TOOL_TEXT = {
         ('dates, citations', 'dates, labels, citations'),
         ('Dates and\nhashes establish', 'Dates,\nhashes and labels establish'),
     ),
-    'recall': (('an end date drops later corrections and write-ups.\n',
-                'an end date drops later corrections and write-ups.\n'
+    'recall': (('an end date drops replacements and write-ups saved later.\n',
+                'an end date drops replacements and write-ups saved later.\n'
                 '`focus` (default `general`) changes only how items are presented, never\n'
                 'their ranking or wording, so never repeat a query under another focus.\n'),),
     'remember': (('Daecore manages\nlifecycle; no calls made just to earn credit are needed.',

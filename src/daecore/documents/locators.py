@@ -44,6 +44,9 @@ CONTEXT_CHARS = 32
 
 _WORD = re.compile(r'\S+')
 
+REFIND_PASSAGE = 'find the passage again with recall or browse and cite the id it has now'
+"""What an agent does about a citation whose passage changed or moved."""
+
 
 class LocatorError(ValueError):
     """Cited words cannot be placed in the document; ``code`` is stable."""
@@ -329,7 +332,7 @@ def locate_citation(
     cited: CitedScope = 'section'
     if entry is not None:
         if not 0 <= entry < len(outline.entries):
-            raise LocatorError('citation_target_unavailable', 'the cited heading is not in the document')
+            raise LocatorError('citation_target_unavailable', f'the cited heading is not in the document; {REFIND_PASSAGE}')
         region_entry = outline.entries[entry]
         cited = 'subtree' if entry else 'file'
     elif near is not None:
@@ -340,7 +343,7 @@ def locate_citation(
         elif quote is None:
             raise LocatorError(
                 'citation_target_unavailable' if not spans else 'ambiguous_quote',
-                'the cited passage no longer matches the indexed document text'
+                f'the cited passage no longer matches the indexed document text; {REFIND_PASSAGE}'
                 if not spans else 'the cited passage occurs more than once in the document; quote the words cited',
             )
     file_fingerprint = outline.entries[0].subtree_fingerprint
@@ -582,6 +585,7 @@ def read_locator(
 __all__ = [
     'CONTEXT_CHARS',
     'LOCATOR_FIELDS',
+    'REFIND_PASSAGE',
     'CitationStatus',
     'CitedScope',
     'DocumentLocator',

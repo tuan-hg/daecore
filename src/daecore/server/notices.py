@@ -38,8 +38,8 @@ _MESSAGES = {
     'labels_unavailable': 'Classifier labels could not be read; each role is unknown here, not absent.',
     'source_context_unavailable': SOURCE_CONTEXT_UNAVAILABLE,
     'later_records_excluded': (
-        'Dates read when text was saved, so memories corrected after recorded_to and later write-ups are '
-        'left out. Drop recorded_to to include them.'
+        'Dates read when text was saved, so anything saved after recorded_to is left out, including '
+        'replacements of older memories and later write-ups. Drop recorded_to to include them.'
     ),
     'link_support_unavailable': (
         'Some citation checks could not finish. Independently known support warnings remain visible; '

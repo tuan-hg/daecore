@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from daecore.documents.locators import REFIND_PASSAGE
 from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind, parse_lookup
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_changes import apply_citation_delta
@@ -96,11 +97,16 @@ def resolve_citation_target(
         except EvidenceIdentityError as exc:
             raise CitationError('citation_target_unavailable', str(exc)) from exc
         record = store.get(canonical)
-        if record is None or not record.is_current:
+        if record is None:
+            raise CitationError(
+                'citation_target_unavailable',
+                f'{canonical} is not available and cannot be cited; cite other current evidence',
+            )
+        if not record.is_current:
             raise CitationError(
                 'citation_target_unavailable',
                 f'{canonical} is not a current memory and cannot be cited; '
-                'inspect it to find what replaced it, and cite that',
+                'if inspect shows a replacement cite that, otherwise cite other current evidence',
             )
         if not record.is_owned and memory_context_filter_reason(record, consent=(consent or _consent_snapshot())()):
             raise CitationError(
@@ -121,8 +127,7 @@ def resolve_citation_target(
     if resolved is None:
         raise CitationError(
             'citation_target_unavailable',
-            f'{parsed.text} is not a current source occurrence and cannot be cited; '
-            'find the passage again with recall or browse and cite the id it has now',
+            f'{parsed.text} is not a current source occurrence and cannot be cited; {REFIND_PASSAGE}',
         )
     return CitationTarget(
         id=str(resolved['id']),

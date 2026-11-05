@@ -889,6 +889,10 @@ def test_an_end_date_in_the_past_says_what_it_leaves_out(fused_recall, monkeypat
     assert 'later_records_excluded' in codes(recorded_to='2000-01-01')
     # It describes the question asked, not reduced coverage.
     assert states[-1] != 'degraded'
+    # A memory reused as a replacement keeps its own saved date, so only text saved later is left out.
+    message = next(notice['message'] for notice in shown_packet(server_tools_recall.recall(
+        query, recorded_to='2000-01-01'))['notices'] if notice['code'] == 'later_records_excluded')
+    assert 'saved after recorded_to' in message
     # Nothing is saved after an end date still to come, and a start date drops nothing later.
     assert 'later_records_excluded' not in codes(recorded_to='2999-01-01')
     assert 'later_records_excluded' not in codes(recorded_from='2000-01-01')
