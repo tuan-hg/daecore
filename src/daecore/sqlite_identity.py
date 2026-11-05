@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any
 
@@ -188,45 +189,68 @@ def row_digest(row) -> bytes:
     return digest.digest()
 
 
+def _rowset_bytes(rows) -> bytes:
+    """A row multiset: its size, then its sorted row digests."""
+    row_hashes = sorted(row_digest(row) for row in rows)
+    return len(row_hashes).to_bytes(8, "big") + b"".join(row_hashes)
+
+
 def update_with_rowset(digest, rows) -> None:
-    """Add a row multiset to ``digest``: its size, then its sorted row digests."""
-    row_hashes = [row_digest(row) for row in rows]
-    digest.update(len(row_hashes).to_bytes(8, "big"))
-    for row_hash in sorted(row_hashes):
-        digest.update(row_hash)
+    """Add a row multiset to ``digest``."""
+    digest.update(_rowset_bytes(rows))
 
 
-def semantic_database_digest(conn: Any, *, exclude_tables=()) -> str:
-    """Hash user-table schemas and row multisets from one SQLite snapshot.
+@dataclass(frozen=True)
+class DigestView:
+    """One digest of a database: the tables it leaves out, and whether it covers schemas."""
+
+    exclude_tables: Collection[str] = ()
+    schemas: bool = True
+
+
+def semantic_database_digests(conn: Any, views: Sequence[DigestView]) -> tuple[str, ...]:
+    """Hash several views of one SQLite snapshot, reading each table's rows once.
 
     Each row is reduced to a fixed-width digest before sorting. Memory use is
     therefore proportional to row count rather than row width, which matters
     for databases containing large text or vector values.
     """
-    digest = sha256()
+    digests = [sha256() for _view in views]
     tables = conn.execute(
         "SELECT name, sql FROM sqlite_master "
         "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
     ).fetchall()
     for table in tables:
         name = str(table[0])
-        if name in exclude_tables:
+        covering = [(digest, view) for digest, view in zip(digests, views, strict=True)
+                    if name not in view.exclude_tables]
+        if not covering:
             continue
         schema = str(table[1] or "")
-        digest.update(framed(name.encode("utf-8")))
-        digest.update(framed(schema.encode("utf-8")))
         quoted = '"' + name.replace('"', '""') + '"'
-        update_with_rowset(digest, conn.execute(f"SELECT * FROM {quoted}"))
-    return digest.hexdigest()
+        rowset = _rowset_bytes(conn.execute(f"SELECT * FROM {quoted}"))
+        for digest, view in covering:
+            digest.update(framed(name.encode("utf-8")))
+            if view.schemas:
+                digest.update(framed(schema.encode("utf-8")))
+            digest.update(rowset)
+    return tuple(digest.hexdigest() for digest in digests)
+
+
+def semantic_database_digest(conn: Any, *, exclude_tables=()) -> str:
+    """Hash user-table schemas and row multisets from one SQLite snapshot."""
+    return semantic_database_digests(conn, (DigestView(exclude_tables),))[0]
 
 
 __all__ = [
     "DatabaseIntegrityError",
+    "DigestView",
     "framed",
     "require_database_integrity",
     "read_snapshot",
     "row_digest",
     "semantic_database_digest",
+    "semantic_database_digests",
     "schema_contract_faults",
     "sql_contract_tokens",
     "update_with_rowset",

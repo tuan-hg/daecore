@@ -477,12 +477,11 @@ def _verify_project(
         path, derive_project_key(master_key, expected['id']), immutable=immutable,
     ) as conn:
         identity = read_encrypted_store_identity(conn)
-        canonical_count = _canonical_project_row_count(conn)
     comparisons = {
         "schema_version": str(identity["schema_version"]),
         "semantic_sha256": str(identity["semantic_sha256"]),
         "record_count": int(identity["record_count"]),
-        "canonical_row_count": canonical_count,
+        "canonical_row_count": int(identity["canonical_row_count"]),
         "projection_outbox_count": int(identity["projection_outbox_count"]),
         "projection_outbox_max_seq": int(identity["projection_outbox_max_seq"]),
     }
@@ -490,32 +489,6 @@ def _verify_project(
         raise CheckpointError(
             f"checkpoint project {expected['id']} semantic identity differs"
         )
-
-
-# Bookkeeping and derived tables. Labels are derived from the restored text
-# and dropped after a restore, so labeling never makes a store worth a new
-# checkpoint or counts as restorable content.
-_NON_RESTORABLE_PROJECT_TABLES = frozenset(
-    {"daecore_meta", "projection_outbox", "runtime_state", "facet_labels", "facet_label_attempts"}
-)
-
-
-def _canonical_project_row_count(conn: Any) -> int:
-    from daecore.memory.canonical.query_projection import QUERY_TABLES
-
-    tables = tuple(
-        str(row[0])
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' "
-            "AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        ).fetchall()
-        if str(row[0]) not in _NON_RESTORABLE_PROJECT_TABLES | QUERY_TABLES
-    )
-    total = 0
-    for table in tables:
-        quoted = '"' + table.replace('"', '""') + '"'
-        total += int(conn.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0])
-    return total
 
 
 def _scratch_parent(scratch_root: Path | str | None, *, create: bool = False) -> Path:

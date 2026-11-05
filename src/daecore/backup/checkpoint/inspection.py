@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,12 +24,7 @@ from daecore.sqlite_identity import (
 from daecore.storage.database import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
 
-from .verify import (
-    _GOVERNED_EXCLUDED_EVENT_TYPES,
-    _META_GOVERNANCE_TABLES,
-    _NON_RESTORABLE_PROJECT_TABLES,
-    _canonical_project_row_count,
-)
+from .verify import _GOVERNED_EXCLUDED_EVENT_TYPES, _META_GOVERNANCE_TABLES
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +44,7 @@ class _ProjectIdentity:
     project_id: str
     source_path: Path
     semantic_sha256: str
+    whole_sha256: str
     change_sha256: str
     schema_version: str
     record_count: int
@@ -136,24 +133,6 @@ def _meta_change_identity(conn: Any) -> tuple[str, int]:
     return digest.hexdigest(), governed_count
 
 
-def _project_change_identity(conn: Any) -> str:
-    from daecore.memory.canonical.query_projection import QUERY_TABLES
-
-    tables = tuple(
-        str(row[0])
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' "
-            "AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        ).fetchall()
-        if str(row[0]) not in _NON_RESTORABLE_PROJECT_TABLES | QUERY_TABLES
-    )
-    queries = tuple(
-        (table, f'SELECT * FROM "{table.replace(chr(34), chr(34) * 2)}"', ())
-        for table in tables
-    )
-    return _rowset_digest(conn, queries)
-
-
 def inspect_meta(path: Path, master_key: bytes) -> _MetaIdentity:
     conn = open_encrypted_db(path, derive_meta_key(master_key), mode="recovery-ro")
     lock = threading.RLock()
@@ -190,6 +169,26 @@ def inspect_meta(path: Path, master_key: bytes) -> _MetaIdentity:
     )
 
 
+def _project_identity(path: Path, project_id: str, identity: Mapping[str, Any]) -> _ProjectIdentity:
+    stored_floor = identity["erasure_generation_floor"]
+    floor = 0 if stored_floor is None else int(stored_floor)
+    if floor < 0:
+        raise CheckpointError('live erasure-generation floor is invalid')
+    return _ProjectIdentity(
+        project_id=project_id,
+        source_path=path,
+        semantic_sha256=str(identity["semantic_sha256"]),
+        whole_sha256=str(identity["whole_sha256"]),
+        change_sha256=str(identity["change_sha256"]),
+        schema_version=str(identity["schema_version"]),
+        record_count=int(identity["record_count"]),
+        canonical_row_count=int(identity["canonical_row_count"]),
+        projection_outbox_count=int(identity["projection_outbox_count"]),
+        projection_outbox_max_seq=int(identity["projection_outbox_max_seq"]),
+        erasure_generation_floor=floor,
+    )
+
+
 def inspect_project(path: Path, project_id: str, master_key: bytes) -> _ProjectIdentity:
     from daecore.memory.canonical.store_schema import (
         open_store_snapshot,
@@ -198,25 +197,7 @@ def inspect_project(path: Path, project_id: str, master_key: bytes) -> _ProjectI
     from daecore.security.key_material import derive_project_key
 
     with open_store_snapshot(path, derive_project_key(master_key, project_id)) as conn:
-        identity = read_encrypted_store_identity(conn)
-        canonical_count = _canonical_project_row_count(conn)
-        change_digest = _project_change_identity(conn)
-        row = conn.execute("SELECT value FROM daecore_meta WHERE key='erasure_generation_floor'").fetchone()
-        floor = 0 if row is None else int(row[0])
-        if floor < 0:
-            raise CheckpointError('live erasure-generation floor is invalid')
-    return _ProjectIdentity(
-        project_id=project_id,
-        source_path=path,
-        semantic_sha256=str(identity["semantic_sha256"]),
-        change_sha256=change_digest,
-        schema_version=str(identity["schema_version"]),
-        record_count=int(identity["record_count"]),
-        canonical_row_count=canonical_count,
-        projection_outbox_count=int(identity["projection_outbox_count"]),
-        projection_outbox_max_seq=int(identity["projection_outbox_max_seq"]),
-        erasure_generation_floor=floor,
-    )
+        return _project_identity(path, project_id, read_encrypted_store_identity(conn))
 
 
 def _read_small_file(path: Path, *, description: str) -> bytes:

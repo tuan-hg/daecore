@@ -9,6 +9,7 @@ from daecore.sqlite_identity import (
     read_snapshot,
     require_database_integrity,
     semantic_database_digest,
+    semantic_database_digests,
 )
 
 pytestmark = pytest.mark.ci
@@ -75,6 +76,47 @@ def test_semantic_digest_changes_with_schema_or_rows() -> None:
         baseline.close()
         changed_row.close()
         changed_schema.close()
+
+
+def test_digests_of_one_read_match_a_separate_read_of_each_view() -> None:
+    from hashlib import sha256
+
+    from daecore.sqlite_identity import DigestView, framed, update_with_rowset
+
+    conn = _database([("alpha", 1), ("beta", 2)])
+    conn.execute("CREATE TABLE notes (body TEXT)")
+    conn.execute("INSERT INTO notes VALUES ('kept'), (NULL)")
+    conn.execute("CREATE TABLE skipped (body TEXT)")
+    conn.execute("INSERT INTO skipped VALUES ('left out')")
+    try:
+        whole, partial, rows_only = semantic_database_digests(conn, (
+            DigestView(),
+            DigestView(("skipped",)),
+            DigestView(("skipped", "notes"), schemas=False),
+        ))
+        assert whole == semantic_database_digest(conn)
+        assert partial == semantic_database_digest(conn, exclude_tables=("skipped",))
+        expected = sha256()
+        expected.update(framed(b"items"))
+        update_with_rowset(expected, conn.execute("SELECT * FROM items"))
+        assert rows_only == expected.hexdigest()
+        assert len({whole, partial, rows_only}) == 3
+    finally:
+        conn.close()
+
+
+def test_digests_read_each_table_once_and_skip_one_no_view_covers() -> None:
+    from daecore.sqlite_identity import DigestView
+
+    conn = _database([("alpha", 1)])
+    conn.execute("CREATE TABLE skipped (body TEXT)")
+    statements = []
+    conn.set_trace_callback(statements.append)
+    try:
+        semantic_database_digests(conn, (DigestView(("skipped",)), DigestView(("skipped",), schemas=False)))
+        assert [sql for sql in statements if sql.startswith("SELECT *")] == ['SELECT * FROM "items"']
+    finally:
+        conn.close()
 
 
 def test_require_database_integrity_rejects_non_ok_result() -> None:

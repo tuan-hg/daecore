@@ -449,6 +449,7 @@ class CanonicalCheckpointEngine:
                     destination,
                     derive_project_key(self.master_key, project.project_id),
                     owner_home=self.home,
+                    expected_digest=project.whole_sha256,
                 )
             except BackupRestoreError as exc:
                 raise CheckpointError(str(exc)) from exc

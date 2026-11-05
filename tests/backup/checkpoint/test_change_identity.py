@@ -72,6 +72,37 @@ def test_ledger_count_and_rows_share_the_inspection_snapshot(tmp_path, monkeypat
         store.close()
 
 
+def test_one_read_of_a_project_gives_each_digest_its_own_read_would(tmp_path):
+    from hashlib import sha256
+
+    from daecore.memory.canonical.query_projection import QUERY_TABLES
+    from daecore.memory.canonical.store_schema import NON_RESTORABLE_TABLES, open_store_snapshot
+    from daecore.security.key_material import derive_project_key
+    from daecore.sqlite_identity import framed, update_with_rowset
+    from tests.backup.checkpoint.test_engine import _seed_project
+
+    writer = _seed_project(tmp_path)
+    try:
+        identity = inspection.inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
+        key = derive_project_key(MASTER_KEY, 'ws-checkpoint')
+        with open_store_snapshot(writer.store_path, key) as conn:
+            populated = {name: conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
+                         for name in ('records', 'record_queries', 'daecore_meta')}
+            assert all(populated.values()), populated
+            change = sha256()
+            for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                        "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall():
+                if name not in NON_RESTORABLE_TABLES | QUERY_TABLES:
+                    change.update(framed(name.encode()))
+                    update_with_rowset(change, conn.execute(f'SELECT * FROM "{name}"'))
+            assert identity.whole_sha256 == inspection.semantic_database_digest(conn)
+            assert identity.semantic_sha256 == inspection.semantic_database_digest(
+                conn, exclude_tables=QUERY_TABLES)
+            assert identity.change_sha256 == change.hexdigest()
+    finally:
+        writer.close()
+
+
 def test_labeling_never_makes_a_project_look_changed(tmp_path):
     from daecore.classifier.inputs import input_digest, memory_input
     from daecore.classifier.installation import read_installation

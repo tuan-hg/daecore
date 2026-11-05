@@ -80,7 +80,7 @@ def _count_ledger_proofs(monkeypatch) -> list[str]:
     return proofs
 
 
-def test_update_checkpoint_proves_the_ledger_once_and_digests_the_meta_source_once(
+def test_update_checkpoint_proves_the_ledger_once_and_reads_each_source_once(
     tmp_path, monkeypatch,
 ):
     from daecore.storage import encrypted_snapshot
@@ -101,9 +101,9 @@ def test_update_checkpoint_proves_the_ledger_once_and_digests_the_meta_source_on
     # the projection replay. The copy must match that state's semantic digest,
     # so its verification does not replay the same history again.
     assert proofs == ['verify_projection_consistency_boundary']
-    # Copying digests the project source and both copies; the meta source
-    # reuses the digest its inspection already took.
-    assert len(digests) == 3
+    # Copying digests only the two copies: each source reuses the digest its
+    # inspection already took.
+    assert len(digests) == 2
 
 
 @pytest.mark.parametrize('trigger', ['explicit', 'managed'])

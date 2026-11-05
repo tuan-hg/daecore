@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: backups read each memory store once while preparing a copy
+  (2026-11-05).** Preparing a checkpoint hashed the store's rows three separate
+  times for three fingerprints. One read now gives all three, identical to before,
+  and the copy is compared with that read instead of hashing the source again.
+  A store that changes after that read still refuses the copy.
+
 - **Changed: proving the assurance ledger takes about a quarter less time
   (2026-11-05).** Heartbeats repeat the same health facts thousands of times, so one
   pass over the ledger now validates each set of facts once and checks only the

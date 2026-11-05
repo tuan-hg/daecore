@@ -535,6 +535,14 @@ EXPECTED_ENCRYPTED_INDEXES = frozenset(
 )
 
 
+# Bookkeeping and derived tables. Labels are derived from the restored text
+# and dropped after a restore, so labeling never makes a store worth a new
+# checkpoint or counts as restorable content.
+NON_RESTORABLE_TABLES = frozenset(
+    {"daecore_meta", "projection_outbox", "runtime_state", "facet_labels", "facet_label_attempts"}
+)
+
+
 class EncryptedSchemaMismatchError(RuntimeError):
     """Existing encrypted store does not match the current runtime schema."""
 
@@ -560,9 +568,30 @@ def open_store_snapshot(path: Path, key: bytes, *, immutable: bool = False):
             conn.close()
 
 
+def _canonical_row_count(conn: Any) -> int:
+    tables = tuple(
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+        if str(row[0]) not in NON_RESTORABLE_TABLES | QUERY_TABLES
+    )
+    total = 0
+    for table in tables:
+        quoted = '"' + table.replace('"', '""') + '"'
+        total += int(conn.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0])
+    return total
+
+
 def read_encrypted_store_identity(conn: Any) -> dict[str, object]:
-    """Read identity and counts from the caller's validated transaction."""
-    from daecore.sqlite_identity import semantic_database_digest
+    """Read identity and counts from the caller's validated transaction.
+
+    One pass over the rows gives every digest: ``whole_sha256`` covers all
+    tables, ``semantic_sha256`` leaves out what queries derive, and
+    ``change_sha256`` holds only what a restore brings back.
+    """
+    from daecore.sqlite_identity import DigestView, semantic_database_digests
 
     if not conn.in_transaction:
         raise RuntimeError('store identity requires a read transaction')
@@ -575,12 +604,24 @@ def read_encrypted_store_identity(conn: Any) -> dict[str, object]:
     outbox_row = conn.execute(
         'SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM projection_outbox',
     ).fetchone()
+    floor_row = conn.execute(
+        "SELECT value FROM daecore_meta WHERE key='erasure_generation_floor'",
+    ).fetchone()
+    whole, semantic, change = semantic_database_digests(conn, (
+        DigestView(),
+        DigestView(QUERY_TABLES),
+        DigestView(NON_RESTORABLE_TABLES | QUERY_TABLES, schemas=False),
+    ))
     return {
-        'semantic_sha256': semantic_database_digest(conn, exclude_tables=QUERY_TABLES),
+        'semantic_sha256': semantic,
+        'whole_sha256': whole,
+        'change_sha256': change,
         'schema_version': str(schema_row[0]),
         'record_count': record_count,
+        'canonical_row_count': _canonical_row_count(conn),
         'projection_outbox_count': int(outbox_row[0]),
         'projection_outbox_max_seq': int(outbox_row[1]),
+        'erasure_generation_floor': None if floor_row is None else floor_row[0],
     }
 
 
@@ -819,6 +860,7 @@ __all__ = [
     "STAMP_LEDGER_DDL",
     "durable_reference_index_ddl",
     "events_ddl",
+    "NON_RESTORABLE_TABLES",
     "init_encrypted_schema",
     "mirror_reconcile_state_ddl",
     "open_store_snapshot",
