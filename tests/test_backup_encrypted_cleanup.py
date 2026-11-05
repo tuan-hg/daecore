@@ -274,3 +274,68 @@ backup_encrypted_store(source, home() / 'backup.enc', key)
     assert any(result.path == group and result.status == 'removed' for result in area.collect())
     assert not group.exists()
     assert destination.read_bytes() == b'previous verified backup'
+
+
+def _copied_by_path(source, destination, key):
+    from daecore.storage.encrypted_snapshot import backup_encrypted_store
+
+    backup_encrypted_store(source, destination, key)
+
+
+def _copied_from_a_pinned_read(source, destination, key):
+    from daecore.storage.encrypted_snapshot import EncryptedStoreSnapshot
+
+    with EncryptedStoreSnapshot(source, key) as snapshot:
+        snapshot.backup_to(destination)
+
+
+ordinary_copies = pytest.mark.parametrize('copy', [_copied_by_path, _copied_from_a_pinned_read])
+
+
+def _source_with_a_previous_backup(tmp_path, key):
+    from daecore.storage.database import open_encrypted_db
+
+    source, destination = tmp_path / 'source.enc', tmp_path / 'backup.enc'
+    connection = open_encrypted_db(source, key)
+    connection.execute('CREATE TABLE retained(value)')
+    connection.execute("INSERT INTO retained VALUES ('one row')")
+    connection.commit()
+    connection.close()
+    destination.write_bytes(b'previous backup')
+    return source, destination
+
+
+@ordinary_copies
+def test_an_ordinary_copy_that_lost_a_row_is_refused_and_replaces_nothing(tmp_path, monkeypatch, copy):
+    from daecore.storage import database
+    from daecore.storage.encrypted_snapshot import BackupRestoreError
+
+    key = b'r' * 32
+    source, destination = _source_with_a_previous_backup(tmp_path, key)
+    opened = database.open_encrypted_db
+
+    def lose_a_row_before_the_read_back(path, *args, **kwargs):
+        if Path(path) != source and kwargs.get('mode') == 'recovery-ro':
+            stage = opened(path, key)
+            stage.execute('DELETE FROM retained')
+            stage.commit()
+            stage.close()
+        return opened(path, *args, **kwargs)
+
+    monkeypatch.setattr(database, 'open_encrypted_db', lose_a_row_before_the_read_back)
+    with pytest.raises(BackupRestoreError, match='semantic digest differs'):
+        copy(source, destination, key)
+    assert destination.read_bytes() == b'previous backup'
+
+
+@ordinary_copies
+def test_an_ordinary_copy_failing_its_page_check_is_refused_and_replaces_nothing(tmp_path, monkeypatch, copy):
+    from daecore.storage import database
+    from daecore.storage.encrypted_snapshot import BackupRestoreError
+
+    key = b'p' * 32
+    source, destination = _source_with_a_previous_backup(tmp_path, key)
+    monkeypatch.setattr(database, 'verify_page_integrity', lambda _conn: False)
+    with pytest.raises(BackupRestoreError, match='cipher_integrity_check failed'):
+        copy(source, destination, key)
+    assert destination.read_bytes() == b'previous backup'
