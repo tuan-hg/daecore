@@ -8,6 +8,7 @@ import pytest
 
 from daecore.daemon.maintenance import identity as identity_module
 from daecore.daemon.maintenance.identity import (
+    capture_held_identity,
     capture_installation_identity,
 )
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
@@ -82,6 +83,41 @@ def test_encrypted_store_snapshot_is_read_only_and_complete(tmp_path: Path) -> N
     assert snapshot["projection_outbox_count"] == 0
     assert snapshot["projection_outbox_max_seq"] == 0
     assert len(str(snapshot["semantic_sha256"])) == 64
+
+
+def test_a_holder_of_the_store_keeps_the_whole_read_behind_its_identity(tmp_path: Path, monkeypatch) -> None:
+    from daecore.daemon import identity
+
+    config = SimpleNamespace(
+        **vars(store_config(tmp_path)), config_path=None, index_path=tmp_path / "index.db", registry_signature="c",
+    )
+    monkeypatch.setattr(identity, "runtime_fingerprint", lambda: "a" * 32)
+    store = MemoryStore(config)
+    try:
+        expected = store.read_identity_snapshot()
+        path = store.database.store_path
+    finally:
+        store.close()
+
+    captured, read = capture_held_identity(config)
+
+    assert read.identity == expected
+    assert read.path == path, "a read of another path is never reused"
+    assert captured.store_semantic_sha256 == expected["semantic_sha256"]
+
+
+def test_an_absent_store_leaves_no_read_to_reuse(tmp_path: Path, monkeypatch) -> None:
+    from daecore.daemon import identity
+
+    config = SimpleNamespace(
+        **vars(store_config(tmp_path)), config_path=None, index_path=tmp_path / "index.db", registry_signature="c",
+    )
+    monkeypatch.setattr(identity, "runtime_fingerprint", lambda: "a" * 32)
+
+    captured, read = capture_held_identity(config)
+
+    assert captured.store_schema_version == "absent"
+    assert read is None
 
 
 @pytest.mark.usefixtures('generation_publication_authority')

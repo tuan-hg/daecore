@@ -908,6 +908,26 @@ def test_failed_preparation_reopens_unchanged_predecessor(installation, monkeypa
     assert "snapshot storage unavailable" in result["detail"]
 
 
+def test_an_update_checkpoint_is_given_the_read_its_fence_took(installation, monkeypatch):
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.daemon import fence as fence_module
+    from daecore.memory.canonical.store_schema import StoreRead
+
+    held = StoreRead(installation.home / 'projects' / 'default' / 'store.enc', {})
+    capture = fence_module.capture_held_identity
+    monkeypatch.setattr(fence_module, 'capture_held_identity', lambda config: (capture(config)[0], held))
+    ensure = CanonicalCheckpointEngine.ensure_pre_mutation
+    given = []
+
+    def observe(self, *, held_store=None):
+        given.append(held_store)
+        return ensure(self)
+
+    monkeypatch.setattr(CanonicalCheckpointEngine, 'ensure_pre_mutation', observe)
+    transaction._execute(installation.payload, installation.directory)
+    assert given == [held]
+
+
 def test_preparation_failure_cannot_reopen_changed_canonical_state(installation, monkeypatch):
     from dataclasses import replace
 

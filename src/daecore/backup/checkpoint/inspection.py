@@ -7,12 +7,13 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore import file_probe
 from daecore.assurance.ledger import AssuranceLedger
 from daecore.backup.checkpoint.contracts import MAX_ENVELOPE_BYTES, CheckpointError, digest_json
 from daecore.file_read import read_bounded_regular
+from daecore.paths import paths_equal
 from daecore.security.key_material import derive_meta_key
 from daecore.sqlite_identity import (
     framed,
@@ -25,6 +26,9 @@ from daecore.storage.database import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
 
 from .verify import _GOVERNED_EXCLUDED_EVENT_TYPES, _META_GOVERNANCE_TABLES
+
+if TYPE_CHECKING:
+    from daecore.memory.canonical.store_schema import StoreRead
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,7 +309,13 @@ def _source_files(home: Path, master_key: bytes | None) -> _SourceFiles:
     )
 
 
-def inspect_source(home: Path, master_key: bytes | None) -> _SourceState:
+def _project_source(path: Path, project_id: str, master_key: bytes, held_store: StoreRead | None) -> _ProjectIdentity:
+    if held_store is not None and paths_equal(held_store.path, path):
+        return _project_identity(path, project_id, held_store.identity)
+    return inspect_project(path, project_id, master_key)
+
+
+def inspect_source(home: Path, master_key: bytes | None, *, held_store: StoreRead | None = None) -> _SourceState:
     files = _source_files(home, master_key)
     meta = None
     projects: tuple[_ProjectIdentity, ...] = ()
@@ -315,7 +325,7 @@ def inspect_source(home: Path, master_key: bytes | None) -> _SourceState:
     if files.projects:
         assert master_key is not None
         projects = tuple(
-            inspect_project(path, project_id, master_key)
+            _project_source(path, project_id, master_key, held_store)
             for project_id, path in files.projects
         )
     envelopes, identity = files.envelopes, files.identity

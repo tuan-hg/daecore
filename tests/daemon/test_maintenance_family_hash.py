@@ -49,7 +49,8 @@ def capture_family(tmp_path, monkeypatch):
         config = SimpleNamespace(memory_root=tmp_path / 'home' / 'memory',
                                  index_path=base if resource == 'index' else None,
                                  config_path=None, registry_signature='fixture')
-        captured = identity.capture_installation_identity(config)
+        captured, read = identity.capture_held_identity(config)
+        assert read is None, 'a raw byte hash is no read of the store to reuse'
         if resource == 'index':
             assert captured.index_schema_version == 'unreadable'
             return captured.index_semantic_sha256

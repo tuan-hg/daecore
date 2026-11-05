@@ -549,7 +549,7 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
         lambda _i, *, timeout_sec: fence_module.DaemonStopResult(False, "not running"),
     )
     monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(fence_module, "capture_installation_identity", lambda _c: _identity())
+    monkeypatch.setattr(fence_module, "capture_held_identity", lambda _c: (_identity(), None))
     monkeypatch.setattr(fence_module, "verify_reopen_state", lambda *a, **k: _verification())
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 

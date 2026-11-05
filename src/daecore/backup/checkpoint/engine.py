@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore import disk_capacity, file_probe
 from daecore._exclusive_lock import LockHeldError
@@ -57,6 +57,9 @@ from .verify import (
     checkpoint_access,
     load_manifest,
 )
+
+if TYPE_CHECKING:
+    from daecore.memory.canonical.store_schema import StoreRead
 
 _CREATE_OPERATION = INTERNAL_OPERATION_TYPES["recovery-checkpoint-create"]
 _MAX_CHECKPOINT_CENSUS = 4096
@@ -896,12 +899,17 @@ class CanonicalCheckpointEngine:
         self,
         *,
         expires_at: datetime | None = None,
+        held_store: StoreRead | None = None,
     ) -> CheckpointResult | None:
         """Seal the current state before a high-risk canonical mutation.
 
         Expiring recovery material keeps its exact expiry and can never
         become an anchor. Permanent erasure never calls this: a completed
         forget deliberately leaves no recovery material at all.
+
+        A caller that read a store and has held it unchanged since passes that
+        ``held_store``, which is not read again. The copy must still match that
+        read, so a store that did change refuses the checkpoint.
         """
         from daecore.operations.context import checkpoint_preparation_scope
 
@@ -913,7 +921,7 @@ class CanonicalCheckpointEngine:
             self.refresh_applicability()
             with self._home_lease():
                 now = self._now()
-                source = inspection.inspect_source(self.home, self.master_key)
+                source = inspection.inspect_source(self.home, self.master_key, held_store=held_store)
                 self.managed_root.mkdir(parents=True, exist_ok=True)
                 checkpoint_id = _checkpoint_id(
                     CheckpointTrigger.PRE_MUTATION, now, source.source_digest

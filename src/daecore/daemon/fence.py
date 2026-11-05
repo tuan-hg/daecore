@@ -8,12 +8,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text, file_probe
 from daecore.daemon.maintenance.completion import MAINTENANCE_RELEASE_KIND, release_completed_work
 from daecore.daemon.maintenance.events import emit_maintenance_event
-from daecore.daemon.maintenance.identity import capture_installation_identity
+from daecore.daemon.maintenance.identity import capture_held_identity
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
     begin_maintenance_intent,
@@ -48,6 +48,9 @@ from daecore.operation_files import WorkArea
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Posture
 from daecore.operations.recovery import recovery_work_releaser
+
+if TYPE_CHECKING:
+    from daecore.memory.canonical.store_schema import StoreRead
 
 
 class MaintenanceFenceError(RuntimeError):
@@ -401,6 +404,8 @@ class OfflineMaintenanceFence:
     _read_window: tuple[str, int, dict] | None = None
     _retained_daemon: _QuiescedDaemon | None = None
     _daemon_lock_pending: bool = False
+    # The store read behind the frozen identity. A fence recovery resumes has none.
+    store_read: StoreRead | None = None
 
     def open_read_window(self, host: str, port: int, *, events, result, timeout_sec=30.0) -> dict | None:
         """Negotiate after quiescence and fenced capture, before candidate work.
@@ -1009,12 +1014,13 @@ def enter_offline_maintenance(
             raise _SafeMaintenanceEntryError(
                 "active installation operations did not release admission"
             )
-        identity = capture_installation_identity(config)
+        identity, store_read = capture_held_identity(config)
         handle = OfflineMaintenanceFence(
             config=config, lease=lease, intent=intent, manifest=manifest,
             operation_context=operation_context, daemon_was_running=manifest.daemon_was_running,
             _daemon_lock=daemon_lock,
             _retained_daemon=retained_daemon,
+            store_read=store_read,
         )
         handle.prepare_completion(timeout_sec=max(0.0, timeout_sec - (time.monotonic() - started_at)))
         manifest = transition_maintenance_manifest(

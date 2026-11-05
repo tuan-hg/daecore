@@ -267,7 +267,7 @@ def _capture_preimage(config, journal: update_journal.Journal, fence, *, next_ph
         checkpoint = CanonicalCheckpointEngine(
             paths.home(), key,
             on_manifest_sealed=lambda: next_phase('manifest_to_cutover'),
-        ).ensure_pre_mutation()
+        ).ensure_pre_mutation(held_store=fence.store_read)
     if checkpoint is None:
         raise RuntimeError("update did not produce a canonical checkpoint")
     update_progress.progress_stage("Saving the previous index for recovery")

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -547,6 +549,14 @@ class EncryptedSchemaMismatchError(RuntimeError):
     """Existing encrypted store does not match the current runtime schema."""
 
 
+@dataclass(frozen=True)
+class StoreRead:
+    """One whole read of a store, kept by a caller that holds the store unchanged."""
+
+    path: Path
+    identity: Mapping[str, object]
+
+
 @contextmanager
 def open_store_snapshot(path: Path, key: bytes, *, immutable: bool = False):
     """Inspect one validated, read-only store snapshot through checkpoint reads.
@@ -861,6 +871,7 @@ __all__ = [
     "durable_reference_index_ddl",
     "events_ddl",
     "NON_RESTORABLE_TABLES",
+    "StoreRead",
     "init_encrypted_schema",
     "mirror_reconcile_state_ddl",
     "open_store_snapshot",

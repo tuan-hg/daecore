@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: an update's backup reuses the store read taken when Daecore paused
+  (2026-11-05).** The pause already reads and checks the whole memory store, and
+  nothing can change it during the update, so the backup no longer reads it again.
+  The backup's copy must still match that read exactly, or the update stops before
+  changing anything. A resumed update reads the store afresh.
+
 - **Changed: backups read each memory store once while preparing a copy
   (2026-11-05).** Preparing a checkpoint hashed the store's rows three separate
   times for three fingerprints. One read now gives all three, identical to before,

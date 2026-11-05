@@ -520,6 +520,15 @@ def test_an_idle_forget_releases_the_view_without_a_request(frozen_world, monkey
                 break
 
 
+def test_reads_during_the_window_leave_the_store_exactly_as_the_pause_read_it(frozen_world):
+    world = frozen_world
+    # An update's backup reuses the read taken at the pause, so one write here would refuse it.
+    read_at_the_pause = world.store.read_identity_snapshot()
+    for case in ('recall', 'browse', 'browse_words', 'inspect', 'health'):
+        assert internal_packet(world.view.call(_tool(case), **arguments(world, case)))['ok']
+    assert world.store.read_identity_snapshot() == read_at_the_pause
+
+
 def test_health_upkeep_is_read_once_when_the_window_is_first_asked(frozen_world):
     world = frozen_world
     # Opening the window builds no report: an update would wait for one nobody may read.

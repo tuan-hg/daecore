@@ -161,6 +161,57 @@ def test_changed_source_cannot_be_certified_by_an_old_inspection(tmp_path, monke
     assert not list(owner.managed_root.glob('cp-*'))
 
 
+def _held_read(home):
+    from daecore.memory.canonical.store_schema import (
+        StoreRead,
+        open_store_snapshot,
+        read_encrypted_store_identity,
+    )
+    from daecore.security.key_material import derive_project_key
+
+    path = home / 'projects' / 'ws-checkpoint' / 'store.enc'
+    with open_store_snapshot(path, derive_project_key(MASTER_KEY, 'ws-checkpoint')) as conn:
+        return StoreRead(path, read_encrypted_store_identity(conn))
+
+
+def test_a_held_store_is_not_read_again_and_seals_what_a_fresh_read_would(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    fresh = inspection.inspect_source(home, MASTER_KEY)
+    held = _held_read(home)
+    monkeypatch.setattr(inspection, 'inspect_project', lambda *_a: pytest.fail('the held store was read again'))
+
+    result = owner.ensure_pre_mutation(held_store=held)
+
+    manifest, _digest = verify.load_manifest(result.path)
+    [project] = manifest['canonical']['projects']
+    assert result.source_digest == fresh.source_digest
+    assert project['semantic_sha256'] == fresh.projects[0].semantic_sha256
+    assert project['canonical_row_count'] == fresh.projects[0].canonical_row_count
+    assert project['record_count'] == fresh.projects[0].record_count == result.record_count
+
+
+def test_a_store_changed_since_the_held_read_refuses_the_checkpoint(tmp_path):
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    held = _held_read(home)
+    _seed_project(home, 'arrived-after-the-read').close()
+
+    with pytest.raises(CheckpointError, match='differs'):
+        owner.ensure_pre_mutation(held_store=held)
+    assert not list(owner.managed_root.glob('cp-*'))
+
+
+def test_a_read_of_another_store_is_never_reused(tmp_path):
+    from daecore.memory.canonical.store_schema import StoreRead
+
+    home = tmp_path / 'home'
+    owner = _prepared(home)
+    elsewhere = StoreRead(home / 'projects' / 'elsewhere' / 'store.enc', {'semantic_sha256': 'f' * 64})
+
+    assert owner.ensure_pre_mutation(held_store=elsewhere).record_count == 1
+
+
 def test_ciphertext_tampered_after_manifest_sealing_refuses_publication(tmp_path):
     home = tmp_path / 'home'
     _prepared(home)

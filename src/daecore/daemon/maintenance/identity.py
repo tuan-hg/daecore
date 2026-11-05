@@ -6,12 +6,15 @@ import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text, file_probe
 from daecore.daemon.maintenance.records import InstallationIdentity
 from daecore.file_hash import sha256_file
 from daecore.time_utils import format_time, utc_now
+
+if TYPE_CHECKING:
+    from daecore.memory.canonical.store_schema import StoreRead
 
 
 class MaintenanceIdentityError(RuntimeError):
@@ -25,6 +28,7 @@ class StoreIdentitySnapshot:
     record_count: int
     projection_outbox_count: int
     projection_outbox_max_seq: int
+    read: StoreRead | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,8 @@ def _required_snapshot_field(snapshot: dict[str, object], name: str) -> object:
 
 
 def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
+    from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.memory.canonical.store_schema import StoreRead
     from daecore.memory.store import (
         EcsRequiredButUnavailableError,
         MemoryStore,
@@ -196,6 +202,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
             projection_outbox_max_seq=int(
                 _required_snapshot_field(raw, "projection_outbox_max_seq")
             ),
+            read=StoreRead(resolve_memory_store_location(config).store_dir / "store.enc", raw),
         )
     except (TypeError, ValueError) as exc:
         raise MaintenanceIdentityError(
@@ -307,8 +314,12 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
     )
 
 
-def capture_installation_identity(config: Any) -> InstallationIdentity:
-    """Capture path-free runtime, store, index, and configuration identity."""
+def capture_held_identity(config: Any) -> tuple[InstallationIdentity, StoreRead | None]:
+    """Capture the identity, with the store read behind it for a caller holding the store.
+
+    There is no read when the identity rests on none: an absent store, or the
+    raw byte hash of one that could not be read.
+    """
     store = _capture_store_identity(config)
     index_path = getattr(config, "index_path", None)
     index = (
@@ -329,7 +340,7 @@ def capture_installation_identity(config: Any) -> InstallationIdentity:
                 for name in ("repo_root", "memory_root", "index_path")
             )
             config_signature = hashlib.sha256(fallback.encode("utf-8")).hexdigest()[:16]
-    return InstallationIdentity(
+    identity = InstallationIdentity(
         runtime_fingerprint=_runtime_fingerprint(),
         store_semantic_sha256=store.semantic_sha256,
         store_schema_version=store.schema_version,
@@ -347,6 +358,12 @@ def capture_installation_identity(config: Any) -> InstallationIdentity:
         config_index_signature=str(config_signature),
         captured_at=format_time(utc_now()),
     )
+    return identity, store.read
+
+
+def capture_installation_identity(config: Any) -> InstallationIdentity:
+    """Capture path-free runtime, store, index, and configuration identity."""
+    return capture_held_identity(config)[0]
 
 
 def frozen_read_sources(config: Any) -> dict[str, object]:
@@ -378,6 +395,7 @@ __all__ = [
     "IndexIdentitySnapshot",
     "MaintenanceIdentityError",
     "StoreIdentitySnapshot",
+    "capture_held_identity",
     "capture_installation_identity",
     "frozen_read_sources",
 ]
