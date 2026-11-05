@@ -515,7 +515,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
     if refuse_user_site_install(flow):
         raise InstallPreparationError(1)
     if opts.without_classifier:
-        from daecore.classifier_installation import installed
+        from daecore.classifier.installation import installed
 
         if installed():
             term.step('fail', 'The classifier is already installed',

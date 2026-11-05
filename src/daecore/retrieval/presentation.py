@@ -1,64 +1,18 @@
 """Small, factual evidence labels for the recall package."""
-from typing import NotRequired, TypedDict
+from typing import NotRequired
 
+from daecore.classifier.labels import (
+    DEFAULT_FOCUS,
+    FOCUS_PROFILES,
+    FOCUS_VALUES,
+    broadly_labeled,
+    evidence_roles,
+    focus_strength,
+    qualified_posteriors,
+    strict_roles,
+)
 from daecore.memory.read_facts import MemoryReadFacts
 from daecore.time_utils import Calendar
-
-
-# Focus is caller-declared PRESENTATION intent. It selects the reading guide and cue
-# emphasis only: it never changes the query, candidates, scores, order,
-# delivered identities, or source wording. Packet sizing may shorten excerpts.
-# Omitted focus becomes `general`.
-class FocusProfile(TypedDict):
-    guide: str
-    roles: tuple[str, ...]
-
-
-# Each focus's roles for the composer's position map, and its reading guide for recall's `focus` help.
-FOCUS_PROFILES: dict[str, FocusProfile] = {
-    'general': {
-        'roles': (),
-        'guide': 'Use the evidence and its source; labels and past use do not establish truth.',
-    },
-    'decision': {
-        'roles': ('decision', 'constraint'),
-        'guide': (
-            'Read for the choice, stated reasons and alternatives. `corrected` marks memories that replaced '
-            'earlier ones; their `correction` names what they replace and any recorded reason, and inspect shows '
-            'the history.'
-        ),
-    },
-    'constraint': {
-        'roles': ('constraint',),
-        'guide': (
-            'Check what the requirement applies to, its source and exceptions before treating it as binding.'
-        ),
-    },
-    'mechanism': {
-        'roles': ('mechanism', 'trap'),
-        'guide': (
-            'Trace inputs, behavior and dependencies. Trap labels point to passages that may describe '
-            'failure conditions.'
-        ),
-    },
-    'procedure': {
-        'roles': ('procedure', 'constraint', 'trap'),
-        'guide': (
-            'Read prerequisites, steps, checks and recovery in each source\'s own order: a section path places '
-            'a passage in its file, and passages from different files form no sequence. Constraint and trap '
-            'labels flag related conditions, not verified instructions.'
-        ),
-    },
-    'trap': {
-        'roles': ('trap', 'mechanism', 'procedure'),
-        'guide': (
-            'Separate trigger, symptom and cause from the documented fix. Mechanism and procedure labels mark '
-            'related explanations or actions, not a verified cause or fix.'
-        ),
-    },
-}
-DEFAULT_FOCUS = 'general'
-FOCUS_VALUES: tuple[str, ...] = tuple(FOCUS_PROFILES)
 
 
 class PresentedEvidence(MemoryReadFacts):
@@ -108,86 +62,15 @@ def evidence_kind(reference: str) -> str:
     return 'owned_memory' if reference.startswith('mem_') else 'imported_memory' if reference.startswith('imp_') else 'corpus'
 
 
-def attach_label(item: dict, labels) -> None:
-    """Give one selected item its stored classifier label, when there is one.
-
-    ``labels`` maps input fingerprints to labels under the current contract.
-    An item without one keeps no label fields, so its roles read as unknown.
-    """
-    for key in ('content_types', 'facet_posteriors', 'classifier_version', 'tau_version'):
-        item.pop(key, None)
-    label = (labels or {}).get(item.get('classifier_input_digest'))
-    if label is not None:
-        item.update(
-            content_types=list(label.content_types),
-            facet_posteriors=dict(label.posteriors),
-            classifier_version=label.classifier_version,
-            tau_version=label.tau_version,
-        )
-
-
-def _qualified_posteriors(item: dict) -> dict | None:
-    """One authority for complete, finite scores from the current model."""
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    values = item.get('facet_posteriors')
-    tau_version = item.get('tau_version')
-    if (item.get('classifier_version') != CLASSIFIER_BUNDLE.classifier_version
-            or not isinstance(tau_version, str) or not tau_version
-            or not isinstance(values, dict)
-            or any(not isinstance(values.get(role), int | float)
-                   or isinstance(values[role], bool)
-                   or not 0 <= values[role] <= 1
-                   for role in CLASSIFIER_BUNDLE.contract_tau)):
-        return None
-    return values
-
-
-def strong_facets(item: dict) -> list[str] | None:
-    """The facet labels the contract cut gives one classified item.
-
-    None when the item carries no qualified posteriors from the pinned
-    classifier, so a reader cannot say what the strict cut would label
-    it; ``['observation']`` when it is qualified and clears no facet.
-    """
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    values = _qualified_posteriors(item)
-    if values is None:
-        return None
-    return sorted(role for role, threshold in CLASSIFIER_BUNDLE.contract_tau.items()
-                  if values[role] >= threshold) or ['observation']
-
-
-def evidence_roles(item: dict) -> list[str] | None:
-    """Current contract labels, strongest stored score first; unknown stays null."""
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    values = _qualified_posteriors(item)
-    if values is None:
-        return None
-    roles = [role for role, threshold in CLASSIFIER_BUNDLE.contract_tau.items()
-             if values[role] >= threshold]
-    return sorted(roles, key=lambda role: (-values[role], role)) or ['observation']
-
-
-def strict_roles(item: dict) -> list[str]:
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    values = _qualified_posteriors(item)
-    return ([] if values is None else
-            sorted(role for role, threshold in CLASSIFIER_BUNDLE.contract_tau.items() if values[role] >= threshold))
-
-
 def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | None = None) -> PresentedEvidence:
     """One recall item's card; ``calendar`` shows its times (UTC by default)."""
     reference = evidence_reference(item)
     result: PresentedEvidence = {'rank': rank, 'id': reference, 'roles': evidence_roles(item)}
     if item.get('memory_revision') is not None:
         result['memory_revision'] = item['memory_revision']
-    if focus != DEFAULT_FOCUS and _broadly(item, focus):
-        # Without the label in `roles`, a possible match.
-        result['focus_strength'] = round(float(item['facet_posteriors'][focus]), 2)
+    strength = focus_strength(item, focus)
+    if strength is not None:
+        result['focus_strength'] = strength
     result.update({key: item[key] for key in MemoryReadFacts.__annotations__ if key in item})
     for flag, present in (
         ('below_relevance_threshold', item.get('usefulness_probability') is not None and item.get('selection_confident') is not True),
@@ -231,14 +114,6 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
 OPTIONAL_METADATA = ('file_links', 'links', 'section_path', 'source_path')
 
 
-def _broadly(item: dict, role: str) -> bool:
-    """Whether the current classifier's broader, recall-leaning stored labels
-    name ``role`` for this passage."""
-    labels = item.get('content_types')
-    return (_qualified_posteriors(item) is not None and isinstance(labels, list | tuple)
-            and role in labels and all(label in (*FOCUS_VALUES[1:], 'observation') for label in labels))
-
-
 def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:
     """One reading map over the returned prefix; positions are never reranked.
 
@@ -258,9 +133,9 @@ def focus_map(items: list[dict], focus: str) -> dict[str, list[int]]:
             if role in roles:
                 result.setdefault(role, []).append(rank)
         if focus != DEFAULT_FOCUS:
-            if focus not in roles and _broadly(item, focus):
+            if focus not in roles and broadly_labeled(item, focus):
                 result.setdefault('possible', []).append(rank)
-            if _qualified_posteriors(item) is None:
+            if qualified_posteriors(item) is None:
                 result.setdefault('unlabeled', []).append(rank)
         if item.get('correction'):
             result.setdefault('corrected', []).append(rank)

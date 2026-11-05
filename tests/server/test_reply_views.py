@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from daecore.classifier_inputs import input_digest
+from daecore.classifier.inputs import input_digest
 from daecore.memory import evidence_inspection
 from daecore.memory.correction import SAC_FIRST_RECORDED_KEY
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence

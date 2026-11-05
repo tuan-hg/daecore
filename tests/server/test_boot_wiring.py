@@ -235,7 +235,7 @@ def test_posix_posture_is_left_to_serves_boot_repair(monkeypatch, capsys):
 @pytest.mark.parametrize('failed', [False, True])
 @pytest.mark.parametrize('installed', [False, True])
 def test_transport_owns_startup_and_cleanup(monkeypatch, kind, failed, configuration_authority, installed):
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(installed)
     serving = lifecycle.get_context()

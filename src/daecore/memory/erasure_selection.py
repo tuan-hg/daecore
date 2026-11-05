@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from daecore.classifier.labels import LABEL_FILTER_KEYS
 from daecore.memory.canonical.erasure_ledger import ErasureTarget
 from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.filtering import (
-    CLASSIFIER_FILTER_KEYS,
     EVENT_ACTIONS,
     EVENT_TYPE_ACTION,
     NOTE_ACTION,
@@ -102,7 +102,7 @@ def decode_filter(text: str) -> dict:
 
 def reject_classifier_selectors(raw) -> None:
     """Classifier descriptions never decide permanent erasure membership."""
-    if isinstance(raw, dict) and (selectors := set(raw) & CLASSIFIER_FILTER_KEYS):
+    if isinstance(raw, dict) and (selectors := set(raw) & LABEL_FILTER_KEYS):
         raise ForgetError('forget does not support classifier selectors: ' + ', '.join(sorted(selectors))
                           + '; find candidates with browse, then forget their exact mem_ references')
 

@@ -19,7 +19,7 @@ NOW = datetime(2026, 6, 24, tzinfo=UTC)
 
 
 def test_annotation_changes_neither_lifecycle_nor_the_labeled_text(tmp_path) -> None:
-    from daecore.classifier_inputs import input_digest, memory_input
+    from daecore.classifier.inputs import input_digest, memory_input
 
     store = MemoryStore(store_config(tmp_path))
     record = store.remember(

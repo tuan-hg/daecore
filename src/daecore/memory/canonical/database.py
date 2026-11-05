@@ -595,7 +595,7 @@ class CanonicalDatabase(StoreConnections):
             if self.erasure_generation_floor(connection=conn) != int(erasure_generation):
                 conn.rollback()
                 return None
-            from daecore.classifier_installation import read_installation
+            from daecore.classifier.installation import read_installation
 
             state = read_installation()
             if not state.installed or state.generation != installation_generation:

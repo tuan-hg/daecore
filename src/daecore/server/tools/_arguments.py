@@ -15,20 +15,25 @@ schema cannot say, such as date order.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Annotated, Literal, NotRequired, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict, get_args
 
 from pydantic import AfterValidator, ConfigDict, Field, with_config
 
+from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
-from daecore.server.reply_contracts import BrowseSection, InspectSection, StatsSection
+from daecore.server import reply_contracts
+from daecore.server.reply_contracts import BrowseSection
 from daecore.server.tool_inventory import KEEP_NULL
 
 # A null that matches records whose attribution is unknown.
 _UnknownOrName = Annotated[str | None, Field(json_schema_extra=KEEP_NULL)]
 
+StatsSection = Literal[tuple(section for section in get_args(reply_contracts.StatsSection)
+                             if section not in CLASSIFIER_ONLY_SECTIONS)]
+InspectSection = Literal[tuple(section for section in get_args(reply_contracts.InspectSection)
+                               if section not in CLASSIFIER_ONLY_SECTIONS)]
 IdPrefix = Literal['mem_', 'imp_', 'corp_']
 RecordState = Literal['current', 'retired', 'all']
-Facet = Literal['trap', 'decision', 'constraint', 'mechanism', 'procedure', 'observation']
 Lifecycle = Literal['active', 'dormant']
 Tier = Literal['short', 'long']
 MatchMode = Literal['all', 'any', 'phrase']
@@ -39,9 +44,8 @@ CitationStatus = Literal['current', 'modified', 'stale', 'unresolved']
 Order = Literal['newest_first', 'oldest_first']
 GroupDimension = Literal[
     'id_prefix', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
-    'contributor_action', 'source_provider', 'label', 'strict_label', 'lifecycle', 'tier', 'origin_workspace',
+    'contributor_action', 'source_provider', 'lifecycle', 'tier', 'origin_workspace',
 ]
-Focus = Literal['general', 'decision', 'constraint', 'mechanism', 'procedure', 'trap']
 AnnotationOperation = Literal['add', 'edit', 'withdraw', 'acknowledge']
 CorrectionOperation = Literal['replace', 'retire', 'merge']
 
@@ -98,9 +102,6 @@ class Filters(TypedDict, total=False):
     source_provider: str
     recorded_from: str
     recorded_to: str
-    label: Facet
-    strict: bool
-    scored: bool
     lifecycle: Lifecycle
     tier: Tier
     origin_workspace: str
@@ -194,7 +195,7 @@ CitationEdits = Annotated[list[CitationEdit] | None, Field(description=(
 __all__ = [
     'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'CarriedCitations', 'Citation', 'CitationEdit',
     'CitationEdits', 'CitationList', 'CitationStatus', 'Citations', 'CorrectionOperation', 'CorrectionTarget',
-    'ContributionAction', 'ContributionFilter', 'Facet', 'Filters', 'Focus', 'GroupDimension', 'IdPrefix',
+    'ContributionAction', 'ContributionFilter', 'Filters', 'GroupDimension', 'IdPrefix',
     'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkType', 'LinksFilter', 'MatchMode', 'Model', 'Order',
     'MemoryRevision', 'Readopt', 'ReplacementRevision', 'RecordState', 'StatsSection', 'Tier', 'Workspaces',
 ]

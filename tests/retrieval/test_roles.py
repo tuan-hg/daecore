@@ -5,8 +5,8 @@ import copy
 
 import pytest
 
+from daecore.classifier.labels import evidence_roles
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reply_views import inspection_roles
 
 
@@ -53,7 +53,7 @@ def test_inspection_reads_only_payload_scores_without_mutation(field):
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('lane', ['mem_', 'corp_'])
 def test_browse_public_read_carries_stored_roles_in_both_lanes(native_text_searcher, tmp_path, lane, monkeypatch):
-    from daecore.classifier_inputs import input_digest
+    from daecore.classifier.inputs import input_digest
     from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.memory.filtering import compile_filters
     from daecore.server.scoping import CorpusWorkspaceSelection

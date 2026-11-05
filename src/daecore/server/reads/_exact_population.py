@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from daecore.classifier.labels import classification_state, evidence_roles
 from daecore.documents.excerpts import unframed_text
 from daecore.evidence_dates import passage_basis
 from daecore.memory.canonical.query_projection import (
@@ -11,12 +12,8 @@ from daecore.memory.canonical.query_projection import (
     records_phrase_query,
     records_word_query,
 )
-from daecore.memory.filtering import (
-    Filters,
-    label_filter_sql,
-)
+from daecore.memory.filtering import Filters, label_filter_sql
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY, recorded_time
-from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reads.dating import (
     STORED_BASIS_SQL,
     dated_sql,
@@ -74,7 +71,6 @@ def _fts_query(query: CompiledQuery) -> str:
 
 def memory_match(row, *, reader, creators, contract, labels_readable, now_text, matcher, query, memory_read):
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-    from daecore.memory.evidence_inspection import classification_state
     from daecore.memory.records.origin_rights import mirrored_header_length
     from daecore.memory.records.schema import revision_is_current
     from daecore.time_utils import format_time
@@ -125,7 +121,6 @@ def passage_body(row) -> str:
 
 
 def corpus_match(row, *, contract, labels_readable, matcher, query):
-    from daecore.memory.evidence_inspection import classification_state
 
     body = passage_body(row)
     span = matcher.first_span(query, body) if query else None

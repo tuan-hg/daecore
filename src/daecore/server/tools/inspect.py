@@ -65,14 +65,14 @@ def inspect(
         'Distinct requested sections; [] requests no explicit expansion. Small useful context may appear '
         'automatically; more names available omitted sections. Memory: events (this page\'s '
         'projected history, total and cursor); delivered_queries (recent completed response deliveries, '
-        'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and '
-        'classifier identities); lineage (paged correction relationships across the retained component, '
+        'not proof of host use, and lifecycle-credit flags); lineage (paged correction relationships across '
+        'the retained component, '
         'including merge branches, reasons and dates); '
         'lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
         'predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata '
         'and continuity); names (every exact missing name, its workspaces and observation dates, paged). '
         'Passage: context (surrounding indexed passages), hashes (identities), occurrence '
-        '(source occurrence details), scores. Keep include '
+        '(source occurrence details). Keep include '
         'unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the '
         'other lane are invalid_request.'
     ))] = (),
@@ -115,8 +115,8 @@ def inspect(
     after the underscore works. `memory_revision` (default none): require the
     state an earlier read returned; a changed memory refuses.
     `include` (default []): extra sections. For memory:
-    events, delivered_queries, scores, lineage, lifecycle_details, hashes,
-    bodies, provenance and names; for a passage: context, hashes, occurrence and scores;
+    events, delivered_queries, lineage, lifecycle_details, hashes,
+    bodies, provenance and names; for a passage: context, hashes and occurrence;
     none for a `doc_` or with links=true. `cursor` (default none): the
     previous reply's cursor (`links.cursor` with links=true), with `id` and
     `include` unchanged. `links` (default false): list connections instead of
@@ -125,7 +125,7 @@ def inspect(
     `all` or workspace names.
 
     Reading the reply: a retained memory returns its whole body even when
-    retired, with origin, dates, labels, citations, active notes and, for
+    retired, with origin, dates, citations, active notes and, for
     owned memory, tier and lifecycle. Copy `memory_revision` into edits; notes
     also need `note_id` and `note_revision`, and citations
     `citations_revision`. `current` describes retained state, not truth.
@@ -155,8 +155,8 @@ def inspect(
     start again without it. A records file (`document_text_unavailable`):
     inspect its passages instead. Similar content is never substituted.
 
-    Sources are snapshots: check live files when currency matters. Dates,
-    hashes and labels establish neither currency nor truth. Read-only: no
+    Sources are snapshots: check live files when currency matters. Dates and
+    hashes establish neither currency nor truth. Read-only: no
     lifecycle credit.
     """
 

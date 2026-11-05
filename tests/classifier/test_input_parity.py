@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.classifier_inputs import input_digest, section_input
+from daecore.classifier.inputs import input_digest, section_input
 from daecore.config import Config, DiscoveryConfig, LiveReindexConfig, SourceConfig
 from daecore.inference.roles import classifier as classifier_role
 from daecore.memory.native_import import (

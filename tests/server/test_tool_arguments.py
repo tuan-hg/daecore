@@ -16,9 +16,10 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 from pydantic import ConfigDict, with_config
 
+from daecore.classifier.facets import CLASSIFIER_LABELS
+from daecore.classifier.labels import FOCUS_VALUES
 from daecore.memory import filtering
 from daecore.memory.records.citations import _CITATION_INPUT_FIELDS
-from daecore.retrieval.presentation import FOCUS_VALUES
 from daecore.server import reply_contracts, tool_requests
 from daecore.server.reads import exact
 
@@ -72,7 +73,7 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
         (served['fetch_stats']['properties']['group_by'], exact.GROUP_DIMENSIONS),
         (filters['id_prefix'], filtering.ID_PREFIXES),
         (filters['state'], filtering.STATES),
-        (filters['label'], filtering.FACETS),
+        (filters['label'], CLASSIFIER_LABELS),
         (filters['lifecycle'], filtering.LIFECYCLES),
         (filters['tier'], filtering.TIERS),
         (filters['match'], filtering.MATCH_MODES),

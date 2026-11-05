@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore import classifier_facets
+from daecore.classifier import facets as classifier_facets
 from daecore.memory.records import coordinates
 from daecore.memory.records.coordinates import (
     Governance,

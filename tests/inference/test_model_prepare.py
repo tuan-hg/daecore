@@ -359,7 +359,7 @@ def test_prepare_models_leaves_unrelated_model_home_files_alone(
 
 
 def test_removed_classifier_is_not_prepared_or_reenabled_by_model_repair(model_home, config, monkeypatch, prepared_model_ownership):
-    from daecore.classifier_installation import publish_installation, read_installation
+    from daecore.classifier.installation import publish_installation, read_installation
 
     state = publish_installation(False)
     monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)

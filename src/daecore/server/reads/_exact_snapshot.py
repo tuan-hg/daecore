@@ -46,7 +46,7 @@ def read_snapshot(sources: Sources, needs: Needs, read, *, retry=True, may_retry
     cursor validation are PageErrors, deliberately outside this retry set. A
     direct reader without a request deadline keeps the ordinary explicit retry.
     """
-    from daecore.inference.roles.classifier import current_contract
+    from daecore.classifier.labels import current_contract
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalDataChanged
 
@@ -93,7 +93,7 @@ class Snapshot:
         self._present = present
 
     def _label_state(self, needs):
-        from daecore.inference.roles.classifier import current_contract
+        from daecore.classifier.labels import current_contract
 
         self.contract = current_contract()
         self.label_contract = None
@@ -188,7 +188,7 @@ class Snapshot:
                 if entry.get('root_path')}
 
     def recheck(self, *, binding=None) -> None:
-        from daecore.inference.roles.classifier import current_contract
+        from daecore.classifier.labels import current_contract
 
         if (binding is not None and binding != (self.contract, self._access)) or (
             current_contract() != self.contract or access_binding(self._policy_snapshot()) != self._access

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import exit_codes
-from daecore.classifier_inputs import input_digest, memory_input
+from daecore.classifier.inputs import input_digest, memory_input
 from daecore.cli.commands.memory import reclassify
 from daecore.daemon.labeler import labeling_lease
 from daecore.memory.store import MemoryStore

@@ -1,5 +1,5 @@
 """Explicit label-table fixtures; remembering text never supplies classifier output."""
-from daecore.classifier_inputs import input_digest, memory_input
+from daecore.classifier.inputs import input_digest, memory_input
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.memory.canonical.database import StoredLabel
 from daecore.time_utils import utc_now
@@ -20,7 +20,7 @@ def label(*types, posteriors=None, classifier_version=None, tau_version='test-ta
 
 def put_label(store, record_or_digest, value, *, contract=CONTRACT):
     """Populate derived data for an explicitly installed test classifier."""
-    from daecore.classifier_installation import publish_installation, read_installation
+    from daecore.classifier.installation import publish_installation, read_installation
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 

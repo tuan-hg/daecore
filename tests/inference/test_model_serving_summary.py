@@ -20,7 +20,7 @@ from daecore.model_ids import CLASSIFIER_MODEL_ID, EMBEDDER_MODEL_ID, RERANKER_M
 @pytest.fixture(autouse=True)
 def installed_classifier(configuration_authority):
     """Setup installs the optional classifier by default."""
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(True)
 
@@ -108,7 +108,7 @@ def test_missing_classifier_is_a_documented_degradation():
 
 
 def test_an_uninstalled_classifier_is_neither_listed_nor_a_degradation():
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(False)
     summary = _summary('ready', 'ready', 'missing')

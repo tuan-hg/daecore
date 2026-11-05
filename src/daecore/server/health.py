@@ -409,7 +409,7 @@ def _model_residency(serving) -> dict:
         _classifier_resident = serving.classifier_resident
     except Exception:  # noqa: BLE001 — /health must stay serializable if state is broken
         _embedder_resident = _reranker_resident = _searcher_resident = _classifier_resident = False
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
 
     return {
         'embedder': _embedder_resident,

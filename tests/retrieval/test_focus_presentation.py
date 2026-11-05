@@ -7,17 +7,13 @@ from types import SimpleNamespace
 import pytest
 from pydantic import TypeAdapter
 
-from daecore.classifier_inputs import input_digest
+from daecore.classifier.inputs import input_digest
+from daecore.classifier.labels import FOCUS_VALUES, strict_roles
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.memory.canonical.database import StoredLabel
 from daecore.memory.read_facts import note_facts
 from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES, compose_context_bundle
-from daecore.retrieval.presentation import (
-    FOCUS_VALUES,
-    PresentedEvidence,
-    focus_map,
-    strict_roles,
-)
+from daecore.retrieval.presentation import PresentedEvidence, focus_map
 from daecore.server.packets import RECALL_METADATA_TARGET_BYTES, recall_packet, serialized_size
 from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown

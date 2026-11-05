@@ -47,7 +47,7 @@ def _chunk(content: str) -> dict:
 
 
 def test_restage_refreshes_group_digest_and_date_without_replacing_the_row(tmp_path: Path) -> None:
-    from daecore.classifier_inputs import input_digest
+    from daecore.classifier.inputs import input_digest
 
     conn = _candidate(tmp_path / 'candidate.db')
     try:

@@ -70,7 +70,7 @@ def cmd_reclassify(args) -> int:
         return exit_codes.FAILED
 
     try:
-        from daecore.classifier_installation import installed
+        from daecore.classifier.installation import installed
 
         if not installed():
             return refuse('Classifier is not installed',

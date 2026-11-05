@@ -91,8 +91,8 @@ def remember(
     surface as support flags. Then compare the reply's `related_memories` and
     any `near_duplicate` notice: if one states the same fact, merge them with
     `correct_memory`; neither establishes duplication by itself.
-    Daecore classifies saved text and manages
-    lifecycle; no type tags or calls made just to earn credit are needed.
+    Daecore manages
+    lifecycle; no calls made just to earn credit are needed.
 
     Arguments: `content` (required): at most 200 KiB of free-form prose
     leading with the claim, then who it concerns, why, any limiting
@@ -280,7 +280,7 @@ def update_citations(
     including after a `support` flag from recall, browse, inspect or health.
     Not for wrong text (`correct_memory`), or imported and document
     evidence, which changes at its source. It edits links only; the
-    body, creator, classification, lifecycle and notes stay as they were.
+    body, creator, lifecycle and notes stay as they were.
 
     Effective use: read the memory's claim, unless already reviewed, and the
     cited source first; indexed targets are snapshots, not a live check. If

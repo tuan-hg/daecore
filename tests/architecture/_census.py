@@ -711,7 +711,7 @@ def version_identity_literals() -> dict[str, tuple[str, ...]]:
 # this same set.
 ROOT_LEAVES = frozenset({
     '_durable_file', '_error_mode', '_exclusive_lock', '_version', 'artifact_observation',
-    'chunk_identity', 'classifier_facets', 'classifier_inputs', 'cpu_capacity', 'daemon_lock', 'document_formats',
+    'chunk_identity', 'cpu_capacity', 'daemon_lock', 'document_formats',
     'digests', 'disk_capacity', 'documents', 'envconf', 'evidence_identity', 'exception_text', 'exit_codes', 'file_hash', 'file_probe', 'file_read',
     'filesystem_walk', 'input_budget', 'source_capture',
     'health_readiness', 'held_lock', 'ignore_policy', 'json_records', 'lifecycle_gate', 'live_output', 'local_zone',

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from daecore.classifier_installation import (
+from daecore.classifier.installation import (
     ClassifierInstallation,
     ClassifierInstallationError,
     installed,
@@ -53,7 +53,7 @@ def test_malformed_record_never_becomes_a_default_choice(home, value):
 
 
 def test_pending_removal_cannot_be_cleared_by_preparation_or_overwritten_by_install(home):
-    from daecore.classifier_installation import complete_cleanup
+    from daecore.classifier.installation import complete_cleanup
 
     with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
         publish_installation(True)

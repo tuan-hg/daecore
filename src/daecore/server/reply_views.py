@@ -15,11 +15,11 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 
+from daecore.classifier.labels import evidence_roles
 from daecore.evidence_dates import passage_basis
 from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS, NAME_SUPPORT_TIME_PATHS
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS, MemoryDecisionFacts
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
-from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reply_contracts import (
     BROWSE_DETAIL,
     ENVELOPE_FIELDS,

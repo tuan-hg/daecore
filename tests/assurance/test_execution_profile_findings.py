@@ -123,7 +123,7 @@ def test_suspect_profile_is_a_distinct_warning(tmp_path, monkeypatch) -> None:
 
 
 def test_classifier_health_derives_from_ledger_without_mutating_profile(tmp_path, monkeypatch, configuration_authority):
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     profile = _seed_profile(tmp_path, monkeypatch, profile_id='cuda-hybrid.r3')
     # Classifier faults count only against an installed classifier.

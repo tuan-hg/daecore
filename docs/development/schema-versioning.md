@@ -89,7 +89,7 @@ than duplicate version columns; independently exported evaluation records keep
 the geometry identity needed by their own readers.
 
 Corpus rows carry the SHA-256 digest of their exact logical-section input,
-assembled by [classifier_inputs.py](../../src/daecore/classifier_inputs.py).
+assembled by [classifier/inputs.py](../../src/daecore/classifier/inputs.py).
 Overflow parents and their passages copy that digest from the canonical unit.
 Labels and their inference contract belong to the canonical store's derived
 label table, outside the index and its build identity. A change to input assembly

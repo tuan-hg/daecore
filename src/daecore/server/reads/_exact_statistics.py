@@ -8,18 +8,22 @@ from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
+from daecore.classifier.facets import CLASSIFIER_LABELS
+from daecore.classifier.labels import (
+    label_expressions,
+    scored_sql,
+    strict_labels,
+    strong_facet_sql,
+    strong_facets,
+)
 from daecore.memory.filtering import (
     EVENT_TYPE_ACTION,
-    FACETS,
     NOTE_ACTION,
     Filters,
-    label_expressions,
     note_field,
     note_rows,
     plain_filter,
     requires_labels,
-    scored_sql,
-    strong_facet_sql,
 )
 from daecore.memory.records.schema import workspace_origins
 from daecore.server.reads.pagination import (
@@ -69,7 +73,6 @@ class _MemoryFactProjection:
 
     def project(self, row):
         from daecore.memory.records.schema import revision_is_current
-        from daecore.retrieval.presentation import strong_facets
 
         owned = str(row['origin']) == 'authored'
         current = revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
@@ -204,9 +207,7 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
     # The strict cut of the same occurrences in one pass: one count per
     # label, and the occurrences the current classifier never scored
     # under a null label.
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    labels = (*CLASSIFIER_BUNDLE.contract_tau, 'observation')
+    labels = strict_labels()
     counters: list[str] = []
     counter_params: list[Any] = []
     for facet in labels:
@@ -322,7 +323,7 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
         expressions['label'] = 'loose.value'
     if 'strict_label' in dimensions:
         labels = []
-        for facet in FACETS:
+        for facet in CLASSIFIER_LABELS:
             strong, strong_params = strong_facet_sql(facet, **label_expressions())
             labels.append(f"CASE WHEN {strong} THEN '{facet}' END")
             join_params.extend(strong_params)

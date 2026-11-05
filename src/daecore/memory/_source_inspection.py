@@ -5,12 +5,9 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
+from daecore.classifier.labels import label_payload
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY, passage_basis, source_date
-from daecore.memory._inspection_contract import (
-    DocumentTextUnavailable,
-    StaleEvidenceReference,
-    label_payload,
-)
+from daecore.memory._inspection_contract import DocumentTextUnavailable, StaleEvidenceReference
 from daecore.memory.records.coordinates import governance as _governance
 from daecore.storage.database import DB_ERRORS, is_database_interruption
 from daecore.time_utils import format_time

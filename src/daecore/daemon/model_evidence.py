@@ -115,7 +115,7 @@ def model_fingerprint(config, record, gpu_detail) -> str | None:
     code the check runs, the packages and interpreter it runs on, the
     execution profile and the GPU. ``None`` when the preparation source is
     absent, so nothing can show that the code is unchanged."""
-    from daecore.classifier_installation import requested_for_preparation
+    from daecore.classifier.installation import requested_for_preparation
 
     model_code = _model_code()
     if model_code is None:

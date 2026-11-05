@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.classifier_facets import CLASSIFIER_FACETS as FACETS
+from daecore.classifier.facets import CLASSIFIER_FACETS as FACETS
 from daecore.inference.roles.classifier_artifacts import (
     resolve_artifact_contract,
     validate_onnx_session_geometry,

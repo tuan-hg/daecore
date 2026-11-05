@@ -68,7 +68,7 @@ def test_destination_with_only_retrieval_history_still_counts_as_empty(homes) ->
 def test_labels_never_travel_and_a_destination_holding_only_labels_counts_as_empty(homes) -> None:
     from contextlib import closing
 
-    from daecore.classifier_inputs import input_digest, memory_input
+    from daecore.classifier.inputs import input_digest, memory_input
     from daecore.config import load_config
     from daecore.memory.store import MemoryStore
     from tests._helpers.labels import CONTRACT, label, put_label

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore import file_probe
-from daecore.classifier_facets import CLASSIFIER_FACETS as FACETS
+from daecore.classifier.facets import CLASSIFIER_FACETS as FACETS
 from daecore.digests import is_sha256
 from daecore.file_hash import sha256_file
 from daecore.inference.batch_geometry import RealizationGeometry

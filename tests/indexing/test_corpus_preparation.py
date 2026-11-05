@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.classifier_inputs import input_digest, section_input
+from daecore.classifier.inputs import input_digest, section_input
 from daecore.retrieval.build import source as build_source
 from daecore.retrieval.build.source import group_logical_sections
 from daecore.retrieval.corpus_date import DATED_IN_DOCUMENT, parse_frontmatter

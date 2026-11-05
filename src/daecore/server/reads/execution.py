@@ -507,7 +507,7 @@ def _selected_labels(items) -> dict:
     digests = [item['classifier_input_digest'] for item in items if item.get('classifier_input_digest')]
     if not digests:
         return {}
-    from daecore.inference.roles.classifier import current_contract
+    from daecore.classifier.labels import current_contract
 
     try:
         contract = current_contract()
@@ -666,7 +666,7 @@ def _source_readers(kind: EvidenceKind, readers: ExitStack) -> _InspectionReader
     if kind is EvidenceKind.CORPUS:
         # Corpus labels share the canonical store. An unavailable label
         # store leaves these display fields unknown; the passage still reads.
-        from daecore.inference.roles.classifier import current_contract
+        from daecore.classifier.labels import current_contract
 
         if current_contract() is not None:
             try:

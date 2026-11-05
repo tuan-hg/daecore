@@ -9,10 +9,11 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 from daecore import read_posture
+from daecore.classifier.agent_contract import FocusArgument
+from daecore.classifier.labels import DEFAULT_FOCUS, FOCUS_VALUES
 
 # mcp is bound before tools is imported
 from daecore.memory.filtering import ID_PREFIXES
-from daecore.retrieval.presentation import FOCUS_PROFILES
 from daecore.server.attribution import extract_agent_attribution
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
@@ -28,7 +29,7 @@ from daecore.server.reads.clamps import validate_query
 from daecore.server.rendering import reply_view
 from daecore.server.scoping import resolve_request_workspace
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import Focus, IdPrefix, Workspaces
+from daecore.server.tools._arguments import IdPrefix, Workspaces
 
 # Codes a caller can act on by retrying (after restarting without a cursor,
 # or once the busy reader frees up); validation and refusals are final.
@@ -156,16 +157,7 @@ def recall(
         'limit chosen?"; a longer one is refused. Include a known condition when it changes the answer; avoid '
         'speculative alternatives or long lists of terms.'
     ))],
-    focus: Annotated[Focus, Field(description=(
-        'Presentation only: changes neither the ranking nor source wording, so do not repeat a '
-        'query under other focuses. `general` (default) or one of `decision`, `constraint`, `mechanism`, '
-        "`procedure`, `trap`. Each item's `labels` come from the classifier, strongest first: "
-        '`observation` when none applies, null when the current classifier has not scored it (unknown, '
-        "not absent). A focus adds `focus_strength`, its label's stored score, where the classifier's "
-        'broader label names the focus; without that label in `labels` it is a possible match. A label marks '
-        'what a passage does, not that it is true or complete. How to read each: '
-        + ' '.join(f'`{name}`: {profile["guide"]}' for name, profile in FOCUS_PROFILES.items())
-    ))] = 'general',
+    focus: FocusArgument = 'general',
     workspaces: Workspaces = 'current',
     id_prefix: Annotated[Sequence[IdPrefix], Field(description=(
         'Distinct kinds to search and rank, by the id prefix items carry (default all three): `mem_` owned '
@@ -205,8 +197,6 @@ def recall(
     searched in every workspace. `id_prefix` (default all three): `mem_`,
     `imp_`, `corp_`. `recorded_from`, `recorded_to` (default none): inclusive
     YYYY-MM-DD local days; undated passages fall outside a range.
-    `focus` (default `general`) changes only how items are presented, never
-    their ranking or wording, so never repeat a query under another focus.
     There is no size or limit argument.
 
     Reading the reply: items 1 to 10 arrive whole and 11 to 20 as excerpts
@@ -250,7 +240,6 @@ def recall(
     """
 
     from daecore.observability import query_log
-    from daecore.retrieval.context_composer import DEFAULT_FOCUS, FOCUS_VALUES
 
     t0 = time.perf_counter()
     try:

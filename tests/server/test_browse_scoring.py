@@ -5,11 +5,11 @@ import json
 
 import pytest
 
-from daecore.classifier_inputs import input_digest
+from daecore.classifier.inputs import input_digest
+from daecore.classifier.labels import strong_facets
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.filtering import compile_filters
-from daecore.retrieval.presentation import strong_facets
 from daecore.server.reads.exact import fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.labels import CONTRACT

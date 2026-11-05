@@ -13,4 +13,6 @@ CLASSIFIER_FACETS: tuple[str, ...] = (
     "procedure",
 )
 
-__all__ = ["CLASSIFIER_FACETS"]
+CLASSIFIER_LABELS: tuple[str, ...] = (*CLASSIFIER_FACETS, "observation")
+
+__all__ = ["CLASSIFIER_FACETS", "CLASSIFIER_LABELS"]

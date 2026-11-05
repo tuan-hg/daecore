@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.classifier.labels import FOCUS_VALUES
 from daecore.retrieval import context_composer as composer
-from daecore.retrieval.presentation import FOCUS_VALUES, evidence_reference
+from daecore.retrieval.presentation import evidence_reference
 from daecore.server import packet_contracts
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION

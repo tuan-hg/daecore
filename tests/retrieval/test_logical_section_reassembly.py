@@ -30,7 +30,7 @@ def test_two_split_incident_records_under_one_heading_stay_independent(tmp_path)
 
 
 def test_split_record_identity_survives_edits_elsewhere_and_repeats_share_one_input(tmp_path):
-    from daecore.classifier_inputs import input_digest, section_input
+    from daecore.classifier.inputs import input_digest, section_input
     from daecore.parsers.builtin import parse_dated_incidents
     from daecore.retrieval.build.source import prepare_corpus_chunks
 

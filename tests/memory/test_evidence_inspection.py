@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.classifier_inputs import input_digest
+from daecore.classifier.inputs import input_digest
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.evidence_inspection import (
     InspectionOptions,
@@ -28,7 +28,7 @@ _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 @pytest.fixture(autouse=True)
 def staged_classifier(monkeypatch, configuration_authority):
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(True)
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)

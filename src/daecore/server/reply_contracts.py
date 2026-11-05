@@ -114,21 +114,6 @@ def public_schema_names(schema: dict) -> dict:
     return schema
 
 
-# Only these structural fields belong to the optional classifier. The same
-# paths govern rendering and public schemas; opaque retained data is untouched.
-_CLASSIFIED_ITEMS = tuple((field, '[]', name) for field in ('items', 'pending')
-                          for name in ('roles', 'focus_strength', 'classification'))
-CLASSIFIER_ONLY_PATHS = {
-    tool: (*_CLASSIFIED_ITEMS, ('record_facts', '[]', 'classification'))
-    for tool in ('recall', 'recent_context', 'browse')
-} | {
-    'inspect': (('roles',), ('scores',), ('classification',)),
-    'fetch_stats': (('classification',), ('labels',)),
-    'health': (('models', 'classifier'),),
-}
-CLASSIFIER_ONLY_SECTIONS = frozenset({'classification', 'labels', 'scores'})
-
-
 def omit_fields(value, paths):
     """Copy only the named structural paths, leaving opaque values alone."""
     def remove(node, path):

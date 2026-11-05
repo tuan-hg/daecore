@@ -593,7 +593,7 @@ def annotate_memory(
     new `note_revision`, and `active_notes`; an acknowledgment or its
     withdrawal instead counts the memory's names `still_flagged` and leaves
     `memory_revision` unchanged. Notes leave the memory's body,
-    lifecycle, tier, classification and ranking unchanged; recall shows a
+    lifecycle, tier and ranking unchanged; recall shows a
     bounded preview and inspect every note. An identical retry within an hour
     replays the committed result (`retry.replayed`); an acknowledgment or its
     withdrawal sets the names' state and runs again instead.

@@ -20,7 +20,7 @@ def index(tmp_path):
 
 
 def _projected_chunk(path, text, *, heading='Heading'):
-    from daecore.classifier_inputs import input_digest
+    from daecore.classifier.inputs import input_digest
 
     chunks = [{
         'source': 'documents', 'source_path': path, 'section_path': heading,
@@ -272,7 +272,7 @@ def test_eligibility_projection_tracks_updates_and_rollback(index, assignment, p
 
 
 def test_input_digest_changes_do_not_change_search_eligibility_or_vectors(index):
-    from daecore.classifier_inputs import input_digest
+    from daecore.classifier.inputs import input_digest
     from daecore.storage.index.search_atoms import search_integrity_faults
 
     _put(index, 'a.md', 'anchor content')

@@ -157,7 +157,7 @@ def effective_suspect(
         for scope, marker in (active.record.suspect or {}).items()
         if scope not in scopes
     } if active.record is not None else {}
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
 
     if not installed(home):
         return markers or None
@@ -197,7 +197,7 @@ def status_snapshot(
     ``include_live=False`` drops the process-local breaker block for callers
     outside the daemon, whose breaker history is not the serving truth.
     """
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
 
     classifier_installed = installed(home)
     active = active_profile(home)

@@ -43,7 +43,7 @@ def project_chunks(
 ) -> list[dict[str, Any]]:
     """Stamp the full projection identity the way the indexer does."""
 
-    from daecore.classifier_inputs import input_digest, section_input
+    from daecore.classifier.inputs import input_digest, section_input
     from daecore.config import SourceConfig
     from daecore.retrieval.build.source import group_logical_sections
     from daecore.retrieval.projection import CorpusProjector

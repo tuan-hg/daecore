@@ -11,7 +11,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from daecore import classifier_installation, exit_codes, term
+from daecore import exit_codes, term
+from daecore.classifier import installation
 
 
 def label_count(config) -> int:
@@ -31,7 +32,7 @@ def reconcile_absence(config):
     from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
-    state = classifier_installation.read_installation()
+    state = installation.read_installation()
     if state.installed:
         return 0, None
     removed = 0
@@ -51,7 +52,7 @@ def reconcile_absence(config):
         cache = collect_model_cache(runtime_targets=lease_runtime_targets, grace_seconds=0,
                                     only_bundles=frozenset({family}))
         if not cache.errors:
-            classifier_installation.complete_cleanup(state.generation)
+            installation.complete_cleanup(state.generation)
     return removed, cache
 
 
@@ -135,9 +136,9 @@ def configure_classifier(action: str, *, assume_yes: bool = False, no_restart: b
             reconcile_absence(config)
             term.step('info', 'Preparing the classifier', detail='downloading, verifying and probing', stream=sys.stdout)
             prepare_classifier()
-            classifier_installation.publish_installation(True)
+            installation.publish_installation(True)
         else:
-            classifier_installation.publish_installation(False, cleanup_pending=True)
+            installation.publish_installation(False, cleanup_pending=True)
             removed, cache = reconcile_absence(config)
             term.step('ok', 'Classifier removed', detail=f'{removed} derived labels removed', stream=sys.stdout)
             if cache is not None:

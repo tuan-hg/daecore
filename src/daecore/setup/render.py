@@ -89,7 +89,7 @@ def build_render_params(
     rendered into every Daecore tool block in the Codex config.toml
     template. Omitted values use `SetupConfig`'s catalogue defaults.
     """
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
 
     features = features if features is not None else AgentFeatures(classifier_installed=installed())
     python = _mcp_python_executable(sys.executable)

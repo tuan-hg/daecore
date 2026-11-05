@@ -482,7 +482,7 @@ class ServingContext:
                 except BaseException:
                     worker_database.close()
                     raise
-            from daecore.classifier_installation import installed
+            from daecore.classifier.installation import installed
 
             if prepare and installed() and self._labeler is None:
                 # The labeler plans on its own connection and commits through the store.

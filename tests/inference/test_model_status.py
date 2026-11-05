@@ -73,7 +73,7 @@ def _fake_download(contents: dict[str, bytes]):
 
 @pytest.mark.parametrize('installed', [False, True])
 def test_status_is_offline_and_mutation_free(model_home, config, monkeypatch, configuration_authority, installed) -> None:
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(installed)
     _providers(monkeypatch, ('CPUExecutionProvider',))

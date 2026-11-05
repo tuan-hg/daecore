@@ -10,15 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.classifier_inputs import input_digest
-from daecore.memory.evidence_inspection import (
-    InspectionOptions,
-    classification_state,
-    inspect_evidence,
-)
+from daecore.classifier.inputs import input_digest
+from daecore.classifier.labels import attach_label, classification_state, evidence_roles
+from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.filtering import FilterError, compile_filters, label_filter_sql
 from daecore.retrieval.context_composer import compose_context_bundle
-from daecore.retrieval.presentation import attach_label, evidence_roles
 from daecore.server.reads.browse import browse_request
 from daecore.server.reads.exact import PageLimits, continuation_for, fetch_stats, read_exact_page
 from daecore.server.reads.pagination import PageError

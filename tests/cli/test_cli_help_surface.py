@@ -104,7 +104,7 @@ def test_internal_commands_never_appear_in_typo_suggestions() -> None:
 
 @pytest.mark.parametrize('installed', [False, True])
 def test_default_memory_help_lists_every_operator_subcommand(configuration_authority, installed) -> None:
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(installed)
     result = _run_cli('memory', '--help')
@@ -178,7 +178,7 @@ def test_help_reaches_the_delegated_setup_parser():
 
 @pytest.mark.parametrize('installed', [False, True])
 def test_search_focus_and_suggestions_follow_the_selected_classifier(configuration_authority, installed):
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(installed)
     result = _run_cli('search', '--help')

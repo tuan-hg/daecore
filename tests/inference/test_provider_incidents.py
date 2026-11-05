@@ -32,7 +32,7 @@ CAMPAIGN_BATCHES = 25
 
 def _install_classifier(home) -> None:
     """Record the classifier as installed in ``home``; its circuits show only then."""
-    from daecore.classifier_installation import INSTALLATION_SCHEMA_VERSION
+    from daecore.classifier.installation import INSTALLATION_SCHEMA_VERSION
 
     record = {'schema': INSTALLATION_SCHEMA_VERSION, 'installed': True, 'generation': 1, 'cleanup_pending': False}
     (home / 'classifier-installation.json').write_text(json.dumps(record), encoding='utf-8')

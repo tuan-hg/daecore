@@ -378,7 +378,7 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = True):
         metavar='REF',
         help='Inspect one exact mem_, imp_ or corp_ result, or a doc_ file or heading',
     )
-    from daecore.retrieval.presentation import FOCUS_VALUES
+    from daecore.classifier.labels import FOCUS_VALUES
     if classifier_installed:
         search_p.add_argument('--focus', choices=FOCUS_VALUES, default=None, help='Highlight a role without changing result order')
     search_scope = search_p.add_mutually_exclusive_group()

@@ -347,7 +347,7 @@ def preparation_plan(config, *, classifier_requested: bool | None = None) -> Pre
     install never re-streams every bundle; the staging engine re-proves
     under its lock before fetching anything.
     """
-    from daecore.classifier_installation import requested_for_preparation
+    from daecore.classifier.installation import requested_for_preparation
     from daecore.inference.model_status import model_role_statuses
     from daecore.paths import models_home
 
@@ -408,7 +408,7 @@ def prepare_models(config, *, observe=None, collect, classifier_requested: bool 
     recorded. Collection must know the runtimes that runtime custody selects,
     which loading code never imports, so every caller supplies it already
     bound."""
-    from daecore.classifier_installation import publish_installation, requested_for_preparation
+    from daecore.classifier.installation import publish_installation, requested_for_preparation
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     from daecore.private_files import ControlCustodyError, custody_refusal
     from daecore.storage.index import model_policy
@@ -558,7 +558,7 @@ def lease_prepared_models(config) -> bool:
     from daecore.inference.model.cache import record_runtime_lease
 
     bundles = _role_bundles(str(config.embedder_model), str(config.reranker_model))
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
 
     if not installed():
         bundles = bundles[:2]

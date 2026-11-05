@@ -349,7 +349,7 @@ def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureComm
             present_placeholders = ','.join('?' for _ in present_batch)
             # Labels describe the erased text itself. Identical text kept
             # elsewhere only becomes owed again and is labeled anew.
-            from daecore.classifier_inputs import input_digest, memory_input
+            from daecore.classifier.inputs import input_digest, memory_input
 
             erased_inputs = []
             unknown_input = False

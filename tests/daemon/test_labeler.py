@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.classifier_inputs import input_digest, memory_input
+from daecore.classifier.inputs import input_digest, memory_input
 from daecore.daemon.labeler import Labeler, LabelingDeferred, LabelingUnavailable, labeling_lease
 from daecore.inference.execution import AcceleratorError
 from daecore.memory.records.authorship import MemoryAuthor

@@ -401,7 +401,7 @@ def test_skipped_models_do_not_resolve_or_record_a_profile(
 
 
 def test_initial_setup_can_omit_classifier_without_a_config_setting(apply_install_plan):
-    from daecore.classifier_installation import read_installation
+    from daecore.classifier.installation import read_installation
 
     plan, result = apply_install_plan(without_classifier=True)
     assert result.exit_code == 0
@@ -411,7 +411,7 @@ def test_initial_setup_can_omit_classifier_without_a_config_setting(apply_instal
 
 
 def test_setup_omission_refuses_to_remove_an_already_installed_classifier(install_project, install_commands):
-    from daecore.classifier_installation import publish_installation, read_installation
+    from daecore.classifier.installation import publish_installation, read_installation
     from daecore.setup.bootstrap.types import InstallPreparationError
 
     previous = publish_installation(True)

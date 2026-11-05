@@ -9,7 +9,7 @@ from tests._helpers.serving_index import create_index
 
 @pytest.mark.parametrize('installed', [False, True])
 def test_health_distinguishes_open_resources_from_completed_recall_warmup(health, monkeypatch, configuration_authority, installed):
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(installed)
     from daecore.inference import profile, providers

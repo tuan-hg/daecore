@@ -400,7 +400,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility=None, disposition='source-sync',
         test_owner=None, rows={
-            'src/daecore/classifier_installation.py:INSTALLATION_SCHEMA_VERSION':
+            'src/daecore/classifier/installation.py:INSTALLATION_SCHEMA_VERSION':
                 'inference.classifier-installation',
             'src/daecore/daemon/sync_policy.py:SYNC_POLICY_SCHEMA_VERSION':
                 'daemon.sync-policy',

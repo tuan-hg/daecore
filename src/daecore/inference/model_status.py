@@ -244,7 +244,7 @@ def model_role_statuses(
     (the preparation plan's pre-transfer disclosure). Doctor keeps the
     hash-exact default.
     """
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
 
     classifier_installed = installed() if classifier_installed is None else classifier_installed
     kw = {"trust_persisted_stamp": trust_persisted_stamp}
@@ -374,7 +374,7 @@ def serving_summary(config=None) -> ServingSummary:
 
     embedder = _quick_role_state("embedder", _embed_bundle)
     reranker = _quick_reranker_state(reranker_model)
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
 
     roles = (replace(embedder, model_id=embedder_model), replace(reranker, model_id=reranker_model))
     if installed():
@@ -408,7 +408,7 @@ def models_staging_in_progress() -> bool:
     exactly the waits its consumers (the MCP staging notice) exist to
     explain. Cheap when idle: a bundle without a staging sibling on disk is
     answered from one stat."""
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
     from daecore.inference.model.assets import model_stage_in_progress
     from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
     from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE

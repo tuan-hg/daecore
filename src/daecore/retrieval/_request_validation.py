@@ -28,7 +28,7 @@ def absolute_cwd(value: object) -> str | None:
 
 def normalize_request(request) -> None:
     """Normalize the admitted request without changing validation priority."""
-    from daecore.retrieval.presentation import FOCUS_VALUES
+    from daecore.classifier.labels import FOCUS_VALUES
 
     _recorded_days(request)
     if request.mode not in ('search', 'inspect'):

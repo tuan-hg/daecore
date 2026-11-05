@@ -251,7 +251,7 @@ def _sync_policy():
 
 
 def _installation():
-    from daecore.classifier_installation import installation_path, publish_installation
+    from daecore.classifier.installation import installation_path, publish_installation
 
     publish_installation(True)
     return installation_path(), 'schema'

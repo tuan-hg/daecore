@@ -4,13 +4,13 @@ import json
 
 import pytest
 
+from daecore.classifier.labels import FOCUS_VALUES
 from daecore.memory.canonical.reference_cleanup import scrub_record_fields
 from daecore.memory.read_facts import note_facts
 from daecore.memory.records.annotations import MORE_NOTES_HINT
 from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
 from daecore.memory.search import MemorySearchHit
 from daecore.retrieval import context_composer as composer
-from daecore.retrieval.presentation import FOCUS_VALUES
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import corr_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION

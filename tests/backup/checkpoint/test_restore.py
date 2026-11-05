@@ -78,7 +78,7 @@ def test_restore_drops_the_checkpoints_labels_and_leaves_the_checkpoint_unchange
     monkeypatch,
 ) -> None:
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.classifier_inputs import input_digest, memory_input
+    from daecore.classifier.inputs import input_digest, memory_input
     from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.security.key_material import derive_project_key
     from tests._helpers.labels import CONTRACT, label, put_label

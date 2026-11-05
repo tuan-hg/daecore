@@ -560,7 +560,7 @@ class TestTiers:
 
 
 def test_load_default_passes_the_role(monkeypatch, tmp_path, configuration_authority):
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(True)
     captured = {}

@@ -11,7 +11,8 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from daecore.classifier_inputs import input_digest, memory_input
+from daecore.classifier.inputs import input_digest, memory_input
+from daecore.classifier.labels import DEFAULT_FOCUS, FOCUS_PROFILES, FOCUS_VALUES, attach_label
 from daecore.memory.correction import first_recorded_at
 from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.records.annotations import annotation_previews
@@ -24,14 +25,7 @@ from daecore.memory.records.origin_rights import (
 )
 from daecore.memory.search import MemorySearchHit
 from daecore.observability.timings import stage
-from daecore.retrieval.presentation import (
-    DEFAULT_FOCUS,
-    FOCUS_PROFILES,
-    FOCUS_VALUES,
-    attach_label,
-    focus_map,
-    present_evidence,
-)
+from daecore.retrieval.presentation import focus_map, present_evidence
 from daecore.time_utils import Calendar
 
 # The MCP adapter owns the final 40,000-byte delivery bound, including the

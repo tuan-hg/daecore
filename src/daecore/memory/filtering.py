@@ -7,7 +7,8 @@ from datetime import date
 from types import MappingProxyType
 from typing import Any
 
-from daecore.classifier_facets import CLASSIFIER_FACETS
+from daecore.classifier.facets import CLASSIFIER_LABELS
+from daecore.classifier.labels import label_expressions, scored_sql, strong_facet_sql
 from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.memory.records.authoring import model_key, model_key_sql
 from daecore.storage.index.text_match import CompiledQuery, QueryError, QueryLimits, compile_query
@@ -30,7 +31,6 @@ ID_PREFIXES = ('mem_', 'imp_', 'corp_')
 
 STATES = ('current', 'retired', 'all')
 
-FACETS = (*CLASSIFIER_FACETS, 'observation')
 
 LIFECYCLES = ('active', 'dormant')
 
@@ -58,8 +58,6 @@ _FILTER_KEYS = frozenset({
     'recorded_from', 'recorded_to', 'label', 'strict', 'scored', 'lifecycle', 'tier', 'origin_workspace',
     'contains', 'match', 'links',
 })
-# Selectors answered by the optional classifier; they never decide erasure membership.
-CLASSIFIER_FILTER_KEYS = frozenset({'label', 'strict', 'scored'})
 
 _ATTRIBUTION_KEYS = frozenset({'client', 'model'})
 
@@ -273,8 +271,8 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
                 values[key] = bound
                 public[key] = raw[key]
     if 'label' in raw:
-        if raw['label'] not in FACETS:
-            raise FilterError('invalid_filter', 'label must be one of ' + ', '.join(FACETS))
+        if raw['label'] not in CLASSIFIER_LABELS:
+            raise FilterError('invalid_filter', 'label must be one of ' + ', '.join(CLASSIFIER_LABELS))
         values['label'] = raw['label']
         public['label'] = raw['label']
     if 'strict' in raw:
@@ -349,47 +347,6 @@ def plain_filter(value):
     if isinstance(value, tuple):
         return [plain_filter(item) for item in value]
     return value
-
-
-def scored_sql(*, version_expr: str, tau_expr: str, posterior_expr, posterior_type_expr) -> tuple[str, list[Any]]:
-    """SQL for complete numeric scores on a current-contract label.
-
-    The caller first selects the full inference contract. These checks keep
-    the SQL cut consistent with ``strong_facets`` on the displayed scores.
-    Never null, so its negation selects exactly the rows it excludes.
-    """
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    # json_type preserves the distinction between numbers and JSON booleans,
-    # which json_extract alone loses. The inclusive range excludes nonfinite
-    # values; COALESCE makes missing scores false even under NOT.
-    qualified = ' AND '.join(
-        f"({posterior_type_expr(role)} IN ('integer', 'real') AND {posterior_expr(role)} BETWEEN 0 AND 1)"
-        for role in CLASSIFIER_BUNDLE.contract_tau
-    )
-    return (
-        f"COALESCE(({version_expr} = ? AND typeof({tau_expr}) = 'text' AND {tau_expr} <> '' AND {qualified}), 0)",
-        [CLASSIFIER_BUNDLE.classifier_version],
-    )
-
-
-def strong_facet_sql(
-    facet: str, *, version_expr: str, tau_expr: str, posterior_expr, posterior_type_expr,
-) -> tuple[str, list[Any]]:
-    """SQL for the contract cut of one facet over a scored row.
-
-    ``observation`` is a scored row that clears no facet.
-    ``posterior_expr(role)`` renders one stored posterior.
-    """
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    thresholds = CLASSIFIER_BUNDLE.contract_tau
-    scored, params = scored_sql(version_expr=version_expr, tau_expr=tau_expr, posterior_expr=posterior_expr,
-                                 posterior_type_expr=posterior_type_expr)
-    if facet == 'observation':
-        clears = ' OR '.join(f'{posterior_expr(role)} >= ?' for role in thresholds)
-        return f'({scored} AND NOT ({clears}))', [*params, *thresholds.values()]
-    return f'({scored} AND {posterior_expr(facet)} >= ?)', [*params, thresholds[facet]]
 
 
 LINK_TYPES = ('cites', 'links_to', 'replaced_by', 'any')
@@ -495,16 +452,6 @@ def _attribution_sql(field: str, predicate: dict[str, Any]) -> tuple[list[str], 
 def requires_labels(filters: Filters) -> bool:
     """Whether answering this explicit filter requires readable classifier labels."""
     return filters.label is not None or filters.scored is not None or 'strict' in filters.public
-
-
-def label_expressions(alias: str = 'label') -> dict:
-    """The score columns of a label already selected under the current contract."""
-    return {
-        'version_expr': f'{alias}.classifier_version',
-        'tau_expr': f'{alias}.tau_version',
-        'posterior_expr': lambda role: f"json_extract({alias}.posteriors, '$.{role}')",
-        'posterior_type_expr': lambda role: f"json_type({alias}.posteriors, '$.{role}')",
-    }
 
 
 def label_filter_sql(filters: Filters, *, input_expr: str, contract: str | None,

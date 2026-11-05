@@ -49,7 +49,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from daecore import exception_text
-from daecore.classifier_facets import CLASSIFIER_FACETS
+from daecore.classifier.facets import CLASSIFIER_FACETS
 from daecore.file_hash import sha256_file
 from daecore.inference.batch_geometry import (
     SessionGeometry,
@@ -78,7 +78,7 @@ from daecore.inference.sessions.provider_faults import (
 )
 from daecore.relay_support.diagnostics import stderr_note
 
-# The asserted facets (single taxonomy source: daecore/classifier_facets.py), in
+# The asserted facets (single taxonomy source: daecore/classifier/facets.py), in
 # instrument order. `observation` is the residual stamp when nothing clears
 # its threshold — general pool, never routed.
 FACETS: tuple[str, ...] = CLASSIFIER_FACETS
@@ -1052,7 +1052,7 @@ def current_contract() -> str | None:
     Readers use it to find the labels that still describe a text. It reads
     the bundle's metadata and records nothing, unlike :func:`load_default`.
     """
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
 
     if not installed():
         return None
@@ -1106,7 +1106,7 @@ def load_default(
     `role`. The role also selects the incident circuits and fallback tiers the
     instance answers to. Each call returns an independent instance with its
     own session and release boundary."""
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
 
     if not installed():
         return None

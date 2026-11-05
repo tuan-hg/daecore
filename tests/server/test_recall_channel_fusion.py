@@ -1078,7 +1078,7 @@ def test_recent_context_public_tool_uses_current_scope_and_never_runs_models(fus
 
 
 def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fused_recall, monkeypatch):
-    from daecore.retrieval.presentation import FOCUS_VALUES
+    from daecore.classifier.labels import FOCUS_VALUES
 
     srv, reranker = fused_recall()
     embeddings = []

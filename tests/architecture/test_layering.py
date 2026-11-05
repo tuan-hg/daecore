@@ -71,7 +71,6 @@ ALLOWED: dict[str, set[str]] = {
     # Shared root helpers that reach managed work are not leaves. Every
     # module-level caller declares the dependency below.
     "(root):corpus_pause": {"_atomic_file"},
-    "(root):classifier_installation": {"_atomic_file"},
     # The installer runs uv without a console window and reports its output.
     "(root):package_install": {"subprocesses"},
     # Source-wheel provenance is shared by update and the evaluation freezer.
@@ -124,6 +123,9 @@ ALLOWED: dict[str, set[str]] = {
         "transfer",
         "workspace",
     },
+    # The capability sits below everything that reads it: one managed choice,
+    # its vocabulary and what a label means. It reaches the model only at call time.
+    "classifier": {"_atomic_file"},
     # Geometry and storage share their persisted hash recipes through chunk_identity.
     "chunking": set(),
     # Configuration declares its bounded health contract through assurance.
@@ -133,7 +135,7 @@ ALLOWED: dict[str, set[str]] = {
     # is projected through assurance using observability evidence.
     "daemon": {
         "package_install",  # Runtime custody resolves portable executable layouts through the installer owner.
-        "classifier_installation",  # One managed choice owns install/remove and worker fencing.
+        "classifier",  # One managed choice owns install/remove and worker fencing.
         "(root)",  # Serving publishes the package's public version metadata.
         "_atomic_file",
         "assurance",
@@ -154,11 +156,11 @@ ALLOWED: dict[str, set[str]] = {
     "doctor": {"assurance", "assurance_runtime", "backup"},
     # Native decoders run in bounded child processes with managed projection files.
     "document_extraction": {"subprocesses", "operation_files"},
-    "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "operation_files",
+    "inference": {"_atomic_file", "assurance", "classifier", "observability", "storage", "subprocesses", "operation_files",
                   "request_deadline"},  # Caller expiry cannot become model degradation.
     # operations: guarded store writers require admitted operation authority.
     # chunking: native parsing shares the pure structural header-boundary validator.
-    "memory": {"assurance", "chunking", "evidence_dates", "operations", "storage", "workspace"},
+    "memory": {"assurance", "chunking", "classifier", "evidence_dates", "operations", "storage", "workspace"},
     # Event continuity publishes its own bounded assurance provider.
     "observability": {"assurance"},
     # Read models compose persisted source state; observers never own syncing.
@@ -171,6 +173,7 @@ ALLOWED: dict[str, set[str]] = {
     "retrieval": {
         "admission",  # Resolved source snapshots retain the admission evidence they checked.
         "assurance",
+        "classifier",  # What the classifier reads, and what a label means.
         "config",
         "document_extraction",  # Source resolution must propagate decoder faults, preserving membership.
         "file_watch",  # Build and daemon observers share native handle ownership.
@@ -185,7 +188,7 @@ ALLOWED: dict[str, set[str]] = {
         "subprocesses",
     },
     "server": {
-        "classifier_installation",  # Select the advertised application at startup.
+        "classifier",  # Select the advertised application, and read what a label means.
         "agent_use",  # Immutable capabilities select registration and request-local guidance.
         "enablement",  # Frozen reads revoke on the live operator kill switch.
         "evidence_dates",  # Every read retains and renders the captured date facts.

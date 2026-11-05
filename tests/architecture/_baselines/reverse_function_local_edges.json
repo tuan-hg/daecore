@@ -1,4 +1,7 @@
 {
+ "classifier->inference": [
+  "classifier/labels.py"
+ ],
  "daemon->backup": [
   "daemon/services.py",
   "daemon/update_transaction.py"

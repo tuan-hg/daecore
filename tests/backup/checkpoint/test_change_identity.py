@@ -73,8 +73,8 @@ def test_ledger_count_and_rows_share_the_inspection_snapshot(tmp_path, monkeypat
 
 
 def test_labeling_never_makes_a_project_look_changed(tmp_path):
-    from daecore.classifier_inputs import input_digest, memory_input
-    from daecore.classifier_installation import read_installation
+    from daecore.classifier.inputs import input_digest, memory_input
+    from daecore.classifier.installation import read_installation
     from daecore.time_utils import utc_now
     from tests._helpers.labels import CONTRACT, label, put_label
     from tests.backup.checkpoint.test_engine import _seed_project

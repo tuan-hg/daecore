@@ -249,7 +249,7 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
     from daecore.enablement import sentinel_path
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
     from daecore.config import ResourcesConfig
 
     # Isolate drift publication from the separate absent-classifier recovery gate.

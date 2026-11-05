@@ -222,7 +222,7 @@ class _InstallApplication:
 
     def _run_models(self, outcome: _StepOutcome):
         if self.opts.without_classifier:
-            from daecore.classifier_installation import (
+            from daecore.classifier.installation import (
                 publish_installation,
                 read_installation,
             )

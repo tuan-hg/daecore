@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Sequence
 
-from daecore.classifier_inputs import input_digest, memory_input
+from daecore.classifier.inputs import input_digest, memory_input
 from daecore.memory.canonical.store_schema import RECORD_COLUMNS
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 from tests._helpers.operation_authority import offline_store_operation

@@ -289,7 +289,7 @@ def _dispatch() -> int:
             result = handlers._build_command_handlers()[command](delegated_args)
             context.cli_exit_code = result
             return result
-    from daecore.classifier_installation import ClassifierInstallationError, installed
+    from daecore.classifier.installation import ClassifierInstallationError, installed
 
     try:
         classifier_visible = installed()

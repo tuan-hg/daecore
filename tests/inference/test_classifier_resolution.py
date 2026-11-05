@@ -27,7 +27,7 @@ def _fake_onnx_bundle(d: Path) -> None:
 class ResolutionPrecedenceTests:
     @pytest.fixture(autouse=True)
     def _tmp(self, tmp_path, configuration_authority):
-        from daecore.classifier_installation import publish_installation
+        from daecore.classifier.installation import publish_installation
 
         publish_installation(True)
         self.tmp = tmp_path

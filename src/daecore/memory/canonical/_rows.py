@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from daecore.classifier_inputs import input_digest, memory_input
+from daecore.classifier.inputs import input_digest, memory_input
 from daecore.memory.canonical.citation_index import write_event_citations, write_record_citations
 from daecore.memory.canonical.errors import (
     MemoryStoreIntegrityError,

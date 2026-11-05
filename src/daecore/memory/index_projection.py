@@ -22,7 +22,7 @@ from bisect import bisect_right
 from collections.abc import Callable
 from typing import Any
 
-from daecore.classifier_inputs import input_digest, memory_input
+from daecore.classifier.inputs import input_digest, memory_input
 from daecore.documents.links import WrittenLink, written_links
 from daecore.documents.text import normalize_document_text
 from daecore.memory.records.contracts import ANNOTATIONS_KEY

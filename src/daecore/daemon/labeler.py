@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore import exception_text
-from daecore.classifier_inputs import input_digest, memory_input, section_input
+from daecore.classifier.inputs import input_digest, memory_input, section_input
 from daecore.memory.canonical.database import StoredLabel
 
 logger = logging.getLogger(__name__)
@@ -264,7 +264,7 @@ class Labeler:
 
     def contract(self) -> str | None:
         """The contract labels are written under; None when no classifier is staged."""
-        from daecore.classifier_installation import installed
+        from daecore.classifier.installation import installed
 
         if not installed():
             return None
@@ -321,7 +321,7 @@ class Labeler:
         inference never hold the caller's admission; a refused commit is a
         wait, and the batch is planned again later.
         """
-        from daecore.classifier_installation import read_installation
+        from daecore.classifier.installation import read_installation
         from daecore.time_utils import utc_now
 
         installation = read_installation()
@@ -558,11 +558,12 @@ def report_labeling(config=None) -> None:
     import sys
     from contextlib import closing
 
-    from daecore import classifier_installation, term
+    from daecore import term
+    from daecore.classifier.installation import installed
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
     try:
-        if not classifier_installation.installed():
+        if not installed():
             return
         if config is None:
             from daecore.config import load_daemon_config

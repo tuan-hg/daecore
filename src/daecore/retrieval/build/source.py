@@ -7,7 +7,7 @@ import re
 from contextlib import closing, nullcontext
 from pathlib import Path
 
-from daecore.classifier_inputs import input_digest, section_input
+from daecore.classifier.inputs import input_digest, section_input
 from daecore.config import Config
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
 from daecore.file_read import open_checked_regular

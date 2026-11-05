@@ -204,7 +204,7 @@ def test_suspect_runtime_requires_a_fresh_proof(tmp_path, monkeypatch):
 
 
 def test_classifier_ledger_degradation_requires_fresh_update_proof(tmp_path, monkeypatch, configuration_authority):
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     # Only an installed classifier's faults can degrade the selected profile.

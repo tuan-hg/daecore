@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 
 from daecore.agent_use.features import AgentFeatures
-from daecore.classifier_installation import installed
+from daecore.classifier.installation import installed
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import STAYS_OFF_NOTICE, TURNED_OFF_NOTICE
 from daecore.server import boot as server_boot

@@ -22,11 +22,9 @@ from datetime import datetime
 from typing import Any
 
 from daecore.memory._inspection_contract import (
-    ClassificationState,
     DocumentTextUnavailable,
     InvalidContinuation,
     StaleEvidenceReference,
-    classification_state,
     decode_cursor,
     require_cursor_reference,
 )
@@ -117,8 +115,8 @@ def inspect_evidence(
 
 def _memory_view(page: dict[str, Any], options: InspectionOptions) -> MemoryView:
     """The view a continuation may resume: its classifier capability cannot have changed."""
-    from daecore.classifier_installation import installed
-    from daecore.inference.roles.classifier import current_contract
+    from daecore.classifier.installation import installed
+    from daecore.classifier.labels import current_contract
 
     classifier_installed = installed() if options.classifier_installed is None else options.classifier_installed
     if page and page.get('classifier_installed') is not classifier_installed:
@@ -193,8 +191,6 @@ def _require_source_consent(record) -> None:
 
 __all__ = [
     'SOURCE_CONTEXT_UNAVAILABLE',
-    'ClassificationState',
-    'classification_state',
     'DocumentTextUnavailable',
     'InspectionOptions',
     'InvalidContinuation',

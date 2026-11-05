@@ -12,7 +12,7 @@ from tests._helpers.classifier_artifacts import write_gliclass_artifact
 
 @pytest.fixture(autouse=True)
 def installed_classifier(configuration_authority):
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(True)
 

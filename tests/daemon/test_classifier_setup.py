@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import classifier_installation as choice
 from daecore import exit_codes
+from daecore.classifier import installation as choice
 from daecore.daemon import classifier_setup as setup
 from daecore.inference.model.cache import CacheCollectionReport
 from daecore.memory.store import MemoryStore

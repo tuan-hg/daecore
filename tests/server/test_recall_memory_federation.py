@@ -216,7 +216,7 @@ def test_dormant_memory_is_never_filtered_out_of_a_recall(
 
 @pytest.mark.usefixtures("canonical_store_authority")
 def test_memory_items_carry_the_input_their_label_belongs_to(tmp_path) -> None:
-    from daecore.classifier_inputs import input_digest, memory_input
+    from daecore.classifier.inputs import input_digest, memory_input
     from daecore.retrieval.context_composer import prepare_memory_context
 
     now = datetime(2026, 6, 18, tzinfo=UTC)

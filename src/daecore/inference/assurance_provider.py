@@ -250,7 +250,7 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
     )
     embedder_record = embedder_status(config)
     reranker_record = reranker_status(config)
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
 
     classifier_installed = installed()
     classifier_record = classifier_status() if classifier_installed else None

@@ -141,7 +141,7 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
     # store while another live process is between runtime/index pointer moves.
     _reassert_execution_profile()
 
-    from daecore.classifier_installation import installed
+    from daecore.classifier.installation import installed
     from daecore.daemon.classifier_setup import reconcile_absence
     from daecore.daemon.quiescence import background_mutation_unit
 

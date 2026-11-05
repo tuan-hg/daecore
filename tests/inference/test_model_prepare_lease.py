@@ -16,7 +16,7 @@ pytestmark = pytest.mark.usefixtures('configuration_authority')
 
 
 def test_a_reused_model_check_leases_every_ready_bundle_or_none(monkeypatch) -> None:
-    from daecore.classifier_installation import publish_installation
+    from daecore.classifier.installation import publish_installation
 
     publish_installation(True)
     config = SimpleNamespace(embedder_model='embedder', reranker_model='reranker')

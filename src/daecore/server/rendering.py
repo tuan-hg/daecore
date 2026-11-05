@@ -13,9 +13,8 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from daecore.agent_use.features import AgentFeatures, current_features
+from daecore.classifier.agent_contract import CLASSIFIER_ONLY_PATHS, CLASSIFIER_ONLY_SECTIONS
 from daecore.server.reply_contracts import (
-    CLASSIFIER_ONLY_PATHS,
-    CLASSIFIER_ONLY_SECTIONS,
     EMPTY_READ_LISTS,
     EVIDENCE_FIELDS,
     FAILURE_DETAIL_FIELDS,

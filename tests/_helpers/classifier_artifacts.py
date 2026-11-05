@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from daecore.classifier_facets import CLASSIFIER_FACETS as FACETS
+from daecore.classifier.facets import CLASSIFIER_FACETS as FACETS
 from daecore.inference.roles.classifier_artifacts import GLICLASS_LABEL_PROMPTS
 
 

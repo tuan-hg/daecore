@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from daecore.classifier_inputs import input_digest
+from daecore.classifier.inputs import input_digest
 from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
 from daecore.storage.index import chunk_projection, connections, errors, metadata, profiles, schema

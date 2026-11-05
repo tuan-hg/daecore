@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from daecore.classifier_inputs import input_digest, memory_input
-from daecore.memory._inspection_contract import events_cursor, label_payload
+from daecore.classifier.inputs import input_digest, memory_input
+from daecore.classifier.labels import label_payload
+from daecore.memory._inspection_contract import events_cursor
 from daecore.memory.correction import first_recorded_at
 from daecore.memory.correction_state import retirement_review
 from daecore.memory.records.citations import citations_revision_for
