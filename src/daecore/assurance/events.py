@@ -345,7 +345,46 @@ def _validate_value(value: Any, *, key: str | None = None) -> None:
     raise TypeError(f"assurance event value is not JSON-safe: {type(value).__name__}")
 
 
-def _validate_heartbeat_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+def _normalized_time(key: str, value: Any) -> str:
+    parsed = parse_time(value)
+    if parsed is None:
+        raise ValueError(f"{key} must include a valid timezone")
+    return format_time(parsed)
+
+
+class RepeatedObservations:
+    """The observations one pass over a ledger has already validated.
+
+    Heartbeats repeat the same health facts thousands of times while only
+    ``observed_at`` moves, and validation depends on nothing but its input, so
+    a repeat needs only that field checked. The enclosing heartbeat's size
+    bound still covers the whole observation.
+    """
+
+    def __init__(self) -> None:
+        self._validated: dict[tuple[str, bool], dict[str, Any]] = {}
+
+    def validate(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, Mapping):
+            return validate_event_payload(AssuranceEventType.OBSERVATION_RECORDED, payload)
+        timed = "observed_at" in payload
+        facts = {key: value for key, value in payload.items() if key != "observed_at"}
+        repeat = json.dumps(facts, sort_keys=True, ensure_ascii=False), timed
+        clean = self._validated.get(repeat)
+        if clean is None:
+            clean = validate_event_payload(AssuranceEventType.OBSERVATION_RECORDED, payload)
+            self._validated[repeat] = clean
+            return clean
+        if not timed:
+            return dict(clean)
+        _validate_value(payload["observed_at"], key="observed_at")
+        return {**clean, "observed_at": _normalized_time("observed_at", payload["observed_at"])}
+
+
+def _validate_heartbeat_payload(
+    payload: Mapping[str, Any],
+    repeats: RepeatedObservations | None,
+) -> dict[str, Any]:
     normalized = dict(payload)
     missing = sorted(_HEARTBEAT_FIELDS - set(normalized))
     if missing:
@@ -398,9 +437,10 @@ def _validate_heartbeat_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 "heartbeat observation evaluated_at must include a valid timezone"
             )
-        observation = validate_event_payload(
-            AssuranceEventType.OBSERVATION_RECORDED,
-            item["observation"],
+        observation = (
+            validate_event_payload(AssuranceEventType.OBSERVATION_RECORDED, item["observation"])
+            if repeats is None
+            else repeats.validate(item["observation"])
         )
         identity = (str(observation["health_id"]), scope_ref)
         if identity in identities:
@@ -434,12 +474,14 @@ def _validate_heartbeat_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
 def validate_event_payload(
     event_type: AssuranceEventType | str,
     payload: Mapping[str, Any],
+    *,
+    repeats: RepeatedObservations | None = None,
 ) -> dict[str, Any]:
     kind = AssuranceEventType(event_type)
     if not isinstance(payload, Mapping):
         raise TypeError("assurance event payload must be a mapping")
     if kind is AssuranceEventType.OBSERVATION_HEARTBEAT:
-        return _validate_heartbeat_payload(payload)
+        return _validate_heartbeat_payload(payload, repeats)
     normalized = dict(payload)
     missing = sorted(_required_fields(kind) - set(normalized))
     if missing:
@@ -459,10 +501,7 @@ def validate_event_payload(
             if not is_sha256(value):
                 raise EvidencePrivacyError(f"{key} must be a lowercase SHA-256 digest")
         elif key in _TIMESTAMP_FIELDS:
-            parsed = parse_time(value)
-            if parsed is None:
-                raise ValueError(f"{key} must include a valid timezone")
-            normalized[key] = format_time(parsed)
+            normalized[key] = _normalized_time(key, value)
         elif key in _INTEGER_FIELDS:
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{key} must be a non-negative integer")
@@ -538,6 +577,7 @@ __all__ = [
     "EVENT_SCHEMA_VERSION",
     "EvidencePrivacyError",
     "MAX_EVENT_PAYLOAD_BYTES",
+    "RepeatedObservations",
     "event_family",
     "observation_facts",
     "validate_event_payload",

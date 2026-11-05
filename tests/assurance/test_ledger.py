@@ -408,7 +408,7 @@ def test_a_full_proof_validates_each_event_once(tmp_path, monkeypatch) -> None:
         validate = event_schema.validate_event_payload
         monkeypatch.setattr(
             event_schema, "validate_event_payload",
-            lambda kind, payload: validated.append(kind) or validate(kind, payload),
+            lambda kind, payload, **options: validated.append(kind) or validate(kind, payload, **options),
         )
         # Validating payloads is most of a proof's cost, so the replay reuses
         # the events the chain check already decoded.
@@ -417,6 +417,139 @@ def test_a_full_proof_validates_each_event_once(tmp_path, monkeypatch) -> None:
         validated.clear()
         ledger.rebuild_projections()
         assert len(validated) == events
+    finally:
+        store.close()
+
+
+def _heartbeat(*observations) -> dict[str, object]:
+    return {
+        "heartbeat_root": "b" * 64,
+        "evaluation_count": len(observations),
+        "window_started_at": "2026-01-01T00:00:00Z",
+        "window_ended_at": "2026-01-01T00:05:00Z",
+        "observations": [
+            {"scope_ref": "global", "evaluated_at": "2026-01-01T00:05:00Z", "observation": observation}
+            for observation in observations
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "first_time, later_time",
+    [
+        ("2026-01-01T00:00:00Z", "2026-01-01T00:00:01.250000Z"),
+        ("2026-01-01T00:00:00Z", "2026-01-01T01:00:00+01:00"),
+        ("2026-01-01T00:00:00Z", None),
+        (None, "2026-01-01T00:00:00Z"),
+    ],
+)
+def test_a_repeated_observation_decodes_exactly_as_a_first_one(first_time, later_time) -> None:
+    from daecore.assurance.events import (
+        AssuranceEventType,
+        RepeatedObservations,
+        validate_event_payload,
+    )
+
+    def observation(time):
+        return {**_observation_payload(), **({} if time is None else {"observed_at": time})}
+
+    repeats = RepeatedObservations()
+    kind = AssuranceEventType.OBSERVATION_HEARTBEAT
+    validate_event_payload(kind, _heartbeat(observation(first_time)), repeats=repeats)
+    later = _heartbeat(observation(later_time))
+    assert validate_event_payload(kind, later, repeats=repeats) == validate_event_payload(kind, later)
+
+
+@pytest.mark.parametrize(
+    "observed_at, refusal",
+    [
+        ("not a time", "ValueError"),
+        ("2026-01-01T00:00:00", "ValueError"),
+        (None, "ValueError"),
+        (5, "ValueError"),
+        ("C:\\Users\\operator\\private.txt", "EvidencePrivacyError"),
+        ("9" * 5000, "EvidencePrivacyError"),
+    ],
+)
+def test_a_repeated_observation_still_has_its_time_checked(observed_at, refusal) -> None:
+    from daecore.assurance.events import (
+        AssuranceEventType,
+        EvidencePrivacyError,
+        RepeatedObservations,
+        validate_event_payload,
+    )
+
+    expected = {"ValueError": ValueError, "EvidencePrivacyError": EvidencePrivacyError}[refusal]
+    repeats = RepeatedObservations()
+    kind = AssuranceEventType.OBSERVATION_HEARTBEAT
+    first = {**_observation_payload(), "observed_at": "2026-01-01T00:00:00Z"}
+    validate_event_payload(kind, _heartbeat(first), repeats=repeats)
+    bad = _heartbeat({**_observation_payload(), "observed_at": observed_at})
+    with pytest.raises(expected) as walked:
+        validate_event_payload(kind, bad)
+    with pytest.raises(expected) as repeated:
+        validate_event_payload(kind, bad, repeats=repeats)
+    assert str(repeated.value) == str(walked.value)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"counts": {"prompt_text": 1}}, {"counts": {"checks": True}}, {"provider_version": 1}, {"body": "private"}],
+)
+def test_an_observation_with_other_facts_is_no_repeat(changed) -> None:
+    from daecore.assurance.events import (
+        AssuranceEventType,
+        RepeatedObservations,
+        validate_event_payload,
+    )
+
+    repeats = RepeatedObservations()
+    kind = AssuranceEventType.OBSERVATION_HEARTBEAT
+    validate_event_payload(kind, _heartbeat(_observation_payload()), repeats=repeats)
+    with pytest.raises((TypeError, ValueError)):
+        validate_event_payload(kind, _heartbeat({**_observation_payload(), **changed}), repeats=repeats)
+
+
+def test_a_malformed_observation_is_refused_as_a_full_walk_refuses_it() -> None:
+    from daecore.assurance.events import (
+        AssuranceEventType,
+        RepeatedObservations,
+        validate_event_payload,
+    )
+
+    with pytest.raises(TypeError, match="must be a mapping"):
+        validate_event_payload(
+            AssuranceEventType.OBSERVATION_HEARTBEAT,
+            _heartbeat(["not", "a", "mapping"]),
+            repeats=RepeatedObservations(),
+        )
+
+
+def test_repeated_heartbeats_prove_exactly_as_a_full_walk(tmp_path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.time_utils import format_time
+
+    store = _open(tmp_path)
+    try:
+        ledger = store.assurance_ledger()
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        ledger.append(
+            AssuranceEventType.OBSERVATION_RECORDED,
+            _observation_payload(),
+            correlation_id="corr-base",
+            timestamp=format_time(start),
+        )
+        for hours in range(1, 40):
+            at = format_time(start + timedelta(hours=hours))
+            ledger.record_heartbeat({**_observation_payload(), "observed_at": at}, timestamp=at)
+        # Reading the events decodes each one in full; a proof reuses what it already validated.
+        walked = ledger.events()
+        heartbeats = [event for event in walked if event.event_type is AssuranceEventType.OBSERVATION_HEARTBEAT]
+        assert len(heartbeats) >= 3, "the fixture must repeat its facts across heartbeats"
+        _head, _digest, proved = ledger.verify_projection_consistency_boundary()
+        assert proved == walked
     finally:
         store.close()
 

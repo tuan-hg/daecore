@@ -9,6 +9,7 @@ from daecore.assurance.events import (
     EVENT_SCHEMA_VERSION,
     AssuranceEventType,
     AssuranceLedgerEvent,
+    RepeatedObservations,
 )
 from daecore.digests import is_sha256
 
@@ -150,8 +151,9 @@ def verify(
     durable = head(conn)
     rows = conn.execute("SELECT * FROM assurance_ledger ORDER BY sequence").fetchall()
     previous = GENESIS_HASH
+    repeats = RepeatedObservations()
     for expected_sequence, row in enumerate(rows, start=1):
-        event = event_from_row(row)
+        event = event_from_row(row, repeats=repeats)
         if event.sequence != expected_sequence:
             raise LedgerIntegrityError("assurance ledger sequence is truncated or non-contiguous")
         if event.schema_version != EVENT_SCHEMA_VERSION:

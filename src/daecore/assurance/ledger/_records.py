@@ -12,6 +12,7 @@ from daecore.assurance import events as event_schema
 from daecore.assurance.events import (
     AssuranceEventType,
     AssuranceLedgerEvent,
+    RepeatedObservations,
     validate_opaque_ref,
     validate_scope_ref,
 )
@@ -160,7 +161,7 @@ def hash_heartbeat(
     return digest.hexdigest()
 
 
-def event_from_row(row) -> AssuranceLedgerEvent:
+def event_from_row(row, *, repeats: RepeatedObservations | None = None) -> AssuranceLedgerEvent:
     try:
         sequence = int(row["sequence"])
         schema_version = int(row["schema_version"])
@@ -202,7 +203,7 @@ def event_from_row(row) -> AssuranceLedgerEvent:
     if event_hash != expected_hash:
         raise LedgerIntegrityError("assurance ledger event hash is invalid")
     try:
-        payload = event_schema.validate_event_payload(kind, raw_payload)
+        payload = event_schema.validate_event_payload(kind, raw_payload, repeats=repeats)
     except (TypeError, ValueError) as exc:
         raise LedgerIntegrityError("assurance ledger event payload is malformed") from exc
     return AssuranceLedgerEvent(

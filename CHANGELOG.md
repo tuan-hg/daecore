@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: proving the assurance ledger takes about a quarter less time
+  (2026-11-05).** Heartbeats repeat the same health facts thousands of times, so one
+  pass over the ledger now validates each set of facts once and checks only the
+  timestamp on its repeats. The proof's result is unchanged. Updates, backups and
+  `daecore doctor` all use this pass.
+
 - **Added: connect Devin CLI (2026-11-05).** `daecore setup --host devin` installs
   an always-on continuity rule and a local MCP connection for Devin CLI v3000.3 or
   later, and `setup --check`, template refresh and uninstall manage them like any
