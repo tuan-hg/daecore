@@ -14,6 +14,10 @@ from pathlib import Path
 
 from daecore.relay_support import custody, pinned_http, protocol
 
+# Windows can end a timed wait a clock tick early, so a deadline that fired can
+# read a few milliseconds under its budget. A refusal arrives long before this.
+_DEADLINE_MARGIN_SEC = 0.05
+
 
 def _positive_process_id(value):
     if isinstance(value, bool) or not isinstance(value, int):
@@ -190,7 +194,7 @@ def endpoint_identity(host: str, port: int, *, pidfile=None) -> tuple[str, str]:
 
 
 
-def urlopen(request, timeout=None, *, certificate=None, before_send=None):
+def urlopen(request, timeout=None, *, certificate=None, before_send=None, on_connect=None):
     """Open pinned TLS with one deadline through headers and body consumption."""
     from urllib.parse import urlparse
 
@@ -200,7 +204,7 @@ def urlopen(request, timeout=None, *, certificate=None, before_send=None):
         raise OSError('local daemon traffic requires pinned HTTPS')
     host, port = protocol.parse_host_port(url)
     context = tls_client_context(certificate if certificate is not None else endpoint_certificate(host, port))
-    return pinned_http.HttpAttempt(deadline).open(request, timeout, context, before_send)
+    return pinned_http.HttpAttempt(deadline, on_connect).open(request, timeout, context, before_send)
 
 
 def _build_request(url: str, *, data=None, headers=None, method=None):
@@ -220,7 +224,8 @@ def acquire_ticket_detail(
     """Challenge the daemon at ``host:port``; return ``(ticket, reason)``.
 
     ``ticket`` is ``None`` when the listener cannot be reached
-    (``TICKET_UNREACHABLE``), has no challenge route (``TICKET_NO_ROUTE``),
+    (``TICKET_UNREACHABLE``), took the connection and then ran out of time
+    (``TICKET_TIMED_OUT``), has no challenge route (``TICKET_NO_ROUTE``),
     answers with something that is not a challenge (``TICKET_MALFORMED``), or
     answers with a proof that does not match ``secret`` (``TICKET_UNPROVEN``).
     In every one of those cases nothing derived from the secret has left this
@@ -235,8 +240,11 @@ def acquire_ticket_detail(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    taken = []
+    started = time.monotonic()
     try:
-        with urlopen(request, timeout=max(0., timeout), certificate=certificate) as response:  # noqa: S310 - localhost daemon
+        with urlopen(request, timeout=max(0., timeout), certificate=certificate,  # noqa: S310 - localhost daemon
+                     on_connect=lambda: taken.append(True)) as response:
             if int(response.status) != 200:
                 return None, protocol.TICKET_MALFORMED
             payload = json.loads(response.read(65_536).decode("utf-8"))
@@ -244,7 +252,13 @@ def acquire_ticket_detail(
         exc.close()
         return None, protocol.TICKET_NO_ROUTE if exc.code == 404 else protocol.TICKET_UNREACHABLE
     except OSError:
-        return None, protocol.TICKET_UNREACHABLE
+        # The operating system takes connections for a daemon whose loop is
+        # stalled, while Windows can spend the whole budget retrying a closed
+        # port, so only both facts together show a busy listener. The error
+        # cannot say so: the deadline itself can close the socket, and that
+        # failure never mentions time.
+        late = bool(taken) and time.monotonic() - started >= timeout - _DEADLINE_MARGIN_SEC
+        return None, protocol.TICKET_TIMED_OUT if late else protocol.TICKET_UNREACHABLE
     except (UnicodeError, ValueError):
         return None, protocol.TICKET_MALFORMED
     if not isinstance(payload, dict):

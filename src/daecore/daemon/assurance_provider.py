@@ -335,7 +335,7 @@ class BackgroundServicesProvider:
             credential_header_detail,
             health_identifies_daecore,
         )
-        from daecore.relay_support.protocol import TICKET_UNREACHABLE
+        from daecore.relay_support.protocol import TICKET_TIMED_OUT, TICKET_UNREACHABLE
 
         host = '127.0.0.1'
         record = None
@@ -385,7 +385,7 @@ class BackgroundServicesProvider:
             )
             if minted is not None:
                 headers = minted
-            elif reason == TICKET_UNREACHABLE:
+            elif reason in (TICKET_TIMED_OUT, TICKET_UNREACHABLE):
                 # No answer to the challenge is the same question as no answer
                 # to the health read: busy or not answering at all.
                 return _unanswered_probe(host, port, record, certificate)

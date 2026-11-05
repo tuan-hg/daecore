@@ -5,9 +5,11 @@ import contextlib
 import errno
 import json
 import os
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request
 
@@ -17,6 +19,7 @@ from starlette.applications import Starlette
 
 from daecore.daemon import tls
 from daecore.daemon.pidfile import running_record, write_pidfile
+from daecore.daemon.status import build_snapshot
 from daecore.daemon.ticket_auth import DaemonIdentityError, daemon_http_client
 from daecore.daemon.tls import generate_identity, server_config
 from daecore.operation_files import WorkArea
@@ -91,6 +94,78 @@ def post_jsonrpc(url, payload):
                       headers={'Content-Type': 'application/json', **protocol.ticket_header(ticket)})
     with identity.urlopen(request, timeout=2) as response:
         return json.loads(response.read())
+
+
+@contextlib.contextmanager
+def silent_listener():
+    """Takes connections as the operating system does for a stalled daemon, and never answers."""
+    with socket.socket() as server:
+        server.bind(('127.0.0.1', 0))
+        server.listen(8)
+        yield server.getsockname()[1]
+
+
+def closed_port():
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        return probe.getsockname()[1]
+
+
+def test_a_listener_that_took_the_connection_and_ran_out_of_time_timed_out():
+    certificate, _key = generate_identity()
+    with silent_listener() as port:
+        assert identity.acquire_ticket_detail('127.0.0.1', port, 'secret', timeout=0.3, certificate=certificate) == (
+            None, protocol.TICKET_TIMED_OUT,
+        )
+
+
+@pytest.mark.parametrize('error', [TimeoutError('handshake'), OSError(10038, 'not a socket')])
+def test_a_deadline_that_fires_just_under_the_budget_still_reads_as_busy(monkeypatch, error):
+    # Windows ended real timed waits up to 7 ms early, and when the deadline
+    # closes the socket the failure says nothing about time.
+    clock = [100.0]
+
+    def stalled(_request, *, timeout, certificate, on_connect):
+        on_connect()
+        clock[0] += timeout - 0.007
+        raise error
+
+    monkeypatch.setattr(identity, 'urlopen', stalled)
+    monkeypatch.setattr(identity, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    assert identity.acquire_ticket_detail('127.0.0.1', 1, 'secret', timeout=1.0, certificate='pin') == (
+        None, protocol.TICKET_TIMED_OUT,
+    )
+
+
+def test_a_closed_port_is_unreachable_even_when_it_outlasts_the_budget():
+    # Windows keeps retrying a refused local connection for about two seconds.
+    certificate, _key = generate_identity()
+    assert identity.acquire_ticket_detail('127.0.0.1', closed_port(), 'secret', timeout=0.3, certificate=certificate) == (
+        None, protocol.TICKET_UNREACHABLE,
+    )
+
+
+def test_a_listener_with_another_certificate_never_reads_as_busy():
+    other, _key = generate_identity()
+    with listener() as (port, _certificate, _handler):
+        assert identity.acquire_ticket_detail('127.0.0.1', port, 'secret', timeout=2, certificate=other) == (
+            None, protocol.TICKET_UNREACHABLE,
+        )
+
+
+def test_a_stalled_daemon_reads_as_running_and_busy(checked_daecore_home):
+    certificate, _key = generate_identity()
+    with silent_listener() as port:
+        publish(checked_daecore_home, port, certificate)
+        snapshot = build_snapshot()
+    assert (snapshot['alive'], snapshot['health_error']) == (True, 'TimeoutError')
+
+
+def test_a_daemon_that_left_its_port_reads_as_stopped(checked_daecore_home):
+    certificate, _key = generate_identity()
+    publish(checked_daecore_home, closed_port(), certificate)
+    snapshot = build_snapshot()
+    assert (snapshot['alive'], snapshot['health_error']) == (False, 'daemon_credential_unproven')
 
 
 def test_real_tls_request_and_pin_mismatch(checked_daecore_home):

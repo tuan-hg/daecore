@@ -128,6 +128,24 @@ def test_live_pid_stays_visible_when_the_health_probe_times_out(
     assert snapshot["health_error"] == "TimeoutError"
 
 
+@pytest.mark.parametrize("reason, alive, error", [
+    ("timed-out", True, "TimeoutError"),
+    ("unreachable", False, "daemon_credential_unproven"),
+    ("unproven", False, "daemon_credential_unproven"),
+    ("malformed", False, "daemon_credential_unproven"),
+    ("no-route", False, "daemon_credential_unproven"),
+])
+def test_only_a_listener_out_of_time_keeps_an_unproven_daemon_visible(tmp_path, monkeypatch, reason, alive, error):
+    from daecore.relay_support import identity
+
+    monkeypatch.setattr(identity, "credential_header_detail", lambda *_a, **_k: (None, reason))
+    _pidfile(tmp_path, token="run-secret")
+    monkeypatch.setattr("daecore.relay_support.processes.pid_is_alive", lambda _pid: True)
+    snapshot = build_snapshot(daecore_home=tmp_path, now=1000.0)
+    assert snapshot["alive"] is alive
+    assert snapshot["health_error"] == error
+
+
 def test_health_probe_uses_the_bounded_one_second_budget(monkeypatch, tmp_path):
     _pidfile(tmp_path)
     monkeypatch.setattr("daecore.relay_support.processes.pid_is_alive", lambda pid: True)
@@ -157,7 +175,7 @@ def test_health_probe_mints_a_ticket_from_the_pidfile_secret(monkeypatch, tmp_pa
         def read(self, _limit):
             return self._body
 
-    def _urlopen(request, *, timeout, certificate=None):
+    def _urlopen(request, *, timeout, certificate=None, on_connect=None):
         if request.selector.endswith(protocol.ATTACH_ROUTE_CHALLENGE):
             client_nonce = json.loads(request.data.decode())["nonce"]
             return Response(json.dumps({
@@ -198,7 +216,7 @@ def test_health_probe_reports_an_unproven_listener_instead_of_reading_its_public
         def read(self, _limit):
             return self._body
 
-    def _urlopen(request, *, timeout, certificate=None):
+    def _urlopen(request, *, timeout, certificate=None, on_connect=None):
         if request.selector.endswith(protocol.ATTACH_ROUTE_CHALLENGE):
             client_nonce = json.loads(request.data.decode())["nonce"]
             return Response(json.dumps({

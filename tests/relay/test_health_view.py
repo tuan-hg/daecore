@@ -126,7 +126,7 @@ class _Response(io.BytesIO):
 def _challenge_answering_urlopen(relay, seen: list, *, secret: str = _SECRET, health: dict):
     """A fake daemon: answers the challenge from its secret, then serves health."""
 
-    def fake_urlopen(request: urllib.request.Request, timeout=None, *, certificate=None):
+    def fake_urlopen(request: urllib.request.Request, timeout=None, *, certificate=None, on_connect=None):
         seen.append(request)
         if request.selector.endswith(relay.ATTACH_ROUTE_CHALLENGE):
             client_nonce = json.loads(request.data.decode())["nonce"]

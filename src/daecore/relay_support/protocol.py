@@ -253,6 +253,7 @@ def ticket_header(ticket: str) -> dict[str, str]:
 # errors and Doctor findings; none of them ever sends content to the listener.
 TICKET_OK = "ok"
 TICKET_UNREACHABLE = "unreachable"
+TICKET_TIMED_OUT = "timed-out"
 TICKET_NO_ROUTE = "no-route"
 TICKET_UNPROVEN = "unproven"
 TICKET_MALFORMED = "malformed"

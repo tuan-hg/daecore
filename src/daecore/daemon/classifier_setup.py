@@ -14,10 +14,6 @@ from pathlib import Path
 from daecore import exception_text, exit_codes, term
 from daecore.classifier import installation
 
-# A daemon busy after boot can miss a status probe, so only a run of misses
-# means it stopped.
-_MISSES_BEFORE_STOPPED = 10
-
 
 def label_count(config) -> int:
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
@@ -81,7 +77,6 @@ def wait_for_labels(config) -> int:
         with closing(MemoryStore(config, create=False, recovery_ro=True)) as store:
             counter = Labeler(config, None, store.database)
             previous = None
-            misses = 0
             while True:
                 owed = counter.owed()
                 if owed.inputs == 0:
@@ -96,8 +91,7 @@ def wait_for_labels(config) -> int:
                     term.step('info', 'Labeling in the background',
                               detail=f'{owed.inputs} texts remain', stream=sys.stdout)
                     previous = owed.inputs
-                misses = 0 if build_snapshot().get('alive') else misses + 1
-                if misses >= _MISSES_BEFORE_STOPPED:
+                if not build_snapshot().get('alive'):
                     term.step('warn', 'Labeling paused', detail='Daecore is not running',
                               fix='daecore restart', stream=sys.stderr)
                     return exit_codes.PARTIAL

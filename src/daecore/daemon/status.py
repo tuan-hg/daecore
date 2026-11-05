@@ -202,7 +202,7 @@ def _fetch_health(host: str, port: int, token: str | None = None) -> dict[str, A
     from urllib.request import Request
 
     from daecore.relay_support.identity import credential_header_detail, urlopen
-    from daecore.relay_support.protocol import HEALTH_ROUTE, http_url
+    from daecore.relay_support.protocol import HEALTH_ROUTE, TICKET_TIMED_OUT, http_url
 
     headers: dict[str, str] = {}
     if isinstance(token, str) and token:
@@ -210,6 +210,10 @@ def _fetch_health(host: str, port: int, token: str | None = None) -> dict[str, A
             host, port, token, timeout=HEALTH_PROBE_TIMEOUT_SEC,
         )
         if headers is None:
+            if reason == TICKET_TIMED_OUT:
+                # The same answer as a health read that timed out: busy, and
+                # nothing about it says this is not the daemon.
+                raise TimeoutError('daemon did not answer its ticket challenge in time')
             raise DaemonCredentialUnprovenError(reason)
     request = Request(http_url(host, port, HEALTH_ROUTE), headers=headers, method="GET")
     with urlopen(

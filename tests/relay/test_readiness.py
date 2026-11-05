@@ -457,7 +457,7 @@ def test_attach_ready_posts_to_the_endpoint_that_published_the_token(
         def read(self, _limit=None):
             return self._body
 
-    def _urlopen(request, *, timeout, certificate=None):
+    def _urlopen(request, *, timeout, certificate=None, on_connect=None):
         del timeout
         requested_urls.append(request.full_url)
         if request.full_url.endswith("/attach/challenge"):

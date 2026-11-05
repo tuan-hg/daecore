@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a busy Daecore no longer reads as stopped (2026-11-04).** When Daecore
+  was too busy to answer its identity check within a second, commands treated it
+  as not running: `status` said so, `refresh` and `sync` skipped the restart that
+  applies their change, and installing the classifier ended with a false warning.
+  A listener that takes the connection and then runs out of time now counts as
+  running and busy. A closed port or a failed identity proof still reads as
+  stopped.
+
 - **Changed: a new installation runs without the classifier (2026-11-04).**
   Daecore now installs two models by default. No test showed that labels help
   agents, and the classifier added a download of about 460 MB. Installations

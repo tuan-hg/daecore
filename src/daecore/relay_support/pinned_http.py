@@ -72,10 +72,12 @@ class HttpAttempt:
 
     The timer and response share this owner. Closing a response retires its
     timer; expiry interrupts only the socket currently owned by this attempt.
+    ``on_connect`` runs once a listener has taken the connection, before TLS.
     """
 
-    def __init__(self, deadline):
+    def __init__(self, deadline, on_connect=None):
         self.deadline = deadline
+        self.on_connect = on_connect
         self.gate = threading.Lock()
         self.active_socket = None
         self.finished = False
@@ -132,6 +134,8 @@ class HttpAttempt:
         if self.deadline is not None:
             connection.timeout = max(0., self.deadline - time.monotonic())
         HTTPConnection.connect(connection)
+        if self.on_connect is not None:
+            self.on_connect()
         # Publish the TLS socket before handshaking: expiry covers the handshake
         # and every later read, including buffered response bodies.
         with self.gate:

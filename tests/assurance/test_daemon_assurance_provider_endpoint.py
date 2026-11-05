@@ -6,6 +6,8 @@ import json
 from unittest import mock
 from urllib.error import URLError
 
+import pytest
+
 from daecore.daemon.assurance_provider import BackgroundServicesProvider
 from daecore.daemon.pidfile import running_record, write_pidfile
 from tests._helpers.daemon_tls import fixture_certificate
@@ -121,13 +123,14 @@ def test_a_slow_authenticated_read_with_a_live_public_tier_is_busy(tmp_path):
     assert (result.listening, result.health_valid, result.busy) == (True, False, True)
 
 
-def test_an_unanswered_challenge_is_judged_by_the_public_tier_not_as_unproven(tmp_path):
+@pytest.mark.parametrize('reason', ['unreachable', 'timed-out'])
+def test_an_unanswered_challenge_is_judged_by_the_public_tier_not_as_unproven(tmp_path, reason):
     _write_running_pidfile(tmp_path, 4242)
 
     result, http = _probe(
         tmp_path,
         responses=[_response()],
-        credential=(None, 'unreachable'),
+        credential=(None, reason),
     )
 
     assert [call.kwargs['timeout'] for call in http.call_args_list] == [1.0]
