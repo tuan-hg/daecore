@@ -1,4 +1,5 @@
 """Ignored entries are described without reading or entering them."""
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -83,3 +84,25 @@ def test_alias_cannot_read_ignore_files_inside_an_excluded_physical_ancestor(wor
     assert scan.complete
     assert not files(workspace, scan).keys() & {'alias/code.py', 'hidden/deep/code.py'}
     assert ('alias', 'hidden/deep', 'directory') in scan.coverage.hidden
+
+
+def test_an_alias_into_a_linked_worktree_keeps_the_name_check_running(workspace):
+    from tests.core.test_rooted_file_read import _alias
+
+    root, _ = workspace
+    write(root, 'src/main.py')
+
+    def git(*args):
+        subprocess.run(['git', '-c', 'user.name=probe', '-c', 'user.email=probe@example.invalid', *args],
+                       cwd=root, check=True, capture_output=True)
+
+    git('init', '-q', '-b', 'main')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'init')
+    git('worktree', 'add', '-q', '-b', 'side', 'side')
+    before = observe(workspace)
+    _alias(root / 'alias', root / 'side' / 'src')
+
+    scan = observe(workspace)
+    assert scan.complete and set(files(workspace, scan)) == {'src/main.py'}
+    assert scan.coverage.hidden == () and scan.coverage.observes(before.coverage)

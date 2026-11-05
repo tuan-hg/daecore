@@ -30,6 +30,7 @@ from collections.abc import Container
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.ignore_policy import linked_worktree_common_dir
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import executable_path, no_window_kwargs
 
@@ -162,18 +163,9 @@ def root_key(root: str | Path) -> str:
 def describe_root(root: str | Path) -> RootProvenance:
     """Collect the Git facts that explain a root. Fail-soft everywhere."""
     resolved = normalize_root(root)
-    common_dir = _run_git(resolved, "rev-parse", "--git-common-dir")
-    git_dir = _run_git(resolved, "rev-parse", "--absolute-git-dir")
-    linked = False
-    if common_dir and git_dir:
-        try:
-            common_abs = normalize_root(Path(resolved) / common_dir)
-        except OSError:
-            common_abs = None
-        if common_abs is not None:
-            linked = root_key(common_abs) != root_key(normalize_root(git_dir))
     return RootProvenance(
-        git_remote=_git_remote_url(resolved), is_linked_worktree=linked,
+        git_remote=_git_remote_url(resolved),
+        is_linked_worktree=linked_worktree_common_dir(resolved) is not None,
     )
 
 

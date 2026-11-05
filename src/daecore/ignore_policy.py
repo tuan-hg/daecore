@@ -624,10 +624,53 @@ def _git_dir(folder: Path) -> Path | None:
         return None
     if not line.startswith(b'gitdir:'):
         return None
-    target = Path(os.fsdecode(line[len(b'gitdir:'):].strip()))
+    try:
+        target = Path(os.fsdecode(line[len(b'gitdir:'):].strip()))
+    except UnicodeDecodeError:  # Windows decodes strictly; these bytes name no directory.
+        return None
     if not target.is_absolute():
         target = folder / target
     return target if os.path.isfile(target / 'HEAD') else None
+
+
+def _common_dir(git_dir: Path) -> Path:
+    """Where a repository keeps its shared files: `commondir` in a linked worktree."""
+    try:
+        common = (git_dir / 'commondir').read_text(encoding='utf-8').strip()
+    except OSError:
+        return git_dir
+    return Path(common) if Path(common).is_absolute() else git_dir / common
+
+
+def is_linked_worktree(folder: Path) -> bool:
+    """Whether ``folder`` is the top of a linked worktree.
+
+    Git keeps a `commondir` file only in a linked worktree's own git directory,
+    so a main checkout and a submodule answer False.
+    """
+    git_dir = _git_dir(folder)
+    return git_dir is not None and os.path.isfile(git_dir / 'commondir')
+
+
+def linked_worktree_common_dir(path: Path) -> Path | None:
+    """The shared git directory of the linked worktree holding ``path``, or None.
+
+    The nearest repository at or above ``path`` answers, as git finds it, so a
+    submodule inside a linked worktree is not one. This reads files only, and
+    an undecodable `commondir` answers None: callers use it to describe a
+    folder, and a description is never worth failing over.
+    """
+    folder = Path(path)
+    while (git_dir := _git_dir(folder)) is None:
+        if folder.parent == folder:
+            return None
+        folder = folder.parent
+    if not os.path.isfile(git_dir / 'commondir'):
+        return None
+    try:
+        return Path(os.path.normpath(_common_dir(git_dir)))
+    except ValueError:
+        return None
 
 
 def _git_home() -> Path:
@@ -702,12 +745,7 @@ def _repository(top: Path, git_dir: Path) -> _Repository:
     and ``~/.gitconfig``) and the repository's own config, later files
     winning, as git reads them; the system-wide config is not read.
     """
-    try:
-        common = (git_dir / 'commondir').read_text(encoding='utf-8').strip()
-    except OSError:
-        common_dir = git_dir
-    else:
-        common_dir = Path(common) if Path(common).is_absolute() else git_dir / common
+    common_dir = _common_dir(git_dir)
     home = _git_home()
     xdg = os.environ.get('XDG_CONFIG_HOME')
     git_config_dir = (Path(xdg) if xdg else home / '.config') / 'git'
@@ -779,9 +817,11 @@ class WorkspaceIgnore(_FolderChecks):
     workspace's `daecore.toml` patterns apply on top and win. A workspace
     outside any repository, or in a folder its repository ignores, uses the
     patterns alone with the platform's case rule; a repository nested inside
-    the workspace applies its own rules below its folder. Ignore files are read
-    when first needed, so a long-lived instance keeps what it read, and
-    `ignore_files` lists every file read with its digest.
+    the workspace applies its own rules below its folder. A linked worktree
+    inside the workspace is always excluded: it is a separate source boundary,
+    so no pattern brings it back. Ignore files are read when first needed, so a
+    long-lived instance keeps what it read, and `ignore_files` lists every file
+    read with its digest.
     """
 
     def __init__(self, root: Path, patterns: Sequence[str] = ()) -> None:
@@ -852,7 +892,7 @@ class WorkspaceIgnore(_FolderChecks):
         return tuple((path, in_tree, digest) for path, (in_tree, digest) in sorted(self._read.items()))
 
     def excludes(self, rel_path: str, *, is_dir: bool) -> bool:
-        """Whether the last line matching ``rel_path`` itself excludes it.
+        """Whether ``rel_path`` is a linked worktree or the last line matching it excludes it.
 
         Folders above the path are not consulted; a walk that never enters an
         excluded folder needs nothing more.
@@ -861,6 +901,8 @@ class WorkspaceIgnore(_FolderChecks):
         if not path:
             return False
         rules = self._folder_rules(path.rpartition('/')[0])
+        if is_dir and is_linked_worktree(self._root / path):
+            return True
         decision = self._toml_rules(rules.ignore_case).decide(path, is_dir=is_dir)
         if decision is None and rules.repository is not None:
             decision = rules.rules.decide(rules.repository_path(path), is_dir=is_dir)

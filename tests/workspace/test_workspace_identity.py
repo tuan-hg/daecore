@@ -108,6 +108,13 @@ class TestProvenanceNeverIdentifies:
         assert describe_root(wt).is_linked_worktree is True
         assert describe_root(a).is_linked_worktree is False
 
+    def test_a_folder_inside_a_linked_worktree_is_recognized_too(self, tmp_path):
+        a = _repo(tmp_path / "main", remote="git@github.com:acme/widget.git")
+        wt = tmp_path / "wt"
+        _git(a, "worktree", "add", "-q", "-b", "side", str(wt))
+        (wt / "docs").mkdir()
+        assert describe_root(wt / "docs").is_linked_worktree is True
+
     def test_a_non_git_directory_has_empty_provenance(self, tmp_path):
         plain = tmp_path / "plain"
         plain.mkdir()

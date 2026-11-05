@@ -12,6 +12,8 @@ to every workspace.
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +25,7 @@ from daecore.workspace.config_transaction import set_workspace_disabled
 from daecore.workspace.registry import (
     WorkspaceEntry,
     current_process_scope,
+    load_registry,
     register_workspace,
 )
 from daecore.workspace.scope import (
@@ -146,6 +149,119 @@ class TestWorkspaceScopeValue:
         assert "; enabled workspaces: none;" in unresolved_notice("no_request_root", enabled=())
         # An unreadable registry cannot say which workspaces are enabled.
         assert "enabled workspaces" not in unresolved_notice("registry_unreadable")
+
+
+# ---------------------------------------------------------------------------
+# A worktree of a registered checkout: named, never resolved
+# ---------------------------------------------------------------------------
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(['git', '-c', 'user.name=probe', '-c', 'user.email=probe@example.invalid', *args],
+                   cwd=cwd, check=True, capture_output=True)
+
+
+def _checkout(root: Path) -> Path:
+    (root / 'docs').mkdir(parents=True)
+    (root / 'docs' / 'guide.md').write_text('# Guide', encoding='utf-8')
+    _git(root, 'init', '-q', '-b', 'main')
+    _git(root, 'add', '-A')
+    _git(root, 'commit', '-q', '-m', 'init')
+    return root
+
+
+class TestLinkedWorktreeNotice:
+    def _worktree(self, tmp_path, *, register=True):
+        main = _checkout(tmp_path / 'main')
+        if register:
+            register_workspace(_entry('ws-main', main, 'widget'))
+        register_workspace(_entry('ws-other', tmp_path / 'other', 'other'))
+        worktree = tmp_path / 'side'
+        _git(main, 'worktree', 'add', '-q', '-b', 'side', str(worktree))
+        return load_registry(), main, worktree
+
+    def test_the_notice_names_the_workspace_while_the_request_stays_unresolved(self, tmp_path):
+        from daecore.server.notices import tool_notice
+
+        registry, _, worktree = self._worktree(tmp_path)
+        scope = resolve_request_scope(registry, worktree / 'docs')
+
+        assert scope.state == 'unresolved' and scope.workspace_id is None
+        assert scope.reason == 'outside_registered_roots'
+        selection = server.current_selection(scope)
+        assert selection.state == 'unresolved' and selection.workspace_ids == ()
+        message = tool_notice('corpus_workspace_unresolved', reason=selection.reason,
+                              display_name=selection.display_name)['message']
+        assert "a linked worktree of the workspace 'widget'" in message
+        assert 'daecore add' not in message and 'daecore add' not in scope.explain()
+
+    def test_a_worktree_of_an_unregistered_repository_keeps_the_plain_sentence(self, tmp_path):
+        registry, _, worktree = self._worktree(tmp_path, register=False)
+        scope = resolve_request_scope(registry, worktree)
+
+        assert scope.display_name is None
+        assert '`daecore add <path>` registers it' in scope.explain()
+
+    def test_a_disabled_workspace_is_not_offered(self, tmp_path):
+        _, _, worktree = self._worktree(tmp_path)
+        set_workspace_disabled('ws-main', True)
+
+        assert resolve_request_scope(load_registry(), worktree).display_name is None
+
+    def test_a_registered_worktree_answers_for_itself(self, tmp_path):
+        _, _, worktree = self._worktree(tmp_path)
+        register_workspace(_entry('ws-side', worktree, 'side'))
+
+        scope = resolve_request_scope(load_registry(), worktree)
+        assert scope.resolved and scope.workspace_id == 'ws-side'
+
+    def test_a_folder_that_is_no_worktree_keeps_the_plain_sentence(self, tmp_path):
+        registry, _, _ = self._worktree(tmp_path)
+        plain = tmp_path / 'plain'
+        plain.mkdir()
+
+        assert resolve_request_scope(registry, plain).display_name is None
+
+    def test_a_clone_is_not_a_worktree(self, tmp_path):
+        registry, main, _ = self._worktree(tmp_path)
+        clone = tmp_path / 'clone'
+        _git(tmp_path, 'clone', '-q', str(main), str(clone))
+
+        assert resolve_request_scope(registry, clone).display_name is None
+
+    def test_an_undecodable_commondir_keeps_the_plain_sentence(self, tmp_path):
+        registry, main, worktree = self._worktree(tmp_path)
+        (main / '.git' / 'worktrees' / 'side' / 'commondir').write_bytes(b'\xff\xfe')
+
+        scope = resolve_request_scope(registry, worktree)
+        assert scope.reason == 'outside_registered_roots' and scope.display_name is None
+
+    def test_a_malformed_git_file_is_refused_like_any_plain_folder(self, tmp_path):
+        registry, _, _ = self._worktree(tmp_path)
+        folder = tmp_path / 'odd'
+        folder.mkdir()
+        (folder / '.git').write_bytes(b'gitdir: \xff\n')
+
+        scope = resolve_request_scope(registry, folder)
+        assert scope.reason == 'outside_registered_roots' and scope.display_name is None
+
+    @pytest.mark.skipif(os.name != 'nt', reason='only Windows folder names ignore case')
+    def test_the_case_of_the_git_folder_does_not_lose_the_workspace(self, tmp_path):
+        registry, _, worktree = self._worktree(tmp_path)
+        with open(worktree / '.git', 'r+b') as gitfile:  # git hides this file, which refuses plain writes
+            text = gitfile.read().replace(b'/.git/', b'/.GIT/')
+            gitfile.seek(0)
+            gitfile.write(text)
+
+        assert resolve_request_scope(registry, worktree).display_name == 'widget'
+
+    def test_a_bare_repository_has_no_checkout_to_name(self, tmp_path):
+        registry, main, _ = self._worktree(tmp_path)
+        bare = tmp_path / 'bare.git'
+        _git(tmp_path, 'clone', '-q', '--bare', str(main), str(bare))
+        worktree = tmp_path / 'from-bare'
+        _git(bare, 'worktree', 'add', '-q', '-b', 'other', str(worktree))
+
+        assert resolve_request_scope(registry, worktree).display_name is None
 
 
 # ---------------------------------------------------------------------------

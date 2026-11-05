@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from daecore.ignore_policy import linked_worktree_common_dir
 from daecore.workspace.identity import (
     is_workspace_id,
     normalize_root,
@@ -76,13 +77,17 @@ def _reason_sentences(
 
     A disabled workspace is named when the resolution knew which one it was —
     a remedy that tells someone to enable a workspace without saying which is
-    not a remedy.
+    not a remedy. So is the workspace a linked worktree came from: registering
+    the worktree would index a second copy of a folder that may soon be gone.
     """
     cause = _REASON_PROSE.get(reason or "", "the request workspace is unknown")
     remedy = _REASON_REMEDY.get(reason or "", "")
     if reason == "workspace_disabled" and display_name:
         cause = f"the workspace {display_name!r} owning this directory is disabled"
         remedy = f"`daecore enable {command_argument(display_name)}` restores it"
+    elif reason == "outside_registered_roots" and display_name:
+        cause = f"this request's working directory is a linked worktree of the workspace {display_name!r}"
+        remedy = "name that workspace to search the documents indexed from its main checkout"
     return cause, remedy
 
 
@@ -164,10 +169,11 @@ class WorkspaceScope:
     ) -> WorkspaceScope:
         """Unresolved, optionally naming the workspace the refusal is about.
 
-        Only ``workspace_disabled`` has one: the request DID land inside a
-        registered root, and the person reading the refusal needs to know
-        which workspace to enable. The identity stays absent either way — an
-        unresolved scope must never be usable as a resolved one.
+        A request inside a disabled or unavailable registered root names it, so
+        the reader knows which workspace to restore; a request from a linked
+        worktree of a registered checkout names that checkout's workspace. The
+        identity stays absent either way — an unresolved scope must never be
+        usable as a resolved one.
         """
         return cls(
             state="unresolved",
@@ -265,7 +271,9 @@ def resolve_request_scope(registry, request_root) -> WorkspaceScope:
 
     best = _deepest_owner(registry, root_key(candidate))
     if best is None:
-        return WorkspaceScope.unresolved("outside_registered_roots")
+        return WorkspaceScope.unresolved(
+            "outside_registered_roots", display_name=_linked_worktree_owner(registry, candidate),
+        )
     if best.disabled:
         return WorkspaceScope.unresolved(
             "workspace_disabled",
@@ -278,6 +286,22 @@ def resolve_request_scope(registry, request_root) -> WorkspaceScope:
             root_path=str(best.root_path),
         )
     return WorkspaceScope.of(best)
+
+
+def _linked_worktree_owner(registry, directory: Path) -> str | None:
+    """The serving workspace that holds the main checkout of ``directory``'s worktree.
+
+    Git only explains the refusal here. The request stays unresolved, so this
+    name selects nothing unless the caller chooses to send it back. A bare
+    repository has no main checkout to name.
+    """
+    common_dir = linked_worktree_common_dir(directory)
+    if common_dir is None or os.path.normcase(common_dir.name) != ".git":
+        return None
+    owner = _deepest_owner(registry, root_key(normalize_root(common_dir.parent)))
+    if owner is None or owner.disabled or owner.availability != "available":
+        return None
+    return display_label(owner, registry)
 
 
 def _entry_root_key(entry) -> str:

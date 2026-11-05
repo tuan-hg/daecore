@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from unittest import mock
 
 import daecore.admission.cascade as admission
@@ -33,6 +34,23 @@ def test_single_file_policy_matches_supported_and_skipped_paths(tmp_path):
     candidate, exclusion = consider_discovery_file(tmp_path, dependency)
     assert candidate is None
     assert "ignore policy" in exclusion.reason
+
+
+def test_a_file_event_inside_a_linked_worktree_is_excluded(tmp_path):
+    def git(*args):
+        subprocess.run(['git', '-c', 'user.name=probe', '-c', 'user.email=probe@example.invalid', *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    _write(tmp_path / "docs" / "guide.md")
+    git('init', '-q', '-b', 'main')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'init')
+    git('worktree', 'add', '-q', '-b', 'side', '.claude/worktrees/side')
+
+    candidate, exclusion = consider_discovery_file(tmp_path, tmp_path / ".claude/worktrees/side/docs/guide.md")
+    assert candidate is None
+    assert "ignore policy excludes directory '.claude/worktrees/side'" in exclusion.reason
+    assert consider_discovery_file(tmp_path, tmp_path / "docs" / "guide.md")[0] is not None
 
 
 def test_single_file_discovery_takes_the_same_formats_in_every_folder(tmp_path):

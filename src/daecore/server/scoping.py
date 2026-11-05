@@ -33,8 +33,8 @@ class CorpusWorkspaceSelection:
     workspace_ids: tuple[str, ...] = ()
     reason: str | None = None
     # Named only when the reason is about one workspace in particular (a
-    # disabled workspace the request landed inside), so the notice can say
-    # which one to enable.
+    # disabled workspace the request landed inside, or the workspace a linked
+    # worktree came from), so the notice can say which one to act on.
     display_name: str | None = None
 
     def __post_init__(self) -> None:

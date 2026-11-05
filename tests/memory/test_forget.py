@@ -250,3 +250,18 @@ def test_workspace_plan_includes_attributable_quarantined_records(
     assert plan.record_ids == (record.id,)
     assert plan.quarantined_count == 1
     assert plan.unattributable_held_count == 0
+
+
+def test_workspace_erasure_leaves_a_memory_saved_from_no_workspace(tmp_path, monkeypatch):
+    from daecore.workspace.registry import Registry, WorkspaceEntry
+
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    attributed = _remember(store, 'saved from the checkout', author=MemoryAuthor(workspace_id='ws-alpha'))
+    _remember(store, 'saved from an unregistered worktree')
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry',
+        lambda: Registry(workspaces=(WorkspaceEntry('ws-alpha', 'alpha', str(tmp_path)),)),
+    )
+
+    assert plan_forget(config, workspace='alpha').record_ids == (attributed.id,)

@@ -21,7 +21,12 @@ from daecore.filesystem_walk import (
     resolved_logical_path,
     walk_files,
 )
-from daecore.ignore_policy import PatternList, WorkspaceIgnore, workspace_ignore_case
+from daecore.ignore_policy import (
+    PatternList,
+    WorkspaceIgnore,
+    is_linked_worktree,
+    workspace_ignore_case,
+)
 from daecore.name_coverage import NameCoverage
 from daecore.name_presence import MAX_CODE_BYTES, code_file, code_tokens, matching_policy_digest
 from daecore.parsers import visit_source_files
@@ -96,6 +101,11 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             if set(PurePosixPath(actual).parts) & INTRINSIC_SKIP_DIRS:
                 excluded.add((relative, 'intrinsic'))
                 return 'physical path is intrinsically excluded'
+            if is_linked_worktree(root / (rules.excluded_ancestor(actual) or actual)):
+                # Like `.git`, it never held this workspace's files, so skipping
+                # it, or an alias into it, hides nothing from the check for names
+                # that have gone.
+                return 'linked worktree'
             if ignored(relative, actual, is_dir=True):
                 hidden_entry(relative, actual, is_dir=True)
                 return 'ignore policy excludes this directory'

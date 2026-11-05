@@ -1,6 +1,7 @@
 """Real workspace observations and their encrypted derived cache."""
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -359,6 +360,29 @@ def test_declared_case_narrowing_after_restart_changes_coverage(workspace):
     second = observe(workspace, declared_sources=(source,), discovery_enabled=False)
     assert second.complete and files(workspace, second) == {}
     assert first.coverage_hash != second.coverage_hash
+
+
+def test_a_linked_worktree_inside_the_workspace_is_not_scanned(workspace):
+    root, _ = workspace
+    write(root, 'src/main.py')
+
+    def git(*args):
+        subprocess.run(['git', '-c', 'user.name=probe', '-c', 'user.email=probe@example.invalid', *args],
+                       cwd=root, check=True, capture_output=True)
+
+    git('init', '-q', '-b', 'main')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'init')
+    before = observe(workspace)
+    git('worktree', 'add', '-q', '-b', 'side', '.claude/worktrees/side')
+
+    scan = observe(workspace)
+    assert scan.complete and set(files(workspace, scan)) == {'src/main.py'}
+    # Nothing in it was ever this workspace's, so skipping it hides nothing: the
+    # check for names that have gone keeps working, this scan and the next.
+    assert scan.coverage.hidden == ()
+    assert scan.coverage.observes(before.coverage)
+    assert observe(workspace).coverage.observes(scan.coverage)
 
 
 def test_nested_repository_case_narrowing_changes_coverage(workspace):

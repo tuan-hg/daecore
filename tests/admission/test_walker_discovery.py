@@ -9,6 +9,7 @@ code; this file preserves the still-live walker contract.
 """
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from daecore.admission.discovery import (
@@ -17,6 +18,7 @@ from daecore.admission.discovery import (
     LARGE_CHANGELOG_BYTES,
     discover_candidates_with_report,
 )
+from daecore.ignore_policy import WorkspaceIgnore
 
 
 def _seed(root: Path, layout: dict[str, str]) -> None:
@@ -207,3 +209,69 @@ def test_discovers_convention_safe_extensions_only(tmp_path):
         "docs/f.ndjson",
         "docs/g.py",
     }.isdisjoint(paths)
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ['git', '-c', 'user.name=probe', '-c', 'user.email=probe@example.invalid',
+         '-c', 'protocol.file.allow=always', *args],
+        cwd=cwd, check=True, capture_output=True,
+    )
+
+
+def _repository(root: Path) -> Path:
+    _seed(root, {'docs/decision.md': '# Decision'})
+    _git(root, 'init', '-q', '-b', 'main')
+    _git(root, 'add', '-A')
+    _git(root, 'commit', '-q', '-m', 'init')
+    return root
+
+
+def _discovered(root: Path, patterns: tuple[str, ...] = ()) -> set[str]:
+    candidates, _, _report = discover_candidates_with_report(root, ignore_rules=WorkspaceIgnore(root, patterns))
+    return {candidate.rel_path for candidate in candidates}
+
+
+def test_a_linked_worktree_inside_the_workspace_is_not_discovered(tmp_path):
+    root = _repository(tmp_path / 'repo')
+    (root / '.claude' / 'worktrees').mkdir(parents=True)
+    _git(root, 'worktree', 'add', '-q', '-b', 'side', '.claude/worktrees/side')
+
+    assert _discovered(root) == {'docs/decision.md'}
+    # A separate source boundary, like `.git`: no rule brings it back.
+    assert _discovered(root, ('!.claude/worktrees/side/',)) == {'docs/decision.md'}
+
+
+def test_a_linked_worktree_is_skipped_without_reading_its_commondir(tmp_path):
+    root = _repository(tmp_path / 'repo')
+    _git(root, 'worktree', 'add', '-q', '-b', 'side', 'side')
+    (root / '.git' / 'worktrees' / 'side' / 'commondir').write_bytes(b'\xff\xfe')
+
+    assert _discovered(root) == {'docs/decision.md'}
+
+
+def test_a_submodule_and_a_nested_repository_are_still_discovered(tmp_path):
+    library = _repository(tmp_path / 'library')
+    root = _repository(tmp_path / 'repo')
+    _git(root, 'submodule', 'add', '-q', str(library), 'vendor/library')
+    _repository(root / 'nested')
+
+    assert _discovered(root) == {
+        'docs/decision.md', 'vendor/library/docs/decision.md', 'nested/docs/decision.md',
+    }
+
+
+def test_a_malformed_git_file_does_not_stop_discovery(tmp_path):
+    root = _repository(tmp_path / 'repo')
+    _seed(root, {'odd/guide.md': '# Guide'})
+    (root / 'odd' / '.git').write_bytes(b'gitdir: \xff\n')
+
+    assert _discovered(root) == {'docs/decision.md', 'odd/guide.md'}
+
+
+def test_a_workspace_that_is_itself_a_linked_worktree_is_discovered(tmp_path):
+    root = _repository(tmp_path / 'repo')
+    worktree = tmp_path / 'side'
+    _git(root, 'worktree', 'add', '-q', '-b', 'side', str(worktree))
+
+    assert _discovered(worktree) == {'docs/decision.md'}

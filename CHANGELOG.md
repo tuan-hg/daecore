@@ -6,6 +6,18 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a linked worktree inside a workspace is no longer indexed
+  (2026-11-05).** Discovery, the name scan and the file watcher now skip it
+  whatever the ignore rules say, so a worktree under `.claude/worktrees/` no
+  longer adds a copy of its branch to the workspace's documents. Submodules and
+  ordinary nested repositories are unchanged.
+
+- **Changed: a linked worktree is told which workspace to name (2026-11-05).**
+  A recall or `explore_link` from an unregistered worktree of a registered
+  checkout used to suggest `daecore add`, which would index a second copy of a
+  folder that may soon be gone. The notice now names the workspace the worktree
+  came from. The request stays unresolved until the caller names it.
+
 - **Changed: `inspect` shows a memory's whole history in one call (2026-11-05).**
   `include: ["lineage", "bodies"]` now returns the wording of every other memory
   in a correction history, earlier or later, not only the immediate neighbours.
