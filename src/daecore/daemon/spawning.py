@@ -499,7 +499,7 @@ class _DaemonStart:
         """Create the one child unless it exists or something listens; an answer ends the start."""
         from daecore.daemon.spawn_guard import is_peer_startup
 
-        if self.spawned_process is not None or self.awaiting_peer or identity.tcp_alive(self.host, self.port):
+        if self.spawned_process is not None or self.awaiting_peer or trust.endpoint_taken(self.host, self.port):
             return None
         if self.out_of_budget():
             return False

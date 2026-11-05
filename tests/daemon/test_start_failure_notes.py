@@ -18,7 +18,7 @@ def test_start_failure_note_keeps_its_result(tmp_path, monkeypatch, capsys, stre
     monkeypatch.setattr(spawn_tracking, 'pending_spawn_message', lambda *_: None)
     monkeypatch.setattr(spawning, 'home', lambda: tmp_path)
     monkeypatch.setattr(spawning, 'spawn_lock', lambda **kwargs: nullcontext(outcome == 'runtime'))
-    monkeypatch.setattr(trust.identity, 'tcp_alive', lambda *_: False)
+    monkeypatch.setattr(trust.identity, 'tcp_alive', lambda *_a, **_k: False)
 
     def refuse_runtime(*args, **kwargs):
         raise DaemonRuntimeError('runtime selection unavailable')

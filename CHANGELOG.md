@@ -6,6 +6,25 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: connect Devin CLI (2026-11-05).** `daecore setup --host devin` installs
+  an always-on continuity rule and a local MCP connection for Devin CLI v3000.3 or
+  later, and `setup --check`, template refresh and uninstall manage them like any
+  other host. Devin Desktop's local agent reads the same files but has not been
+  qualified. See [Devin CLI](docs/integrations/devin.md).
+
+- **Fixed: removing Daecore restores a commented host file exactly (2026-11-05).**
+  Setup no longer leaves a blank line when it edits an OpenCode, Antigravity or
+  Devin configuration, and uninstall no longer leaves blank lines or a trailing
+  comma. A multi-line file returns byte for byte. A one-line file stays valid but
+  keeps the line breaks setup added.
+
+- **Changed: starting a stopped Daecore on Windows takes about 5 seconds less
+  (2026-11-05).** `daecore restart` no longer asks a closed port who it is, and
+  when no live daemon is published for the endpoint it waits a quarter of a second
+  for a listener instead of two seconds. Windows can take the whole wait to report
+  a closed port, so these checks were most of the delay. A daemon that is published
+  and running keeps the full wait, so a busy one never reads as stopped.
+
 - **Changed: an update no longer pauses to build a health report (2026-11-05).**
   An update's read window now builds its `health` report when `health` is first
   called, and serves that report until the window closes. Opening the window no

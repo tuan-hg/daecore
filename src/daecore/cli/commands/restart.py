@@ -69,7 +69,6 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         )
         render_daemon_spawn_refusal(refusal)
         return exit_codes.FAILED
-    old_health = None if peer_starting else trust.proof_health(host, port)
     flow.stage(
         'resolved',
         'Resolved the Daecore endpoint',
@@ -93,12 +92,13 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
 
     if peer_starting:
         term.step('info', 'Another Daecore start is in progress', stream=sys.stdout)
-    elif identity.tcp_alive(host, port):
+    elif trust.endpoint_taken(host, port):
         was_running = True
         # Destructive control requires two observations of the same process:
         # the endpoint must answer as Daecore and the trusted local pidfile
         # must name that health response's PID. The replacement request must
         # then authenticate that same PID before it can be signalled.
+        old_health = trust.proof_health(host, port)
         claims_daecore = identity.health_identifies_daecore(old_health)
         pid = (
             trust.owned_daemon_pid(host, port, health=old_health)

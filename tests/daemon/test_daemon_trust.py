@@ -8,6 +8,7 @@ predicate.
 """
 from __future__ import annotations
 
+import json
 import os
 import socket
 import sys
@@ -508,3 +509,56 @@ class ProofHealthTests:
         assert trust.proof_health(HOST, PORT) is None
         # A last read may still use its 0.1-second minimum.
         assert now[0] <= trust.IDENTITY_PROOF_TIMEOUT_SEC + 0.1
+
+
+class EndpointTakenTests:
+    """A closed port can use up the whole wait, so the wait follows what is expected there."""
+
+    @pytest.fixture
+    def waits(self, home, monkeypatch):
+        waits = []
+
+        def closed(_host, _port, timeout=2.0):
+            waits.append(timeout)
+            return False
+
+        monkeypatch.setattr(identity, "tcp_alive", closed)
+        return waits
+
+    def test_a_live_published_daemon_keeps_the_usual_wait(self, home, waits):
+        _publish_pidfile(home)
+
+        assert trust.endpoint_taken(HOST, PORT) is False
+        assert waits == [2.0]
+
+    def test_a_newer_runtime_daemon_keeps_the_usual_wait(self, home, waits):
+        _publish_pidfile(home)
+        record = json.loads((home / "daemon.pid").read_text(encoding="utf-8"))
+        (home / "daemon.pid").write_text(json.dumps({**record, "schema": record["schema"] + 1}), encoding="utf-8")
+
+        assert trust.endpoint_taken(HOST, PORT) is False
+        assert waits == [2.0]
+
+    def test_nothing_published_takes_the_short_wait(self, waits):
+        assert trust.endpoint_taken(HOST, PORT) is False
+        assert waits == [trust._UNPUBLISHED_PROBE_SEC]
+
+    def test_a_process_that_is_gone_takes_the_short_wait(self, home, monkeypatch, waits):
+        _publish_pidfile(home)
+        monkeypatch.setattr(processes, "pid_is_alive", lambda _pid: False)
+
+        assert trust.endpoint_taken(HOST, PORT) is False
+        assert waits == [trust._UNPUBLISHED_PROBE_SEC]
+
+    def test_a_daemon_published_elsewhere_takes_the_short_wait(self, home, waits):
+        _publish_pidfile(home, port=PORT + 1)
+
+        assert trust.endpoint_taken(HOST, PORT) is False
+        assert waits == [trust._UNPUBLISHED_PROBE_SEC]
+
+    def test_a_real_unpublished_listener_answers_inside_the_short_wait(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+        with socket.socket() as listener:
+            listener.bind((HOST, 0))
+            listener.listen(1)
+            assert trust.endpoint_taken(HOST, listener.getsockname()[1]) is True

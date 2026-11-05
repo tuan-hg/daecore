@@ -239,6 +239,14 @@ class RestartFlowTests:
         mocks['_terminate_pid'].assert_not_called()
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
 
+    def test_a_stopped_daemon_costs_no_identity_proof(self):
+        # Asking a closed port who it is takes seconds on Windows and can only
+        # end in no answer, so nothing listening ends the question.
+        code, mocks = self._run(alive=False)
+        assert code == 0
+        mocks['_tcp_alive'].assert_called_once()
+        mocks['_read_daemon_health'].assert_not_called()
+
     def test_transaction_restart_bypasses_the_mcp_update_gate(self):
         # The activation owner keeps update.lock through daemon verification.
         # Only the MCP launcher refuses demand-spawn while that lock is held;
@@ -336,10 +344,11 @@ class RestartFlowTests:
         # The pidfile is the only remaining handle on the survivor; clearing
         # it would make the live process undiscoverable to every later
         # ownership check.
-        code, mocks = self._run(terminate_ok=False, process_exit_ok=False)
+        with mock.patch('daecore.daemon.pidfile.remove_pidfile') as remove:
+            code, mocks = self._run(terminate_ok=False, process_exit_ok=False)
         assert code == 1
         mocks['_spawn_and_wait_with_backoff'].assert_not_called()
-        mocks['_pidfile_path'].assert_not_called()
+        remove.assert_not_called()
 
     def test_confirmed_termination_verdict_carries_no_lingering_caveat(self):
         # Kills a mutant that appends the caveat unconditionally and teaches

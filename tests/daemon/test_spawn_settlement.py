@@ -133,7 +133,7 @@ def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeyp
         children.append(attempt.process)
         return attempt
 
-    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a: False)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
     monkeypatch.setattr(spawning, 'spawn_detached', spawn)
     monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: False)
     try:
