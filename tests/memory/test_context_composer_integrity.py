@@ -65,7 +65,8 @@ def test_correction_history_offers_optional_detail_without_claiming_an_error(mer
     assert event['correction_id'] == shown(corr_ref(reference))
     assert packet['items'][0]['rank'] == 1 and packet['items'][0]['corrected'] is True
     assert packet['inspection_hint'].count('inspect(id)') == 1
-    assert packet['items'][0]['correction']['history'] == {'tool': 'inspect', 'id': shown(reference), 'include': ['lineage']}
+    assert packet['items'][0]['correction']['history'] == {
+        'tool': 'inspect', 'id': shown(reference), 'include': ['lineage', 'bodies']}
     assert bundle['items'][0]['excerpt'] == 'The corrected retry limit is three.'
 
 

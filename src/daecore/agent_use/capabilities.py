@@ -637,7 +637,7 @@ COMMON_ROUTES = (
     'What another host or model recorded: `browse` with filters {"created_by": {"client": "..."}} or '
     '{"created_by": {"model": "..."}}, newest first; `inspect` what matters.',
     'How a decision changed: `browse` order "oldest_first" with filters {"contains": "...", "state": '
-    '"all"}, or `inspect` a corrected memory with include ["lineage"], then ["bodies"].',
+    '"all"}, or `inspect` a corrected memory with include ["lineage", "bodies"].',
     "Exact counts: `fetch_stats` with the same filters, grouped by up to two dimensions.",
     "What changed since the last session: `recent_context`, then `inspect` what matters.",
     'Where a memory came from: `inspect` it with include ["provenance", "events"]; a passage\'s source: '

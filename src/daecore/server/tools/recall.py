@@ -186,10 +186,10 @@ def recall(
     before relying on it. Recall ranks its best 20 and never lists every
     match: when it misses exact terms or returns a full 20, `browse` the key
     words. When nothing fits, ask one clearer question. For how a decision
-    changed, inspect a `corrected` item with include=["lineage"], or browse
-    the topic oldest first with `state` `all`. Narrow by date or kind rather
-    than rephrasing; `workspaces` widens or switches which documents count.
-    Dormant memory is searched too.
+    changed, inspect a `corrected` item with include=["lineage", "bodies"],
+    or browse the topic oldest first with `state` `all`. Narrow by date or
+    kind rather than rephrasing; `workspaces` widens or switches which
+    documents count. Dormant memory is searched too.
 
     Arguments: `query` (required): one question of at most about 80 words;
     name a known condition when it changes the answer. `workspaces` (default

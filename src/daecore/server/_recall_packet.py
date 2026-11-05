@@ -132,7 +132,8 @@ class _RecallFitter:
         # and its metadata arrive whole, a pointer to inspection would only
         # suggest a call the evidence does not need.
         self.packet.setdefault('inspection_hint', (
-            'Some results replace earlier memories; inspect(id) shows their retained correction history.'
+            'Some results replace earlier memories; inspect(id) with include ["lineage", "bodies"] shows how '
+            'they changed.'
             if self.corrected else INSPECTION_HINT
         ))
 

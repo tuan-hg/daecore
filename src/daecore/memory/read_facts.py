@@ -250,7 +250,7 @@ class MemoryRead:
             'events': self._relationships(selected), 'events_total': rows.corrections,
             'relationships_shown': len(selected), 'relationships_total': rows.total,
             'complete': len(selected) == rows.total,
-            'history': {'tool': 'inspect', 'id': record.id, 'include': ['lineage']},
+            'history': {'tool': 'inspect', 'id': record.id, 'include': ['lineage', 'bodies']},
         }
         if missing := _unattributed(selected):
             summary['links_without_history'] = missing
