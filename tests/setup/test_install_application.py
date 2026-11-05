@@ -32,8 +32,14 @@ def test_a_guided_install_lets_the_wizard_choose_new_native_memory(install_proje
     from daecore.memory import consent, native_import
 
     found = [
-        SimpleNamespace(consent_key='first', kind='codex', files=('a',), path='one', prefix_counts={}, readable=True),
-        SimpleNamespace(consent_key='second', kind='codex', files=('b',), path='two', prefix_counts={}, readable=True),
+        SimpleNamespace(
+            consent_key='first', kind='codex', files=('a',), path='one', prefix_counts={}, readable=True,
+            workspace_id=None,
+        ),
+        SimpleNamespace(
+            consent_key='second', kind='codex', files=('b',), path='two', prefix_counts={}, readable=True,
+            workspace_id=None,
+        ),
     ]
     monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **_kwargs: found)
     monkeypatch.setattr(native_import, 'select_consented_native_memory_sources', lambda *_args, **_kwargs: [])

@@ -23,8 +23,8 @@ shared across the installation, even when they record an originating workspace.
 The document pipeline therefore does not provide separate memory access rules
 for each checkout. Source configuration and registration have different jobs:
 the registry identifies the workspace; [settings](../configuring.md#workspace-sources-and-discovery)
-describe what to read there. Agent memory consent has its own path and is not
-implied by registering documents.
+describe what to read there. Agent memory consent has its own path; registering
+a workspace implies it only for Claude Code's memory of that project.
 
 ## Document formats share one admission path
 

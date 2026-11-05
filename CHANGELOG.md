@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: a registered workspace's Claude Code memory connects by itself
+  (2026-11-05).** It connects at the next sync, whether Claude ran there before or
+  after `daecore add`, and `daecore add` says so. A source you disconnected, or left
+  unticked in setup, stays out, and folders outside a workspace still wait for
+  `daecore sync connect`.
 - **Fixed: Claude Code memory import finds all of it (2026-11-05).** Every Markdown
   file in a memory folder is now imported; a file outside four filename prefixes
   used to be skipped with no notice. Import follows `CLAUDE_CONFIG_DIR`, and reads

@@ -1,4 +1,4 @@
-"""Independent corpus and native catch-up lanes, with no consent changes."""
+"""Independent corpus and native catch-up lanes."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -12,8 +12,8 @@ from daecore.sync.result import LaneResult
 def catch_up_all(*, refresh: Callable[[Any | None], int]) -> list[LaneResult]:
     """Attempt every enabled workspace and every consented native source.
 
-    Lanes are independent: one failure does not skip the rest. Consent is
-    never granted here.
+    Lanes are independent: one failure does not skip the rest. The only
+    consent granted here is for an enabled workspace's own memory.
     """
     lanes: list[LaneResult] = []
     lanes.extend(_catch_up_workspaces(refresh))
@@ -144,14 +144,15 @@ def _catch_up_native() -> list[LaneResult]:
             for entry in (registry.workspaces if registry is not None else ())
         }
         from daecore.memory.consent import consent_state
-
-        consent = consent_state()
+        from daecore.sync.consent import connect_registered_workspaces
 
         discovery_rows = persist_native_discovery(
             discovered,
             complete_scan=True,
             workspace_display=names,
         )
+        connect_registered_workspaces(discovered, registry)
+        consent = consent_state()
         selected = select_consented_native_memory_sources(
             discovered,
             state=consent,

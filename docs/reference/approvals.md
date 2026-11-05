@@ -33,7 +33,10 @@ sources. Add `--confirm-detected` only after approving the import of **every**
 newly detected source. Otherwise unattended setup shows and skips new sources
 while retaining earlier consent. To connect selected sources later, use
 [the exact actions shown by sources](#source-connections). Previous disconnections
-are respected unless you explicitly reconnect them.
+are respected unless you explicitly reconnect them. The one exception to separate
+approval is Claude Code memory for a registered workspace, which
+[connects by itself](../usage.md#agent-memory-imports) at the next sync unless you
+disconnected it or left it unticked in setup.
 
 ### Plan files
 

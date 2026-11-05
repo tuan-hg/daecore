@@ -236,6 +236,7 @@ class NativeSync:
                 refresh_consented_native_memory_sources,
                 select_consented_native_memory_sources,
             )
+            from daecore.sync.consent import connect_registered_workspaces
             from daecore.sync.discovery import persist_native_discovery
             from daecore.workspace.registry import load_registry
 
@@ -248,7 +249,6 @@ class NativeSync:
 
                 discovered = discover_native_memory_sources(include_empty=True)
                 registry = load_registry()
-                consent = consent_state()
                 with background_mutation_unit('native-memory-sync') as admitted:
                     if not admitted:
                         return False
@@ -262,10 +262,11 @@ class NativeSync:
                             )
                         },
                     )
+                    connect_registered_workspaces(discovered, registry)
                 full_discovery_completed = True
                 sources = select_consented_native_memory_sources(
                     discovered,
-                    state=consent,
+                    state=consent_state(),
                     include_all_consent=True,
                 )
         except Exception as exc:  # noqa: BLE001 - catch-up still runs from persisted consent

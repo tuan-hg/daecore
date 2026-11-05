@@ -270,7 +270,7 @@ def test_sync_refuses_model_work_when_its_settings_cannot_be_read(tmp_path, monk
 def test_native_configuration_failure_preserves_discovered_unconnected_sources(
     tmp_path, monkeypatch, capsys,
 ):
-    source = SimpleNamespace(kind='codex', consent_key='imported:codex')
+    source = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None, files=())
     available = SimpleNamespace(consent_key='imported:claude', source_ref='claude')
     with (
         _catchup_home(tmp_path, monkeypatch, entries=(), native=(source,)),
@@ -286,6 +286,44 @@ def test_native_configuration_failure_preserves_discovered_unconnected_sources(
     assert lanes['imported:claude']['next_action'] == 'daecore sync connect claude'
     assert lanes['native-config']['ok'] is False
     assert lanes['native-config']['detail'] == 'unreadable config'
+
+
+def test_sync_connects_a_registered_workspace_before_choosing_what_to_import(tmp_path, monkeypatch):
+    from daecore.memory.consent import consent_state
+    from daecore.memory.native_import import (
+        NativeImportReport,
+        NativeMemoryFile,
+        NativeMemorySource,
+    )
+    from daecore.sync import catchup
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    folder = tmp_path / 'claude' / 'memory'
+    folder.mkdir(parents=True)
+    source = NativeMemorySource(
+        'claude-code', folder,
+        (NativeMemoryFile(folder / 'feedback_rules.md', 'feedback_rules.md', 'feedback'),),
+        'imported:claude-code:sample', workspace_id='ws-sample',
+    )
+    workspace = SimpleNamespace(workspace_id='ws-sample', display_name='sample')
+    registry = SimpleNamespace(workspaces=(workspace,), enabled_workspaces=lambda: (workspace,))
+    imported = []
+
+    def record(_config, group):
+        imported.extend(group)
+        return NativeImportReport()
+
+    with (
+        patch('daecore.memory.native_import.discover_native_memory_sources', return_value=[source]),
+        patch('daecore.memory.native_import.import_native_memory_sources', record),
+        patch('daecore.workspace.registry.load_registry', return_value=registry),
+        patch('daecore.config.load_config', return_value=SimpleNamespace()),
+    ):
+        lanes = catchup._catch_up_native()
+
+    assert consent_state()[source.consent_key]['enabled'] is True
+    assert imported == [source]
+    assert [lane.ok for lane in lanes] == [True]
 
 
 def test_sync_auto_enables_only_after_every_lane_succeeds(

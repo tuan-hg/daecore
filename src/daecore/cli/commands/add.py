@@ -24,7 +24,15 @@ def _plan_payload(plan) -> dict:
             'source_count': plan.source_count, 'document_count': plan.document_count,
             'documents': [path.relative_to(entry.root_path).as_posix() for path in plan.resolved_files],
             'pending_admission_count': plan.pending_admission_count,
-            'complete': plan.pending_admission_count == 0, 'index_build_required': bool(plan.document_count)}
+            'complete': plan.pending_admission_count == 0, 'index_build_required': bool(plan.document_count),
+            'agent_memory': None if plan.is_update else _agent_memory_note()}
+
+
+def _agent_memory_note() -> str:
+    from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
+
+    apps = ' and '.join(item.display_name for item in NATIVE_MEMORY_PROVIDERS if item.workspace_scoped)
+    return f'{apps} memory for this folder connects at the next sync, unless you disconnected it'
 
 
 def _render_plan(plan, payload, out) -> None:
@@ -40,6 +48,8 @@ def _render_plan(plan, payload, out) -> None:
                      ('sources', str(plan.source_count)), ('documents', str(plan.document_count))])
         if plan.pending_admission_count:
             rows.append(('unresolved', f'{plan.pending_admission_count} file decisions require model-based admission'))
+        if payload['agent_memory']:
+            rows.append(('agent memory', payload['agent_memory']))
         collisions = [w for w in plan.registry.workspaces if w.display_name == plan.entry.display_name
                       and w.workspace_id != plan.entry.workspace_id]
         if collisions:

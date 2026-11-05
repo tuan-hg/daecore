@@ -276,7 +276,12 @@ daecore sync disconnect SOURCE
 ```
 
 Connecting grants permission for that source and imports its supported memory
-files. Discovery alone grants no permission. Disconnection revokes access and
+files. Discovery alone grants no permission, with one exception: Claude Code memory
+for a registered workspace connects by itself at the next sync, whether Claude ran
+there before or after `daecore add`, because registering the folder already said yes
+to that project. Syncs run daily and whenever you run `daecore sync`. A source you
+disconnected, or left unticked in setup, stays out. Folders outside a workspace, or
+in one you turned off, wait for you to connect them. Disconnection revokes access and
 removes Daecore's mirror; the original files are unchanged. To change imported
 wording while keeping the connection, edit the original memory file and sync.
 The [approval reference](reference/approvals.md#source-connections) covers scripts

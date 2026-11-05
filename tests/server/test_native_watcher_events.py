@@ -410,6 +410,33 @@ def test_a_sync_that_cannot_list_any_source_fails_and_judges_nothing(tmp_path, m
     assert sync.skipped_items() == [str(item) for item in refused]
 
 
+def test_the_daily_pass_connects_a_registered_workspace_and_imports_it_in_one_go(tmp_path, monkeypatch):
+    from daecore.daemon import sync_policy
+    from daecore.memory.consent import consent_state
+
+    _notes, _sources, _refused, sync = _two_refusable_notes(tmp_path)
+    folder = tmp_path / 'claude' / 'memory'
+    folder.mkdir(parents=True)
+    source = native_import.NativeMemorySource(
+        SOURCE_CLAUDE, folder,
+        (native_import.NativeMemoryFile(folder / 'feedback_rules.md', 'feedback_rules.md', 'feedback'),),
+        f'imported:{SOURCE_CLAUDE}:sample', workspace_id='ws-sample',
+    )
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', lambda **_kw: [source])
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    workspace = SimpleNamespace(workspace_id='ws-sample', display_name='sample')
+    monkeypatch.setattr('daecore.workspace.registry.load_registry', lambda: SimpleNamespace(
+        workspaces=(workspace,), enabled_workspaces=lambda: (workspace,),
+    ))
+    imported = []
+    monkeypatch.setattr(sync, 'sync_sources', lambda _config, group, **_kw: imported.extend(group) or True)
+
+    assert sync.synchronize(object(), startup=False) is True
+
+    assert consent_state()[source.consent_key]['enabled'] is True
+    assert imported == [source]
+
+
 @pytest.mark.parametrize('incomplete', [{'readable': False}, {'scan_complete': False}], ids=['unreadable', 'partial-scan'])
 def test_a_full_sync_that_could_not_read_a_source_keeps_that_source_s_refusals(tmp_path, monkeypatch, incomplete):
     notes, sources, refused, sync = _two_refusable_notes(tmp_path)

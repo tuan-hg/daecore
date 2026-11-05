@@ -162,6 +162,8 @@ class NativeMemoryPlan:
     discovered: tuple[Any, ...] = ()
     selected: tuple[Any, ...] = ()
     newly_selected: tuple[Any, ...] = ()
+    # Workspace sources a person saw and left unticked: a no that must outlast this run.
+    declined: tuple[Any, ...] = ()
     error: str | None = None
 
 

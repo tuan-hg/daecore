@@ -6,8 +6,10 @@ Saved and imported memories are shared across your installation; workspaces scop
 
 ## What you connect and share
 
-Adding a workspace makes its admitted documents available to search. Agent memory
-imports require separate consent; connecting an MCP host does not grant it.
+Adding a workspace makes its admitted documents available to search. It also
+connects Claude Code's memory for that project at the next sync, unless you
+disconnected it or left it unticked in setup. Every other agent memory import
+requires separate consent, and connecting an MCP host does not grant it.
 Imported files remain owned by their source. Review source paths and the sharing
 boundary before approving import. See [agent memory consent](usage.md#agent-memory-imports).
 

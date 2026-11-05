@@ -207,6 +207,8 @@ def test_add_registers_and_builds(tmp_path, capsys):
     )
     rc = _add(root)
     assert rc == 0
+    # Registering a folder connects its agent memory, so the review says so.
+    assert 'memory for this folder connects at the next sync' in ' '.join(capsys.readouterr().out.split())
 
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1

@@ -24,9 +24,12 @@ from daecore.memory.native_import import (
     native_mirror_record_ids,
     refresh_native_memory_source,
     remove_native_mirror,
+    select_consented_native_memory_sources,
 )
 from daecore.memory.native_providers import SOURCE_CLAUDE, SOURCE_CODEX
 from daecore.memory.store import MemoryStore
+from daecore.sync.consent import connect_registered_workspaces
+from daecore.workspace.registry import load_registry
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.native_import import (
     _claude_project_dir_name,
@@ -495,6 +498,81 @@ def test_unreadable_directory_preserves_only_its_mirrored_subtree(
     assert report.records_withdrawn == 1
     assert by_path['user_blocked.md'].is_current is True
     assert by_path['project_removed.md'].is_current is False
+
+
+def _registered_claude_memory(fake_home, tmp_path, *, disabled=False):
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    project = tmp_path / 'sample-app'
+    project.mkdir()
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-sample', display_name='sample-app', root_path=str(project),
+        disabled=disabled,
+    ))
+    memory = fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'
+    memory.mkdir(parents=True)
+    return memory
+
+
+def test_a_registered_workspaces_memory_connects_without_a_second_approval(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    memory = _registered_claude_memory(fake_home, tmp_path)
+    (memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+    scratch = fake_home / '.claude' / 'projects' / '-tmp-scratch' / 'memory'
+    scratch.mkdir(parents=True)
+    (scratch / 'feedback_other.md').write_text('An unregistered project.', encoding='utf-8')
+    discovered = discover_native_memory_sources(fake_home, include_empty=True)
+
+    (connected,) = connect_registered_workspaces(discovered, load_registry())
+
+    state = consent_state()
+    assert list(state) == [connected]
+    assert state[connected]['enabled'] is True and state[connected]['workspace_id'] == 'ws-sample'
+    selected = select_consented_native_memory_sources(
+        discovered, state=state, include_all_consent=True,
+    )
+    report = import_native_memory_sources(_config(tmp_path), selected)
+    assert report.records_imported == 1
+    assert 'Use Decimal' in MemoryStore(_config(tmp_path)).list_records()[0].content
+
+
+def test_a_disconnected_workspace_stays_disconnected(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    memory = _registered_claude_memory(fake_home, tmp_path)
+    (memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+    (source,) = discover_native_memory_sources(fake_home)
+    _grant_consent(source)
+    _revoke_consent(source)
+
+    assert connect_registered_workspaces([source], load_registry()) == ()
+    assert consent_state()[source.consent_key]['enabled'] is False
+
+
+def test_a_disabled_workspace_connects_nothing(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    memory = _registered_claude_memory(fake_home, tmp_path, disabled=True)
+    (memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+
+    discovered = discover_native_memory_sources(fake_home, include_empty=True)
+
+    assert connect_registered_workspaces(discovered, load_registry()) == ()
+    assert consent_state() == {}
+
+
+def test_an_empty_workspace_folder_connects_with_its_first_memory(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    memory = _registered_claude_memory(fake_home, tmp_path)
+
+    assert connect_registered_workspaces(
+        discover_native_memory_sources(fake_home, include_empty=True), load_registry(),
+    ) == ()
+    assert consent_state() == {}
+
+    (memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+
+    assert len(connect_registered_workspaces(
+        discover_native_memory_sources(fake_home, include_empty=True), load_registry(),
+    )) == 1
 
 
 def test_consent_is_codex_user_wide_and_unregistered_claude_per_project(

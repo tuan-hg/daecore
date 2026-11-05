@@ -1,8 +1,9 @@
 """Shared native-source consent and disconnect transactions.
 
-Installation and ``sync connect`` grant consent through this planner.
-Disconnect revokes recall eligibility before mirror cleanup. Expensive
-discovery and import run outside the consent writer lock.
+Installation and ``sync connect`` grant consent through this planner, and a
+sync grants it for an enabled workspace's own memory, which registering the
+folder already approved. Disconnect revokes recall eligibility before mirror
+cleanup. Expensive discovery and import run outside the consent writer lock.
 """
 from __future__ import annotations
 
@@ -304,38 +305,104 @@ def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = 
         save_consent_entries,
     )
 
+    if not sources:
+        return
+    with consent_write_guard():
+        entries = consent_state()
+        if any(source.consent_key in entries for source in sources):
+            raise SourceConsentError(
+                'installation consent changed after source selection; rerun install'
+            )
+        _add_entries(entries, sources, names=names, enabled=True, lifecycle=LIFECYCLE_PENDING)
+        save_consent_entries(entries)
+
+
+def decline_install_sources(sources: list[Any], *, names: dict[str, str] | None = None) -> None:
+    """Record sources a person left unticked, so nothing connects them on its own later."""
+    from daecore.memory.consent import (
+        consent_state,
+        consent_write_guard,
+        save_consent_entries,
+    )
+
+    if not sources:
+        return
+    with consent_write_guard():
+        entries = consent_state()
+        undecided = [source for source in sources if source.consent_key not in entries]
+        if undecided:
+            _add_entries(entries, undecided, names=names, enabled=False, lifecycle=LIFECYCLE_DISCONNECTED)
+            save_consent_entries(entries)
+
+
+def connect_registered_workspaces(sources: list[Any], registry: Any | None) -> tuple[str, ...]:
+    """Connect workspace memory nobody has decided about, and return the keys connected.
+
+    Registering a folder already said yes to that project, so its agent memory
+    takes no second approval. Any existing entry is a decision, a disconnection
+    included, and stands. Disabling a workspace pauses it, so it connects nothing.
+    Folders outside a workspace keep waiting for a person.
+    """
+    from daecore.memory.consent import (
+        consent_state,
+        consent_write_guard,
+        save_consent_entries,
+    )
+
+    workspaces = registry.enabled_workspaces() if registry is not None else ()
+    names = {entry.workspace_id: entry.display_name for entry in workspaces}
+    with consent_write_guard():
+        entries = consent_state()
+        keys = {
+            source.consent_key
+            for source in sources
+            if source.workspace_id in names and source.files and source.consent_key not in entries
+        }
+        if keys:
+            _add_entries(
+                entries,
+                [source for source in sources if source.consent_key in keys],
+                names=names,
+                enabled=True,
+                lifecycle=LIFECYCLE_PENDING,
+            )
+            save_consent_entries(entries)
+    return tuple(sorted(keys))
+
+
+def _add_entries(
+    entries: dict[str, dict[str, Any]],
+    sources: list[Any],
+    *,
+    names: dict[str, str] | None,
+    enabled: bool,
+    lifecycle: str,
+) -> None:
+    """Add one new consent entry per source; the caller holds the write guard and saves."""
+    from daecore.sync.discovery import read_native_discovery
+
     labels = names or {}
     grouped: dict[str, list[Any]] = {}
     for source in sources:
         grouped.setdefault(source.consent_key, []).append(source)
-    if not grouped:
-        return
-    with consent_write_guard():
-        entries = consent_state()
-        plans: list[ConnectPlan] = []
-        from daecore.sync.discovery import read_native_discovery
-
-        discovered = {row.consent_key: row for row in read_native_discovery()}
-        for consent_key, source_group in grouped.items():
-            if consent_key in entries:
-                raise SourceConsentError(
-                    'installation consent changed after source selection; rerun install'
-                )
-            source = source_group[0]
-            paths = tuple(sorted({str(item.path) for item in source_group}))
-            segments = tuple(sorted(
-                (str(item.path), str(getattr(item, 'segment_key', '')))
-                for item in source_group
-            ))
-            identity = consent_identity_fields(
-                kind=source.kind,
-                consent_key=consent_key,
-                workspace_display=labels.get(source.workspace_id or ''),
-                workspace_id=source.workspace_id,
-                existing=({'source_id': discovered[consent_key].source_id,
-                           'source_ref': discovered[consent_key].source_ref} if consent_key in discovered else None),
-            )
-            plans.append(ConnectPlan(
+    discovered = {row.consent_key: row for row in read_native_discovery()}
+    for consent_key, source_group in grouped.items():
+        source = source_group[0]
+        paths = tuple(sorted({str(item.path) for item in source_group}))
+        segments = tuple(sorted(
+            (str(item.path), str(getattr(item, 'segment_key', '')))
+            for item in source_group
+        ))
+        identity = consent_identity_fields(
+            kind=source.kind,
+            consent_key=consent_key,
+            workspace_display=labels.get(source.workspace_id or ''),
+            workspace_id=source.workspace_id,
+            existing=({'source_id': discovered[consent_key].source_id,
+                       'source_ref': discovered[consent_key].source_ref} if consent_key in discovered else None),
+        )
+        entries[consent_key] = _next_consent_entry(
+            ConnectPlan(
                 source_ref=identity['source_ref'],
                 source_id=identity['source_id'],
                 consent_key=consent_key,
@@ -352,15 +419,11 @@ def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = 
                 consent_revision=_entry_revision(None),
                 fingerprint='',
                 file_count=sum(len(item.files) for item in source_group),
-            ))
-        for plan in plans:
-            entries[plan.consent_key] = _next_consent_entry(
-                plan,
-                previous={},
-                enabled=True,
-                lifecycle=LIFECYCLE_PENDING,
-            )
-        save_consent_entries(entries)
+            ),
+            previous={},
+            enabled=enabled,
+            lifecycle=lifecycle,
+        )
 
 
 def _resolve_native(

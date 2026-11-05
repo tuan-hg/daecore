@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 
 from daecore import term
-from daecore.memory.native_import import NativeImportReport, NativeMemorySource, SkippedItem
+from daecore.memory.native_import import (
+    NativeImportReport,
+    NativeMemoryFile,
+    NativeMemorySource,
+    SkippedItem,
+)
 from daecore.setup import bootstrap as install
 from daecore.setup.bootstrap.types import InstallOptions
 from tests._helpers.install_commands import unreachable_install_commands
@@ -262,3 +267,62 @@ def test_source_picker_freezes_only_the_selection_and_cancellation_stops_prepara
     ]
     rules = dict(captured["style"].style_rules)
     assert "bg:" not in rules["selected"] and "noreverse" in rules["selected"]
+
+
+@pytest.fixture
+def workspace_source(install_project, monkeypatch):
+    root = Path.home() / ".claude" / "projects" / "sample" / "memory"
+    root.mkdir(parents=True)
+    source = NativeMemorySource(
+        kind="claude-code",
+        path=root,
+        files=(NativeMemoryFile(root / "feedback_rules.md", "feedback_rules.md", "feedback"),),
+        consent_key="imported:claude-code:sample",
+        workspace_id="ws-sample",
+    )
+    monkeypatch.setattr(
+        "daecore.memory.native_import.discover_native_memory_sources", lambda **_kw: [source]
+    )
+    return source
+
+
+def _registry():
+    from types import SimpleNamespace
+
+    workspace = SimpleNamespace(workspace_id="ws-sample", display_name="sample")
+    return SimpleNamespace(enabled_workspaces=lambda: (workspace,))
+
+
+def test_an_unticked_workspace_source_never_connects_on_its_own(
+    apply_install_plan, workspace_source, monkeypatch
+):
+    import sys
+    from types import SimpleNamespace
+
+    from daecore.memory.consent import consent_state
+    from daecore.sync.consent import connect_registered_workspaces
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(
+        "questionary.checkbox", lambda *_a, **_kw: SimpleNamespace(ask=lambda: [])
+    )
+
+    apply_install_plan(yes=False, confirm_detected=False)
+
+    entry = consent_state()[workspace_source.consent_key]
+    assert entry["enabled"] is False and entry["lifecycle"] == "disconnected"
+    assert connect_registered_workspaces([workspace_source], _registry()) == ()
+
+
+def test_an_unattended_setup_decides_nothing_about_a_workspace_source(
+    apply_install_plan, workspace_source
+):
+    from daecore.memory.consent import consent_state
+    from daecore.sync.consent import connect_registered_workspaces
+
+    apply_install_plan(yes=True, confirm_detected=False)
+
+    assert consent_state() == {}
+    assert connect_registered_workspaces([workspace_source], _registry()) == (
+        workspace_source.consent_key,
+    )

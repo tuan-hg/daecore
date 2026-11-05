@@ -200,11 +200,23 @@ def _resolve_native_memory_plan(
             term.step('warn', 'Connected memory source unavailable', detail=str(source.path), stream=sys.stdout)
     new_sources = [source for source in sources if source.consent_key not in state]
     newly_selected: list[Any] = []
+    declined: list[Any] = []
     if new_sources:
         newly_selected = (select_sources(new_sources) if select_sources is not None
                           and not opts.yes and not opts.confirm_detected
                           else _confirm_native_memory_sources(opts, new_sources))
         selected.extend(newly_selected)
+        # An unattended run decides nothing, so only a person's answer is a no.
+        if (
+            not opts.yes
+            and not opts.confirm_detected
+            and (select_sources is not None or sys.stdin.isatty())
+        ):
+            chosen = {source.consent_key for source in newly_selected}
+            declined = [
+                source for source in new_sources
+                if source.workspace_id and source.consent_key not in chosen
+            ]
 
     if not selected:
         term.step(
@@ -217,6 +229,7 @@ def _resolve_native_memory_plan(
         discovered=tuple(sources),
         selected=tuple(selected),
         newly_selected=tuple(newly_selected),
+        declined=tuple(declined),
     )
 
 
@@ -238,7 +251,7 @@ def _apply_native_memory_plan(
     from daecore.memory.native_import import (
         import_native_memory_sources,
     )
-    from daecore.sync.consent import grant_install_sources
+    from daecore.sync.consent import decline_install_sources, grant_install_sources
     from daecore.sync.discovery import persist_native_discovery
     from daecore.workspace.registry import load_registry
 
@@ -249,27 +262,23 @@ def _apply_native_memory_plan(
     }
     try:
         registry = load_registry()
+        names = {
+            entry.workspace_id: entry.display_name
+            for entry in (registry.workspaces if registry is not None else ())
+        }
         persist_native_discovery(
             plan.discovered,
             complete_scan=True,
             touch_unchanged=False,
-            workspace_display={
-                entry.workspace_id: entry.display_name
-                for entry in (registry.workspaces if registry is not None else ())
-            },
+            workspace_display=names,
         )
+        decline_install_sources(list(plan.declined), names=names)
         if not selected:
             return PlanApplyOutcome(
                 True,
                 'native sources discovered; none selected',
             )
-        grant_install_sources(
-            list(plan.newly_selected),
-            names={
-                entry.workspace_id: entry.display_name
-                for entry in (registry.workspaces if registry is not None else ())
-            },
-        )
+        grant_install_sources(list(plan.newly_selected), names=names)
     except Exception as exc:  # noqa: BLE001 - a consent failure is reported and its sources dropped
         consent_errors.append(str(exc))
         selected = [

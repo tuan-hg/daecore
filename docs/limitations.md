@@ -81,6 +81,9 @@ transfer to an empty destination, with approval at both ends. They do not provid
 an offline export file, merge into existing memory, move documents or configure
 the destination's source connections. Transferred agent memory becomes saved
 memory on the destination rather than a live mirror of the old machine's files.
+A connected agent memory source means the destination is not empty, and that
+includes Claude Code memory that connected by itself for a registered workspace.
+Disconnect such a source before receiving; you can connect it again afterwards.
 
 Unsupported stored formats are refused. No general converter or ladder of older
 readers ships with the product. Keep the files and the runtime that can read them
