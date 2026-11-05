@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Annotated, Literal, NotRequired, TypedDict, get_args
 
-from pydantic import AfterValidator, ConfigDict, Field, with_config
+from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, with_config
 
 from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
@@ -110,6 +110,17 @@ class Filters(TypedDict, total=False):
     links: LinksFilter
 
 
+def _without_json_quotes(choice):
+    """The word inside a JSON-encoded choice such as `"all"`.
+
+    A value that is a word or a list invites hosts to JSON-encode it. The SDK
+    decodes a list sent that way but leaves a quoted word as it came.
+    """
+    if isinstance(choice, str) and len(choice) > 1 and choice[0] == choice[-1] == '"':
+        return choice[1:-1]
+    return choice
+
+
 def _own_workspace_when_null(choice):
     """Null leaves the choice to the request's own workspace, spelled `current` from here on, so a
     page cursor, an audit row and the code that reads the choice each see one value."""
@@ -118,6 +129,7 @@ def _own_workspace_when_null(choice):
 
 Workspaces = Annotated[
     Literal['current', 'all'] | list[str] | None,
+    BeforeValidator(_without_json_quotes),
     AfterValidator(_own_workspace_when_null),
     Field(description=(
         "Whose source documents count: `current` (default: the request's own workspace, named in the "

@@ -14,7 +14,7 @@ from typing import NotRequired, TypedDict
 
 import pytest
 from mcp.server.mcpserver import MCPServer
-from pydantic import ConfigDict, with_config
+from pydantic import ConfigDict, TypeAdapter, ValidationError, with_config
 
 from daecore.classifier.facets import CLASSIFIER_LABELS
 from daecore.classifier.labels import FOCUS_VALUES
@@ -22,6 +22,7 @@ from daecore.memory import filtering
 from daecore.memory.records.citations import _CITATION_INPUT_FIELDS
 from daecore.server import reply_contracts, tool_requests
 from daecore.server.reads import exact
+from daecore.server.tools._arguments import Workspaces
 
 
 @with_config(ConfigDict(extra='forbid'))
@@ -138,6 +139,16 @@ def test_a_self_referring_argument_type_fails_construction():
 
     with pytest.raises(RuntimeError, match='cannot be inlined'):
         tool_requests.harden_registered_tool_arguments(app)
+
+
+@pytest.mark.parametrize(('sent', 'read'), [('"all"', 'all'), ('"current"', 'current'), ('all', 'all')])
+def test_a_workspace_choice_sent_with_its_quotes_is_read_as_that_choice(sent, read):
+    assert TypeAdapter(Workspaces).validate_python(sent) == read
+
+
+def test_a_quoted_unknown_workspace_choice_is_still_refused():
+    with pytest.raises(ValidationError):
+        TypeAdapter(Workspaces).validate_python('"everything"')
 
 
 @pytest.mark.parametrize(('tool', 'sent', 'message'), [
