@@ -1076,10 +1076,11 @@ def test_a_frozen_admission_read_stops_waiting_at_the_tool_deadline(frozen_world
                 pass
 
     monkeypatch.setattr(frozen_world.view, 'check', waiting_check)
-    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1)
     with pool.acquire():
-        with pytest.raises(MCPError, match='timed out'):
-            frozen_world.view.call('browse', **arguments(frozen_world, 'browse'))
+        with monkeypatch.context() as short_deadline:
+            short_deadline.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1)
+            with pytest.raises(MCPError, match='timed out'):
+                frozen_world.view.call('browse', **arguments(frozen_world, 'browse'))
         limit = time.monotonic() + 2
         while tool_runtime._active_worker_count() and time.monotonic() < limit:
             time.sleep(.01)
