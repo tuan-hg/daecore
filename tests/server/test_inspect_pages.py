@@ -226,12 +226,13 @@ def test_a_forgotten_middle_version_still_offers_the_wording_around_it(served):
     assert rendered(tools['inspect'](id=first.id, include=['bodies']))['bodies'] == _wording(last)
 
 
-def test_older_wording_past_the_short_summary_is_still_offered(served):
+@pytest.mark.parametrize('cycles', [4, 32], ids=['past the short summary', 'past the full summary'])
+def test_older_wording_is_still_offered_however_much_history_follows_it(served, cycles):
     tools, _base, store = served
     old = store.remember('The earliest wording of the rule.').record
     rule = store.remember('The rule as it stands now.').record
     _replace(store, old, rule)
-    for cycle in range(4):
+    for cycle in range(cycles):
         supersede_record(store, rule.id, CorrectionRequest(
             reason='It no longer applies.', expected_revisions=reviewed_revisions(store, rule.id)))
         review = review_retirement(store.database, rule.id)

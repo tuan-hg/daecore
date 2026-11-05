@@ -200,6 +200,9 @@ def _owned_history(store, observation, *, read, state, view: MemoryView) -> dict
         history['lineage'] = lineage
     if view.include_bodies:
         history.update(_chain_bodies(store, record, read))
+    else:
+        # Asked of the walk ``bodies`` reads, so the offer cannot differ from what it returns.
+        history['other_wording'] = next(_chain_observations(store, record, read), None) is not None
     return history
 
 
@@ -221,15 +224,24 @@ def _shows_successor(store, record: MemoryRecord, read) -> bool:
             and read.admit(successor.record) and not successor.record.pending_winner_for)
 
 
-def _chain_bodies(store, record: MemoryRecord, read) -> dict[str, Any]:
-    """The exact wording of every other memory in ``record``'s correction history.
+def _chain_observations(store, record: MemoryRecord, read):
+    """Every other memory in ``record``'s correction history this read may show.
 
     The chain is lineage's, so a step shows here exactly when lineage shows it.
+    """
+    for identity in store.correction_chain(record.id):
+        observed = store.observe_record(identity)
+        if observed is not None and read.admit(observed.record):
+            yield observed
+
+
+def _chain_bodies(store, record: MemoryRecord, read) -> dict[str, Any]:
+    """The exact wording of that history.
+
     Bodies stay exact for correction and audit diffing. The CLI reads them
     whole; the MCP adapter pages this fresh set by body identity.
     """
-    related = [store.observe_record(identity) for identity in store.correction_chain(record.id)]
-    related = [observed for observed in related if observed is not None and read.admit(observed.record)]
+    related = list(_chain_observations(store, record, read))
     return {
         'expanded_bodies': {observed.record.id: observed.record.content for observed in related},
         'body_dates': {

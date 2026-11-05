@@ -610,6 +610,7 @@ class InspectionPayload(TypedDict, total=False):
     source_note: str
     expanded_bodies: dict[str, str]
     body_dates: dict[str, ContentDate]
+    other_wording: bool
     continuation: str
     context: dict[str, Any]
     links: dict[str, Any]
