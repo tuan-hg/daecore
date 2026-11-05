@@ -175,21 +175,13 @@ def test_relay_disabled_recovery_fails_back_without_probe(monkeypatch, tmp_path)
         "tcp_alive",
         lambda *_args, **_kwargs: pytest.fail("disabled recovery must not probe"),
     )
-    state = relay._RelayState()
+    out = io.StringIO()
+    endpoint = relay.RelayEndpoint("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, 0.1, True)
+    state = relay._RelayState(out=out, endpoint=endpoint, timeout=1.0)
     frame = {"jsonrpc": "2.0", "id": 17, "method": "tools/list"}
     state.observe_downstream(frame)
-    out = io.StringIO()
 
-    relay._recover_unreachable_daemon(
-        "https://127.0.0.1:7424/mcp",
-        "127.0.0.1",
-        7424,
-        frame,
-        state,
-        {"timeout": 1.0, "attached": False, "discover": None},
-        out,
-        0.1,
-    )
+    relay._recover_unreachable_daemon(frame, state)
 
     response = json.loads(out.getvalue())
     assert response["id"] == 17

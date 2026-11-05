@@ -21,7 +21,7 @@ _RELAYED_CLIENT = r"""
 import asyncio, json
 import anyio
 from mcp.server.mcpserver import MCPServer, Context
-from daecore.relay_support.transport import _RelayState, _stamp_daemon_meta
+from daecore.relay_support.relay_state import _RelayState, _stamp_daemon_meta
 from daecore.server.attribution import extract_agent_attribution, memory_producer_id
 from daecore.server.response_write import serve_stdio
 

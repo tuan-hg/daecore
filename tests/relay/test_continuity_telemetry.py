@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.relay_support import identity, protocol, startup, transport
+from daecore.relay_support import handshake, identity, protocol, readiness, startup, transport
 from daecore.scripts import mcp_launcher
 from tests.relay._attachment_support import current_pidfile_document, write_pidfile
 from tests.relay._http import install_json_transport
@@ -274,7 +274,7 @@ class DrainingRecoveryTests:
         answer = json.loads(out.getvalue())
         assert answer['id'] == 7
         assert answer['result']['capabilities'] == {'tools': {'listChanged': True}}
-        assert answer['result']['instructions'] == transport._UNAVAILABLE_INSTRUCTIONS
+        assert answer['result']['instructions'] == handshake._UNAVAILABLE_INSTRUCTIONS
 
     def test_fresh_spawn_never_waits_for_readiness_on_the_stdio_pump(self, monkeypatch, tmp_path):
         calls, spawned, _events, replies = _recover_http_refusal(
@@ -297,7 +297,7 @@ class ProxyWiringTests:
         monkeypatch.setattr(transport, 'force_utf8_stdio', lambda: None)
         monkeypatch.setattr(transport, 'start_parent_watchdog', lambda: None)
         monkeypatch.setattr(
-            transport, 'start_readiness_reporter',
+            readiness, 'start_readiness_reporter',
             lambda *_a, **_k: None,
         )
         monkeypatch.setattr(transport, 'run_relay', fake_run_relay)
@@ -314,7 +314,7 @@ class ProxyWiringTests:
         monkeypatch.setattr(transport, 'force_utf8_stdio', lambda: None)
         monkeypatch.setattr(transport, 'start_parent_watchdog', lambda: None)
         monkeypatch.setattr(
-            transport, 'start_readiness_reporter',
+            readiness, 'start_readiness_reporter',
             lambda *_a, **_k: None,
         )
 

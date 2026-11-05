@@ -12,7 +12,7 @@ import runpy
 import pytest
 
 from daecore.daemon import replacement, spawning, trust
-from daecore.relay_support import identity, transport
+from daecore.relay_support import identity, readiness, transport
 from tests.scripts.mcp_launcher._support import ROOT, assert_action_hint, load_launcher
 
 URL = "http://127.0.0.1:7424/mcp"
@@ -36,7 +36,7 @@ def _observe_proxy(monkeypatch, calls: list) -> None:
     """Record the relay hand-off instead of pumping stdio."""
     monkeypatch.setattr(transport, "force_utf8_stdio", lambda: None)
     monkeypatch.setattr(transport, "start_parent_watchdog", lambda: None)
-    monkeypatch.setattr(transport, "start_readiness_reporter", lambda *_a, **_k: object())
+    monkeypatch.setattr(readiness, "start_readiness_reporter", lambda *_a, **_k: object())
     monkeypatch.setattr(
         transport, "run_relay", lambda **kwargs: calls.append(("proxy", kwargs["url"])),
     )

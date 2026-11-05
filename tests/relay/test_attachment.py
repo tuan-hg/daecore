@@ -552,9 +552,10 @@ def test_invalid_explicit_endpoint_is_refused(monkeypatch, tmp_path, kind):
 def test_explicit_endpoint_recovery_never_starts_a_local_daemon(monkeypatch):
     relay_module = _load_relay()
     frame = {"jsonrpc": "2.0", "id": 7, "method": "tools/list"}
-    state = relay_module._RelayState()
-    state.observe_downstream(frame)
     out = io.StringIO()
+    endpoint = relay_module.RelayEndpoint("http://remote.example:7424/mcp", "remote.example", 7424, 5.0, False)
+    state = relay_module._RelayState(out=out, endpoint=endpoint, timeout=5.0)
+    state.observe_downstream(frame)
     monkeypatch.setattr(relay_module, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
         relay_module,
@@ -562,17 +563,7 @@ def test_explicit_endpoint_recovery_never_starts_a_local_daemon(monkeypatch):
         lambda *_a, **_k: pytest.fail("explicit endpoint must not spawn"),
     )
 
-    recovered = relay_module._recover_unreachable_daemon(
-        "http://remote.example:7424/mcp",
-        "remote.example",
-        7424,
-        frame,
-        state,
-        {"id": None, "timeout": 5.0},
-        out,
-        5.0,
-        allow_spawn=False,
-    )
+    recovered = relay_module._recover_unreachable_daemon(frame, state)
 
     assert recovered is False
     response = json.loads(out.getvalue())

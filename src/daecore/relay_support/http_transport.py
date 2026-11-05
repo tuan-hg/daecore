@@ -164,6 +164,117 @@ _EXPLICIT_URLS: set[str] = set()
 _IDENTITY_STEP_SEC = 5.0
 
 
+def _identity_unproven(reason: str) -> _DaemonUnreachable:
+    return _DaemonUnreachable(f"daemon identity unproven ({reason})", never_sent=True)
+
+
+class _Exchange:
+    """One frame's authenticated POST; identity, retry and send spend one budget.
+
+    The two retries differ on purpose. A failed challenge may mean a replaced
+    daemon, so only a changed secret is worth another try. A gate refusal
+    proves the frame never ran, so any secret may resend it once, and with no
+    secret the daemon's own refusal is the answer.
+    """
+
+    def __init__(self, url, host, port, payload, *, timeout, generation, execution_deadline):
+        self.url = url
+        self.host = host
+        self.port = port
+        self.payload = payload
+        self.generation = generation
+        self.execution_deadline = execution_deadline
+        self.deadline = time.monotonic() + timeout
+
+    def deliver(self, *, explicit: bool) -> list[dict]:
+        self._check_generation()
+        secret = self._secret()
+        if secret is None:
+            return self._deliver_without_secret(explicit)
+        try:
+            return self._send(secret)
+        except _Unproven as first:
+            return self._resend_unproven(secret, first)
+        except _Unauthenticated as refused:
+            return self._resend_refused(refused)
+
+    def _deliver_without_secret(self, explicit: bool) -> list[dict]:
+        if not explicit:
+            raise _DaemonUnreachable("daemon identity unproven", never_sent=True)
+        try:
+            return self._send(None)
+        except _Unauthenticated as refused:
+            return refused.frames
+
+    def _resend_unproven(self, secret: str, first: _Unproven) -> list[dict]:
+        fresh = self._reread_secret()
+        if not fresh or fresh == secret:
+            raise _identity_unproven(first.reason) from first
+        try:
+            return self._send(fresh)
+        except _Unproven as again:
+            raise _identity_unproven(again.reason) from again
+
+    def _resend_refused(self, refused: _Unauthenticated) -> list[dict]:
+        fresh = self._reread_secret()
+        if fresh is None:
+            return refused.frames
+        try:
+            return self._send(fresh)
+        except _Unauthenticated as again:
+            return again.frames
+        except _Unproven as again:
+            raise _identity_unproven(again.reason) from again
+
+    def _reread_secret(self) -> str | None:
+        self._check_generation()
+        identity._forget_secret(self.host, self.port)
+        return self._secret()
+
+    def _remaining(self) -> float:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise _DaemonUnreachable('relay request deadline expired before dispatch', never_sent=True)
+        return remaining
+
+    def _check_generation(self) -> None:
+        if self.generation is not None and identity._daemon_generation_from_pidfile(self.url) != self.generation:
+            raise _DaemonUnreachable('daemon generation changed before dispatch', never_sent=True)
+
+    def _secret(self) -> str | None:
+        # One slow health read must not leave a busy, just-started daemon
+        # unproven; the proof itself is unchanged.
+        return identity._secret_credential(self.host, self.port, timeout=min(self._remaining(), _IDENTITY_STEP_SEC))
+
+    def _send(self, secret: str | None) -> list[dict]:
+        self._check_generation()
+        headers = daemon_headers(self.payload)
+        if secret is not None:
+            ticket, reason = identity.acquire_ticket_detail(
+                self.host, self.port, secret, timeout=min(self._remaining(), _IDENTITY_STEP_SEC))
+            if ticket is None:
+                raise _Unproven(reason)
+            headers.update(protocol.ticket_header(ticket))
+        self._check_generation()
+        kwargs = ({'prepare_body': self._prepare_body}
+                  if self.execution_deadline is not None or self.generation is not None else {})
+        return _post_jsonrpc_once(self.url, self.payload, timeout=self._remaining(), headers=headers, **kwargs)
+
+    def _prepare_body(self) -> bytes:
+        # The pinned connection calls this after TCP/TLS, immediately before
+        # sending any request bytes. Response headroom cannot authorize an
+        # expired tool or revive its execution allowance.
+        self._check_generation()
+        if self.execution_deadline is not None and self.payload.get('method') == 'tools/call':
+            allowance = self.execution_deadline - time.monotonic()
+            if allowance <= 0:
+                raise _DaemonUnreachable('tool deadline expired before dispatch', never_sent=True)
+            params = self.payload.setdefault('params', {})
+            meta = params.setdefault('_meta', {})
+            meta[protocol.TOOL_TIMEOUT_META_KEY] = min(allowance, protocol.TOOL_TIMEOUT_SEC)
+        return json.dumps(self.payload).encode('utf-8')
+
+
 def post_jsonrpc(
     url: str,
     payload: dict,
@@ -202,95 +313,10 @@ def post_jsonrpc(
         raise _DaemonUnreachable("daemon endpoint unparseable", never_sent=True) from None
     if explicit is None:
         explicit = url in _EXPLICIT_URLS
-    deadline = time.monotonic() + timeout
-
-    def _remaining():
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise _DaemonUnreachable('relay request deadline expired before dispatch', never_sent=True)
-        return remaining
-
-    def _check_generation():
-        if generation is not None and identity._daemon_generation_from_pidfile(url) != generation:
-            raise _DaemonUnreachable('daemon generation changed before dispatch', never_sent=True)
-
-    def _secret() -> str | None:
-        # One slow health read must not leave a busy, just-started daemon
-        # unproven; the proof itself is unchanged.
-        return identity._secret_credential(host, port, timeout=min(_remaining(), _IDENTITY_STEP_SEC))
-
-    def _send(secret: str | None) -> list[dict]:
-        _check_generation()
-        headers = daemon_headers(payload)
-        if secret is not None:
-            ticket, reason = identity.acquire_ticket_detail(
-                host, port, secret, timeout=min(_remaining(), _IDENTITY_STEP_SEC))
-            if ticket is None:
-                raise _Unproven(reason)
-            headers.update(protocol.ticket_header(ticket))
-
-        def prepare_body():
-            # The pinned connection calls this after TCP/TLS, immediately
-            # before sending any request bytes. Response headroom cannot
-            # authorize an expired tool or revive its execution allowance.
-            _check_generation()
-            if execution_deadline is not None and payload.get('method') == 'tools/call':
-                allowance = execution_deadline - time.monotonic()
-                if allowance <= 0:
-                    raise _DaemonUnreachable('tool deadline expired before dispatch', never_sent=True)
-                params = payload.setdefault('params', {})
-                meta = params.setdefault('_meta', {})
-                meta[protocol.TOOL_TIMEOUT_META_KEY] = min(allowance, protocol.TOOL_TIMEOUT_SEC)
-            return json.dumps(payload).encode('utf-8')
-
-        _check_generation()
-        kwargs = ({'prepare_body': prepare_body}
-                  if execution_deadline is not None or generation is not None else {})
-        return _post_jsonrpc_once(url, payload, timeout=_remaining(), headers=headers, **kwargs)
-
-    def _fresh_secret(previous: str) -> str | None:
-        _check_generation()
-        identity._forget_secret(host, port)
-        fresh = _secret()
-        return fresh if fresh and fresh != previous else None
-
-    _check_generation()
-    secret = _secret()
-    if secret is None:
-        if not explicit:
-            raise _DaemonUnreachable("daemon identity unproven", never_sent=True)
-        try:
-            return _send(None)
-        except _Unauthenticated as refused:
-            return refused.frames
-    try:
-        return _send(secret)
-    except _Unproven as first:
-        fresh = _fresh_secret(secret)
-        if fresh is None:
-            raise _DaemonUnreachable(
-                f"daemon identity unproven ({first.reason})", never_sent=True,
-            ) from first
-        try:
-            return _send(fresh)
-        except _Unproven as again:
-            raise _DaemonUnreachable(
-                f"daemon identity unproven ({again.reason})", never_sent=True,
-            ) from again
-    except _Unauthenticated as refused:
-        _check_generation()
-        identity._forget_secret(host, port)
-        fresh = _secret()
-        if fresh is None:
-            return refused.frames
-        try:
-            return _send(fresh)
-        except _Unauthenticated as again:
-            return again.frames
-        except _Unproven as again:
-            raise _DaemonUnreachable(
-                f"daemon identity unproven ({again.reason})", never_sent=True,
-            ) from again
+    exchange = _Exchange(
+        url, host, port, payload, timeout=timeout, generation=generation, execution_deadline=execution_deadline,
+    )
+    return exchange.deliver(explicit=explicit)
 
 
 def daemon_headers(payload: dict) -> dict:

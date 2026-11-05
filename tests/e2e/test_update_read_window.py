@@ -23,7 +23,7 @@ from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
-from daecore.relay_support import http_transport, protocol, transport
+from daecore.relay_support import http_transport, protocol, relay_state
 
 home = Path(sys.argv[1])
 scenario = sys.argv[2]
@@ -37,7 +37,7 @@ process = subprocess.Popen([sys.executable, '-m', 'daecore.cli', 'serve', '--hos
 
 def call(name):
     frame = {'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call', 'params': {'name': name, 'arguments': {}}}
-    transport._stamp_daemon_meta(frame, transport._RelayState())
+    relay_state._stamp_daemon_meta(frame, relay_state._RelayState())
     rows = http_transport.post_jsonrpc(url, frame, timeout=10)
     # A refusal written before the frame is parsed carries no id; keep it visible.
     return next((row for row in rows if row.get('id') == 7), {'unmatched': rows})
@@ -86,7 +86,7 @@ try:
                 owner.lease.release()
                 frame = {'jsonrpc': '2.0', 'id': 8, 'method': 'tools/call',
                          'params': {'name': 'health', 'arguments': {}}}
-                transport._stamp_daemon_meta(frame, transport._RelayState())
+                relay_state._stamp_daemon_meta(frame, relay_state._RelayState())
                 replies = http_transport.post_jsonrpc(url, frame, timeout=10)
                 assert any(row.get('error') == protocol.update_window_refusal(5) for row in replies), replies
                 stopped = fence.quiesce_and_stop_daemon(read_maintenance_intent(), timeout_sec=10)

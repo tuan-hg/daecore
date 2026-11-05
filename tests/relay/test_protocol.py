@@ -20,15 +20,8 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
-def _session(**overrides) -> dict:
-    session = {
-        "timeout": 5.0,
-        "attached": False,
-        "discover": None,
-        "daemon_generation": None,
-    }
-    session.update(overrides)
-    return session
+def _state(relay):
+    return relay._RelayState(endpoint=relay.RelayEndpoint("http://x/mcp", "x", 80, 1.0, True), timeout=5.0)
 
 
 _INIT_FRAME = {
@@ -175,8 +168,6 @@ def test_stamp_daemon_meta_synthesizes_identity_without_initialize():
 
 def test_discover_caches_the_daemon_result():
     relay = _load_relay()
-    state = relay._RelayState()
-    session = _session()
     seen = []
 
     def _fake_post(url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
@@ -191,9 +182,9 @@ def test_discover_caches_the_daemon_result():
         ]
 
     relay.post_jsonrpc = _fake_post
-    relay._discover("http://x/mcp", state, session)
-    assert session["attached"] is True
-    assert session["discover"]["instructions"] == "policy"
+    connection = relay._discover(_state(relay), relay.DaemonConnection(), timeout=5.0)
+    assert connection.attached is True
+    assert connection.discover["instructions"] == "policy"
     # The probe rides the daemon envelope and the transport stamps.
     meta = seen[0]["params"]["_meta"]
     assert meta["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
@@ -203,7 +194,6 @@ def test_discover_caches_the_daemon_result():
 @pytest.mark.parametrize("answer", ["error-frame", "bodyless-404"])
 def test_discover_leaves_no_capability_cache_for_a_process_that_is_not_a_daemon(answer):
     relay = _load_relay()
-    session = _session(discover={"stale": True})
 
     def _fake_post(url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
         if answer == "bodyless-404":
@@ -217,11 +207,11 @@ def test_discover_leaves_no_capability_cache_for_a_process_that_is_not_a_daemon(
         ]
 
     relay.post_jsonrpc = _fake_post
-    relay._discover("http://x/mcp", relay._RelayState(), session)
-    assert session["attached"] is True
-    assert session["discover"] is None
-    assert session["discover_error"] is None
-    assert "server/discover" in session["unserviceable"]
+    connection = relay._discover(_state(relay), relay.DaemonConnection(discover={"stale": True}), timeout=5.0)
+    assert connection.attached is True
+    assert connection.discover is None
+    assert connection.discover_error is None
+    assert "server/discover" in connection.unserviceable
 
 
 def test_discover_keeps_the_daemons_typed_refusal_of_the_probe():
@@ -229,7 +219,6 @@ def test_discover_keeps_the_daemons_typed_refusal_of_the_probe():
     the error is kept for the host's initialize, and nothing calls it
     foreign."""
     relay = _load_relay()
-    session = _session()
 
     def _fake_post(url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
         return [{
@@ -239,11 +228,11 @@ def test_discover_keeps_the_daemons_typed_refusal_of_the_probe():
         }]
 
     relay.post_jsonrpc = _fake_post
-    relay._discover("http://x/mcp", relay._RelayState(), session)
-    assert session["attached"] is True
-    assert session["discover"] is None
-    assert session["unserviceable"] is None
-    assert session["discover_error"]["message"] == "credential unproven; reconnect"
+    connection = relay._discover(_state(relay), relay.DaemonConnection(), timeout=5.0)
+    assert connection.attached is True
+    assert connection.discover is None
+    assert connection.unserviceable is None
+    assert connection.discover_error["message"] == "credential unproven; reconnect"
 
 
 @pytest.mark.parametrize("frames", [
@@ -256,34 +245,78 @@ def test_discover_with_no_correlated_answer_is_the_recovery_paths_case(frames):
     is not one: recovery waits for or starts the daemon, and the host's
     frame provably never left."""
     relay = _load_relay()
-    session = _session(discover={"stale": True})
 
     def _fake_post(url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
         return list(frames)
 
     relay.post_jsonrpc = _fake_post
     with pytest.raises(relay._DaemonUnreachable) as unreachable:
-        relay._discover("http://x/mcp", relay._RelayState(), session)
+        relay._discover(_state(relay), relay.DaemonConnection(discover={"stale": True}), timeout=5.0)
     assert unreachable.value.never_sent is True
-    assert session["attached"] is False
-    assert session["discover"] is None
-    assert session["unserviceable"] is None
 
 
 def test_discover_lets_an_unreachable_daemon_propagate():
     """Recovery owns the unreachable case: it waits for or starts the daemon
     and re-attaches, so the probe must not swallow the signal."""
     relay = _load_relay()
-    session = _session()
 
     def _fake_post(url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
         raise relay._DaemonUnreachable("down", never_sent=True)
 
     relay.post_jsonrpc = _fake_post
     with pytest.raises(relay._DaemonUnreachable):
-        relay._discover("http://x/mcp", relay._RelayState(), session)
-    assert session["attached"] is False
-    assert session["discover"] is None
+        relay._discover(_state(relay), relay.DaemonConnection(), timeout=5.0)
+
+
+def _probe(relay, state, attempt):
+    return state.refresh(lambda current, timeout: relay._discover(state, current, timeout=timeout), attempt)
+
+
+def test_a_failed_probe_detaches_and_its_request_id_is_used_again():
+    """A daemon that went away must not keep answering handshakes from its old
+    cache, and only a published discovery spends a probe number."""
+    relay = _load_relay()
+    state = _state(relay)
+    state.connection = relay.DaemonConnection("G1", True, discover={"stale": True})
+    attempt = state.observe_downstream({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    ids = []
+    answers = [None, {"capabilities": {"tools": {}}}, {"capabilities": {"tools": {}}}]
+
+    def _fake_post(url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
+        ids.append(payload["id"])
+        answer = answers.pop(0)
+        if answer is None:
+            raise relay._DaemonUnreachable("down", never_sent=True)
+        return [{"jsonrpc": "2.0", "id": payload["id"], "result": answer}]
+
+    relay.post_jsonrpc = _fake_post
+    relay._daemon_generation_from_pidfile = lambda url: "G1"
+    with pytest.raises(relay._DaemonUnreachable):
+        _probe(relay, state, attempt)
+    assert state.connection.attached is False
+
+    assert _probe(relay, state, attempt) is True
+    assert _probe(relay, state, attempt) is True
+    assert state.connection.attached is True
+    assert ids == ["daecore-relay-discover-0", "daecore-relay-discover-0", "daecore-relay-discover-1"]
+
+
+def test_discovery_with_no_pidfile_keeps_the_accepted_generation():
+    """The next request must still be refused for a daemon whose pidfile went
+    away, so a discovery that found none cannot forget the last generation."""
+    relay = _load_relay()
+    state = _state(relay)
+    state.notice_generation("G1")
+    state.connection = state.connection._replace(attached=False)
+    attempt = state.observe_downstream({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    relay._daemon_generation_from_pidfile = lambda url: None
+    relay.post_jsonrpc = lambda url, payload, *, timeout: [
+        {"jsonrpc": "2.0", "id": payload["id"], "result": {"capabilities": {"tools": {}}}},
+    ]
+
+    assert _probe(relay, state, attempt) is True
+    assert state.connection.generation == "G1"
+    assert state.connection.attached is True
 
 
 # --------------------------------------------------------------------------- #
@@ -607,7 +640,6 @@ def test_disabled_relay_never_probes_or_proxies_a_reachable_daemon(monkeypatch):
 
 def test_discovery_records_the_generation_that_supplied_the_capabilities():
     relay = _load_relay()
-    session = _session(attached=True, daemon_generation="G1")
     generations = []
 
     def post(url, payload, *, timeout, generation=None):
@@ -616,10 +648,10 @@ def test_discovery_records_the_generation_that_supplied_the_capabilities():
 
     relay.post_jsonrpc = post
     relay._daemon_generation_from_pidfile = lambda url: "G2"
-    relay._discover("http://x/mcp", relay._RelayState(), session)
+    connection = relay._discover(_state(relay), relay.DaemonConnection("G1", True), timeout=5.0)
     assert generations == ["G2"]
-    assert session["daemon_generation"] == "G2"
-    assert session["discover"] == {"capabilities": {"tools": {}}}
+    assert connection.generation == "G2"
+    assert connection.discover == {"capabilities": {"tools": {}}}
 
 
 class _EmptyListTransport(_FakeTransport):

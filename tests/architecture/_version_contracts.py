@@ -529,7 +529,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'dependency.onnxruntime',
             'src/daecore/runtime_contracts.py:WEBGPU_PLUGIN_VERSION':
                 'dependency.onnxruntime-webgpu-plugin',
-            'src/daecore/relay_support/transport.py:_MCP_PROTOCOL_VERSION':
+            'src/daecore/relay_support/handshake.py:_MCP_PROTOCOL_VERSION':
                 'external.mcp-host-protocol',
             'src/daecore/relay_support/http_transport.py:_DAEMON_MCP_PROTOCOL_VERSION':
                 'external.mcp-daemon-protocol',
@@ -723,7 +723,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         # The journal-bound rollback manifest.
     }),
     **_literal_group(disposition='external', rows={
-        "src/daecore/relay_support/transport.py:writer:version='0'": 1,
+        "src/daecore/relay_support/handshake.py:writer:version='0'": 1,
     }),
 }
 

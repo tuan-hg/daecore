@@ -429,7 +429,7 @@ def _run_proxy_hard(
     """
     from daecore import exception_text
     from daecore.daemon import spawning
-    from daecore.relay_support import transport
+    from daecore.relay_support import readiness, transport
     from daecore.relay_support.diagnostics import stderr_note
 
     spawn_timeout = spawning.peer_spawn_wait_timeout()
@@ -438,7 +438,7 @@ def _run_proxy_hard(
     try:
         transport.force_utf8_stdio()
         transport.start_parent_watchdog()
-        transport.start_readiness_reporter(
+        readiness.start_readiness_reporter(
             host, port, spawn_timeout, label='daecore launcher',
         )
         telemetry.opened()

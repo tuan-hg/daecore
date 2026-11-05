@@ -3,11 +3,46 @@ from __future__ import annotations
 
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from tests.relay._concurrency import answer, pump, request
 from tests.relay._support import DISCOVER_RESULT, load_relay, stub_reachable_daemon
+
+
+def test_recovery_probes_nothing_after_a_host_write_outlasts_the_request(monkeypatch):
+    """Leaving ``refresh``'s lock runs the tool announcement, which can block on the host."""
+    relay = load_relay()
+    stub_reachable_daemon(relay, monkeypatch)
+    now = [100.0]
+    probes = []
+    monkeypatch.setattr(relay, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(relay, 'tcp_alive', lambda *_a, **_k: probes.append('tcp') or True)
+
+    class BlockedHost:
+        def write(self, _text):
+            now[0] += 10.0
+
+        def flush(self):
+            pass
+
+    endpoint = relay.RelayEndpoint('http://x/mcp', '127.0.0.1', 1, 60.0, True)
+    state = relay._RelayState(out=BlockedHost(), timeout=5.0, endpoint=endpoint)
+    frame = request(1, 'ping')
+    attempt = state.observe_downstream(frame)
+    checked = attempt.remaining
+
+    def worker_asks_while_refresh_holds_the_lock():
+        left = checked()
+        state._announcement.set()
+        return left
+
+    attempt.remaining = worker_asks_while_refresh_holds_the_lock
+
+    relay._recover_unreachable_daemon(frame, state)
+
+    assert probes == []
 
 
 def test_peer_observing_replacement_does_not_settle_a_proved_unsent_call(monkeypatch):

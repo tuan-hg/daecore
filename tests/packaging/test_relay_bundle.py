@@ -27,6 +27,11 @@ _SOURCES = {
     ),
     'conversation': 'class ConversationAttachment: pass\n',
     'http_transport': 'def post_jsonrpc(): return []\n',
+    'readiness': '',
+    'jsonrpc': '',
+    'relay_state': '',
+    'handshake': '',
+    'forwarding': '',
     'transport': (
         'from daecore.relay_support import startup\n\n\ndef main():\n    return startup.start()\n\n\n'
         'if __name__ == "__main__":\n    main()\n'

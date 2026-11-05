@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from daecore.daemon import spawning, trust
-from daecore.relay_support import identity, transport
+from daecore.relay_support import identity, readiness, transport
 from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 from tests._helpers.broken_stream import BrokenStream, full_stderr_pipe
 from tests.relay._attachment_support import current_pidfile_document, write_pidfile
@@ -70,7 +70,7 @@ def _install(monkeypatch, recorder: _RelayRecorder) -> _RelayRecorder:
     monkeypatch.setattr(transport, "force_utf8_stdio", recorder.force_utf8_stdio)
     monkeypatch.setattr(transport, "start_parent_watchdog", recorder.start_parent_watchdog)
     monkeypatch.setattr(
-        transport,
+        readiness,
         "start_readiness_reporter",
         recorder.start_readiness_reporter,
     )
@@ -169,7 +169,7 @@ def test_proxy_hard_reports_a_failed_readiness_boundary_and_still_serves(
                             'detail': 'embedder unavailable'}},
     ))
 
-    reporter = transport.start_readiness_reporter(
+    reporter = readiness.start_readiness_reporter(
         HOST, 1, 1.0, label='daecore launcher',
     )
     reporter.join(timeout=5)
@@ -187,7 +187,7 @@ def test_proxy_hard_stays_quiet_when_readiness_is_unavailable(monkeypatch, tmp_p
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     write_pidfile(tmp_path, current_pidfile_document(schema=999, port=1))
 
-    reporter = transport.start_readiness_reporter(
+    reporter = readiness.start_readiness_reporter(
         HOST, 1, 1.0, label='daecore launcher',
     )
     reporter.join(timeout=5)

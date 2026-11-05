@@ -197,6 +197,33 @@ def test_duplicate_active_id_does_not_dispatch_a_second_tool():
     assert posted == [1]
 
 
+def test_duplicate_of_an_active_id_waits_for_no_capacity():
+    """At full capacity the reader drops it at once, rather than stall and then refuse a live request."""
+    relay = load_relay()
+    entered = [threading.Event() for _ in range(10)]
+    release = threading.Event()
+
+    def post(_url, frame, **_kwargs):
+        if frame['method'] == 'server/discover':
+            return answer(frame, DISCOVER_RESULT)
+        entered[frame['id']].set()
+        assert release.wait(5)
+        return answer(frame)
+
+    with pump(relay, post) as host:
+        try:
+            for rid in range(1, 9):
+                host.send(request(rid))
+            assert all(event.wait(3) for event in entered[1:9])
+            host.send(request(1))
+            host.send(request(9))
+            host.wait(lambda: any(f['id'] == 9 for f in host.consumed))
+            release.set()
+            assert all('result' in host.reply(rid) for rid in range(1, 10))
+        finally:
+            release.set()
+
+
 @pytest.mark.parametrize('failure', ['refused', 'timeout'])
 def test_tool_replay_requires_proven_non_execution(monkeypatch, failure):
     relay = load_relay()

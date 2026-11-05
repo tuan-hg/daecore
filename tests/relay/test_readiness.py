@@ -123,6 +123,34 @@ def _refusing_daemon(seen: list, status: int, body: bytes, content_type: str):
     return _Refusing
 
 
+def _scripted_daemon(seen: list, answers: list):
+    class _Scripted(_StubHandler):
+        def handle_post(self):
+            self._record()
+            self._reply_json(*answers.pop(0))
+
+    _Scripted.seen = seen
+    return _Scripted
+
+
+class _SleepClock:
+    """A clock that moves only when the code under test sleeps."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.slept = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 # --------------------------------------------------------------------------- #
 # (c) The authenticated readiness boundary.
 # --------------------------------------------------------------------------- #
@@ -251,6 +279,47 @@ def test_attach_ready_returns_the_last_non_terminal_phase_at_budget_expiry(
 
     assert readiness == starting
     assert seen, "a non-terminal phase must keep polling within the budget"
+
+
+def test_five_refused_credentials_end_the_wait(relay, monkeypatch, tmp_path):
+    """A stale secret never authenticates, so the wait stops instead of spending its budget."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    with _stub_daemon(_refusing_daemon(seen, 401, b"{}", "application/json")) as (host, port):
+        _write_pidfile(tmp_path, _current_document(host=host, port=port))
+        assert relay._wait_daemon_ready(host, port, 30.0) is None
+
+    assert len(seen) == 5
+
+
+def test_an_answer_forgives_earlier_refused_credentials(relay, monkeypatch, tmp_path):
+    """Only consecutive refusals prove a stale secret, so six in all do not end this wait."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    ready = {"phase": "ready", "posture": "model-free"}
+    answers = [
+        (401, {}), (403, {}), (401, {}),
+        (200, {"readiness": {"phase": "starting"}}),
+        (403, {}), (401, {}), (403, {}),
+        (200, {"readiness": ready}),
+    ]
+    with _stub_daemon(_scripted_daemon(seen, answers)) as (host, port):
+        _write_pidfile(tmp_path, _current_document(host=host, port=port))
+        assert relay._wait_daemon_ready(host, port, 30.0) == ready
+
+    assert not answers
+
+
+def test_a_health_miss_sleeps_no_longer_than_the_budget_left(relay, monkeypatch, tmp_path):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    _write_pidfile(tmp_path, _current_document(host=LOOPBACK, port=7424))
+    clock = _SleepClock()
+    monkeypatch.setattr(relay, "time", clock)
+    monkeypatch.setattr(relay, "read_daemon_health", lambda *_args, **_kwargs: None)
+
+    assert relay._wait_daemon_ready(LOOPBACK, 7424, 0.35) is None
+
+    assert clock.slept == pytest.approx([0.2, 0.15])
 
 
 @pytest.mark.parametrize(

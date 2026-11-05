@@ -198,7 +198,7 @@ def test_a_write_that_fails_after_attribution_keeps_its_source(world, monkeypatc
 
 _RAW_SESSION = r"""
 import anyio, asyncio, json
-from daecore.relay_support.transport import _RelayState, _stamp_daemon_meta
+from daecore.relay_support.relay_state import _RelayState, _stamp_daemon_meta
 from daecore.server.response_write import serve_stdio
 import daecore.server.application as application
 

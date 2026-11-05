@@ -683,10 +683,11 @@ def test_recovery_refuses_a_foreign_process_on_the_managed_port(
     relay,
     monkeypatch,
 ):
-    state = relay._RelayState()
+    out = io.StringIO()
+    endpoint = relay.RelayEndpoint("https://127.0.0.1:7424/mcp", "127.0.0.1", 7424, 1.0, True)
+    state = relay._RelayState(out=out, endpoint=endpoint, timeout=1.0)
     frame = {"jsonrpc": "2.0", "id": 17, "method": "tools/list"}
     state.observe_downstream(frame)
-    out = io.StringIO()
     monkeypatch.setattr(relay, "native_lifecycle_disabled", lambda: False)
     monkeypatch.setattr(relay, "_update_in_progress", lambda: False)
     monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
@@ -702,16 +703,7 @@ def test_recovery_refuses_a_foreign_process_on_the_managed_port(
         lambda *_a, **_k: pytest.fail("MCP must not be forwarded to a foreign port"),
     )
 
-    recovered = relay._recover_unreachable_daemon(
-        "https://127.0.0.1:7424/mcp",
-        "127.0.0.1",
-        7424,
-        frame,
-        state,
-        {"id": None, "timeout": 1.0},
-        out,
-        1.0,
-    )
+    recovered = relay._recover_unreachable_daemon(frame, state)
 
     assert recovered is False
     response = json.loads(out.getvalue())

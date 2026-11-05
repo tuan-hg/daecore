@@ -15,7 +15,7 @@ _STDIO = r"""
 import asyncio, json, threading, time
 import anyio
 from mcp.server.mcpserver import MCPServer, Context
-from daecore.relay_support.transport import _stamp_daemon_meta, _RelayState
+from daecore.relay_support.relay_state import _stamp_daemon_meta, _RelayState
 from daecore.server import return_credit, response_write
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.server.response_write import serve_stdio, RESPONSE_WRITE_SCOPE_KEY
@@ -132,7 +132,7 @@ from daecore.memory.store import MemoryStore
 from daecore.security import key_material
 from daecore.server import transport, return_credit, response_write
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
-from daecore.relay_support.transport import _RelayState, _stamp_daemon_meta
+from daecore.relay_support.relay_state import _RelayState, _stamp_daemon_meta
 from daecore.relay_support.http_transport import daemon_headers, parse_response_body
 from tests.server._auth_support import ticket_header_bytes
 from daecore.server.reads import execution as read_execution
