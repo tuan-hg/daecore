@@ -1,6 +1,7 @@
 """Native-memory source discovery, host scanning, and workspace mapping."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -155,10 +156,11 @@ def select_consented_native_memory_sources(
             _route_path_key(source.path)
             for source in live_sources
         }
+        live_segments = {source.segment_key for source in live_sources}
         for source_path in source_paths:
             if _route_path_key(source_path) in live_path_keys:
                 continue
-            out.append(NativeMemorySource(
+            out.append(_consented_route(NativeMemorySource(
                 kind=kind,
                 path=Path(str(source_path)),
                 files=(),
@@ -168,8 +170,23 @@ def select_consented_native_memory_sources(
                 ),
                 readable=False,
                 segment_key=str(source_segments[str(source_path)]),
-            ))
+            ), live_segments))
     return out
+
+
+def _consented_route(route: NativeMemorySource, live_segments: set[str]) -> NativeMemorySource:
+    """A consented folder discovery stopped naming: still a source if it is still there.
+
+    A folder whose segment a live one now holds stays unread, because both would
+    claim the same record identities.
+    """
+    if route.segment_key in live_segments:
+        return route
+    try:
+        present = file_probe.path_is_dir(route.path)
+    except OSError:
+        return route
+    return refresh_native_memory_source(route) if present else route
 
 
 def _route_path_key(path: Path | str) -> str:
@@ -719,30 +736,42 @@ def _discover_claude(
         budget=budget,
     )
     custom = None if project_root is not None else _claude_custom_folder(claude_home, root)
-    if (
-        custom is None
-        or not file_probe.path_is_dir(custom)
-        or any(root_key(source.path) == root_key(custom) for source in sources)
-    ):
+    if custom is None:
         return sources
+    custom_key = root_key(custom)
+    if any(root_key(source.path) == custom_key for source in sources):
+        # The setting hands this project's folder to every project.
+        return [
+            replace(source, workspace_id=None) if root_key(source.path) == custom_key else source
+            for source in sources
+        ]
+    digest = hashlib.sha256(custom_key.encode('utf-8')).hexdigest()[:16]
     source = refresh_native_memory_source(NativeMemorySource(
         kind=SOURCE_CLAUDE,
         path=custom,
         files=(),
         # One folder for every project: it belongs to no workspace, and its
-        # consent is its own. The prefix keeps it apart from a project at the
-        # same path, because an encoded absolute path never starts with it.
+        # consent is its own. No encoded project path starts with the prefix,
+        # and the hash keeps apart paths that Claude's encoding would merge.
         workspace_id=None,
-        consent_key=f'imported:{SOURCE_CLAUDE}:custom-{_encode_claude_project_dir(custom)}',
+        consent_key=f'imported:{SOURCE_CLAUDE}:custom-{digest}',
     ), budget=budget)
     return [*sources, source] if source.files or include_empty else sources
 
 
 def _claude_custom_folder(claude_home: Path, user_home: Path) -> Path | None:
-    """Where user settings point Claude's memory, under the rules Claude applies to the value."""
+    """Where user settings point Claude's memory, under the rules Claude applies to the value.
+
+    The result is the real folder, so a linked one gives the same identities and
+    file events as a plain one, and None when it is unset, invalid or out of reach.
+    A dotfile manager often links the settings file itself, so that resolves too.
+    """
+    settings_path = _safe_resolve(claude_home / 'settings.json')
+    if settings_path is None:
+        return None
     try:
         settings = json.loads(file_read.read_bounded_regular(
-            claude_home / 'settings.json', max_bytes=_MAX_CLAUDE_SETTINGS_BYTES,
+            settings_path, max_bytes=_MAX_CLAUDE_SETTINGS_BYTES,
         ))
     except (OSError, ValueError, RecursionError):
         return None
@@ -757,7 +786,11 @@ def _claude_custom_folder(claude_home: Path, user_home: Path) -> Path | None:
     folder = os.path.normpath(value).rstrip('/\\')
     if not os.path.isabs(folder) or len(folder) < 3 or folder.startswith('\\\\'):
         return None
-    return Path(folder)
+    resolved = _safe_resolve(Path(folder))
+    try:
+        return resolved if resolved is not None and file_probe.path_is_dir(resolved) else None
+    except OSError:
+        return None
 
 
 def _discover_codex(
@@ -831,7 +864,6 @@ def _codex_v2_memory(relative: tuple[str, ...]) -> str | None:
 _CLAUDE_STORE = _StoreFiles(
     _claude_memory,
     known_files=frozenset({'.consolidate-lock', 'MEMORY.md'}),
-    known_dirs=frozenset({'proposals'}),
 )
 _CODEX_STORES = {
     # ``raw_memories.md`` is only the input to consolidation, and Codex prunes it.

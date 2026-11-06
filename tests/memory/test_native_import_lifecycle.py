@@ -548,6 +548,62 @@ def test_a_disconnected_workspace_stays_disconnected(tmp_path, monkeypatch):
     assert consent_state()[source.consent_key]['enabled'] is False
 
 
+def test_folders_someone_refused_stay_out_when_their_parent_is_registered(tmp_path, monkeypatch):
+    from daecore.sync.consent import decline_install_sources
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    repo = tmp_path / 'repo'
+    for name in ('one', 'two'):
+        (repo / name).mkdir(parents=True)
+        memory = fake_home / '.claude' / 'projects' / _claude_project_dir_name(repo / name) / 'memory'
+        memory.mkdir(parents=True)
+        (memory / 'feedback_rules.md').write_text(f'Rules for {name}.', encoding='utf-8')
+    decline_install_sources(discover_native_memory_sources(fake_home))
+    assert len(consent_state()) == 2
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-repo', display_name='repo', root_path=str(repo),
+    ))
+
+    # Regrouping gives both folders one new key, which is not a new decision.
+    discovered = discover_native_memory_sources(fake_home, include_empty=True)
+
+    assert {source.workspace_id for source in discovered} == {'ws-repo'}
+    assert connect_registered_workspaces(discovered, load_registry()) == ()
+    assert len(consent_state()) == 2
+
+
+@pytest.mark.parametrize('still_connected', [True, False])
+def test_a_folder_another_source_lists_never_connects_by_itself(tmp_path, monkeypatch, still_connected):
+    from daecore.sync.consent import decline_install_sources
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    mono = tmp_path / 'mono'
+    (mono / 'sub').mkdir(parents=True)
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-mono', display_name='mono', root_path=str(mono),
+    ))
+    for project in (mono, mono / 'sub'):
+        memory = fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'
+        memory.mkdir(parents=True)
+        (memory / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+    discovered = discover_native_memory_sources(fake_home, include_empty=True)
+    if still_connected:
+        assert connect_registered_workspaces(discovered, load_registry())
+    else:
+        decline_install_sources(discovered)
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-sub', display_name='sub', root_path=str(mono / 'sub'),
+    ))
+
+    # Its new key is not a new decision, and connecting it would mirror the folder twice.
+    discovered = discover_native_memory_sources(fake_home, include_empty=True)
+
+    assert {source.workspace_id for source in discovered} == {'ws-mono', 'ws-sub'}
+    assert connect_registered_workspaces(discovered, load_registry()) == ()
+
+
 def test_a_disabled_workspace_connects_nothing(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     memory = _registered_claude_memory(fake_home, tmp_path, disabled=True)

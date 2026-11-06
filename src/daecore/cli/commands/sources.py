@@ -123,8 +123,8 @@ def _render_unconnected(found, *, verbose, listed) -> None:
             rows.extend([(_app(row), folders[0]), *(('', folder) for folder in folders[1:])])
             if unknown := _unrecognized(row):
                 rows.append(('', unknown))
-            if row['repair']:
-                rows.append(('', f"connect: {row['repair']}"))
+            # A deliberate no gets no prompt to undo it, only what `sync connect` takes.
+            rows.append(('', f"connect: {row['repair']}" if row['repair'] else f"reference: {row['source_ref']}"))
         term.panel('Found, not connected', rows, stream=sys.stdout)
         return
     apps: dict[str, int] = {}

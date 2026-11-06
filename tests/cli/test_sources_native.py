@@ -205,6 +205,17 @@ def test_intentionally_disconnected_source_has_no_reconnect_hint():
     assert record.repair is None
 
 
+def test_a_disconnected_folder_keeps_its_reference_in_the_verbose_view(capsys):
+    snapshot = _snapshot(
+        consent=[_codex_consent(enabled=False, lifecycle='disconnected')],
+        watcher={'native_memory': {'state': 'active'}},
+    )
+    with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
+        cmd_sources(SimpleNamespace(json=False, verbose=True))
+
+    assert 'reference: codex' in ' '.join(capsys.readouterr().out.split())
+
+
 def test_sources_does_not_scan_or_advertise_removed_consent_commands(
     tmp_path, monkeypatch, capsys,
 ) -> None:

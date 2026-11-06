@@ -329,6 +329,16 @@ def decline_install_sources(sources: list[Any], *, names: dict[str, str] | None 
         return
     with consent_write_guard():
         entries = consent_state()
+        connected = sorted(
+            str(entries[key].get('source_ref'))
+            for key in {source.consent_key for source in sources}
+            if entries.get(key, {}).get('enabled') is True
+        )
+        if connected:
+            raise SourceConsentError(
+                f"{', '.join(connected)} connected while setup was open, so leaving it "
+                'unticked did not apply; use `daecore sync disconnect` to remove it'
+            )
         undecided = [source for source in sources if source.consent_key not in entries]
         if undecided:
             _add_entries(entries, undecided, names=names, enabled=False, lifecycle=LIFECYCLE_DISCONNECTED)
@@ -340,7 +350,9 @@ def connect_registered_workspaces(sources: list[Any], registry: Any | None) -> t
 
     Registering a folder already said yes to that project, so its agent memory
     takes no second approval. Any existing entry is a decision, a disconnection
-    included, and stands. Disabling a workspace pauses it, so it connects nothing.
+    included, and stands. That covers every folder it lists, even after
+    regrouping gives one a new key: connecting it would override a no or mirror
+    the folder twice. Disabling a workspace pauses it, so it connects nothing.
     Folders outside a workspace keep waiting for a person.
     """
     from daecore.memory.consent import (
@@ -348,16 +360,23 @@ def connect_registered_workspaces(sources: list[Any], registry: Any | None) -> t
         consent_write_guard,
         save_consent_entries,
     )
+    from daecore.workspace.identity import root_key
 
     workspaces = registry.enabled_workspaces() if registry is not None else ()
     names = {entry.workspace_id: entry.display_name for entry in workspaces}
     with consent_write_guard():
         entries = consent_state()
-        keys = {
-            source.consent_key
-            for source in sources
-            if source.workspace_id in names and source.files and source.consent_key not in entries
+        listed = {
+            root_key(path)
+            for entry in entries.values()
+            for path in entry.get('source_paths') or ()
         }
+        undecided = [
+            source for source in sources
+            if source.workspace_id in names and source.consent_key not in entries
+        ]
+        held = {source.consent_key for source in undecided if root_key(source.path) in listed}
+        keys = {source.consent_key for source in undecided if source.files} - held
         if keys:
             _add_entries(
                 entries,
@@ -519,7 +538,11 @@ def _resolve_native(
         str(path) for path in raw_paths
     ) if isinstance(raw_paths, list) else ()
     raw_segments = match_consent.get('source_segments')
-    if not paths and match_discovery is not None:
+    # Reconnecting reads what is there now: a disconnected source has no mirror to keep.
+    reconnecting = (
+        require_discovery_for_new and match_consent.get('lifecycle') == LIFECYCLE_DISCONNECTED
+    )
+    if (not paths or reconnecting) and match_discovery is not None:
         paths = match_discovery.paths
         segments = match_discovery.segments
     elif isinstance(raw_segments, dict):

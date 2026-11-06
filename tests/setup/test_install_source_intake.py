@@ -314,6 +314,67 @@ def test_an_unticked_workspace_source_never_connects_on_its_own(
     assert connect_registered_workspaces([workspace_source], _registry()) == ()
 
 
+def test_a_terminal_without_a_person_decides_nothing_about_a_workspace_source(
+    apply_install_plan, workspace_source, monkeypatch
+):
+    import sys
+    from types import SimpleNamespace
+
+    from daecore.memory.consent import consent_state
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+
+    apply_install_plan(yes=False, confirm_detected=False)
+
+    assert workspace_source.consent_key not in consent_state()
+
+
+def test_only_an_answer_counts_as_a_no_when_input_closes_midway(
+    apply_install_plan, workspace_source, monkeypatch
+):
+    import sys
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from daecore import term
+    from daecore.memory.consent import consent_state
+
+    other = replace(workspace_source, consent_key="imported:claude-code:other")
+    monkeypatch.setattr(
+        "daecore.memory.native_import.discover_native_memory_sources",
+        lambda **_kw: [workspace_source, other],
+    )
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+
+    def no_checklist(*_args, **_kwargs):
+        raise RuntimeError("this terminal cannot draw a checklist")
+
+    monkeypatch.setattr("questionary.checkbox", no_checklist)
+    answers = iter([False])
+
+    def confirm(*_args, **_kwargs):
+        for answer in answers:
+            return answer
+        raise EOFError
+
+    monkeypatch.setattr(term, "confirm", confirm)
+
+    apply_install_plan(yes=False, confirm_detected=False)
+
+    assert set(consent_state()) == {workspace_source.consent_key}
+
+
+def test_a_no_in_setup_is_reported_when_a_sync_connected_the_source_first(workspace_source):
+    from daecore.memory.consent import SourceConsentError, consent_state
+    from daecore.sync.consent import connect_registered_workspaces, decline_install_sources
+
+    assert connect_registered_workspaces([workspace_source], _registry())
+
+    with pytest.raises(SourceConsentError, match='daecore sync disconnect'):
+        decline_install_sources([workspace_source])
+    assert consent_state()[workspace_source.consent_key]["enabled"] is True
+
+
 def test_an_unattended_setup_decides_nothing_about_a_workspace_source(
     apply_install_plan, workspace_source
 ):

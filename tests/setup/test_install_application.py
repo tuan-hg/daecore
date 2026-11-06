@@ -34,7 +34,7 @@ def test_a_guided_install_lets_the_wizard_choose_new_native_memory(install_proje
     found = [
         SimpleNamespace(
             consent_key='first', kind='codex', files=('a',), path='one', prefix_counts={}, readable=True,
-            workspace_id=None,
+            workspace_id='ws-sample',
         ),
         SimpleNamespace(
             consent_key='second', kind='codex', files=('b',), path='two', prefix_counts={}, readable=True,
@@ -58,6 +58,7 @@ def test_a_guided_install_lets_the_wizard_choose_new_native_memory(install_proje
         try:
             assert offered == [found]
             assert plan.native_memory.newly_selected == (found[1],)
+            assert plan.native_memory.declined == (found[0],)
         finally:
             plan.close()
 

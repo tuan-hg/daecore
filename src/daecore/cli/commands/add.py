@@ -32,7 +32,10 @@ def _agent_memory_note() -> str:
     from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
 
     apps = ' and '.join(item.display_name for item in NATIVE_MEMORY_PROVIDERS if item.workspace_scoped)
-    return f'{apps} memory for this folder connects at the next sync, unless you disconnected it'
+    return (
+        f'{apps} memory for this folder connects at the next sync, '
+        'unless you disconnected it or left it unticked in setup'
+    )
 
 
 def _render_plan(plan, payload, out) -> None:

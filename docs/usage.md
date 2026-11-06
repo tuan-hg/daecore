@@ -279,7 +279,7 @@ Connecting grants permission for that source and imports its supported memory
 files. Discovery alone grants no permission, with one exception: Claude Code memory
 for a registered workspace connects by itself at the next sync, whether Claude ran
 there before or after `daecore add`, because registering the folder already said yes
-to that project. Syncs run daily and whenever you run `daecore sync`. A source you
+to that project. Automatic sync runs daily, and `daecore sync` runs one at any time. A source you
 disconnected, or left unticked in setup, stays out. Folders outside a workspace, or
 in one you turned off, wait for you to connect them. Disconnection revokes access and
 removes Daecore's mirror; the original files are unchanged. To change imported
@@ -288,7 +288,9 @@ The [approval reference](reference/approvals.md#source-connections) covers scrip
 and JSON output.
 
 Claude Code discovery scans `projects/<encoded-project>/memory/` under its
-configuration folder, `~/.claude` unless `CLAUDE_CONFIG_DIR` moves it. It also reads
+configuration folder, `~/.claude` unless `CLAUDE_CONFIG_DIR` moves it. Claude keeps one
+such folder per Git repository, so a workspace registered below a repository's root
+does not match it, and that folder waits for you to connect it. Discovery also reads
 the folder `autoMemoryDirectory` names in Claude's user settings. That one folder
 holds every project's memory, so it belongs to no workspace and you connect it once.
 Codex keeps `memories/`, `memories_v2/` or both under `<CODEX_HOME>`, defaulting to
@@ -320,7 +322,8 @@ daecore sync --auto
 ```
 
 `sync` catches up approved sources and checks for new agent memory sources.
-New discoveries still need consent. `--off` stops automatic synchronization;
+New discoveries still need consent, apart from Claude Code memory for a registered
+workspace. `--off` stops automatic synchronization;
 the service and existing search remain available. `--auto` catches up sources
 before enabling automatic synchronization. These choices persist across restarts.
 

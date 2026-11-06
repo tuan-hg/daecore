@@ -122,6 +122,27 @@ def test_disconnect_completes_and_repeat_is_a_noop(tmp_path, monkeypatch):
     repeat_cleanup.assert_not_called()
 
 
+def test_reconnecting_reads_the_folders_that_exist_now(tmp_path, monkeypatch):
+    from daecore.sync.discovery import persist_native_discovery
+
+    _wire_home(tmp_path, monkeypatch)
+    source = _source(tmp_path)
+    grant_install_sources([source])
+    with patch(_MIRROR_IDS, return_value=()):
+        plan = plan_disconnect('codex')
+    with patch(_MIRROR_IDS, return_value=()), patch(_REMOVE_MIRROR):
+        apply_disconnect(plan)
+    source.path.rmdir()
+    store = source.path.with_name('memories_v2')
+    store.mkdir()
+    persist_native_discovery(
+        [SimpleNamespace(**{**vars(source), 'path': store, 'segment_key': 'memories_v2'})],
+        complete_scan=True,
+    )
+
+    assert plan_connect('codex').paths == (str(store),)
+
+
 def test_disconnected_source_with_restored_residue_can_resume_cleanup(
     tmp_path,
     monkeypatch,

@@ -1497,7 +1497,7 @@ def test_a_store_names_only_what_its_rules_do_not_cover(tmp_path, monkeypatch):
     (claude_memory / 'MEMORY.md').write_text('Index only.', encoding='utf-8')
     (claude_memory / '.consolidate-lock').write_text('', encoding='utf-8')
     (claude_memory / 'proposals').mkdir()
-    (claude_memory / 'proposals' / 'skill.md').write_text('Not memory.', encoding='utf-8')
+    (claude_memory / 'proposals' / 'skill.md').write_text('A proposal.', encoding='utf-8')
     (claude_memory / 'notes.txt').write_text('Stray.', encoding='utf-8')
     # A folder counts once, however many files it holds.
     (claude_memory / 'drafts' / 'one.txt').write_text('Stray.', encoding='utf-8')
@@ -1512,6 +1512,7 @@ def test_a_store_names_only_what_its_rules_do_not_cover(tmp_path, monkeypatch):
     claude, codex = discover_native_memory_sources(fake_home)
 
     assert claude.unrecognized == ('drafts/', 'notes.txt')
+    assert {item.basename for item in claude.files} == {'feedback_rules.md', 'skill.md'}
     assert codex.unrecognized == ('runtime-test/',)
 
 
@@ -1728,6 +1729,138 @@ def test_a_custom_memory_folder_stays_apart_from_a_project_at_the_same_path(tmp_
     _grant_consent(older)
     _grant_consent(shared)
     assert import_native_memory_sources(_config(tmp_path), [older, shared]).records_imported == 2
+
+
+def test_two_custom_memory_folders_never_share_a_consent(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    keys = set()
+    for name in ('team_a', 'team-a'):
+        custom = fake_home / name
+        custom.mkdir()
+        (custom / 'debugging.md').write_text('Check the lock first.', encoding='utf-8')
+        _claude_settings(fake_home, json.dumps({'autoMemoryDirectory': str(custom)}))
+        (source,) = discover_native_memory_sources(fake_home)
+        keys.add(source.consent_key)
+
+    assert len(keys) == 2
+
+
+def test_a_custom_memory_folder_set_to_a_project_folder_belongs_to_no_workspace(tmp_path, monkeypatch):
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    project = tmp_path / 'sample-app'
+    project.mkdir()
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-sample', display_name='sample-app', root_path=str(project),
+    ))
+    memory = fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'
+    memory.mkdir(parents=True)
+    (memory / 'debugging.md').write_text('Check the lock first.', encoding='utf-8')
+    _claude_settings(fake_home, json.dumps({'autoMemoryDirectory': str(memory)}))
+
+    (source,) = discover_native_memory_sources(fake_home)
+
+    assert source.path == memory and source.workspace_id is None
+
+
+def test_a_connected_folder_keeps_syncing_after_the_setting_that_named_it_goes(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    custom = fake_home / 'shared-notes'
+    custom.mkdir()
+    (custom / 'debugging.md').write_text('Check the lock first.', encoding='utf-8')
+    _claude_settings(fake_home, json.dumps({'autoMemoryDirectory': '~/shared-notes'}))
+    (source,) = discover_native_memory_sources(fake_home)
+    _grant_consent(source)
+    assert import_native_memory_sources(_config(tmp_path), [source]).records_imported == 1
+    _claude_settings(fake_home, '{}')
+
+    (route,) = _select_consented_sources(fake_home)
+
+    assert route.path == custom and route.readable and len(route.files) == 1
+
+
+def test_a_moved_codex_home_leaves_the_old_folder_unread(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    old, new = tmp_path / 'old-codex', tmp_path / 'new-codex'
+    for home in (old, new):
+        (home / 'memories').mkdir(parents=True)
+        (home / 'memories' / 'memory_summary.md').write_text(f'Summary in {home.name}.', encoding='utf-8')
+    monkeypatch.setenv('CODEX_HOME', str(old))
+    (source,) = discover_native_memory_sources(fake_home)
+    _grant_consent(source)
+    import_native_memory_sources(_config(tmp_path), [source])
+    monkeypatch.setenv('CODEX_HOME', str(new))
+
+    routes = {route.path: route.readable for route in _select_consented_sources(fake_home)}
+
+    # Both folders would claim one identity, so the old one is reported, not read.
+    assert routes == {new / 'memories': True, old / 'memories': False}
+
+
+def test_a_linked_custom_memory_folder_keeps_nested_names_apart(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    real = fake_home / 'real-notes'
+    for name in ('a', 'b'):
+        (real / name).mkdir(parents=True)
+        (real / name / 'notes.md').write_text('The same words in two folders.', encoding='utf-8')
+    alias = fake_home / 'notes-link'
+    if os.name == 'nt':
+        subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', str(alias), str(real)],
+                       capture_output=True, check=True, timeout=10)
+    else:
+        alias.symlink_to(real, target_is_directory=True)
+    _claude_settings(fake_home, json.dumps({'autoMemoryDirectory': str(alias)}))
+
+    (source,) = discover_native_memory_sources(fake_home)
+    _grant_consent(source)
+    report = import_native_memory_sources(_config(tmp_path), [source])
+
+    assert source.path == real
+    assert report.records_imported == 2
+
+
+def test_a_custom_folder_out_of_reach_leaves_the_other_sources_working(tmp_path, monkeypatch):
+    from daecore import file_probe
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    custom = fake_home / 'shared-notes'
+    custom.mkdir()
+    project = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    project.mkdir(parents=True)
+    (project / 'feedback_rules.md').write_text('Use Decimal for money.', encoding='utf-8')
+    _claude_settings(fake_home, json.dumps({'autoMemoryDirectory': '~/shared-notes'}))
+    is_dir = file_probe.path_is_dir
+
+    def refuse(path, *args, **kwargs):
+        if Path(path) == custom:
+            raise PermissionError(13, 'Access is denied', str(path))
+        return is_dir(path, *args, **kwargs)
+
+    monkeypatch.setattr(file_probe, 'path_is_dir', refuse)
+
+    (source,) = discover_native_memory_sources(fake_home)
+
+    assert source.path == project
+
+
+def test_a_linked_settings_file_still_names_the_custom_folder(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    custom = fake_home / 'shared-notes'
+    custom.mkdir()
+    (custom / 'debugging.md').write_text('Check the lock first.', encoding='utf-8')
+    target = fake_home / 'dotfiles' / 'settings.json'
+    target.parent.mkdir()
+    target.write_text(json.dumps({'autoMemoryDirectory': '~/shared-notes'}), encoding='utf-8')
+    (fake_home / '.claude').mkdir(exist_ok=True)
+    try:
+        (fake_home / '.claude' / 'settings.json').symlink_to(target)
+    except OSError:
+        pytest.skip('this account cannot create file links')
+
+    (source,) = discover_native_memory_sources(fake_home)
+
+    assert source.path == custom
 
 
 @pytest.mark.parametrize('value', ['notes', '~/', '~/..', '~/../notes', '', 7, None, 'C:'])

@@ -202,21 +202,13 @@ def _resolve_native_memory_plan(
     newly_selected: list[Any] = []
     declined: list[Any] = []
     if new_sources:
-        newly_selected = (select_sources(new_sources) if select_sources is not None
-                          and not opts.yes and not opts.confirm_detected
-                          else _confirm_native_memory_sources(opts, new_sources))
+        if select_sources is not None and not opts.yes and not opts.confirm_detected:
+            newly_selected = select_sources(new_sources)
+            refused = _left_out(new_sources, newly_selected)
+        else:
+            newly_selected, refused = _confirm_native_memory_sources(opts, new_sources)
         selected.extend(newly_selected)
-        # An unattended run decides nothing, so only a person's answer is a no.
-        if (
-            not opts.yes
-            and not opts.confirm_detected
-            and (select_sources is not None or sys.stdin.isatty())
-        ):
-            chosen = {source.consent_key for source in newly_selected}
-            declined = [
-                source for source in new_sources
-                if source.workspace_id and source.consent_key not in chosen
-            ]
+        declined = [source for source in refused if source.workspace_id]
 
     if not selected:
         term.step(
@@ -359,12 +351,18 @@ def _print_native_memory_sources(sources) -> None:
     term.report(rows, stream=sys.stdout)
 
 
+def _left_out(sources, chosen) -> list:
+    keys = {source.consent_key for source in chosen}
+    return [source for source in sources if source.consent_key not in keys]
+
+
 def _confirm_native_memory_sources(
     opts: InstallOptions,
     sources,
-) -> list:
+) -> tuple[list, list]:
+    """The sources chosen and those a person said no to: an unattended run says neither."""
     if opts.confirm_detected:
-        return list(sources)
+        return list(sources), []
     if opts.yes:
         term.step(
             'warn',
@@ -375,7 +373,7 @@ def _confirm_native_memory_sources(
             ),
             stream=sys.stdout,
         )
-        return []
+        return [], []
     if not sys.stdin.isatty():
         term.step(
             'warn',
@@ -386,11 +384,11 @@ def _confirm_native_memory_sources(
             ),
             stream=sys.stdout,
         )
-        return []
+        return [], []
     return _prompt_native_memory_sources(sources)
 
 
-def _prompt_native_memory_sources(sources) -> list:
+def _prompt_native_memory_sources(sources) -> tuple[list, list]:
     groups = source_groups(sources)
     try:
         import questionary
@@ -433,9 +431,10 @@ def _prompt_native_memory_sources(sources) -> list:
             ).ask()
         if answer is None:
             raise KeyboardInterrupt
-        return [source for group in answer for source in group]
+        chosen = [source for group in answer for source in group]
+        return chosen, _left_out(sources, chosen)
     except Exception:  # noqa: BLE001 - a checklist that cannot render falls back to one prompt per source
-        selected = []
+        selected, refused = [], []
         for group in groups:
             label = (f'{group[0].kind}: {term.count(sum(len(source.files) for source in group), "file")} at '
                      + '; '.join(str(source.path) for source in group))
@@ -445,12 +444,11 @@ def _prompt_native_memory_sources(sources) -> list:
                     stream=sys.stderr,
                 )
             except (EOFError, RuntimeError):
-                return selected
+                return selected, refused
             except KeyboardInterrupt:
                 raise
-            if approved:
-                selected.extend(group)
-        return selected
+            (selected if approved else refused).extend(group)
+        return selected, refused
 
 
 def source_groups(sources):
