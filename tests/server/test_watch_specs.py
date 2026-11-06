@@ -271,9 +271,10 @@ def test_a_newly_watched_workspace_replays_edits_made_before_its_watch(watched_c
     edited.write_text('# Guide\n\nWritten after the snapshot.\n', encoding='utf-8')
     sweeps = len(harness.receipts('watcher_sweep'))
     assert harness.serving.watchers.rebuild_all()
-    wait_for(lambda: calls)
+    # The receipt is written after the apply returns, so wait for it, not for the call.
+    receipts = wait_for(lambda: harness.receipts('modified'))
     assert calls == [('ws-added', edited)]
-    assert harness.receipts('modified')[-1].get('replay') is True
+    assert receipts[-1].get('replay') is True
     assert [(row['workspace_count'], row['replay_count'])
             for row in harness.receipts('watcher_sweep')[sweeps:]] == [(1, 1)]
 

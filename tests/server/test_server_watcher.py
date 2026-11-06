@@ -243,6 +243,8 @@ def test_config_pause_retains_work_and_a_disabled_workspace_drops_it(watched_cor
     from daecore.workspace.registry import load_registry
 
     assert mark_caught_up(load_registry().get('ws-test'))
+    # A real edit: an unchanged file's event is dropped once two seconds have passed.
+    paths[0].write_text('# Guide, edited\n', encoding='utf-8')
     harness.emit(FileModifiedEvent(str(paths[0])))
     wait_for(lambda: harness.receipts('modified'))
     assert [path for _scope, path, _thread in deltas] == [paths[0]]

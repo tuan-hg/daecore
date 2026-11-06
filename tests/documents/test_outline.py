@@ -159,9 +159,11 @@ def _outline_seconds(count: int) -> float:
     text = ''.join(f'## Section {number}\n\n- ### Nested {number}\n\n' for number in range(count))
     best = float('inf')
     for _attempt in range(3):
-        started = time.perf_counter()
+        # This thread's CPU time: a busy machine can stretch one size's wall
+        # time and not the other's, which says nothing about the algorithm.
+        started = time.thread_time()
         outline_document(text, markdown=True)
-        best = min(best, time.perf_counter() - started)
+        best = min(best, time.thread_time() - started)
     return best
 
 

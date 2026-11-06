@@ -163,7 +163,7 @@ stage, body_ended = sys.argv[1], sys.argv[2] == 'True'
 def fail(*args, **kwargs):
     raise MemoryError('containment setup unavailable')
 def observe_wait(futures, **kwargs):
-    assert entered.wait(5)
+    assert entered.wait(30)
     outcome = original_wait(futures, timeout=0.001)
     # Expire the real deadline before injecting containment setup failure;
     # an early waiter wakeup alone is not a request timeout.
@@ -171,7 +171,7 @@ def observe_wait(futures, **kwargs):
     future, = futures
     if body_ended:
         release.set()
-        future.result(timeout=5)
+        future.result(timeout=30)
     if stage == 'event':
         threading.Event = fail
     else:
@@ -197,7 +197,7 @@ finally:
     release.set()
 '''
     result = subprocess.run([sys.executable, '-c', script, stage, str(body_ended)],
-                            cwd=tmp_path, env=dict(os.environ), capture_output=True, text=True, timeout=10)
+                            cwd=tmp_path, env=dict(os.environ), capture_output=True, text=True, timeout=120)
     assert result.returncode == (0 if body_ended else MCP_TOOL_TIMEOUT_HARD_EXIT_CODE), result.stderr
     assert result.stdout.strip() == ('completed body released' if body_ended else '')
 

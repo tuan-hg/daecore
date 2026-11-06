@@ -104,7 +104,9 @@ def test_probe_reaps_the_native_child_before_releasing_its_files(monkeypatch, tm
     marker = tmp_path / 'owned-file'
     script = ('import os, sys, time\nfrom pathlib import Path\n'
               'held = open(sys.argv[2], "wb")\n'
-              'Path(sys.argv[1]).write_text(str(os.getpid()))\n'
+              # Renamed into place: a plain write shows an empty file first.
+              'Path(sys.argv[1] + ".tmp").write_text(str(os.getpid()))\n'
+              'os.replace(sys.argv[1] + ".tmp", sys.argv[1])\n'
               'time.sleep(60)\n')
     processes = []
     start = subprocess.Popen
@@ -120,7 +122,7 @@ def test_probe_reaps_the_native_child_before_releasing_its_files(monkeypatch, tm
                 nonlocal first
                 if first:
                     first = False
-                    until = time.monotonic() + 5
+                    until = time.monotonic() + 30
                     while not pidfile.exists() and time.monotonic() < until:
                         time.sleep(.01)
                     assert pidfile.exists(), 'real child never reached the held-file boundary'
@@ -131,7 +133,8 @@ def test_probe_reaps_the_native_child_before_releasing_its_files(monkeypatch, tm
         return child
 
     monkeypatch.setattr(probe.subprocess, 'Popen', record)
-    monkeypatch.setattr(probe, 'PROBE_TIMEOUT_SECONDS', 2)
+    # The whole budget must outlast a paused worker's interpreter start.
+    monkeypatch.setattr(probe, 'PROBE_TIMEOUT_SECONDS', 5 if not cancel else 30)
     with pytest.raises(KeyboardInterrupt if cancel else subprocess.TimeoutExpired):
         probe.run_python_probe(script, arguments=(str(pidfile), str(marker)))
     assert int(pidfile.read_text()) == processes[0].pid

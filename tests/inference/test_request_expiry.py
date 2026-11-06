@@ -27,7 +27,7 @@ def test_required_model_wait_uses_time_after_the_old_early_cutoff(monkeypatch):
     with execution.inference_request(deadline=now[0] + 30) as budget, execution.inference_wait('required'):
         execution.wait_for_availability(available, provider='CPUExecutionProvider', operation='embedding')
         assert budget.wait_remaining == 0
-        assert waited == [29.5]
+        assert waited == [pytest.approx(29.5)]
 
 
 @pytest.mark.parametrize('owner', ['dependency', 'lock', 'scheduler'])

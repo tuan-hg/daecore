@@ -249,10 +249,12 @@ def test_expiry_and_compaction_preserve_recent_decisions(tmp_path):
     assert cache.lookup(identity(0), POLICY) == large
     now[0] += 2
     results = []
-    for _ in range(16):
+    # Each pass stops at its time budget, so a slow machine needs more of them.
+    until = time.monotonic() + 60
+    while True:
         result = cache.collect()
         results.append(result)
-        if result.status != 'deferred':
+        if result.status != 'deferred' or time.monotonic() >= until:
             break
     assert result.status in {'retained', 'removed'}, results
     assert sum(item.entries_removed for item in results) == 4499

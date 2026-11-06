@@ -16,7 +16,7 @@ from daecore.retrieval import delta as delta_module
 from daecore.server import watch_queues
 from daecore.storage.index import connections, errors, metadata, pointer
 from tests._helpers.serving_index import publish_index
-from tests._helpers.watching import wait_for
+from tests._helpers.watching import OVERFLOW_QUIET_MS, wait_for
 
 
 def test_recovery_of_a_missing_index_does_not_create_an_empty_database(watched_corpus, monkeypatch):
@@ -184,6 +184,7 @@ def test_geometry_drift_pauses_once_without_reporting_recovery(watched_corpus, m
     assert pause.reason == reason and pause.required_action == 'daecore refresh --all'
 
 
+@pytest.mark.parametrize('watched_corpus', [OVERFLOW_QUIET_MS], indirect=True)
 @pytest.mark.parametrize('permanent', [False, True])
 def test_recovery_retries_only_bad_files_and_keeps_healthy_files_live(watched_corpus, monkeypatch, permanent):
     harness = watched_corpus
@@ -211,6 +212,7 @@ def test_recovery_retries_only_bad_files_and_keeps_healthy_files_live(watched_co
         wait_for(lambda: harness.receipts('watcher_recovered'))
     assert calls == {'bad.md': 2, 'good.md': 1}
     assert harness.serving.watchers.snapshot()['corpus']['blocked_scopes'] == 0
+    paths[1].write_text('# Guide, edited\n', encoding='utf-8')
     harness.emit(FileModifiedEvent(str(paths[1])))
     wait_for(lambda: calls['good.md'] == 2)
 
@@ -243,6 +245,7 @@ def test_a_given_up_file_stays_in_the_status_while_it_is_still_owed(watched_corp
     if resolution == 'later-change':
         # Its next change retries it; once that applies, nothing is left unresolved.
         unreadable.clear()
+        bad.write_text('# Guide, repaired\n', encoding='utf-8')
         harness.emit(FileModifiedEvent(str(bad)))
         wait_for(lambda: corpus()['given_up_count'] == 0)
     else:
@@ -686,6 +689,7 @@ def test_a_retry_owed_during_an_apply_survives_its_success(watched_corpus, monke
     assert queues.pending_replays() == owed
 
 
+@pytest.mark.parametrize('watched_corpus', [OVERFLOW_QUIET_MS], indirect=True)
 def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(watched_corpus, monkeypatch):
     harness = watched_corpus
     monkeypatch.setattr(watch_queues, 'CORPUS_CHANGE_QUEUE_LIMIT', 1)
@@ -726,6 +730,7 @@ def test_a_concurrent_new_path_keeps_its_first_retry_when_an_old_path_gives_up(w
     assert [os.path.basename(path) for path in given_up] == ['bad.md']
 
 
+@pytest.mark.parametrize('watched_corpus', [OVERFLOW_QUIET_MS], indirect=True)
 @pytest.mark.parametrize('fence_at_start', [True, False])
 def test_foreground_observation_defers_inventory_work_and_can_run_between_paths(watched_corpus, monkeypatch, fence_at_start):
     from daecore.daemon.quiescence import get_quiescence_controller
