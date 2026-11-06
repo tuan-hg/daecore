@@ -1,12 +1,20 @@
 """Real canonical transactions preserve assertion history without edit effects."""
+import os
+import subprocess
+import sys
+import threading
+import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from daecore.memory import name_state
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.canonical import access_lock
+from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
+from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
@@ -24,6 +32,7 @@ from daecore.memory.store import MemoryStore
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference
 from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.processes import kill_process_tree
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 10, 20, tzinfo=UTC)
@@ -222,7 +231,7 @@ def test_erasure_deletes_observations_and_prevents_an_inflight_recreation(store)
 
 
 def _one_name_per_batch(monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_NAMES', 1)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
     monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
 
 
@@ -231,25 +240,62 @@ def _observed(capture, at, present):
     return {target: (observed,) for target in capture.targets}
 
 
-def test_batches_keep_a_record_whole_and_stay_near_their_limit(monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_NAMES', 3)
-    targets = tuple(NameTarget(record, 'instance', 'assertion', 0.0, 'digest', NamedReference(value, frozenset({'path'})))
-                    for record, values in (('a', 'pq'), ('b', 'r'), ('c', 'stuv'), ('d', 'w'))
-                    for value in values)
+def _targets(*values, record='a'):
+    return tuple(NameTarget(record, 'instance', 'assertion', 0.0, 'digest',
+                            NamedReference(value, frozenset({'path'}))) for value in values)
 
-    batches = name_state.round_batches(targets)
 
-    assert [[target.record_id for target in batch] for batch in batches] == [
-        ['a', 'a', 'b'], ['c', 'c', 'c', 'c'], ['d'],
-    ]
+def test_batches_split_a_long_record_by_the_rows_it_writes(monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 4)
+    targets = _targets(*'pqrst')
+    # Every workspace that observed a name costs one more row.
+    observations = {target: ('one', 'two') for target in targets}
+
+    batches = name_state.round_batches(targets, observations)
+
+    assert [len(batch) for batch in batches] == [2, 2, 1]
+    assert [target for batch in batches for target in batch] == list(targets)
+
+
+def test_a_record_that_fits_a_batch_stays_whole(monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 4)
+    monkeypatch.setattr(name_state, 'ROUND_RECORD_ROWS', 0)
+    targets = (*_targets(*'pqr', record='a'), *_targets(*'stu', record='b'))
+
+    assert [len(batch) for batch in name_state.round_batches(targets, {})] == [3, 3]
+
+
+def test_each_record_costs_its_batch_the_reread_that_confirms_it():
+    targets = [target for number in range(1000) for target in _targets('name.py', record=f'r{number}')]
+    per_record = 1 + name_state.ROUND_RECORD_ROWS
+
+    batches = name_state.round_batches(targets, {})
+
+    assert {len(batch) for batch in batches[:-1]} == {name_state.ROUND_BATCH_ROWS // per_record}
+
+
+def test_a_name_nobody_observed_still_counts_toward_its_batch(monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 2)
+
+    assert [len(batch) for batch in name_state.round_batches(_targets(*'pqrst'), {})] == [2, 2, 1]
+
+
+def test_a_record_split_across_batches_ends_up_whole(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
+    record = store.remember('Use `first.py`, `second.py` and `third.py`.', now=NOW).record
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+
+    capture_and_observe(store, NOW.timestamp() + 2, True)
+
+    histories = store.name_histories((record.id,))
+    assert len(histories) == 3
+    assert {row.scan_id for rows in histories.values() for row in rows.values()} == {f'scan-{NOW.timestamp() + 2}'}
 
 
 def test_the_real_limits_split_a_large_round_and_let_a_waiting_writer_in():
-    targets = tuple(NameTarget(f'record-{number}', 'instance', 'assertion', 0.0, 'digest',
-                               NamedReference('name.py', frozenset({'path'}))) for number in range(2500))
+    targets = _targets(*(f'name{number}.py' for number in range(2500)))
 
-    # Measured 2026-11-05: a batch this size holds the store for about 100 ms.
-    assert [len(batch) for batch in name_state.round_batches(targets)] == [1024, 1024, 452]
+    assert [len(batch) for batch in name_state.round_batches(targets, {})] == [1024, 1024, 452]
     # A pause shorter than the writer's poll hands the store straight back to the job.
     assert name_state.ROUND_BATCH_PAUSE_SECONDS > access_lock._RETRY_INTERVAL_SECONDS
 
@@ -318,7 +364,7 @@ def test_erasure_between_batches_leaves_nothing_of_that_memory(store, monkeypatc
     if observed_before:
         capture_and_observe(store, NOW.timestamp() + 1, True)
     capture = store.capture_name_targets()
-    _written, (erased, *_rest) = name_state.round_batches(capture.targets)
+    _written, (erased, *_rest) = name_state.round_batches(capture.targets, {})
     checks = iter([False, True])
 
     def between():
@@ -345,11 +391,11 @@ def test_a_newer_history_change_between_batches_stops_the_round(store, monkeypat
 
     def between():
         if next(checks):
-            store.database.invalidate_name_observations(history_revision=capture.history_revision)
+            store.invalidate_name_observations(capture)
         return False
 
     observations = _observed(capture, NOW.timestamp() + 2, False)
-    later = name_state.round_batches(capture.targets)[1][0]
+    later = name_state.round_batches(capture.targets, {})[1][0]
 
     assert store.commit_name_observations(capture, observations, cancelled=between) is None
     # The batch after the change wrote nothing over what that change left.
@@ -366,7 +412,7 @@ def test_a_change_after_the_last_batch_keeps_the_round_from_closing(store, monke
 
     def then_a_newer_change(*args, **kwargs):
         written = commit(*args, **kwargs)
-        store.database.invalidate_name_observations(history_revision=capture.history_revision)
+        store.invalidate_name_observations(capture)
         return written
 
     monkeypatch.setattr(store.database, 'commit_name_observations', then_a_newer_change)
@@ -403,7 +449,147 @@ def test_a_finished_round_drops_coverage_nothing_refers_to(store):
     assert [row[0] for row in rows] == [kept.digest]
 
 
-def test_a_cancelled_round_still_clears_the_evidence_it_captured(store, monkeypatch):
+def _lease_is_free(store):
+    """Whether another thread can take the lease right now; the holder's own thread always can."""
+    answer = []
+
+    def probe():
+        try:
+            with store_access(store._access_home, operation='probe', timeout_seconds=0):
+                answer.append(True)
+        except StoreAccessBusyError:
+            answer.append(False)
+
+    thread = threading.Thread(target=probe)
+    thread.start()
+    thread.join(30)
+    return answer == [True]
+
+
+def _states(store, records):
+    return sorted(row.state for rows in store.name_histories(record.id for record in records).values()
+                  for row in rows.values())
+
+
+@pytest.mark.parametrize('step', ['commit_name_observations', 'clear_name_evidence'])
+def test_another_process_gets_the_store_long_before_a_round_ends(store, tmp_path, monkeypatch, step):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
+    names = ', '.join(f'`name{number}.py`' for number in range(24))
+    store.remember(f'Use {names}.', now=NOW)
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    capture = store.capture_name_targets()
+    run_step = getattr(store.database, step)
+    waiting, got_in = tmp_path / 'waiting', tmp_path / 'got-in'
+    script = (
+        'from pathlib import Path\n'
+        'from daecore.memory.canonical.access_lock import store_access\n'
+        f'Path({str(waiting)!r}).touch()\n'
+        f'with store_access({str(store._access_home)!r}, operation="writer", timeout_seconds=60):\n'
+        f'    Path({str(got_in)!r}).touch()\n'
+    )
+    writer, passed_steps = None, []
+
+    def in_turn(*args, **kwargs):
+        nonlocal writer
+        if writer is None:  # This first step holds the store, so the writer starts out waiting.
+            writer = subprocess.Popen([sys.executable, '-c', script], env={
+                **os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[2] / 'src'),
+            })
+            started = time.monotonic()
+            while not waiting.exists() and time.monotonic() - started < 60:
+                time.sleep(0.01)
+        result = run_step(*args, **kwargs)
+        passed_steps.append(got_in.exists())
+        return result
+
+    monkeypatch.setattr(store.database, step, in_turn)
+    try:
+        if step == 'clear_name_evidence':
+            assert store.invalidate_name_observations(capture) == 24
+        else:
+            assert store.commit_name_observations(capture, _observed(capture, NOW.timestamp() + 2, True)) == 24
+    finally:
+        kill_process_tree(writer)
+
+    assert True in passed_steps[:-1]
+
+
+def test_a_round_finds_unused_coverage_with_the_lease_free(store, monkeypatch):
+    record = store.remember('Use `old.py`.', now=NOW).record
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    find = CanonicalDatabase.unused_name_coverage
+    seen = []
+
+    def checked(reader):
+        seen.append(_lease_is_free(store))
+        return find(reader)
+
+    monkeypatch.setattr(CanonicalDatabase, 'unused_name_coverage', checked)
+
+    assert capture_and_observe(store, NOW.timestamp() + 2, True) == 1
+    assert seen == [True] and store.name_histories((record.id,))
+
+
+def test_clearing_evidence_takes_one_short_transaction_per_batch(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
+    records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second', 'third')]
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    capture = store.capture_name_targets()
+    clear = store.database.clear_name_evidence
+    sizes = []
+
+    def counted(keys, **guards):
+        sizes.append(len(keys))
+        return clear(keys, **guards)
+
+    monkeypatch.setattr(store.database, 'clear_name_evidence', counted)
+
+    assert store.invalidate_name_observations(capture) == 3
+    assert sizes == [1, 1, 1] and _states(store, records) == ['unknown'] * 3
+    assert store.database.name_history_revision() != capture.history_revision
+
+
+def test_clearing_nothing_changes_nothing(store, monkeypatch):
+    store.remember('Use `old.py`.', now=NOW)
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    assert store.invalidate_name_observations(store.capture_name_targets()) == 1
+    capture = store.capture_name_targets()
+
+    assert store.invalidate_name_observations(capture) == 0
+    assert store.database.name_history_revision() == capture.history_revision
+
+
+def test_a_stop_ends_the_clearing_early_and_a_later_round_still_works(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
+    records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second')]
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    capture = store.capture_name_targets()
+    checks = iter([False, True])
+
+    assert store.invalidate_name_observations(capture, cancelled=lambda: next(checks)) is None
+    assert _states(store, records) == ['present', 'unknown']
+
+    assert capture_and_observe(store, NOW.timestamp() + 2, True) == 2
+    assert _states(store, records) == ['present', 'present']
+
+
+def test_a_newer_round_stops_the_clearing_between_batches(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
+    records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second')]
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    capture = store.capture_name_targets()
+    checks = iter([False, True])
+
+    def between():
+        if next(checks):
+            capture_and_observe(store, NOW.timestamp() + 2, True)
+        return False
+
+    assert store.invalidate_name_observations(capture, cancelled=between) is None
+    assert _states(store, records) == ['present', 'present']
+
+
+def test_a_failed_round_clears_the_evidence_it_captured(store, monkeypatch):
     _one_name_per_batch(monkeypatch)
     records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second')]
     capture_and_observe(store, NOW.timestamp() + 1, True)
@@ -451,7 +637,7 @@ def test_the_store_lease_names_the_job_holding_it(store, monkeypatch):
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         capture_and_observe(store, NOW.timestamp() + 1, True)
 
-    assert 'name observation' in {entry['operation'] for entry in rolling.STORE_LEASE_HOLDS.entries()}
+    assert 'background name observation' in {entry['operation'] for entry in rolling.STORE_LEASE_HOLDS.entries()}
 
 
 def test_a_failed_history_write_rolls_back_its_targets_rows_and_revision(store):

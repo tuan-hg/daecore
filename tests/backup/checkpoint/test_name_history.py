@@ -46,7 +46,9 @@ def test_checkpoint_keeps_history_and_still_requires_the_new_process_check(tmp_p
             assert before
         CanonicalCheckpointEngine(home, master.key).create_explicit(checkpoint)
         with closing(project(home)) as database:
-            database.invalidate_name_observations(history_revision=database.name_history_revision())
+            database.clear_name_evidence(database.name_evidence_keys(('', '', '', ''), limit=1024),
+                                         erasure_generation=database.erasure_generation_floor(),
+                                         history_revision=database.name_history_revision())
             assert database.name_histories((record_id,)) != before
     _project_with(monkeypatch, tmp_path, lambda config: 1)
     _restore(CanonicalCheckpointEngine(home, master.key), _config(home), checkpoint)

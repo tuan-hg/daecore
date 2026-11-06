@@ -94,14 +94,14 @@ def test_one_history_larger_than_sql_parameter_limit_can_be_forgotten(tmp_path):
 
 
 def test_a_forget_between_name_batches_stops_the_round_and_leaves_nothing_behind(tmp_path, monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_NAMES', 1)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
     monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     config = _config(tmp_path)
     store = MemoryStore(config)
     for name in ('first', 'second'):
         _remember(store, f'Use `{name}.py`.')
     capture = store.capture_name_targets()
-    _written, (erased, *_rest) = name_state.round_batches(capture.targets)
+    _written, (erased, *_rest) = name_state.round_batches(capture.targets, {})
     _schedule(config, store.get(erased.record_id))
     at = _NOW.timestamp() + 1
     observed = name_state.NameObservation('workspace', 'scan', 'boot', at, at + 1, 'a' * 64, True)

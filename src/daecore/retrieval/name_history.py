@@ -125,7 +125,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     except (OSError, ValueError):
         valid = False
     if not valid:
-        return store.invalidate_name_observations(capture)
+        return store.invalidate_name_observations(capture, cancelled=cancelled)
     return store.commit_name_observations(capture, observations, cancelled=cancelled)
 
 

@@ -138,7 +138,7 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
 
 
 def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(served, monkeypatch):
-    monkeypatch.setattr(name_state, 'ROUND_BATCH_NAMES', 1)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
     monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
     tools, _, _ = served
     records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(2)]

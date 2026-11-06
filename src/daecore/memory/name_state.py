@@ -18,9 +18,14 @@ from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference, extract_names
 
 ABSENCE_SECONDS = 24 * 60 * 60
-# One transaction's share of a round. Every writer in the installation waits on
-# the store lease, so a round stays short enough that a waiting write never gives up.
-ROUND_BATCH_NAMES = 1024
+# One transaction's share of a round, in rows written. Every writer in the
+# installation waits on the store lease, so a round stays short enough that a
+# waiting write never gives up, however many workspaces saw a name or names one
+# record holds.
+ROUND_BATCH_ROWS = 1024
+# Rereading a record to confirm it still says what the round saw costs about
+# this many rows, which is most of a batch of short memories.
+ROUND_RECORD_ROWS = 16
 # Longer than a waiting writer's lease poll, so it finds the lease free.
 ROUND_BATCH_PAUSE_SECONDS = 0.06
 
@@ -146,17 +151,35 @@ class NameCapture:
     extracted: frozenset[tuple[str, str, str]]
 
 
-def round_batches(targets) -> tuple[tuple[NameTarget, ...], ...]:
-    """Split a round for short transactions, keeping each record's names together."""
-    by_record: dict[str, list[NameTarget]] = {}
+def _round_units(targets, observations):
+    """What one transaction must keep together, with its cost in rows.
+
+    A record stays whole, because a read trusts the names stored for it. One too
+    long for any transaction splits by name instead, so each workspace's evidence
+    for a name still lands together; if the round stops partway, reads of that
+    record see only the names reached until the next round finishes it.
+    """
+    records: dict[str, list[NameTarget]] = {}
     for target in targets:
-        by_record.setdefault(target.record_id, []).append(target)
-    batches, batch = [], []
-    for selected in by_record.values():
-        if batch and len(batch) + len(selected) > ROUND_BATCH_NAMES:
+        records.setdefault(target.record_id, []).append(target)
+    for names in records.values():
+        costs = [max(1, len(observations.get(name, ()))) for name in names]
+        whole = sum(costs) + ROUND_RECORD_ROWS
+        if whole <= ROUND_BATCH_ROWS:
+            yield names, whole
+        else:
+            yield from zip(([name] for name in names), costs, strict=True)
+
+
+def round_batches(targets, observations) -> tuple[tuple[NameTarget, ...], ...]:
+    """Split a round for short transactions by what each one reads and writes."""
+    batches, batch, rows = [], [], 0
+    for names, cost in _round_units(targets, observations):
+        if batch and rows + cost > ROUND_BATCH_ROWS:
             batches.append(tuple(batch))
-            batch = []
-        batch.extend(selected)
+            batch, rows = [], 0
+        batch.extend(names)
+        rows += cost
     if batch:
         batches.append(tuple(batch))
     return tuple(batches)
@@ -255,6 +278,6 @@ class NameReview:
     model: str | None
 
 
-__all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_NAMES', 'ROUND_BATCH_PAUSE_SECONDS', 'AssertionBasis',
+__all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis',
            'assertion_basis', 'NameTarget', 'current_targets', 'round_batches',
            'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'advance_history', 'advance_round', 'missing_workspaces']

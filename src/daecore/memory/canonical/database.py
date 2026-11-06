@@ -548,13 +548,6 @@ class CanonicalDatabase(StoreConnections):
             changed = _name_history.withdraw_reviews(conn, record_id, assertion_id, withdraw)
             return changed + _name_history.record_reviews(conn, record_id, assertion_id, entries or {})
 
-    @_requires_store_effect(Effect.MUTATE)
-    def invalidate_name_observations(self, *, history_revision: int) -> int | None:
-        with self._worker_transaction() as conn:
-            if _name_history.revision(conn) != history_revision:
-                return None
-            return _name_history.invalidate(conn)
-
     def _name_round_stands(self, conn, *, erasure_generation: int, history_revision: int) -> bool:
         return (self.erasure_generation_floor(connection=conn) == erasure_generation
                 and _name_history.revision(conn) == history_revision)
@@ -572,12 +565,21 @@ class CanonicalDatabase(StoreConnections):
                                              event_reader=self.subject_events_for_record)
 
     @_requires_store_effect(Effect.MUTATE)
-    def finish_name_round(self, changed: int, *, erasure_generation: int, history_revision: int) -> int | None:
+    def clear_name_evidence(self, keys, *, erasure_generation: int, history_revision: int) -> int | None:
         with self._worker_transaction() as conn:
             if not self._name_round_stands(conn, erasure_generation=erasure_generation,
                                            history_revision=history_revision):
                 return None
-            _name_history.finish_round(conn, changed)
+            return _name_history.clear_evidence(conn, keys)
+
+    @_requires_store_effect(Effect.MUTATE)
+    def finish_name_round(self, changed: int, *, unused=(), erasure_generation: int,
+                          history_revision: int) -> int | None:
+        with self._worker_transaction() as conn:
+            if not self._name_round_stands(conn, erasure_generation=erasure_generation,
+                                           history_revision=history_revision):
+                return None
+            _name_history.finish_round(conn, changed, unused)
             return changed
 
     # ------------------------------------------------------------------

@@ -1,6 +1,7 @@
 """Local generated-memory store for Daecore — public facade."""
 from __future__ import annotations
 
+import itertools
 import os
 import threading
 import time
@@ -62,7 +63,7 @@ def _writer_name() -> str:
     context = current_operation_context()
     if context is None or context.descriptor.operation_type == _DIRECT_STORE_MUTATION:
         return 'memory write'
-    return context.descriptor.operation_type.rsplit('.', 1)[-1].replace('_', ' ')
+    return context.descriptor.operation_type.removeprefix('daecore.').replace('.', ' ').replace('_', ' ')
 
 
 if os.name == 'nt':
@@ -616,6 +617,22 @@ class MemoryStore:
         with self._observation_snapshot() as reader:
             return reader.name_histories(record_ids)
 
+    def _name_turn(self, position: int, cancelled):
+        """The lease for one step of a name round, after a pause that lets a waiting writer in."""
+        from daecore.memory import name_state
+
+        if position:
+            time.sleep(name_state.ROUND_BATCH_PAUSE_SECONDS)
+        if cancelled is not None and cancelled():
+            raise InterruptedError('name history publication cancelled')
+        return self._locked()
+
+    def _finish_name_round(self, changed: int, guards, position: int) -> int | None:
+        with self._observation_snapshot() as reader:
+            unused = reader.unused_name_coverage() if changed else ()
+        with self._name_turn(position, None):
+            return self._database.finish_name_round(changed, unused=unused, **guards)
+
     @_canonical_store_mutation
     def commit_name_observations(self, capture, observations, *, cancelled=None) -> int | None:
         """Publish one round in short transactions, so other writers pass between them.
@@ -631,28 +648,48 @@ class MemoryStore:
         guards = {'erasure_generation': capture.erasure_generation,
                   'history_revision': capture.history_revision}
         changed = 0
+        batches = name_state.round_batches(capture.targets, observations)
         try:
-            for position, targets in enumerate(name_state.round_batches(capture.targets)):
-                if position:
-                    time.sleep(name_state.ROUND_BATCH_PAUSE_SECONDS)
-                if cancelled is not None and cancelled():
-                    raise InterruptedError('name history publication cancelled')
-                with self._locked():
+            for position, targets in enumerate(batches):
+                with self._name_turn(position, cancelled):
                     written = self._database.commit_name_observations(
                         targets, observations, extracted=capture.extracted, **guards,
                     )
                 if written is None:
                     return None
                 changed += written
-            with self._locked():
-                return self._database.finish_name_round(changed, **guards)
+            return self._finish_name_round(changed, guards, len(batches))
         except (StoreAccessBusyError, MemoryStoreLockTimeout):
             return None
 
     @_canonical_store_mutation
-    def invalidate_name_observations(self, capture) -> int | None:
-        with self._locked():
-            return self._database.invalidate_name_observations(history_revision=capture.history_revision)
+    def invalidate_name_observations(self, capture, *, cancelled=None) -> int | None:
+        """Clear the absence evidence a failed round cannot vouch for, in short transactions.
+
+        ``None`` means something newer ran, the lease stayed out of reach, or a
+        stop came first. Stopping early is safe: reads match a row only to the
+        current finished scan, so an uncleared row keeps nothing but its place in
+        the absence countdown.
+        """
+        from daecore.memory import name_state
+        from daecore.memory.canonical.access_lock import StoreAccessBusyError
+
+        guards = {'erasure_generation': capture.erasure_generation,
+                  'history_revision': capture.history_revision}
+        after, changed = ('', '', '', ''), 0
+        try:
+            for position in itertools.count():
+                with self._observation_snapshot() as reader:
+                    keys = reader.name_evidence_keys(after, limit=name_state.ROUND_BATCH_ROWS)
+                if not keys:
+                    return self._finish_name_round(changed, guards, position)
+                with self._name_turn(position, cancelled):
+                    cleared = self._database.clear_name_evidence(keys, **guards)
+                if cleared is None:
+                    return None
+                after, changed = keys[-1], changed + cleared
+        except (InterruptedError, StoreAccessBusyError, MemoryStoreLockTimeout):
+            return None
 
     # Classifier labels: derived results keyed by the exact text they describe.
 

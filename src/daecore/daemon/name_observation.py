@@ -32,7 +32,7 @@ def name_observation_task(config, *, stop_event=None):
             results = observe_names(config, boot_id=boot_id, registry=registry, cancelled=cancelled)
             if results is None:
                 if store is not None:
-                    store.invalidate_name_observations(capture)
+                    store.invalidate_name_observations(capture, cancelled=cancelled)
                 return 300.0
             if store is not None and reconcile_name_history(
                 store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
@@ -44,7 +44,7 @@ def name_observation_task(config, *, stop_event=None):
         except Exception as error:
             if store is not None and capture is not None:
                 try:
-                    store.invalidate_name_observations(capture)
+                    store.invalidate_name_observations(capture, cancelled=cancelled)
                 except Exception as cleanup_error:  # noqa: BLE001 - preserve the original failure and its cleanup failure
                     error.add_note(f'name observations could not be invalidated: {cleanup_error}')
             raise

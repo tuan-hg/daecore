@@ -19,6 +19,9 @@ from daecore.named_references import NamedReference
 _HISTORY_COLUMNS = tuple(field.name for field in fields(NameHistory) if field.name != 'coverage')
 _TARGET_COLUMNS = 'record_id,incarnation_id,assertion_id,asserted_at,content_digest,value,kinds,name_key'
 _REVISION_KEY = 'name_history_revision'
+_UNUSED_COVERAGE = ('SELECT coverage_hash FROM name_coverage WHERE coverage_hash NOT IN '
+                    '(SELECT coverage_hash FROM name_observations WHERE coverage_hash IS NOT NULL)')
+_NAME_KEY_COLUMNS = 'record_id,assertion_id,name_key,workspace_id'
 
 
 def revision(conn) -> int:
@@ -52,8 +55,12 @@ def remove_records(conn, record_ids) -> None:
 
 
 def _prune_coverage(conn):
-    conn.execute('DELETE FROM name_coverage WHERE coverage_hash NOT IN '
-                 '(SELECT coverage_hash FROM name_observations WHERE coverage_hash IS NOT NULL)')
+    conn.execute(f'DELETE FROM name_coverage WHERE coverage_hash IN ({_UNUSED_COVERAGE})')
+
+
+def unused_coverage(conn) -> tuple[str, ...]:
+    """Coverage nothing refers to. Finding it reads every observation, so a round asks before taking the lease."""
+    return tuple(row[0] for row in conn.execute(_UNUSED_COVERAGE))
 
 
 def replace_body(conn, record) -> None:
@@ -63,13 +70,18 @@ def replace_body(conn, record) -> None:
         remove_records(conn, (record.id,))
 
 
-def invalidate(conn) -> int:
+def evidence_keys(conn, after, *, limit) -> list[tuple[str, str, str, str]]:
+    """The next observations past ``after``, in key order, that still hold absence evidence."""
+    return [tuple(row) for row in conn.execute(
+        f'SELECT {_NAME_KEY_COLUMNS} FROM name_observations WHERE ({_NAME_KEY_COLUMNS})>(?,?,?,?) '
+        "AND (state<>'unknown' OR missing_since IS NOT NULL OR moved_to IS NOT NULL) "
+        f'ORDER BY {_NAME_KEY_COLUMNS} LIMIT ?', (*after, limit))]
+
+
+def clear_evidence(conn, keys) -> int:
     """A failed observation round supplies no current absence evidence."""
-    cursor = conn.execute("UPDATE name_observations SET state='unknown',missing_since=NULL,missing_basis=NULL,moved_to=NULL "
-                          "WHERE state<>'unknown' OR missing_since IS NOT NULL OR moved_to IS NOT NULL")
-    if cursor.rowcount:
-        _advance_revision(conn)
-    return cursor.rowcount
+    return conn.executemany("UPDATE name_observations SET state='unknown',missing_since=NULL,missing_basis=NULL,moved_to=NULL "
+                            'WHERE record_id=? AND assertion_id=? AND name_key=? AND workspace_id=?', keys).rowcount
 
 
 def _target(row) -> NameTarget:
@@ -87,17 +99,42 @@ def read_targets(conn, *, cancelled=None):
         yield _target(row)
 
 
-def assertion_targets(conn, record_ids) -> dict[tuple[str, str], list[NameTarget]]:
-    """Stored names by record and assertion, so a read need not extract them again."""
-    result = defaultdict(list)
+def _whole_records(record_ids):
+    """Each SQL condition, with its values, that reads everything of these records."""
     ids = tuple(dict.fromkeys(record_ids))
     for offset in range(0, len(ids), 400):
         batch = ids[offset:offset + 400]
-        marks = ','.join('?' for _ in batch)
-        for row in conn.execute(f'SELECT {_TARGET_COLUMNS} FROM name_targets WHERE record_id IN ({marks})', batch):
+        yield f"record_id IN ({','.join('?' for _ in batch)})", batch
+
+
+def _named_rows(targets):
+    """Each SQL condition, with its values, that reads only these names.
+
+    A very long record spans batches, and reading all of it for each one would
+    make every batch as slow as the record is long.
+    """
+    names = defaultdict(list)
+    for target in targets:
+        names[target.record_id, target.assertion_id].append(target.key)
+    for (record_id, assertion_id), keys in names.items():
+        for offset in range(0, len(keys), 400):
+            batch = keys[offset:offset + 400]
+            yield (f"record_id=? AND assertion_id=? AND name_key IN ({','.join('?' for _ in batch)})",
+                   (record_id, assertion_id, *batch))
+
+
+def _targets_where(conn, conditions) -> dict[tuple[str, str], list[NameTarget]]:
+    result = defaultdict(list)
+    for condition, values in conditions:
+        for row in conn.execute(f'SELECT {_TARGET_COLUMNS} FROM name_targets WHERE {condition}', values):
             target = _target(row)
             result[target.record_id, target.assertion_id].append(target)
     return dict(result)
+
+
+def assertion_targets(conn, record_ids) -> dict[tuple[str, str], list[NameTarget]]:
+    """Stored names by record and assertion, so a read need not extract them again."""
+    return _targets_where(conn, _whole_records(record_ids))
 
 
 def reviews(conn, record_ids) -> dict[tuple[str, str, str], NameReview]:
@@ -135,26 +172,35 @@ def withdraw_reviews(conn, record_id: str, assertion_id: str, name_keys) -> int:
     return changed
 
 
-def histories(conn, record_ids):
-    """All retained assertion histories, grouped without rereading source files."""
-    result = defaultdict(dict)
-    ids = tuple(dict.fromkeys(record_ids))
-    descriptions = {}
-    for offset in range(0, len(ids), 400):
-        batch = ids[offset:offset + 400]
+def _read_coverage(conn, digests, descriptions) -> None:
+    unread = tuple(digests - descriptions.keys())
+    for offset in range(0, len(unread), 400):
+        batch = unread[offset:offset + 400]
         marks = ','.join('?' for _ in batch)
-        for digest, text in conn.execute('SELECT coverage_hash,description FROM name_coverage WHERE coverage_hash IN '
-                                         f'(SELECT coverage_hash FROM name_observations WHERE record_id IN ({marks}))', batch):
-            if digest not in descriptions:
-                try:
-                    descriptions[digest] = NameCoverage.decode(text, digest)
-                except (ValueError, TypeError) as exc:
-                    raise MemoryStoreIntegrityError('stored name coverage is malformed') from exc
-        for row in conn.execute(f'SELECT record_id,assertion_id,name_key,{",".join(_HISTORY_COLUMNS)} '
-                                f'FROM name_observations WHERE record_id IN ({marks})', batch):
+        for digest, text in conn.execute(f'SELECT coverage_hash,description FROM name_coverage '
+                                         f'WHERE coverage_hash IN ({marks})', batch):
+            try:
+                descriptions[digest] = NameCoverage.decode(text, digest)
+            except (ValueError, TypeError) as exc:
+                raise MemoryStoreIntegrityError('stored name coverage is malformed') from exc
+
+
+def _histories_where(conn, conditions):
+    result = defaultdict(dict)
+    descriptions = {}
+    for condition, values in conditions:
+        rows = conn.execute(f'SELECT record_id,assertion_id,name_key,{",".join(_HISTORY_COLUMNS)} '
+                            f'FROM name_observations WHERE {condition}', values).fetchall()
+        _read_coverage(conn, {row[5] for row in rows if row[5] is not None}, descriptions)
+        for row in rows:
             history = NameHistory(*row[3:], coverage=descriptions.get(row[5]))
             result[(row[0], row[1], row[2])][history.workspace_id] = history
     return dict(result)
+
+
+def histories(conn, record_ids):
+    """All retained assertion histories, grouped without rereading source files."""
+    return _histories_where(conn, _whole_records(record_ids))
 
 
 def _forget_name(conn, key) -> int:
@@ -177,9 +223,10 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
     by_record = defaultdict(list)
     for target in targets:
         by_record[target.record_id].append(target)
-    old = histories(conn, by_record)
+    named = tuple(_named_rows(targets))
+    old = _histories_where(conn, named)
     existing = {(target.record_id, target.assertion_id, target.key): target
-                for stored in assertion_targets(conn, by_record).values() for target in stored}
+                for stored in _targets_where(conn, named).values() for target in stored}
     changed = 0
     for record_id, selected in by_record.items():
         record = record_reader(record_id)
@@ -223,8 +270,10 @@ def apply_batch(conn, targets, observations, *, extracted, record_reader, event_
     return changed
 
 
-def finish_round(conn, changed: int) -> None:
+def finish_round(conn, changed: int, unused) -> None:
     """Close a round. Its batches share one revision, so each can check nothing newer ran."""
     if changed:
-        _prune_coverage(conn)
+        for offset in range(0, len(unused), 400):
+            batch = unused[offset:offset + 400]
+            conn.execute(f"DELETE FROM name_coverage WHERE coverage_hash IN ({','.join('?' for _ in batch)})", batch)
         _advance_revision(conn)
