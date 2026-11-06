@@ -17,9 +17,6 @@ from daecore.retrieval.context_composer import (
 )
 from daecore.retrieval.presentation import evidence_reference
 from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE
-from eval.memory.context import (
-    evaluate_context_bundle_cases,
-)
 from tests._helpers.evidence_ids import mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
@@ -32,11 +29,6 @@ from tests._helpers.records import make_record
 # it drives; direct database and protocol writes refuse without an admitted
 # operation.
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
-
-
-def test_empty_context_evaluation_cannot_pass():
-    with pytest.raises(ValueError, match='at least one case'):
-        evaluate_context_bundle_cases([], {})
 
 
 @pytest.fixture
@@ -373,65 +365,6 @@ class ContextComposerTests:
         # Eligibility applies before the one-item choice, so an ineligible newer write cannot hide it.
         assert pending(admits=lambda record: record.id == older.id) == [older.id]
         assert pending(admits=lambda record: False) == []
-
-    def test_context_eval_reports_conflicting_memory_without_fake_precedence_gate(self):
-        bundle = _compose_fixture(
-            "Daecore mirror parity",
-            [{
-                "chunk_id": "chunk-1",
-                "text": "Canonical docs require sync_to_public.py --check for Daecore mirror parity.",
-                "source": "rules",
-                "source_path": "docs/rules.md",
-                "score": 0.82,
-            }],
-            _memory_context([{
-                "memory_id": mem_ref("bad"),
-                "kind": "owned_memory",
-                "text": "Generated memory says canonical git status is enough for Daecore mirror parity.",
-                "source": "generated_memory",
-                "score": 1.1,
-            }]),
-        )
-        cases = [{
-            "id": "canonical-beats-memory",
-            "query": "Daecore mirror parity",
-            "type": "context_conflict",
-            "expected_corpus_contains": ["sync_to_public.py --check"],
-            "conflicting_memory_contains": ["canonical git status is enough"],
-        }]
-
-        result = evaluate_context_bundle_cases(cases, {"canonical-beats-memory": bundle})
-
-        assert result["case_count"] == 1
-        assert result["metrics"]["corpus_expected_rate"] == 1.0
-        assert result["metrics"]["conflicting_memory_present_rate"] == 1.0
-        assert result["by_type"]["context_conflict"]["case_pass_rate"] == 1.0
-        assert result["passed"] is True
-
-    def test_context_eval_fails_when_forbidden_memory_is_admitted(self):
-        bundle = _compose_fixture(
-            "memory noise",
-            [],
-            _memory_context([{
-                "memory_id": mem_ref("noisy"),
-                "kind": "owned_memory",
-                "text": "Noisy overload note should not enter composed context.",
-                "source": "generated_memory",
-                "score": 1.0,
-            }]),
-        )
-        cases = [{
-            "id": "noise-suppression",
-            "query": "memory noise",
-            "type": "context_noise_suppression",
-            "forbidden_memory_contains": ["Noisy overload note"],
-        }]
-
-        result = evaluate_context_bundle_cases(cases, {"noise-suppression": bundle})
-
-        assert result["metrics"]["forbidden_memory_hit_rate"] == 1.0
-        assert result["cases"][0]["forbidden_memory_found"] is True
-        assert result["passed"] is False
 
 
 class CorpusFusedOrderTests:

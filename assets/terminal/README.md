@@ -29,7 +29,7 @@ state. Serve `assets/terminal` on `127.0.0.1:8766`, then run
 `playwright-cli run-code --filename=tools/capture_terminal_assets.js` from the
 repository root in an open browser session. It writes the PNGs and the temporary
 animation frames at device scale 2; the frames go under
-`eval/private/readme-terminal/`. Finally run
+`dist/terminal-frames/`. Finally run
 `tools/render_terminal_assets.py --assemble-gifs` with Pillow installed.
 
 Keep the light, dark and narrow versions together. The narrow versions reflow

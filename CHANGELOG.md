@@ -6,6 +6,8 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: model evidence now lives with the models (2026-11-06).** The README and
+  guides link to the model cards on Hugging Face, and the `eval` install extra is gone.
 - **Fixed: open sessions refresh their tools after an update (2026-11-05).** A host on
   MCP 2026-07-28 never heard that the tool list had changed, because the notice only
   reached hosts using the older handshake, so an open session kept its old tools until
@@ -5443,8 +5445,8 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   The four Claude Code hook templates now lead with their event prefix so
   the event each hook handles is readable from the filename alone, without
   reading the parent directory or the script's contents. This matches the
-  de facto convention used by chain-dispatcher orchestrators (Companion and
-  similar) in the wild — those orchestrators reference hooks by name, and
+  de facto convention used by chain-dispatcher orchestrators in the wild —
+  those orchestrators reference hooks by name, and
   the pre-rename names elided the event tag, which left consumers
   reconstructing the binding by hand.
     - `session/session-daecore-first-banner.js` → `session/session-daecore-first-banner.js`

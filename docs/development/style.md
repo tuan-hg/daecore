@@ -92,8 +92,8 @@ upgrade or a private evaluation as a public reproduction recipe.
 ## Links and distribution
 
 Link to existing pages and heading anchors. Public pages shipped in the source
-archive must use repository URLs for development guides and evaluation material,
-which are not included in that archive. Keep private material outside both links
+archive must use repository URLs for development guides, which are not included
+in that archive. Keep private material outside both links
 and directory scans.
 
 Use stable file or section links and dated descriptions instead of Git commit

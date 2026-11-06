@@ -26,7 +26,7 @@ from daecore.term.rendering import _wrap_row
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'assets' / 'terminal'
-FRAMES = ROOT / 'eval' / 'private' / 'readme-terminal' / 'output' / 'playwright'
+FRAMES = ROOT / 'dist' / 'terminal-frames'
 # Arms each box-drawing glyph extends to its cell edges: up, right, down, left.
 BOX_ARMS = {
     '─': (0, 1, 0, 1), '│': (1, 0, 1, 0), '┌': (0, 1, 1, 0), '┐': (0, 0, 1, 1),

@@ -17,7 +17,7 @@ name: tests
 #   suite      the whole test suite on Windows with the default Python
 #              (operator ruling, 2026-11-04). scripts/run_full_suite.py runs
 #              the main phase split by test file across four machines, and
-#              the evaluation and timing-sensitive phases on a fifth.
+#              the timing-sensitive phase on a fifth.
 #   package    the release custody bundle, built by the canonical builder.
 #   wheel      the exact attested wheel installed with the compiled core,
 #              its console entry points loaded, its version reported.
@@ -175,10 +175,7 @@ jobs:
         env:
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
         # Marker filtering happens after collection, so this job imports every
-        # test module it collects. The research extras are deliberately absent:
-        # the evaluation conftest leaves the modules that need them
-        # uncollected, which keeps roughly 750 MB of Torch, SciPy and their
-        # companions out of a job that runs none of their tests. The core keeps
+        # test module it collects. The core keeps
         # its version when only its Rust dependencies change, and uv reuses a
         # cached wheel of the same name, so --no-cache installs this run's build.
         # uv's --system would skip the macOS virtual environment, so the
@@ -215,9 +212,8 @@ jobs:
             arguments: --phases main --shard 3/4
           - part: main 4 of 4
             arguments: --phases main --shard 4/4
-          - part: evaluation and perf
-            arguments: --phases eval,perf
-            extras: ',eval'
+          - part: perf
+            arguments: --phases perf
     runs-on: windows-latest
     timeout-minutes: 120
     defaults:
@@ -259,12 +255,10 @@ jobs:
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - name: Install the compiled core and the test dependencies
         # The core keeps its version when only its Rust dependencies change,
-        # so --no-cache installs this run's build. No PyTorch is installed, so
-        # the evaluation conftest leaves the modules that need it uncollected,
-        # as in the contracts job.
+        # so --no-cache installs this run's build.
         run: |
           uv pip install --no-cache --no-index --find-links core-wheels daecore-core
-          uv pip install -e ".[dev${{ matrix.extras }}]"
+          uv pip install -e '.[dev]'
       - name: Run this part of the suite
         # A hosted Windows runner has four processors.
         run: python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --workers 4 ${{ matrix.arguments }}

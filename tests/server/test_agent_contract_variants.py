@@ -78,8 +78,7 @@ def test_constructing_another_variant_cannot_change_a_contract(order):
 
 
 def test_reference_is_the_default_contract_byte_for_byte():
-    # Root maintenance scripts and eval/scripts are distinct owners. Import this
-    # executable by its file so test order cannot choose an eval package.
+    # `scripts/` is not a package, so import this executable by its file.
     root = Path(__file__).resolve().parents[2]
     spec = importlib.util.spec_from_file_location('gen_mcp_doc', root / 'scripts/gen_mcp_doc.py')
     gen_mcp_doc = importlib.util.module_from_spec(spec)

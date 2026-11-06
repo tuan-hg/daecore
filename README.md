@@ -298,8 +298,8 @@ model development**:
 
 | Component | Measure | Before fine-tuning | Daecore |
 |---|---|---:|---:|
-| [Retriever](https://github.com/tuan-hg/daecore/blob/main/eval/retrieval/cards/embeddinggemma-300m-memory-retriever-v2.md) | Ranking quality, nDCG@10 | 0.4418 | 0.5621 |
-| [Reranker](https://github.com/tuan-hg/daecore/blob/main/eval/retrieval/cards/ettin-150m-memory-reranker-v1.md) | Relevant results in the first three, precision@3 | 59.76% | 80.03% |
+| [Retriever](https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2) | Ranking quality, nDCG@10 | 0.4418 | 0.5621 |
+| [Reranker](https://huggingface.co/Daecore/ettin-150m-memory-reranker-ft-v1) | Relevant results in the first three, precision@3 | 59.76% | 80.03% |
 
 The retriever panel contains 925 answerable queries over 82,719 passages; the
 reranker comparison uses 873 answerable candidate pools.

@@ -20,7 +20,7 @@ async (page) => {
         // A single frame is a still; an animation keeps every frame for its GIF.
         for (let index = 0; count > 1 && index < count; index++) {
           await framesPage.evaluate(i => window.showFrame(i), index);
-          await figure.screenshot({path: `eval/private/readme-terminal/output/playwright/${stem}/${String(index).padStart(3, '0')}.png`, scale: 'device'});
+          await figure.screenshot({path: `dist/terminal-frames/${stem}/${String(index).padStart(3, '0')}.png`, scale: 'device'});
         }
         await stillPage.setViewportSize(viewport);
         await stillPage.goto(url);

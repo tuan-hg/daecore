@@ -889,7 +889,6 @@ def _checked_files() -> list[Path]:
         *_census.source_python_files(),
         *sorted((_census.REPO / 'tests').rglob('*.py')),
         *sorted((_census.REPO / 'scripts').rglob('*.py')),
-        *_census.eval_python_files(),
     ]
     seen, files = set(), []
     for path in roots:

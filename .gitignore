@@ -31,6 +31,7 @@ tmprev*/
 /daecore.toml
 .audit/
 /docs/master-design/
+/eval/
 
 # Build output, dependencies and model artifacts.
 /dist/
@@ -38,31 +39,9 @@ tmprev*/
 **/node_modules/
 models/
 
-# Local evaluation data and generated output.
-eval/hqe_v2_output/
-eval/phase7d_output/
-eval/golden_set*.jsonl
-eval/scratch/
-eval/phase*_workspace/
-eval/training_set_*.jsonl
-eval/v3_part*.jsonl
-eval/v3_part*.json
-eval/v3_expansion_*.json
-eval/v3_coverage_inventory.json
-eval/diagnostics/
-eval/lora_retrain_workspace*/
-eval/SUBAGENT-PROMPTS.md
-eval/private/
-
-# Only concise model evaluation summaries are tracked.
-/eval/model_rollout/evidence/*.json
-!/eval/model_rollout/evidence/*-summary.json
-!/eval/model_rollout/evidence/serving-qualification.json
-
 # Local evaluation drafts.
 /pools_tmp_*.jsonl
 /preliminary_judgments_*.txt
-eval/CLEANUP_AUDIT_*.md
 
 # Local agent configuration.
 .agent/recipes/

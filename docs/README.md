@@ -45,9 +45,8 @@ capability discovery and the setup skill.
 - [Schema versioning](https://github.com/tuan-hg/daecore/blob/main/docs/development/schema-versioning.md)
 - [Dependency updates](https://github.com/tuan-hg/daecore/blob/main/docs/development/dependencies.md)
 - [Documentation style](https://github.com/tuan-hg/daecore/blob/main/docs/development/style.md)
-- [Evaluation tools](https://github.com/tuan-hg/daecore/blob/main/eval/README.md)
 - [Security reporting](https://github.com/tuan-hg/daecore/blob/main/SECURITY.md)
 - [Release notes](../CHANGELOG.md)
 
-Development guides and evaluation tools are available in the source repository;
+Development guides are available in the source repository;
 they are not included in installed packages or release source archives.

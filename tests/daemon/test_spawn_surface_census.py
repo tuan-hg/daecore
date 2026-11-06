@@ -209,12 +209,6 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
 
 
 def test_real_daemon_harnesses_route_through_authoritative_serve_gate() -> None:
-    fixture = _function_source(
-        'eval/shadow_replay/fixture_store.py',
-        'RealDaemonFixtureStore.ensure_initialized',
-    )
-    assert "'serve'" in fixture or '"serve"' in fixture
-
     bootstrap = (ROOT / 'tests' / 'setup' / 'test_bootstrap_ordering.py').read_text(
         encoding='utf-8',
     )

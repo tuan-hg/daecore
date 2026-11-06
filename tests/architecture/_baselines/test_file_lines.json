@@ -2,15 +2,6 @@
   "tests/admission/test_admission_cascade.py": 1217,
   "tests/cli/test_cli_refresh.py": 1380,
   "tests/cli/test_uninstall_bundle.py": 1553,
-  "tests/eval/test_classifier_label_campaign.py": 3192,
-  "tests/eval/test_decision_grade_runner.py": 1267,
-  "tests/eval/test_multihop_evaluator.py": 1291,
-  "tests/eval/test_natural_world_campaign.py": 3339,
-  "tests/eval/test_natural_world_multihop.py": 1218,
-  "tests/eval/test_retrieval_source_generation.py": 1700,
-  "tests/eval/test_retrieval_source_writer.py": 1441,
-  "tests/eval/test_run_retrieval_qrel_labeling.py": 1957,
-  "tests/eval/test_shadow_replay_skeleton.py": 1662,
   "tests/memory/test_native_import.py": 1376,
   "tests/setup/test_setup_merge.py": 1489
 }

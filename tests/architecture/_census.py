@@ -2,15 +2,12 @@
 
 Every scan runs against the working tree when the calling test executes — the
 guarded surfaces are live properties of the tree, not frozen lists, so the
-guards stay current as eval and tests evolve. ``eval/private`` is the
-domain-owned evidence store and is excluded everywhere; the legacy
-``eval/results`` output root was migrated into it on 2026-09-04.
+guards stay current as source and tests evolve.
 """
 from __future__ import annotations
 
 import ast
 import re
-import textwrap
 from collections import Counter
 from dataclasses import dataclass
 from functools import cache
@@ -19,12 +16,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / 'src' / 'daecore'
 
-_EVAL_ROOTS = (REPO / 'eval', REPO / 'tests' / 'eval')
-# private/worktrees: ignored evidence stores. The sealed historical experiment
-# code that binds pre-refactor module paths (e.g. daecore.lora_embedder from
-# before the inference/ package) now lives under private/ as well, so one
-# exclusion covers it.
-_EXCLUDED_PARTS = frozenset({'private', 'worktrees', '__pycache__'})
+_EXCLUDED_PARTS = frozenset({'worktrees', '__pycache__'})
 # Generated from authored sources (scripts/relay_bundle.py); the census reads those sources, and
 # the checks that must see the generated relay itself name it explicitly.
 GENERATED_SOURCES = frozenset({'src/daecore/relay.py'})
@@ -177,95 +169,6 @@ def literal_environment_keys_in_file(path: Path) -> set[str]:
                 if is_environment_mapping(left):
                     add(right)
     return names
-
-
-def eval_python_files() -> list[Path]:
-    files = []
-    for root in _EVAL_ROOTS:
-        if not root.exists():
-            continue
-        for directory, subdirs, names in root.walk():
-            # Evidence and build caches can contain millions of files. They
-            # are outside this census, so exclude them before descending.
-            subdirs[:] = [name for name in subdirs if name not in _EXCLUDED_PARTS]
-            files.extend(directory / name for name in names if Path(name).match('*.py'))
-    return sorted(files)
-
-
-# ---------------------------------------------------------------------------
-# Name-level import bindings (real AST nodes + code-string payloads)
-# ---------------------------------------------------------------------------
-
-def harvest_daecore_bindings() -> tuple[set[tuple[str, str | None]], list[str]]:
-    """Every (module, name) that public eval code binds from daecore.
-
-    ``name`` is None for plain and star module imports. Sources: import nodes
-    at any nesting depth (function-level imports included), plus import
-    statements inside string literals — code payloads later executed via
-    ``python -c`` are invisible to plain AST import harvesting.
-    """
-    pairs: set[tuple[str, str | None]] = set()
-    unparseable: list[str] = []
-    for path in eval_python_files():
-        text = path.read_text(encoding='utf-8', errors='replace')
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            unparseable.append(path.relative_to(REPO).as_posix())
-            continue
-        _collect_imports(tree, pairs)
-        for literal in _code_string_literals(tree):
-            try:
-                sub = ast.parse(textwrap.dedent(literal))
-            except SyntaxError:
-                continue  # prose that merely mentions imports
-            _collect_imports(sub, pairs)
-    return pairs, unparseable
-
-
-def _collect_imports(tree: ast.AST, pairs: set[tuple[str, str | None]]) -> None:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            if node.level or not node.module:
-                continue
-            if node.module == 'daecore' or node.module.startswith('daecore.'):
-                for alias in node.names:
-                    name = None if alias.name == '*' else alias.name
-                    pairs.add((node.module, name))
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == 'daecore' or alias.name.startswith('daecore.'):
-                    pairs.add((alias.name, None))
-
-
-def _code_string_literals(tree: ast.AST):
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            text = node.value
-            if 'import' in text and 'daecore' in text:
-                yield text
-
-
-# ---------------------------------------------------------------------------
-# Source-identity provenance contracts (hash pins, __file__ checks)
-# ---------------------------------------------------------------------------
-
-_SRC_PATH_LITERAL = re.compile(r'src[/\\]+daecore[/\\][\w./\\-]+?\.py')
-
-
-def harvest_provenance_path_literals() -> set[str]:
-    """Full ``src/daecore/...py`` path literals in public eval code.
-
-    These are source-identity contracts (implementation hash pins), not
-    imports. Composed references (path built from parts) cannot be derived
-    mechanically and live in the guard's manual register section.
-    """
-    found: set[str] = set()
-    for path in eval_python_files():
-        text = path.read_text(encoding='utf-8', errors='replace')
-        for match in _SRC_PATH_LITERAL.finditer(text):
-            found.add(match.group(0).replace('\\', '/'))
-    return found
 
 
 # ---------------------------------------------------------------------------

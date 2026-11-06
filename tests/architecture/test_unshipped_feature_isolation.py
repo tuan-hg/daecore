@@ -1,7 +1,7 @@
 """Unpublished mechanisms stay unreachable and retired mechanisms stay absent.
 
 The near-duplicate shadow sink and session-token budget calculator are gone.
-Evaluation belongs to the repository's eval/ tree. No supported production
+Evaluation tooling is not part of the product. No supported production
 path may reach it, and no evaluation package remains under src/daecore/.
 
 The static guards read the packaged source: no production module may import
@@ -118,7 +118,7 @@ def _fresh_process(code: str, env: dict[str, str] | None = None) -> set[str]:
 
 
 def test_no_production_module_imports_an_unshipped_package():
-    assert not (PKG / 'eval').exists(), 'evaluation code belongs under eval/'
+    assert not (PKG / 'eval').exists(), 'evaluation code does not ship with the product'
     offenders: list[str] = []
     for path in sorted(PKG.rglob('*.py')):
         importer = _module_name(path)

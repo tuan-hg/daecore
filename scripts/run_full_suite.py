@@ -1,17 +1,14 @@
 """Run the whole test suite in parallel phases sized for a developer machine.
 
-Each pytest-xdist worker imports every module it collects. The evaluation tests
-import PyTorch and transformers, which add about 700 MB to each worker that
-collects them, so the suite runs in three phases:
+Each pytest-xdist worker imports every module it collects, so the suite runs in
+two phases:
 
-1. everything outside ``tests/eval``, on ``--workers`` processes;
-2. ``tests/eval``, on ``--eval-workers`` processes;
-3. the timing-sensitive ``perf`` tests, in one process.
+1. everything except the ``perf`` tests, on ``--workers`` processes;
+2. the timing-sensitive ``perf`` tests, in one process.
 
-The defaults suit a machine with 16 GB of memory: a main-phase worker starts at
-about 330 MB and an evaluation worker at about 1 GB. Every phase runs even after
-one fails, each in its own directory under ``--basetemp``, and the exit status
-is nonzero when any phase failed.
+The defaults suit a machine with 16 GB of memory: a worker starts at about
+330 MB. Every phase runs even after one fails, each in its own directory under
+``--basetemp``, and the exit status is nonzero when any phase failed.
 
 Continuous integration spreads the suite over several machines: ``--phases``
 picks the phases one machine runs, and ``--shard K/N`` gives it shard K of N of
@@ -28,15 +25,13 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PHASES = ('main', 'eval', 'perf')
+PHASES = ('main', 'perf')
 
 
-def phases(workers: int, eval_workers: int) -> list[tuple[str, list[str]]]:
+def phases(workers: int) -> list[tuple[str, list[str]]]:
     """Each phase's name and its pytest arguments."""
-    parallel = ['--dist', 'worksteal', '-m', 'not perf']
     return [
-        ('main', ['-n', str(workers), *parallel, '--ignore=tests/eval', 'tests']),
-        ('eval', ['-n', str(eval_workers), *parallel, 'tests/eval']),
+        ('main', ['-n', str(workers), '--dist', 'worksteal', '-m', 'not perf', 'tests']),
         ('perf', ['-p', 'no:xdist', '-m', 'perf', 'tests']),
     ]
 
@@ -51,8 +46,7 @@ def main_phase_files(shard: int, shards: int) -> list[str]:
     tests = ROOT / 'tests'
     files = sorted(
         path.relative_to(ROOT).as_posix() for path in tests.rglob('test_*.py')
-        if path.relative_to(tests).parts[0] != 'eval'
-        and not any(part.startswith('.') for part in path.relative_to(tests).parts)
+        if not any(part.startswith('.') for part in path.relative_to(tests).parts)
     )
     return [name for name in files if zlib.crc32(name.encode('utf-8')) % shards == shard - 1]
 
@@ -62,10 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--basetemp', type=Path, required=True,
                         help='a short directory no other run uses; each phase gets a subdirectory')
     parser.add_argument('--workers', type=int, default=8, help='processes for the main phase (default 8)')
-    parser.add_argument('--eval-workers', type=int, default=2,
-                        help='processes for the evaluation phase (default 2)')
     parser.add_argument('--phases', default=','.join(PHASES),
-                        help='comma-separated phases to run, in this order (default all three)')
+                        help='comma-separated phases to run, in this order (default both)')
     parser.add_argument('--shard', help='K/N: run only shard K of N of the main phase, split by test file')
     args = parser.parse_args(argv)
     selected = args.phases.split(',')
@@ -83,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     source = str(ROOT / 'src')
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join(filter(None, (source, os.environ.get('PYTHONPATH'))))}
     results = []
-    for name, arguments in phases(args.workers, args.eval_workers):
+    for name, arguments in phases(args.workers):
         if name not in selected:
             continue
         if name == 'main' and shard is not None:

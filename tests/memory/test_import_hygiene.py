@@ -37,12 +37,3 @@ def test_importing_memory_does_not_import_eval():
         f"daecore.memory must not import repository evaluation at import time "
         f"(rc={proc.returncode}, stderr tail: {proc.stderr[-500:]})"
     )
-
-
-def test_eval_memory_imports_first_in_fresh_process():
-    proc = _run_fresh("import eval.memory.evaluation; print('ok')")
-    assert proc.returncode == 0, (
-        f"importing eval.memory.evaluation first must not raise "
-        f"(rc={proc.returncode}, stderr tail: {proc.stderr[-500:]})"
-    )
-    assert 'ok' in proc.stdout

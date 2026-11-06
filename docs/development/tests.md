@@ -110,10 +110,9 @@ For an implementation change:
 ### Full-suite runs
 
 `scripts/run_full_suite.py` spreads the suite over worker processes with
-pytest-xdist, in three phases. Each worker imports every test module it
-collects, and the evaluation tests import PyTorch and transformers, so they run
-in their own phase on fewer workers; the timing-sensitive `perf` tests run last
-in one process. The defaults suit a machine with 16 GB of memory; lower
+pytest-xdist; the timing-sensitive `perf` tests run last in one process. Each
+worker imports every test module it collects. The defaults suit a machine with
+16 GB of memory; lower
 `--workers` when free memory runs short. Give `--basetemp` a short directory
 that no other run uses. A test that fails only in parallel has found shared
 state or a timing assumption: fix it rather than moving it to the serial phase.
@@ -133,9 +132,7 @@ developer's gate above for a release, and CI runs it on every push.
   inputs, so only a change to those inputs costs a build. The whole suite also
   runs on Windows through `scripts/run_full_suite.py`, its main phase split by
   test file across four machines (`--phases main --shard K/4`) and the
-  evaluation and `perf` phases on a fifth, which takes about 20 minutes.
-  PyTorch is not installed, so the evaluation modules that need it stay
-  uncollected.
+  `perf` phase on a fifth, which takes about 20 minutes.
 - **Routine Dependabot Python pull requests**: Linux lint, workflow validation,
   dependency-constraint tests and resolution of third-party runtime and development
   dependencies for Linux on each supported Python. No core build or platform jobs run before

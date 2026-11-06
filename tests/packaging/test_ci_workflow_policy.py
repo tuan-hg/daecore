@@ -290,7 +290,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
     assert suite['runs-on'] == 'windows-latest'
     assert suite['strategy']['fail-fast'] is False
     assert [part['arguments'] for part in suite['strategy']['matrix']['include']] == [
-        *(f'--phases main --shard {shard}/4' for shard in range(1, 5)), '--phases eval,perf',
+        *(f'--phases main --shard {shard}/4' for shard in range(1, 5)), '--phases perf',
     ]
     assert '--workers 4 ${{ matrix.arguments }}' in _runs(test_workflow, 'suite')
     contracts = jobs['contracts']
@@ -417,12 +417,10 @@ def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_wo
 
 def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> None:
     """Marker filtering happens after collection, so every test module is
-    imported here. The research extras are not installed: the evaluation
-    conftest leaves the modules that need them uncollected, which keeps
-    roughly 750 MB out of a job that runs almost none of their tests."""
+    imported here, and this job installs no research packages."""
     body = _runs(test_workflow, 'contracts')
     assert ".[dev]'" in body
-    for absent in ('torch', 'eval,training', 'download.pytorch.org'):
+    for absent in ('torch', 'download.pytorch.org'):
         assert absent not in body, f'the contracts job still installs {absent}'
     # The contract selection is a marker, so a test keeps its CI coverage when
     # a layout change moves it.
@@ -668,59 +666,6 @@ def test_the_core_release_builds_every_platform(core_publish_workflow) -> None:
 
 
 # --- Dependency updates -------------------------------------------------------------
-
-def test_module_scope_research_imports_have_collection_guards() -> None:
-    """Lean CI must not import tests whose required research dependencies are absent."""
-    evaluation_tests = REPO / 'tests' / 'eval'
-    tree = ast.parse((evaluation_tests / 'conftest.py').read_text(encoding='utf-8'))
-    declaration = next(
-        node.value for node in tree.body if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == '_OPTIONAL_DEPENDENCIES'
-                for target in node.targets)
-    )
-    dependencies = ast.literal_eval(declaration)
-    missing = []
-    for path in evaluation_tests.glob('test_*.py'):
-        imports = set()
-        for node in ast.parse(path.read_text(encoding='utf-8')).body:
-            if isinstance(node, ast.Import):
-                imports.update(alias.name.split('.')[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imports.add(node.module.split('.')[0])
-        missing.extend(f'{path.name}: {module}' for module in imports & dependencies.keys()
-                       if path.name not in dependencies[module])
-    assert not missing, f'unguarded module-scope research imports: {sorted(missing)}'
-
-
-def test_every_smoke_test_the_contracts_job_skips_is_declared_here() -> None:
-    """A smoke test the verification tier does not run must be named.
-
-    The contracts job installs no research extras, so the evaluation conftest
-    leaves the modules needing them uncollected. A file that is never visited
-    cannot trip the root conftest's zero-collection guard, so losing a smoke
-    test that way would be silent. Pinning the intersection makes it an edit:
-    marking a test in an excluded module, or excluding a module that holds
-    one, fails here until the decision is recorded.
-    """
-    conftest = REPO / 'tests' / 'eval' / 'conftest.py'
-    excluded = {
-        node.value
-        for node in ast.walk(ast.parse(conftest.read_text(encoding='utf-8')))
-        if isinstance(node, ast.Constant)
-        and isinstance(node.value, str)
-        and node.value.endswith('.py')
-    }
-    assert excluded, 'the evaluation conftest no longer names any module'
-    carries_smoke = {
-        path.name
-        for path in (REPO / 'tests' / 'eval').glob('test_*.py')
-        if 'pytest.mark.smoke' in path.read_text(encoding='utf-8')
-    }
-    assert not excluded & carries_smoke, (
-        'continuous integration would skip an evaluation smoke test; '
-        'excluding one needs its own decision'
-    )
-
 
 def test_dependency_updates_arrive_monthly_and_grouped() -> None:
     """One grouped pull request per ecosystem per month bounds what the

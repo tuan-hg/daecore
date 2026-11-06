@@ -42,7 +42,7 @@ SKIP_PATH_FRAGMENTS = (
     # placeholders, and pre-rebrand model names are expected here (planning /
     # RFC material), exactly as in docs/archive/ — not authoritative prose.
     'docs/master-design/',
-    'eval/private/',
+    'eval/',
 )
 
 

@@ -974,49 +974,6 @@ def test_recall_reconstituting_corpus_keeps_one_pass(fused_recall, monkeypatch):
     assert len(reranker.calls) == 1
 
 
-@pytest.mark.usefixtures('canonical_store_authority')
-def test_context_capture_uses_one_serving_pass_and_cannot_pass_a_skipped_memory_channel(fused_recall, monkeypatch):
-    from daecore.time_utils import utc_now
-    from eval.memory.context import (
-        capture_context_bundles_for_cases,
-        evaluate_context_bundle_cases,
-    )
-    from tests._helpers.records import commit_test_records
-
-    srv, reranker = fused_recall()
-    store = serving_context().memory_store()
-    before = store.get(_memory_ref(0)).to_dict()
-    forbidden = store.get(_memory_ref(1))
-    forbidden.invalid_at = utc_now()
-    commit_test_records(store.database, [forbidden])
-
-    def scores(query, passages):
-        passages = list(passages)
-        reranker.calls.append(passages)
-        return [100.0 if text == forbidden.content else 60.0 if text == _memory_text(0)
-                else float(len(text)) for text in passages]
-
-    monkeypatch.setattr(reranker, 'rerank', scores)
-    cases = [{'id': 'capture', 'query': 'memory and corpus',
-              'expected_corpus_contains': ['corpus passage'],
-              'expected_memory_contains': [_memory_text(0)],
-              'forbidden_memory_contains': [forbidden.content]}]
-    capture = capture_context_bundles_for_cases(cases, cwd=server_tools_recall.extract_request_cwd(None))
-    bundle = capture['bundles']['capture']
-    assert len(reranker.calls) == 1
-    assert any(text.startswith('memory note') for text in reranker.calls[0])
-    assert any(text.startswith('corpus passage') for text in reranker.calls[0])
-    assert forbidden.content not in reranker.calls[0]
-    assert store.get(forbidden.id).invalid_at is not None
-    assert bundle['selection']['status'] == 'calibration_unavailable'
-    assert evaluate_context_bundle_cases(cases, capture['bundles'])['passed']
-    assert store.get(_memory_ref(0)).to_dict() == before
-    bundle['capture_channels']['memory']['degraded'] = True
-    result = evaluate_context_bundle_cases(cases, capture['bundles'])
-    assert result['passed'] is False
-    assert result['cases'][0]['forbidden_memory_verified'] is False
-
-
 def test_browse_threads_dates_and_scope_without_inference(fused_recall, monkeypatch):
     from daecore.server.tools.browse import browse
 

@@ -264,5 +264,5 @@ def test_readme_documents_canonical_install_and_language_limit() -> None:
     assert 'daecore install' not in text
     assert 'English-focused' in text
     assert 'docs/limitations.md' in text
-    assert 'eval/retrieval/cards/embeddinggemma-300m-memory-retriever-v2.md' in text
-    assert 'eval/retrieval/cards/ettin-150m-memory-reranker-v1.md' in text
+    assert 'huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2' in text
+    assert 'huggingface.co/Daecore/ettin-150m-memory-reranker-ft-v1' in text

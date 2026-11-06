@@ -760,50 +760,6 @@ def test_memory_search_reads_consent_once_for_the_whole_imported_population(
     assert reads == 1
 
 
-def test_memory_evaluation_reuses_one_consent_snapshot_for_its_hits(
-    tmp_path,
-    monkeypatch,
-):
-    from eval.memory.evaluation import evaluate_memory_cases
-
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    codex_memory = fake_home / '.codex' / 'memories'
-    codex_memory.mkdir(parents=True)
-    (codex_memory / 'MEMORY.md').write_text(
-        '# Notes\n\n## One\nShared evaluation token alpha.\n\n'
-        '## Two\nShared evaluation token beta.',
-        encoding='utf-8',
-    )
-    source = discover_native_memory_sources(fake_home)[0]
-    _grant_consent(source)
-    cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source])
-    real_consent_state = memory_consent.consent_state
-    reads = 0
-
-    def counted_consent_state():
-        nonlocal reads
-        reads += 1
-        return real_consent_state()
-
-    monkeypatch.setattr(memory_consent, 'consent_state', counted_consent_state)
-    store = MemoryStore(cfg)
-    try:
-        expected = store.list_records()[0]
-        evaluate_memory_cases(store, [{
-            'id': 'consent-read-count',
-            'query': 'shared evaluation token',
-            'expected_ids': [expected.id],
-            'type': 'short_recall',
-            'split': 'diagnostic',
-            'top_k': 5,
-        }])
-    finally:
-        store.close()
-
-    assert reads == 2
-
-
 def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
     tmp_path, monkeypatch,
 ):

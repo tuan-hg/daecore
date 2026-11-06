@@ -71,7 +71,7 @@ dependencies = [
     # transfer path is available without a redundant direct hf-xet pin here.
     # The floor stays below 1.0 so the source tree still installs beside the
     # transformers 4.57.6 that the evaluation retriever and classifier
-    # trainers pin, which requires hub<1.0 (eval/README.md).
+    # trainers pin, which requires hub<1.0.
     "huggingface-hub>=0.34,<2",
     "tokenizers>=0.20,<1",
     # numpy upper bound deliberately unpinned: fastembed 0.8.0 requires
@@ -139,15 +139,9 @@ dependencies = [
 # plugin. `daecore setup --accelerator <mode>` prepares either combination in
 # a fresh runtime and proves the realized provider before activation.
 #
-# Keyword search ships in daecore-core. Scipy is used only by evaluation
-# and belongs in the [eval] extras.
+# Keyword search ships in daecore-core.
 
 [project.optional-dependencies]
-# Repository evaluation (run_eval.py and eval/lib/stats.py).
-eval = [
-    "scipy>=1.11",
-    "scikit-learn>=1.4,<2",
-]
 # Dev / test extras.
 dev = [
     # Some tests use the subtests fixture built into pytest 9.

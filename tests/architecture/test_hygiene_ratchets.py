@@ -85,8 +85,6 @@ def test_directory_placement():
         p.stem for p in _census.SRC.iterdir()
         if p.is_file() and p.suffix == '.py' and p.stem != '__init__'
     }
-    if (_census.REPO / 'eval' / '__init__.py').is_file():
-        src_surfaces.add('eval')
     unmapped = sorted(
         p.name for p in _census.test_surface_directories()
         if p.name != '__pycache__'
@@ -130,20 +128,7 @@ def test_no_same_scope_duplicate_test_names():
     )
 
 
-DUPLICATE_BODY_DEFERRALS = {
-    (
-        'tests/eval/test_classifier_workspace_structure.py::'
-        'test_classifier_workspace_has_semantic_subpackages',
-        'tests/eval/test_retrieval_workspace_structure.py::'
-        'test_retrieval_workspace_has_semantic_subpackages',
-    ): 'The active classifier and retrieval evaluation workstreams own this pair.',
-    (
-        'tests/eval/test_classifier_workspace_structure.py::'
-        'test_retired_classifier_implementations_are_not_live',
-        'tests/eval/test_retrieval_workspace_structure.py::'
-        'test_retired_retrieval_implementations_are_not_live',
-    ): 'The active classifier and retrieval evaluation workstreams own this pair.',
-}
+DUPLICATE_BODY_DEFERRALS: dict[tuple[str, ...], str] = {}
 
 
 def test_no_unowned_duplicate_test_bodies():

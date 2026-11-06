@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-PRIVATE = ('docs/master-design', 'eval/private')
+PRIVATE = ('docs/master-design', 'eval')
 # A backslash only starts an escape, so no text can match two alternatives and
 # backtracking stays linear.
 INLINE_LINK = re.compile(

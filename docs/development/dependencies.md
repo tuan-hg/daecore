@@ -18,7 +18,7 @@ repository's security settings.
 | A routine Dependabot Python pin or range | Lint, dependency-constraint tests and third-party dependency resolution on Linux for each supported Python; the merge push runs the three-platform verification. Only packages listed in the [coverage policy](../../scripts/ci_policy.py) qualify. |
 | Other Python updates, native packages or workflow changes | Full per-push verification before merge, plus the affected tests for the changed dependency. Unknown and mixed changes use this tier. |
 | `mcp` | One exact pin; the server suite's real transport and request-boundary tests. |
-| `huggingface-hub`, `tokenizers`, `fastembed` | Routine hub-only Dependabot updates use the lightweight tier; other updates also need the model staging and download tests. The `huggingface-hub` range stops below its next major until that major is tested, and the [evaluation tools'](../../eval/README.md) `transformers` pin can hold the development environment on an older release. Dependabot skips `huggingface-hub` majors while `fastembed` and `tokenizers` require an older one. |
+| `huggingface-hub`, `tokenizers`, `fastembed` | Routine hub-only Dependabot updates use the lightweight tier; other updates also need the model staging and download tests. The `huggingface-hub` range stops below its next major until that major is tested, and the evaluation tools' `transformers` pin can hold the development environment on an older release. Dependabot skips `huggingface-hub` majors while `fastembed` and `tokenizers` require an older one. |
 | Ruff's range | `ruff check src tests tools scripts core` clean under the new release. Fix the findings, or ignore a rule in `pyproject.toml` with its reason beside it. Continuous integration installs the range `pyproject.toml` declares. |
 | `onnxruntime` | A qualification project, not a routine update (below). |
 | Rust crates in `core/` | Rebuild the core, then run `core/smoke.py`, the storage, retrieval and indexing suites, and the reopen check below. |
@@ -59,8 +59,7 @@ development interpreter:
    uv pip install --python <interpreter> ./core
    ```
 
-2. Install the declared dependencies and the `dev` extra; add `--extra eval`
-   for evaluation work:
+2. Install the declared dependencies and the `dev` extra:
 
    ```text
    uv pip install --python <interpreter> -r pyproject.toml --extra dev
