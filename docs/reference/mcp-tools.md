@@ -749,7 +749,7 @@ shortly.
     },
     "structure": {
       "default": false,
-      "description": "Also follow child headings (`contains`), the enclosing heading or file (`part_of`) and adjacent headings in file order (`next`, `previous`), with bounded outlines. A passage follows only `part_of`.",
+      "description": "Also follow child headings (`contains`), the enclosing heading or file (`part_of`) and adjacent headings in file order (`next`, `previous`), with bounded outlines. From a passage, only the enclosing heading or file.",
       "type": "boolean"
     },
     "workspaces": {

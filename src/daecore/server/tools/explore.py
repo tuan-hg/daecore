@@ -68,7 +68,8 @@ def explore_link(
     ))] = False,
     structure: Annotated[bool, Field(description=(
         'Also follow child headings (`contains`), the enclosing heading or file (`part_of`) and adjacent '
-        'headings in file order (`next`, `previous`), with bounded outlines. A passage follows only `part_of`.'
+        'headings in file order (`next`, `previous`), with bounded outlines. From a passage, only the enclosing '
+        'heading or file.'
     ))] = False,
     workspaces: Workspaces = 'current',
     cursor: Annotated[str | None, Field(description=(
