@@ -111,9 +111,8 @@ Before changing a registered contract:
 5. If multiple stored formats change together, prove their consistency through
    one guarded activation and its interruption paths.
 
-There is no automatic version incrementer and no general ladder of historical
-layouts. Opaque equality tokens do not encode an upgrade sequence; identical
-numbers on different contracts have no relationship.
+There is no automatic version incrementer. Opaque equality tokens do not encode an
+upgrade sequence; identical numbers on different contracts have no relationship.
 
 A rebuild under a new index schema reuses earlier inference by what it reads,
 not by the schema number. Vectors are kept when the earlier index's chunk, search
@@ -123,11 +122,21 @@ are encoded must therefore change the owning storage or embedding contract. The 
 still writes and verifies a new index, ordinary serving readers reject the
 earlier schema, and anything that fails a check is recomputed.
 
-One-time conversion tools and their data stay outside the tracked product.
-External preparation must bind the source and target formats, hold the
+Before 0.3.0, one-time conversion tools and their data stay outside the tracked
+product. External preparation must bind the source and target formats, hold the
 installation maintenance lock, test rollback or safe continuation, validate the
 prepared data through normal reads and writes, and retain a runtime that can
-read it. The product owns current-format validation and recurring checkpoint,
-index rebuild and update recovery operations.
+read it.
+
+From 0.3.0 on, a change to a stored file that cannot be rebuilt ships ordered,
+forward-only steps inside the release, and `daecore update` runs whichever steps
+an installation is missing, from any release back to 0.3.0. A step an
+installation may have run is never rewritten; a harmful one is replaced for
+installations that have not run it, and the others get a repair. Rebuildable
+data is rebuilt and throwaway data is discarded. The first release that changes
+such a format adds the step runner; 0.3.0 has no older format to convert.
+
+The product owns current-format validation and recurring checkpoint, index
+rebuild and update recovery operations.
 
 Use [the test guide](tests.md) for source and installed-candidate checks.

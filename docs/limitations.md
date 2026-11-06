@@ -85,9 +85,11 @@ A connected agent memory source means the destination is not empty, and that
 includes Claude Code memory that connected by itself for a registered workspace.
 Disconnect such a source before receiving; you can connect it again afterwards.
 
-Unsupported stored formats are refused. No general converter or ladder of older
-readers ships with the product. Keep the files and the runtime that can read them
-when a compatibility check fails; do not delete or relabel data to bypass it.
+A stored format this version cannot read is refused, and nothing changes. When a
+release changes a stored format, the conversion ships inside that release and
+`daecore update` runs it; there is no separate converter. Keep the files and the
+runtime that can read them when a compatibility check fails; do not delete or
+relabel data to bypass it.
 Recovery may remain blocked when its journal, key or other required evidence
 cannot establish a safe continuation or rollback.
 
