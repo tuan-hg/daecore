@@ -149,6 +149,10 @@ class HttpAttempt:
                 if source_address is not None:
                     sock.bind(source_address)
                 sock.connect(target)
+                # Told before the deadline check: the listener has taken this
+                # connection however long this side took to notice.
+                if self.on_connect is not None:
+                    self.on_connect()
                 self.check()
                 return sock
             except OSError as exc:
@@ -165,8 +169,6 @@ class HttpAttempt:
         if self.deadline is not None:
             connection.timeout = max(0., self.deadline - time.monotonic())
         HTTPConnection.connect(connection)
-        if self.on_connect is not None:
-            self.on_connect()
         # Publish the TLS socket before handshaking: expiry covers the handshake
         # and every later read, including buffered response bodies.
         with self.gate:

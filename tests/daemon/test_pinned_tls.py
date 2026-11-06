@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -114,7 +115,25 @@ def closed_port():
 def test_a_listener_that_took_the_connection_and_ran_out_of_time_timed_out():
     certificate, _key = generate_identity()
     with silent_listener() as port:
-        assert identity.acquire_ticket_detail('127.0.0.1', port, 'secret', timeout=0.3, certificate=certificate) == (
+        # Long enough to outlast a paused worker before it reaches the connect.
+        assert identity.acquire_ticket_detail('127.0.0.1', port, 'secret', timeout=2.0, certificate=certificate) == (
+            None, protocol.TICKET_TIMED_OUT,
+        )
+
+
+def test_a_pause_right_after_connecting_still_reads_as_busy(monkeypatch):
+    # The listener took the connection, so a stall on this side must not read
+    # as nothing listening, which status reports as a stopped daemon.
+    certificate, _key = generate_identity()
+
+    class PausedClient(socket.socket):
+        def connect(self, address):
+            super().connect(address)
+            time.sleep(.35)
+
+    with silent_listener() as port:
+        monkeypatch.setattr(socket, 'socket', PausedClient)
+        assert identity.acquire_ticket_detail('127.0.0.1', port, 'secret', timeout=.3, certificate=certificate) == (
             None, protocol.TICKET_TIMED_OUT,
         )
 
