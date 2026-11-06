@@ -27,7 +27,9 @@ collection of facts is a poor substitute for that focused record. Memory is not 
 task log either: the progress, status and next steps of work in hand stay in its
 own record, such as version control or a plan document, and a value another
 readable source keeps current, such as a version number in code, is better named
-than copied, because a copy goes stale unnoticed.
+than copied, because a copy goes stale unnoticed. Work is named by its date and
+what changed, not by a commit hash, which tells a later reader nothing and does
+not survive rewritten history.
 
 The write tool validates the body and any supplied citations before saving.
 Memory has a content-size limit measured in UTF-8 bytes; an oversized body is

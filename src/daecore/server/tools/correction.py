@@ -36,6 +36,7 @@ from daecore.server.packets import (
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
+    WORK_NAMING,
     AnnotationOperation,
     CarriedCitations,
     Citation,
@@ -134,7 +135,8 @@ def correct_memory(
     ))],
     model: Model,
     new_content: Annotated[str | None, Field(description=(
-        'The corrected body: required for `replace` and `merge`, refused for `retire`.'
+        'The corrected body: required for `replace` and `merge`, refused for `retire`. '
+        + WORK_NAMING
     ))] = None,
     replacement_revision: ReplacementRevision = None,
     citations: CarriedCitations = None,
@@ -528,7 +530,8 @@ def annotate_memory(
     memory_revision: MemoryRevision,
     content: Annotated[str | None, Field(description=(
         'The note, at most 512 characters, for add and edit, or for acknowledge the reason the memory still '
-        'holds; omit it when withdrawing.'
+        'holds; omit it when withdrawing. '
+        + WORK_NAMING
     ))] = None,
     operation: Annotated[AnnotationOperation, Field(description=(
         '`add` (default), `edit`, `withdraw` or `acknowledge`.'

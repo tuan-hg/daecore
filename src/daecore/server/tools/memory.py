@@ -31,6 +31,7 @@ from daecore.server.packets import (
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
+    WORK_NAMING,
     CitationEdits,
     CitationList,
     Citations,
@@ -55,7 +56,8 @@ def _remember_failed(code: str, text: str, *, retryable: bool = False, retiremen
 def remember(
     content: Annotated[str, Field(description=(
         'The memory body: coherent free-form prose, leading with the claim, then its reason and any condition '
-        'that limits it. Include event or applicability dates, including future plans; Daecore records the write time.'
+        'that limits it. Include event or applicability dates, including future plans; Daecore records the write time. '
+        + WORK_NAMING
     ))],
     model: Model,
     citations: CitationList = (),

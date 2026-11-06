@@ -88,7 +88,7 @@ them in `names`; inspect with include ["names"] again.
   "additionalProperties": false,
   "properties": {
     "content": {
-      "description": "The note, at most 512 characters, for add and edit, or for acknowledge the reason the memory still holds; omit it when withdrawing.",
+      "description": "The note, at most 512 characters, for add and edit, or for acknowledge the reason the memory still holds; omit it when withdrawing. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
       "type": "string"
     },
     "id": {
@@ -567,7 +567,7 @@ text, or retire instead.
       "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
     },
     "new_content": {
-      "description": "The corrected body: required for `replace` and `merge`, refused for `retire`.",
+      "description": "The corrected body: required for `replace` and `merge`, refused for `retire`. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
       "type": "string"
     },
     "operation": {
@@ -1602,7 +1602,7 @@ named, or null. Errors say whether a retry can help.
       "type": "array"
     },
     "content": {
-      "description": "The memory body: coherent free-form prose, leading with the claim, then its reason and any condition that limits it. Include event or applicability dates, including future plans; Daecore records the write time.",
+      "description": "The memory body: coherent free-form prose, leading with the claim, then its reason and any condition that limits it. Include event or applicability dates, including future plans; Daecore records the write time. Name work by its date and what changed, not by a commit hash, which tells a later reader nothing and does not survive rewritten history.",
       "type": "string"
     },
     "model": {

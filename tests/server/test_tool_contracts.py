@@ -29,7 +29,7 @@ import json
 from daecore.agent_use.features import AgentFeatures
 from daecore.server.application import create_application
 from daecore.server.tool_inventory import KEEP_NULL, PUBLIC_MCP_TOOL_NAMES
-from daecore.server.tools._arguments import Workspaces
+from daecore.server.tools._arguments import WORK_NAMING, Workspaces
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 DESCRIPTION_CHARS = 4_000
@@ -48,6 +48,14 @@ def test_every_description_is_within_budget_and_unindented():
         description = tool.description
         assert len(description) <= DESCRIPTION_CHARS, (tool.name, len(description))
         assert description == description.strip() and '\n    ' not in description, tool.name
+
+
+def test_every_argument_that_takes_memory_text_says_how_to_name_work():
+    tools = {tool.name: tool for tool in _served_tools()}
+
+    for name, argument in (('remember', 'content'), ('correct_memory', 'new_content'),
+                           ('annotate_memory', 'content')):
+        assert tools[name].input_schema['properties'][argument]['description'].endswith(WORK_NAMING), name
 
 
 def test_every_argument_is_described_within_the_complete_schema_budget():

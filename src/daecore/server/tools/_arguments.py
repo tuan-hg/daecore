@@ -139,6 +139,13 @@ Workspaces = Annotated[
     )),
 ]
 
+# Every argument that takes memory text ends with this: it binds at the moment of writing,
+# on every host, and two of those tools have no room left in their own descriptions.
+WORK_NAMING = (
+    'Name work by its date and what changed, not by a commit hash, which tells a later reader '
+    'nothing and does not survive rewritten history.'
+)
+
 Model = Annotated[str | None, Field(description=(
     'Required: the model making this change, as your request, session or instructions name it. A '
     'display name such as "Claude Opus 5.5" counts; case, spaces, dots and dashes do not matter. Pass '

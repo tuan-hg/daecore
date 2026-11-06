@@ -6,6 +6,10 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: memory tools say how to name work (2026-11-05).** The text arguments of
+  `remember`, `correct_memory` and `annotate_memory` now ask agents to name work by its
+  date and what changed, not by a commit hash, so every connected agent sees the rule
+  as it writes.
 - **Changed: a connected memory folder that is gone counts down, then leaves
   (2026-11-05).** A folder confirmed missing from storage that is still there used to
   fail every sync and keep the daemon retrying every five minutes. It now keeps its
