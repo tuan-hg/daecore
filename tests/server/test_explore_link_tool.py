@@ -144,7 +144,7 @@ def test_a_passage_in_an_archive_folder_is_an_ordinary_root(tool, short):
     assert packet['items'][0]['content'] == 'Old evidence.'
 
 
-def _indexed_passage(tool, path, text, words):
+def _indexed_passage(tool, path, words, *, outline):
     """Index one file with a passage of ``words`` and return the passage's id."""
     from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -153,8 +153,8 @@ def _indexed_passage(tool, path, text, words):
         rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
         passage = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
         write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='live',
-                                             input_sha256=hashlib.sha256(text.encode()).hexdigest(),
-                                             outline=outline_document(text, markdown=True)))
+                                             input_sha256=hashlib.sha256(words.encode()).hexdigest(),
+                                             outline=outline, record_units=(words,) if outline is None else None))
         conn.commit()
     return passage
 
@@ -167,7 +167,7 @@ def test_structure_takes_a_passage_to_what_holds_its_words(tool, text, heading):
     from daecore.memory.evidence_inspection import inspect_evidence
 
     path = 'docs/long.md'
-    passage = _indexed_passage(tool, path, text, 'First the long part.')
+    passage = _indexed_passage(tool, path, 'First the long part.', outline=outline_document(text, markdown=True))
     holder = document_id(WS, path) if heading is None else heading_id(WS, path, heading, 0)
 
     assert len(_packet(tool, root=passage)['items']) == 1
@@ -179,6 +179,16 @@ def test_structure_takes_a_passage_to_what_holds_its_words(tool, text, heading):
     # The id the walk hands over reads the whole section.
     with closing(connections.open_db(tool.base)) as conn:
         assert 'First the long part.' in inspect_evidence(holder, index_conn=conn)['document']['content']
+
+
+def test_structure_keeps_a_records_passage_in_place(tool):
+    # A records file has no outline, so its passages stay the way to read it.
+    passage = _indexed_passage(tool, 'data/rows.jsonl', '{"note": "first"}', outline=None)
+
+    packet = _packet(tool, root=passage, structure=True)
+    assert packet['ok'], packet
+    assert packet['status'] == 'complete'
+    assert [item['id'] for item in packet['items']] == [shown(passage)]
 
 
 def test_a_missing_file_root_is_not_available(tool):
