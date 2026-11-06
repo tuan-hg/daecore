@@ -392,7 +392,7 @@ def test_pump_forwards_initialize_and_tool_call():
     ]
     out = _run_pump(relay, frames, transport)
     by_id = {f.get("id"): f for f in out if "id" in f}
-    assert by_id[1]["result"]["protocolVersion"] == "2025-06-18"
+    assert by_id[1]["result"]["protocolVersion"] == "2025-11-25"
     assert by_id[2]["result"]["echo"] == "tools/call"
 
 

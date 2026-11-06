@@ -6,6 +6,10 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: hosts see Daecore's real version (2026-11-05).** The MCP server reported an
+  empty version, so a host's server list showed none. It now reports the installed
+  version. A handshake that names no protocol version is answered with 2025-11-25,
+  the newest version that has a handshake.
 - **Changed: memory tools say how to name work (2026-11-05).** The text arguments of
   `remember`, `correct_memory` and `annotate_memory` now ask agents to name work by its
   date and what changed, not by a commit hash, so every connected agent sees the rule

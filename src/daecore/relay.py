@@ -7162,10 +7162,11 @@ def _notify_observer(observer, event: str, **fields) -> None:
 # --------------------------------------------------------------------------- #
 
 
-# MCP protocol version the relay echoes to a host whose initialize named none.
+# The version answered to a host whose initialize named none: the newest
+# protocol that has an initialize handshake.
 # The host-facing handshake is answered locally: the daemon speaks the
 # sessionless protocol and has no initialize to forward.
-_MCP_PROTOCOL_VERSION = "2025-06-18"
+_MCP_PROTOCOL_VERSION = "2025-11-25"
 
 _DISCOVER_ID_PREFIX = "daecore-relay-discover-"
 

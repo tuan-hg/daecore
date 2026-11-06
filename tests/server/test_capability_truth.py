@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from daecore import __version__
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 
@@ -63,6 +65,7 @@ print(json.dumps({
         'res_sub': _flag(legacy, 'resources', 'subscribe'),
     },
     'hints': {k: [v.ttl_ms, v.scope] for k, v in sorted(_CACHE_HINTS.items())},
+    'server_info': low.server_info_stamp,
     'server_hint_ttl': low.cache_hints['tools/list'].ttl_ms,
     'tools_first': first,
     'tools_second': second,
@@ -91,6 +94,8 @@ class CapabilityTruthSubprocessTests:
     def test_discover_capabilities_honest_and_hints_live(self, tmp_path):
         report = _run_truth_probe(tmp_path)
         assert report['mechanism'] == 'listen-and-empty-prompts-removed'
+        assert report['server_info']['name'] == 'daecore'
+        assert report['server_info']['version'] == __version__
         assert report['listen_registered'] is False
         assert report['prompt_handlers_registered'] is False
         assert report['modern'] == {

@@ -357,7 +357,11 @@ def create_application(features: AgentFeatures) -> _DaemonServer:
     """
     if not isinstance(features, AgentFeatures):
         raise TypeError('application construction requires AgentFeatures')
-    mcp = _DaemonServer('daecore', instructions=_build_instructions(features), cache_hints=_CACHE_HINTS)
+    from daecore import __version__
+
+    mcp = _DaemonServer(
+        'daecore', version=__version__, instructions=_build_instructions(features), cache_hints=_CACHE_HINTS,
+    )
     mcp.agent_features = features
     mcp.capability_truth_mechanism = _suppress_undelivered_capabilities(mcp)
 
