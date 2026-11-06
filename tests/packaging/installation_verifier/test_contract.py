@@ -149,8 +149,11 @@ def test_background_child_uses_isolated_environment_and_is_reaped_on_failure(box
     ready = box.root / 'background-ready.json'
     script = (
         "import os, json, time, psutil; from pathlib import Path; "
-        f"Path({str(ready)!r}).write_text(json.dumps(dict(environment=dict(os.environ), "
-        "pid=os.getpid(), created=psutil.Process().create_time()))); time.sleep(30)"
+        f"partial = Path({str(ready)!r} + '.partial'); "
+        "partial.write_text(json.dumps(dict(environment=dict(os.environ), "
+        "pid=os.getpid(), created=psutil.Process().create_time()))); "
+        # The rename publishes the report whole, so this test never reads it half written.
+        f"os.replace(partial, {str(ready)!r}); time.sleep(30)"
     )
     actual = None
     try:
