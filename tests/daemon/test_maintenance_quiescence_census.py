@@ -108,8 +108,9 @@ def test_maintenance_quiescence_route_remains_registered():
 
 
 def test_maintenance_fence_uses_only_public_launcher_control_surface():
-    source = (ROOT / "src/daecore/daemon/fence.py").read_text(
-        encoding="utf-8"
+    source = "".join(
+        (ROOT / "src/daecore/daemon" / name).read_text(encoding="utf-8")
+        for name in ("fence.py", "maintenance_client.py", "frozen_read_window.py")
     )
 
     assert "mcp_launcher" not in source

@@ -73,8 +73,8 @@ try:
             operation_journal_kind='runtime-update-v1', operation_journal_id='read-window-drill',
             update_read_measurement=(timings, receipt))
         try:
-            assert owner._read_window is not None, (home / 'serving.log').read_text(encoding='utf-8')
-            retained_pid = owner._retained_daemon.pid
+            assert owner.read_window.pinned, (home / 'serving.log').read_text(encoding='utf-8')
+            retained_pid = owner.read_window.retained_pid
             assert process.poll() is None
             reply = call('health')
             assert 'result' in reply, reply
@@ -95,7 +95,7 @@ try:
                 owner._close_completion()
             else:
                 owner.mark_cutover()
-                assert owner._read_window is None and owner._retained_daemon is None
+                assert not owner.read_window.pinned and owner.read_window.retained_pid is None
                 owner.defer_to_recovery()
             process.wait(timeout=10)
             assert not trust.daemon_trusted('127.0.0.1', port, explicit_url=False)

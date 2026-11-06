@@ -148,7 +148,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     # refuses before it can start a daemon.
     assert 'restart_current()' in _function_source('src/daecore/daemon/relocation.py', 'restart_daemon')
     _assert_guard_precedes_action(
-        'src/daecore/daemon/fence.py',
+        'src/daecore/daemon/maintenance_client.py',
         'restart_daemon',
         'daemon_spawn_refusal()',
         'spawn_and_wait(',

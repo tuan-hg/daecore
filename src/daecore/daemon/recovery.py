@@ -11,8 +11,6 @@ from daecore.daemon import fence
 from daecore.daemon.fence import (
     MaintenanceFenceError,
     OfflineMaintenanceFence,
-    _daemon_lock_context,
-    _request_daemon_reopen,
 )
 from daecore.daemon.maintenance.adjudication import adjudicate_maintenance_recovery
 from daecore.daemon.maintenance.decisions import (
@@ -29,6 +27,7 @@ from daecore.daemon.maintenance.manifest import (
     read_maintenance_manifest,
 )
 from daecore.daemon.maintenance.records import MaintenancePhase
+from daecore.daemon.maintenance_client import daemon_lock_context, request_daemon_reopen
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Initiator, Posture
@@ -115,7 +114,7 @@ class _RecoverySession:
         validate_recovery_decision(decision, intent=self.intent, manifest=self.manifest)
 
     def hold_daemon_lock(self):
-        daemon_lock = _daemon_lock_context()
+        daemon_lock = daemon_lock_context()
         daemon_lock.__enter__()
         self._held.callback(daemon_lock.__exit__, None, None, None)
         return daemon_lock
@@ -253,7 +252,7 @@ def _reopen_provisionally_drained_daemon(*, intent, manifest) -> None:
         explicit_url=explicit_url,
     ):
         return
-    if not _request_daemon_reopen(host, port, intent):
+    if not request_daemon_reopen(host, port, intent):
         raise MaintenanceFenceError(
             "a Daecore process from the interrupted maintenance entry is still serving "
             "but did not confirm provisional-drain reopen; restart Daecore "

@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text, file_probe
+from daecore.daemon.frozen_read_window import FrozenReadWindow
 from daecore.daemon.maintenance.completion import MAINTENANCE_RELEASE_KIND, release_completed_work
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.daemon.maintenance.identity import capture_held_identity
@@ -39,6 +39,20 @@ from daecore.daemon.maintenance.verification import (
     operation_evidence_sha256,
     verify_reopen_state,
 )
+from daecore.daemon.maintenance_client import (
+    DaemonStopResult,
+    MaintenanceFenceError,
+    QuiescedDaemon,
+    SafeMaintenanceEntryError,
+    daemon_lock_context,
+    daemon_service_was_running,
+    quiesce_and_stop_daemon,
+    quiesce_daemon,
+    request_daemon_reopen,
+    restart_daemon,
+    stop_quiesced_daemon,
+    verify_quiesced_daemon,
+)
 from daecore.lifecycle_gate import (
     LifecycleLease,
     LifecycleMode,
@@ -51,339 +65,6 @@ from daecore.operations.recovery import recovery_work_releaser
 
 if TYPE_CHECKING:
     from daecore.memory.canonical.store_schema import StoreRead
-
-
-class MaintenanceFenceError(RuntimeError):
-    """Offline maintenance could not enter, advance, or reopen safely."""
-
-
-class _SafeMaintenanceEntryError(MaintenanceFenceError):
-    """Entry failed while a clean provisional unwind is still proven safe."""
-
-
-@dataclass(frozen=True)
-class DaemonStopResult:
-    was_running: bool
-    detail: str
-
-
-@dataclass(frozen=True)
-class _QuiescedDaemon:
-    host: str
-    port: int
-    pid: int
-    start_identity: str | None
-    supports_reads: bool
-
-
-def _daemon_lock_context():
-    from daecore.daemon_lock import acquire_exclusive
-    from daecore.paths import home
-
-    return acquire_exclusive(home() / "daemon.lock")
-
-
-def _daemon_service_was_running() -> bool:
-    """Observe service posture after intent publication blocks new spawns."""
-    from daecore.daemon import trust
-    from daecore.relay_support import identity
-
-    _url, host, port, _explicit_url = trust.resolve_endpoint()
-    return bool(identity.tcp_alive(host, port))
-
-
-def _admin_credential(
-    host: str, port: int, *, timeout: float, attempts: int = 1,
-) -> dict[str, str] | None:
-    """One per-request ticket for the daemon's admin routes, or ``None``.
-
-    The daemon must prove this run's secret through the challenge before any
-    credential leaves. The whole proof is retried ``attempts`` times, the
-    pidfile-to-health identity read included: a daemon that is still loading
-    its models answers ``/health`` late, and one late answer must not read
-    as a listener that never proves itself. Nothing is sent to one that
-    never does.
-    """
-    import time
-
-    from daecore.relay_support.identity import credential_header, daemon_secret_for
-
-    for attempt in range(max(1, attempts)):
-        if attempt:
-            time.sleep(0.2)
-        secret = daemon_secret_for(host, port)
-        if secret is None:
-            continue
-        credential = credential_header(host, port, secret, timeout=timeout)
-        if credential is not None:
-            return credential
-    return None
-
-
-def _request_daemon_quiescence(
-    host: str,
-    port: int,
-    intent: MaintenanceIntent,
-    *,
-    timeout_sec: float,
-) -> dict:
-    from urllib.error import HTTPError, URLError
-    from urllib.request import Request
-
-    from daecore.relay_support.identity import urlopen
-
-    payload = json.dumps(
-        {
-            "intent_hash": intent.intent_hash,
-            "correlation_id": intent.correlation_id,
-            "timeout_sec": timeout_sec,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    from daecore.relay_support.protocol import http_url
-
-    # Admin routes sit behind the authentication gate: the ticket is minted
-    # from the secret the daemon published only after it proved that secret.
-    # Nothing was sent when the proof fails, so there is nothing to reopen and
-    # the provisional entry unwinds cleanly instead of leaving the installation
-    # awaiting recovery. A listener that answers TCP but cannot be proven is
-    # typically a daemon in its last shutdown moments, whose pidfile is already
-    # gone, so the challenge is retried briefly before the entry aborts.
-    credential = _admin_credential(host, port, timeout=5.0, attempts=3)
-    if credential is None:
-        raise _SafeMaintenanceEntryError(
-            "Daecore did not prove its identity, so it was not asked to pause"
-        )
-    request = Request(
-        http_url(host, port, '/admin/maintenance/quiesce'),
-        data=payload,
-        headers={"Content-Type": "application/json", **credential},
-        method="POST",
-    )
-    response_grace = min(5.0, max(1.0, timeout_sec * 0.1))
-    try:
-        with urlopen(request, timeout=timeout_sec + response_grace) as response:  # noqa: S310
-            body = json.loads(response.read(65536).decode("utf-8"))
-            status = int(response.status)
-    except (HTTPError, OSError, TimeoutError, URLError, ValueError) as exc:
-        if _request_daemon_reopen(host, port, intent):
-            raise _SafeMaintenanceEntryError(
-                "Daecore did not confirm the pause and is accepting work again"
-            ) from exc
-        raise MaintenanceFenceError(
-            "Daecore may still be pausing, and the pause could not be cancelled"
-        ) from exc
-    if not 200 <= status < 300 or not isinstance(body, dict) or body.get(
-        "quiesced"
-    ) is not True:
-        if _request_daemon_reopen(host, port, intent):
-            raise _SafeMaintenanceEntryError(
-                "Daecore gave an invalid answer to the pause request and is accepting work again"
-            )
-        raise MaintenanceFenceError(
-            "Daecore gave an invalid answer to the pause request, and the pause could not be cancelled"
-        )
-    return body
-
-
-def _request_daemon_reopen(
-    host: str,
-    port: int,
-    intent: MaintenanceIntent,
-) -> bool:
-    """Ask the daemon to undo only this operation's provisional quiescence."""
-    from urllib.error import HTTPError, URLError
-    from urllib.request import Request
-
-    from daecore.relay_support.identity import urlopen
-
-    payload = json.dumps(
-        {
-            "intent_hash": intent.intent_hash,
-            "correlation_id": intent.correlation_id,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    from daecore.relay_support.protocol import http_url
-
-    # Reopening is the safety valve after a failed quiescence: give the
-    # challenge a few attempts before declaring the daemon unreachable.
-    credential = _admin_credential(host, port, timeout=5.0, attempts=3)
-    if credential is None:
-        return False
-    request = Request(
-        http_url(host, port, '/admin/maintenance/reopen'),
-        data=payload,
-        headers={"Content-Type": "application/json", **credential},
-        method="POST",
-    )
-    try:
-        with urlopen(request, timeout=5.0) as response:  # noqa: S310
-            body = json.loads(response.read(65536).decode("utf-8"))
-            return 200 <= int(response.status) < 300 and body.get("reopened") is True
-    except (HTTPError, OSError, TimeoutError, URLError, ValueError):
-        return False
-
-
-def _raise_quiescence_abort(
-    message: str,
-    *,
-    host: str,
-    port: int,
-    intent: MaintenanceIntent,
-) -> None:
-    from daecore.relay_support import identity
-
-    if not identity.tcp_alive(host, port):
-        raise _SafeMaintenanceEntryError(f"{message}; Daecore is no longer serving")
-    if _request_daemon_reopen(host, port, intent):
-        raise _SafeMaintenanceEntryError(
-            f"{message}; Daecore is accepting work again"
-        )
-    raise MaintenanceFenceError(f"{message}; the pause could not be cancelled")
-
-
-def _quiesce_daemon(
-    intent: MaintenanceIntent,
-    *,
-    timeout_sec: float,
-) -> _QuiescedDaemon | None:
-    from daecore.daemon import trust
-    from daecore.relay_support import identity
-
-    _url, host, port, _explicit_url = trust.resolve_endpoint()
-    if not identity.tcp_alive(host, port):
-        return None
-    health = trust.daemon_health(host, port)
-    if not identity.health_identifies_daecore(health):
-        raise _SafeMaintenanceEntryError(
-            f"{host}:{port} answers, but not as a proven Daecore"
-        )
-    pid = trust.owned_daemon_pid(host, port, health=health)
-    if pid is None:
-        raise _SafeMaintenanceEntryError(
-            "Daecore answered, but its process could not be identified"
-        )
-    from daecore.lifecycle_gate import process_start_identity
-
-    expected_start_identity = process_start_identity(pid)
-    answer = _request_daemon_quiescence(
-        host,
-        port,
-        intent,
-        timeout_sec=timeout_sec,
-    )
-    from daecore.relay_support.protocol import supports_update_window
-
-    return _QuiescedDaemon(host, port, pid, expected_start_identity,
-                           supports_update_window(answer.get('capabilities')))
-
-
-def _verify_quiesced_daemon(daemon, intent):
-    from daecore.daemon import trust
-    from daecore.lifecycle_gate import process_start_identity
-
-    host, port, pid = daemon.host, daemon.port, daemon.pid
-    if (
-        trust.owned_daemon_pid(
-            host,
-            port,
-            health=trust.daemon_health(host, port),
-        ) != pid
-    ):
-        _raise_quiescence_abort(
-            "Daecore changed while pausing, so it was not stopped",
-            host=host,
-            port=port,
-            intent=intent,
-        )
-    # PID equality alone cannot prove continuity on Windows, where pids
-    # recycle aggressively: re-check the start-identity token captured
-    # before quiescence so a reused pid is never signalled.
-    if (
-        daemon.start_identity is not None
-        and process_start_identity(pid) != daemon.start_identity
-    ):
-        _raise_quiescence_abort(
-            "Daecore restarted while pausing, so it was not stopped",
-            host=host,
-            port=port,
-            intent=intent,
-        )
-
-
-def _stop_quiesced_daemon(daemon, intent):
-    from daecore.daemon import replacement, trust
-
-    _verify_quiesced_daemon(daemon, intent)
-    host, port, pid = daemon.host, daemon.port, daemon.pid
-    if not replacement.stop_drained_daemon(host, port, pid, trust.published_start_token(pid)):
-        _raise_quiescence_abort(
-            f"Daecore pid {pid} did not exit",
-            host=host,
-            port=port,
-            intent=intent,
-        )
-    if not replacement.wait_for_endpoint_down(host, port):
-        _raise_quiescence_abort(
-            f"{host}:{port} still answered after Daecore stopped",
-            host=host,
-            port=port,
-            intent=intent,
-        )
-    try:
-        from daecore.daemon.pidfile import remove_pidfile
-
-        if not remove_pidfile(
-            trust.pidfile_path(), expected_pid=pid,
-        ):
-            _raise_quiescence_abort(
-                'the Daecore pidfile changed ownership during shutdown cleanup',
-                host=host,
-                port=port,
-                intent=intent,
-            )
-    except OSError as exc:
-        _raise_quiescence_abort(
-            f'Daecore pidfile cleanup failed: {exc}',
-            host=host,
-            port=port,
-            intent=intent,
-        )
-    return DaemonStopResult(True, f"Daecore paused and stopped on {host}:{port}")
-
-
-def quiesce_and_stop_daemon(intent: MaintenanceIntent, *, timeout_sec: float) -> DaemonStopResult:
-    daemon = _quiesce_daemon(intent, timeout_sec=timeout_sec)
-    if daemon is None:
-        return DaemonStopResult(False, 'Daecore was not running')
-    return _stop_quiesced_daemon(daemon, intent)
-
-
-def restart_daemon() -> bool:
-    from daecore.daemon import spawning, trust
-    from daecore.daemon.spawn_guard import daemon_spawn_refusal, is_peer_startup
-    from daecore.relay_support import identity
-
-    refusal = daemon_spawn_refusal()
-    if refusal is not None and not is_peer_startup(refusal):
-        return False
-    _url, host, port, explicit_url = trust.resolve_endpoint()
-    if is_peer_startup(refusal):
-        return spawning.wait_for_peer_daemon(host, port, explicit_url=explicit_url)
-    if trust.daemon_trusted(
-        host,
-        port,
-        explicit_url=explicit_url,
-    ):
-        return True
-    if identity.tcp_alive(host, port):
-        return False
-    return bool(
-        spawning.spawn_and_wait(host, port, explicit_url)
-    )
 
 
 @dataclass
@@ -401,123 +82,26 @@ class OfflineMaintenanceFence:
     _released: bool = False
     restart_on_reopen: bool = True
     _completion: tuple[Any, Any, Path] | None = None
-    _read_window: tuple[str, int, dict] | None = None
-    _retained_daemon: _QuiescedDaemon | None = None
-    _daemon_lock_pending: bool = False
+    read_window: FrozenReadWindow = field(default_factory=FrozenReadWindow)
     # The store read behind the frozen identity. A fence recovery resumes has none.
     store_read: StoreRead | None = None
 
     def open_read_window(self, host: str, port: int, *, events, result, timeout_sec=30.0) -> dict | None:
-        """Negotiate after quiescence and fenced capture, before candidate work.
-
-        Normal updates retain a capable predecessor through entry. Every
-        authority transition closes the view and stops that exact process
-        before loading models or changing the selected installation.
-        """
-        from daecore.daemon.maintenance.events import measured_update_retry_seconds
-        from daecore.daemon.maintenance.identity import frozen_read_sources
-        from daecore.relay_support import protocol
-
+        """Offer frozen reads from the retained daemon, closing the window when none open."""
         self._assert_held()
-        if (self.manifest.operation_type != 'daecore.internal.runtime.update'
-                or self.manifest.phase is not MaintenancePhase.FENCED
-                or self.manifest.frozen_identity is None or self.manifest.recovery_lineage):
-            raise MaintenanceFenceError('only the original fenced update may negotiate frozen reads')
-        estimate = measured_update_retry_seconds(events, result)
-        if estimate is None:
+        answer = self.read_window.open(
+            host, port, config=self.config, manifest=self.manifest, intent=self.intent,
+            events=events, result=result, timeout_sec=timeout_sec,
+        )
+        if answer is None:
             self.close_read_window(timeout_sec=timeout_sec)
-            return None
-        try:
-            sources = frozen_read_sources(self.config)
-        except (OSError, RuntimeError):
-            self.close_read_window(timeout_sec=timeout_sec)
-            return None
-        if (sources['index_generation'] != self.manifest.frozen_identity.index_generation
-                or sources['config_signature'] != self.manifest.frozen_identity.config_index_signature):
-            self.close_read_window(timeout_sec=timeout_sec)
-            return None
-        binding = {
-            'version': protocol.UPDATE_WINDOW_VERSION,
-            'operation_id': self.manifest.operation_id,
-            'manifest_hash': self.manifest.manifest_hash,
-            'intent_hash': self.intent.intent_hash,
-            'correlation_id': self.intent.correlation_id,
-            'retry_after_sec': estimate,
-            'sources': sources,
-        }
-        if self._read_window is not None and self._read_window != (host, port, binding):
-            raise MaintenanceFenceError('a different frozen read negotiation is already owned')
-        self._read_window = host, port, binding
-        try:
-            answer = self._request_read_window('open', timeout_sec=timeout_sec)
-            if answer is None:  # A predecessor without this route stays offline.
-                self._read_window = None
-                return None
-            if answer.get('state') == 'closed':
-                self._read_window = None
-                return None
-            frozen = self.manifest.frozen_identity
-            if (answer.get('state') != 'open'
-                    or answer.get('snapshot_sha256') != installation_identity_sha256(frozen)
-                    or protocol.parse_time(answer.get('frozen_at')) != protocol.parse_time(frozen.captured_at)
-                    or type(answer.get('retry_after_sec')) is not int
-                    or answer['retry_after_sec'] != estimate
-                    or (answer.get('forget_at') is not None and protocol.parse_time(answer['forget_at']) is None)):
-                raise MaintenanceFenceError('Daecore returned an unbound frozen read acknowledgement')
-            return answer
-        except Exception:  # noqa: BLE001 - optional availability falls back only after proven release
-            # A response may be lost after capture. Cancellation must settle
-            # before offline fallback; a timeout is never evidence of release.
-            self.close_read_window(timeout_sec=timeout_sec)
-            return None
-
-    def _request_read_window(self, action, *, timeout_sec):
-        from urllib.error import HTTPError
-        from urllib.request import Request
-
-        from daecore.relay_support import protocol
-        from daecore.relay_support.identity import urlopen
-
-        host, port, binding = self._read_window
-        credential = _admin_credential(host, port, timeout=min(5.0, timeout_sec), attempts=3)
-        if credential is None:
-            raise MaintenanceFenceError('Daecore identity is not proven for frozen reads')
-        request = Request(
-            protocol.http_url(host, port, protocol.UPDATE_WINDOW_ROUTE),
-            data=json.dumps({**binding, 'action': action, 'timeout_sec': timeout_sec}).encode('utf-8'),
-            headers={'Content-Type': 'application/json', **credential}, method='POST')
-        try:
-            with urlopen(request, timeout=timeout_sec + 1) as response:  # noqa: S310
-                answer = json.loads(response.read(65536))
-                status = response.status
-        except HTTPError as exc:
-            if action == 'open' and exc.code == 404:
-                return None
-            raise MaintenanceFenceError('Daecore did not acknowledge frozen read release or capture') from exc
-        if (status != 200 or not isinstance(answer, dict)
-                or type(answer.get('version')) is not int
-                or answer['version'] != protocol.UPDATE_WINDOW_VERSION
-                or any(answer.get(key) != binding[key] for key in (
-                    'operation_id', 'manifest_hash', 'intent_hash', 'correlation_id'))):
-            raise MaintenanceFenceError('Daecore returned an invalid frozen read acknowledgement')
         return answer
 
     def close_read_window(self, *, timeout_sec=30.0) -> None:
         """Revoke and drain the exact pin before models, mutation or cutover."""
-        if self._read_window is not None:
-            answer = self._request_read_window('close', timeout_sec=timeout_sec)
-            if answer is None or answer.get('state') != 'closed':
-                raise MaintenanceFenceError('Daecore has not released its frozen readers')
-            self._read_window = None
-        if self._retained_daemon is not None:
-            _stop_quiesced_daemon(self._retained_daemon, self.intent)
-            self._daemon_lock_pending = True
-            self._retained_daemon = None
-        if self._daemon_lock_pending:
-            daemon_lock = _daemon_lock_context()
-            daemon_lock.__enter__()
+        daemon_lock = self.read_window.close(self.intent, timeout_sec=timeout_sec)
+        if daemon_lock is not None:
             self._daemon_lock = daemon_lock
-            self._daemon_lock_pending = False
 
     def prepare_completion(self, *, timeout_sec: float = 10.0) -> None:
         """Reserve the completion record before any operation mutation."""
@@ -885,37 +469,218 @@ def _warn(message: str, *args: Any, exc_info: bool = False) -> None:
         pass
 
 
-def _mark_entry_recovery(
-    lease: LifecycleLease,
-    manifest: MaintenanceManifest | None,
-) -> None:
-    if manifest is None or manifest.phase in {
-        MaintenancePhase.FENCED, MaintenancePhase.RECOVERY_REQUIRED,
-    }:
-        return
-    try:
-        transition_maintenance_manifest(
-            lease=lease,
-            expected_manifest_hash=manifest.manifest_hash,
-            target_phase=MaintenancePhase.RECOVERY_REQUIRED,
+class _MaintenanceEntry:
+    """One attempt to enter the fence, and the one unwind when it fails.
+
+    Each step records what it took, so the unwind undoes exactly that. An
+    unconfirmed pause clears ``clean_abort_allowed``: the records then stay
+    armed for recovery, because the daemon may still be pausing.
+    """
+
+    def __init__(
+        self, config: Any, operation_context: OperationContext, lease: LifecycleLease, *,
+        journal_kind: str, journal_id: str, timeout_sec: float, started_at: float, read_measurement: tuple | None,
+    ) -> None:
+        self.config = config
+        self.operation_context = operation_context
+        self.lease = lease
+        self.journal_kind = journal_kind
+        self.journal_id = journal_id
+        self.timeout_sec = timeout_sec
+        self.started_at = started_at
+        self.read_measurement = read_measurement
+        self.intent: MaintenanceIntent | None = None
+        self.manifest: MaintenanceManifest | None = None
+        self.daemon_lock = None
+        self.daemon_was_running = False
+        self.daemon_stopped = False
+        self.clean_abort_allowed = True
+        self.retained_daemon: QuiescedDaemon | None = None
+        self.handle: OfflineMaintenanceFence | None = None
+
+    def enter(self) -> OfflineMaintenanceFence:
+        try:
+            self._publish_records()
+            self._pause_daemon()
+            self._take_daemon_lock()
+            self._take_exclusive_admission()
+            self._seal_frozen_identity()
+            self._offer_frozen_reads()
+            return self.handle
+        except Exception as exc:
+            self._unwind(exc)
+            if isinstance(exc, MaintenanceFenceError):
+                raise
+            raise MaintenanceFenceError(
+                f"offline maintenance entry failed: {exception_text.reason(exc)}"
+            ) from exc
+
+    def _remaining(self) -> float:
+        """What is left of the caller's entry budget; it is never extended."""
+        return max(self.timeout_sec - (time.monotonic() - self.started_at), 0.0)
+
+    def _publish_records(self) -> None:
+        self.intent = begin_maintenance_intent(lease=self.lease)
+        self.daemon_was_running = daemon_service_was_running()
+        self.manifest = begin_maintenance_manifest(
+            lease=self.lease,
+            intent=self.intent,
+            operation_journal_kind=self.journal_kind,
+            operation_journal_id=self.journal_id,
+            daemon_was_running=self.daemon_was_running,
+            operation_binding=self.operation_context.policy_binding(),
         )
-    except Exception:  # noqa: BLE001 - the entry failure itself is raised; this one is logged
-        _warn('Maintenance entry failed and could not be marked for recovery', exc_info=True)
+        emit_maintenance_event(
+            "maintenance.entered",
+            operation=self.manifest.operation,
+            posture=self.manifest.posture,
+            correlation_id=self.intent.correlation_id,
+            original_owner_identity=self.manifest.original_owner_start_identity,
+        )
 
+    def _pause_daemon(self) -> None:
+        try:
+            stopped = self._stop_or_retain_daemon()
+        except SafeMaintenanceEntryError:
+            raise
+        except Exception:
+            self.clean_abort_allowed = False
+            raise
+        self.daemon_stopped = stopped.was_running and self.retained_daemon is None
+        if stopped.was_running is not self.daemon_was_running:
+            raise MaintenanceFenceError(
+                "Daecore service state changed during maintenance entry"
+            )
 
-def _abort_provisional_entry(
-    lease: LifecycleLease,
-    intent: MaintenanceIntent,
-) -> bool:
-    """Remove only exact entering records owned by the live coordinator."""
-    persisted_manifest = read_maintenance_manifest()
-    if persisted_manifest is None:
-        return clear_maintenance_intent(lease=lease)
-    return abort_maintenance_entry(
-        lease=lease,
-        expected_manifest_hash=persisted_manifest.manifest_hash,
-        expected_intent_hash=intent.intent_hash,
-    )
+    def _stop_or_retain_daemon(self) -> DaemonStopResult:
+        """Stop the daemon, or keep a capable predecessor paused for frozen reads."""
+        if self.read_measurement is None:
+            return quiesce_and_stop_daemon(self.intent, timeout_sec=self.timeout_sec)
+        self.retained_daemon = quiesce_daemon(self.intent, timeout_sec=self.timeout_sec)
+        daemon = self.retained_daemon
+        if daemon is not None and (not daemon.supports_reads or daemon.start_identity is None):
+            stopped = stop_quiesced_daemon(daemon, self.intent)
+            self.retained_daemon = None
+            return stopped
+        if daemon is not None:
+            verify_quiesced_daemon(daemon, self.intent)
+        return DaemonStopResult(daemon is not None, 'retained for frozen reads')
+
+    def _take_daemon_lock(self) -> None:
+        if self.retained_daemon is None:
+            self.daemon_lock = daemon_lock_context()
+            self.daemon_lock.__enter__()
+
+    def _take_exclusive_admission(self) -> None:
+        # Spend only what remains of the caller's entry budget. If daemon
+        # quiescence consumed it, fail cleanly instead of silently extending
+        # an explicit timeout while waiting for live CLI holders.
+        if not self.operation_context.acquire_exclusive_admission(timeout_sec=self._remaining()):
+            raise SafeMaintenanceEntryError(
+                "active installation operations did not release admission"
+            )
+
+    def _seal_frozen_identity(self) -> None:
+        identity, store_read = capture_held_identity(self.config)
+        self.handle = OfflineMaintenanceFence(
+            config=self.config, lease=self.lease, intent=self.intent, manifest=self.manifest,
+            operation_context=self.operation_context, daemon_was_running=self.manifest.daemon_was_running,
+            _daemon_lock=self.daemon_lock,
+            read_window=FrozenReadWindow(self.retained_daemon),
+            store_read=store_read,
+        )
+        self.handle.prepare_completion(timeout_sec=self._remaining())
+        self.manifest = transition_maintenance_manifest(
+            lease=self.lease,
+            expected_manifest_hash=self.manifest.manifest_hash,
+            target_phase=MaintenancePhase.FENCED,
+            installation_identity=identity,
+        )
+        self.operation_context._set_offline_phase(self.manifest.phase.value)
+        emit_maintenance_event(
+            "maintenance.fenced",
+            operation=self.manifest.operation,
+            posture=self.manifest.posture,
+            correlation_id=self.intent.correlation_id,
+            frozen_identity_digest=installation_identity_sha256(identity),
+        )
+        self.handle.manifest = self.manifest
+
+    def _offer_frozen_reads(self) -> None:
+        if self.retained_daemon is not None:
+            events, result = self.read_measurement
+            self.handle.open_read_window(self.retained_daemon.host, self.retained_daemon.port,
+                                         events=events, result=result, timeout_sec=self.timeout_sec)
+
+    def _unwind(self, exc: Exception) -> None:
+        """Clear the entry if that is proven safe, else leave it for recovery; then release every control."""
+        if self.handle is not None:
+            self.handle._close_completion()
+        clean_abort = self._abort_records()
+        if not clean_abort:
+            self._mark_for_recovery()
+        self.operation_context.release_admission_lease()
+        if self.daemon_lock is not None:
+            self.daemon_lock.__exit__(None, None, None)
+        self.lease.release()
+        if clean_abort:
+            self._restore_service(exc)
+
+    def _abort_records(self) -> bool:
+        """Remove only exact entering records owned by the live coordinator."""
+        if not self.clean_abort_allowed or self.intent is None:
+            return False
+        try:
+            daemon = self.retained_daemon
+            if daemon is not None and not request_daemon_reopen(daemon.host, daemon.port, self.intent):
+                return False
+            persisted_manifest = read_maintenance_manifest()
+            if persisted_manifest is None:
+                return clear_maintenance_intent(lease=self.lease)
+            return abort_maintenance_entry(
+                lease=self.lease,
+                expected_manifest_hash=persisted_manifest.manifest_hash,
+                expected_intent_hash=self.intent.intent_hash,
+            )
+        except Exception:  # noqa: BLE001 - an unproven abort falls back to marking recovery
+            return False
+
+    def _mark_for_recovery(self) -> None:
+        manifest = self.manifest
+        if manifest is None or manifest.phase in {
+            MaintenancePhase.FENCED, MaintenancePhase.RECOVERY_REQUIRED,
+        }:
+            return
+        try:
+            transition_maintenance_manifest(
+                lease=self.lease,
+                expected_manifest_hash=manifest.manifest_hash,
+                target_phase=MaintenancePhase.RECOVERY_REQUIRED,
+            )
+        except Exception:  # noqa: BLE001 - the entry failure itself is raised; this one is logged
+            _warn('Maintenance entry failed and could not be marked for recovery', exc_info=True)
+
+    def _restore_service(self, exc: Exception) -> None:
+        """Bring back a daemon this entry stopped, then report the safe abort."""
+        if (
+            self.daemon_stopped
+            and self.daemon_was_running
+            and not self.intent.preexisting_user_disabled
+            and not restart_daemon()
+        ):
+            from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+
+            if user_disabled_spawn_refusal() is None:
+                raise MaintenanceFenceError(
+                    "maintenance entry aborted safely, but the prior Daecore service did not restart"
+                ) from exc
+        emit_maintenance_event(
+            "maintenance.entry_aborted",
+            "warn",
+            operation=self.intent.operation,
+            correlation_id=self.intent.correlation_id,
+            reason=exception_text.reason(exc),
+        )
 
 
 def enter_offline_maintenance(
@@ -952,144 +717,14 @@ def enter_offline_maintenance(
         raise MaintenanceFenceError(
             f"{operation} is blocked by {owner}; retry after it completes"
         )
-    lease = attempt.lease
-    intent: MaintenanceIntent | None = None
-    manifest: MaintenanceManifest | None = None
-    daemon_lock = None
-    daemon_was_running = False
-    daemon_stopped = False
-    clean_abort_allowed = True
-    handle = None
-    retained_daemon = None
-    try:
-        intent = begin_maintenance_intent(lease=lease)
-        daemon_was_running = _daemon_service_was_running()
-        manifest = begin_maintenance_manifest(
-            lease=lease,
-            intent=intent,
-            operation_journal_kind=operation_journal_kind,
-            operation_journal_id=operation_journal_id,
-            daemon_was_running=daemon_was_running,
-            operation_binding=operation_context.policy_binding(),
-        )
-        emit_maintenance_event(
-            "maintenance.entered",
-            operation=manifest.operation,
-            posture=manifest.posture,
-            correlation_id=intent.correlation_id,
-            original_owner_identity=manifest.original_owner_start_identity,
-        )
-        try:
-            if update_read_measurement is not None:
-                retained_daemon = _quiesce_daemon(intent, timeout_sec=timeout_sec)
-                if retained_daemon is not None and (
-                        not retained_daemon.supports_reads or retained_daemon.start_identity is None):
-                    stopped = _stop_quiesced_daemon(retained_daemon, intent)
-                    retained_daemon = None
-                else:
-                    if retained_daemon is not None:
-                        _verify_quiesced_daemon(retained_daemon, intent)
-                    stopped = DaemonStopResult(retained_daemon is not None, 'retained for frozen reads')
-            else:
-                stopped = quiesce_and_stop_daemon(intent, timeout_sec=timeout_sec)
-        except _SafeMaintenanceEntryError:
-            raise
-        except Exception:
-            clean_abort_allowed = False
-            raise
-        daemon_stopped = stopped.was_running and retained_daemon is None
-        if stopped.was_running is not daemon_was_running:
-            raise MaintenanceFenceError(
-                "Daecore service state changed during maintenance entry"
-            )
-        if retained_daemon is None:
-            daemon_lock = _daemon_lock_context()
-            daemon_lock.__enter__()
-        # Spend only what remains of the caller's entry budget. If daemon
-        # quiescence consumed it, fail cleanly instead of silently extending
-        # an explicit timeout while waiting for live CLI holders.
-        if not operation_context.acquire_exclusive_admission(
-            timeout_sec=max(timeout_sec - (time.monotonic() - started_at), 0.0),
-        ):
-            raise _SafeMaintenanceEntryError(
-                "active installation operations did not release admission"
-            )
-        identity, store_read = capture_held_identity(config)
-        handle = OfflineMaintenanceFence(
-            config=config, lease=lease, intent=intent, manifest=manifest,
-            operation_context=operation_context, daemon_was_running=manifest.daemon_was_running,
-            _daemon_lock=daemon_lock,
-            _retained_daemon=retained_daemon,
-            store_read=store_read,
-        )
-        handle.prepare_completion(timeout_sec=max(0.0, timeout_sec - (time.monotonic() - started_at)))
-        manifest = transition_maintenance_manifest(
-            lease=lease,
-            expected_manifest_hash=manifest.manifest_hash,
-            target_phase=MaintenancePhase.FENCED,
-            installation_identity=identity,
-        )
-        operation_context._set_offline_phase(manifest.phase.value)
-        emit_maintenance_event(
-            "maintenance.fenced",
-            operation=manifest.operation,
-            posture=manifest.posture,
-            correlation_id=intent.correlation_id,
-            frozen_identity_digest=installation_identity_sha256(identity),
-        )
-        handle.manifest = manifest
-        if retained_daemon is not None:
-            events, result = update_read_measurement
-            opened = handle.open_read_window(retained_daemon.host, retained_daemon.port,
-                                            events=events, result=result, timeout_sec=timeout_sec)
-            if opened is None:
-                handle.close_read_window(timeout_sec=timeout_sec)
-        return handle
-    except Exception as exc:
-        if handle is not None:
-            handle._close_completion()
-        clean_abort = False
-        if clean_abort_allowed and intent is not None:
-            try:
-                reopened = (retained_daemon is None or _request_daemon_reopen(
-                    retained_daemon.host, retained_daemon.port, intent))
-                if reopened:
-                    clean_abort = _abort_provisional_entry(lease, intent)
-            except Exception:  # noqa: BLE001 - an unproven abort falls back to marking recovery
-                clean_abort = False
-        if not clean_abort:
-            _mark_entry_recovery(lease, manifest)
-        operation_context.release_admission_lease()
-        if daemon_lock is not None:
-            daemon_lock.__exit__(None, None, None)
-        lease.release()
-        if (
-            clean_abort
-            and daemon_stopped
-            and daemon_was_running
-            and intent is not None
-            and not intent.preexisting_user_disabled
-            and not restart_daemon()
-        ):
-            from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
-
-            if user_disabled_spawn_refusal() is None:
-                raise MaintenanceFenceError(
-                    "maintenance entry aborted safely, but the prior Daecore service did not restart"
-                ) from exc
-        if clean_abort and intent is not None:
-            emit_maintenance_event(
-                "maintenance.entry_aborted",
-                "warn",
-                operation=intent.operation,
-                correlation_id=intent.correlation_id,
-                reason=exception_text.reason(exc),
-            )
-        if isinstance(exc, MaintenanceFenceError):
-            raise
-        raise MaintenanceFenceError(
-            f"offline maintenance entry failed: {exception_text.reason(exc)}"
-        ) from exc
+    return _MaintenanceEntry(
+        config, operation_context, attempt.lease,
+        journal_kind=operation_journal_kind,
+        journal_id=operation_journal_id,
+        timeout_sec=timeout_sec,
+        started_at=started_at,
+        read_measurement=update_read_measurement,
+    ).enter()
 
 
 def _finish_verified_maintenance(fence: OfflineMaintenanceFence) -> None:

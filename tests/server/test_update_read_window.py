@@ -333,12 +333,12 @@ def test_close_waits_for_the_actual_http_reply_to_finish(window):
             assert entered.wait(3)
             with pytest.raises(fence.MaintenanceFenceError, match='did not acknowledge'):
                 window.owner.close_read_window(timeout_sec=.05)
-            assert window.owner._read_window is not None
+            assert window.owner.read_window.pinned
         finally:
             release.set()
         running.result(timeout=4)
     window.owner.close_read_window(timeout_sec=1)
-    assert window.owner._read_window is None
+    assert not window.owner.read_window.pinned
     assert messages[-1]['type'] == 'http.response.body' and not messages[-1].get('more_body')
 
 

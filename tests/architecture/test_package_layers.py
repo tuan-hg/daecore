@@ -27,6 +27,7 @@ switching, and the version helpers; the maintenance records, runtime
 custody and the uninstall transaction, whose loops stay inside them; the runtime
 switch steps, what a runtime change must leave selected, the update's staging,
 status and the spawn guard; process control;
+the client that asks the daemon to pause; the frozen read window over it;
 the maintenance drivers above it (the fence, recovery, quiescence, and the
 home-relocation and offline-refresh recovery adapters); background labeling; the update transaction; the flows that start it, activation and automatic recovery;
 and the retrieval client, which demand-starts the daemon. The daemon's services
@@ -78,6 +79,8 @@ LAYERS = {
             'daecore.daemon.spawning',
             'daecore.daemon.trust',
         ),
+        'maintenance_client': ('daecore.daemon.maintenance_client',),
+        'frozen_reads': ('daecore.daemon.frozen_read_window',),
         'maintenance': (
             'daecore.daemon.fence',
             'daecore.daemon.quiescence',
