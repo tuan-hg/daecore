@@ -30,7 +30,7 @@ def install_json_transport(monkeypatch, respond):
     monkeypatch.setattr(identity, "credential_header", lambda *_a, **_k: {})
     monkeypatch.setattr(identity, "acquire_ticket_detail", lambda *_a, **_k: ("fixture-ticket", None))
 
-    def open_request(request, *, timeout, certificate=None, before_send=None):
+    def open_request(request, *, timeout, certificate=None, before_send=None, cancellation=None):
         if before_send is not None:
             request.data = before_send()
         payload = json.loads(request.data) if request.data else {}

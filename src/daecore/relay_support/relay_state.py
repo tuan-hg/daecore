@@ -8,7 +8,7 @@ from collections import namedtuple
 from concurrent.futures import Future
 from contextlib import contextmanager
 
-from daecore.relay_support import http_transport, identity, jsonrpc, protocol, startup
+from daecore.relay_support import http_transport, identity, jsonrpc, pinned_http, protocol, startup
 
 
 class RelayEndpoint(namedtuple('RelayEndpoint', 'url host port spawn_timeout allow_spawn')):
@@ -43,6 +43,7 @@ class _RelayAttempt:
         self.never_sent = False
         self.replayed = False
         self.outage_sequence = 0
+        self.cancellation = pinned_http.Cancellation()
 
     def remaining(self):
         remaining = self.deadline - time.monotonic()
@@ -136,11 +137,13 @@ class _RelayState:
         return None
 
     def live(self, attempt):
-        return self.pending.get(jsonrpc._frame_id(attempt.frame)) is attempt
+        return self.pending.get(jsonrpc._frame_id(attempt.frame)) is attempt and not attempt.cancellation.requested
 
     def attempt(self, frame):
         value = self.pending.get(jsonrpc._frame_id(frame))
-        return value if value is not None and value.frame is frame else None
+        if value is None or value.frame is not frame or value.cancellation.requested:
+            return None
+        return value
 
     def notice_generation(self, generation, *, recovered=False):
         if generation is None and not recovered:
@@ -229,6 +232,22 @@ class _RelayState:
     def settle(self, request_id) -> None:
         """Drop a pending request once its response reached the host."""
         if request_id is not None:
+            self.pending.pop(request_id, None)
+
+    def cancel(self, request_id) -> None:
+        """Give up a request the host cancelled: nothing answers it, and its connection closes.
+
+        Close first, without the lock: taking or leaving it can wait on a write
+        the host has blocked, and only the reader, this thread, admits requests.
+        A cancelled attempt reads as gone, so its own cut is never an outage.
+        """
+        if type(request_id) not in (str, int):
+            return
+        attempt = self.pending.get(request_id)
+        if attempt is None:
+            return
+        attempt.cancellation.request()
+        with self.locked():
             self.pending.pop(request_id, None)
 
     @staticmethod

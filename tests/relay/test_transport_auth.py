@@ -80,7 +80,7 @@ class _FakeDaemon:
         self.content_bytes = 0
         self.on_frame = lambda ticket: _ok_frame(5)
 
-    def __call__(self, request: urllib.request.Request, timeout=None, *, certificate=None, before_send=None, on_connect=None):
+    def __call__(self, request: urllib.request.Request, timeout=None, *, certificate=None, cancellation=None, before_send=None, on_connect=None):
         if before_send is not None:
             request.data = before_send()
         if request.selector.endswith(self.relay.ATTACH_ROUTE_CHALLENGE):

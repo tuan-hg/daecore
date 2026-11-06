@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: cancelling a tool call now stops it (2026-11-05).** When a host cancels a
+  call, the relay answers nothing and closes that call's connection, so its slot comes
+  back at once. A call still waiting for readiness never runs. One already running
+  finishes, because a running tool cannot be stopped from outside, but its reply is
+  discarded and a cancelled recall earns no credit.
 - **Fixed: hosts see Daecore's real version (2026-11-05).** The MCP server reported an
   empty version, so a host's server list showed none. It now reports the installed
   version. A handshake that names no protocol version is answered with 2025-11-25,

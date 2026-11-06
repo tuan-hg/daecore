@@ -194,7 +194,7 @@ def endpoint_identity(host: str, port: int, *, pidfile=None) -> tuple[str, str]:
 
 
 
-def urlopen(request, timeout=None, *, certificate=None, before_send=None, on_connect=None):
+def urlopen(request, timeout=None, *, certificate=None, before_send=None, on_connect=None, cancellation=None):
     """Open pinned TLS with one deadline through headers and body consumption."""
     from urllib.parse import urlparse
 
@@ -204,7 +204,10 @@ def urlopen(request, timeout=None, *, certificate=None, before_send=None, on_con
         raise OSError('local daemon traffic requires pinned HTTPS')
     host, port = protocol.parse_host_port(url)
     context = tls_client_context(certificate if certificate is not None else endpoint_certificate(host, port))
-    return pinned_http.HttpAttempt(deadline, on_connect).open(request, timeout, context, before_send)
+    attempt = pinned_http.HttpAttempt(deadline, on_connect)
+    if cancellation is not None:
+        cancellation.bind(attempt)
+    return attempt.open(request, timeout, context, before_send)
 
 
 def _build_request(url: str, *, data=None, headers=None, method=None):

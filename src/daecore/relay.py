@@ -2303,6 +2303,29 @@ class _AddressResolution:
         return self.result[0]
 
 
+class Cancellation:
+    """Let the stdin reader close whichever connection a request owns, now or once it opens."""
+
+    def __init__(self):
+        self.gate = threading.Lock()
+        self.requested = False
+        self.attempt = None
+
+    def bind(self, attempt):
+        with self.gate:
+            self.attempt = attempt
+            requested = self.requested
+        if requested:
+            attempt.cancel()
+
+    def request(self):
+        with self.gate:
+            self.requested = True
+            attempt = self.attempt
+        if attempt is not None:
+            attempt.cancel()
+
+
 class HttpAttempt:
     """Own one connection's deadline and socket through response consumption.
 
@@ -2317,12 +2340,20 @@ class HttpAttempt:
         self.gate = threading.Lock()
         self.active_socket = None
         self.finished = False
+        self.cancelled = False
         self.timer = (None if self.deadline is None else
                       threading.Timer(max(0., self.deadline - time.monotonic()), self.expire))
 
     def check(self):
+        if self.cancelled:
+            raise ConnectionAbortedError('the host cancelled this request')
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise TimeoutError('daemon HTTP deadline expired')
+
+    def cancel(self):
+        # Sticky: closing one socket alone would let connection setup try the next address.
+        self.cancelled = True
+        self.expire()
 
     def expire(self):
         import socket
@@ -2888,7 +2919,7 @@ def endpoint_identity(host: str, port: int, *, pidfile=None) -> tuple[str, str]:
 
 
 
-def urlopen(request, timeout=None, *, certificate=None, before_send=None, on_connect=None):
+def urlopen(request, timeout=None, *, certificate=None, before_send=None, on_connect=None, cancellation=None):
     """Open pinned TLS with one deadline through headers and body consumption."""
     from urllib.parse import urlparse
 
@@ -2898,7 +2929,10 @@ def urlopen(request, timeout=None, *, certificate=None, before_send=None, on_con
         raise OSError('local daemon traffic requires pinned HTTPS')
     host, port = parse_host_port(url)
     context = tls_client_context(certificate if certificate is not None else endpoint_certificate(host, port))
-    return HttpAttempt(deadline, on_connect).open(request, timeout, context, before_send)
+    attempt = HttpAttempt(deadline, on_connect)
+    if cancellation is not None:
+        cancellation.bind(attempt)
+    return attempt.open(request, timeout, context, before_send)
 
 
 def _build_request(url: str, *, data=None, headers=None, method=None):
@@ -6187,13 +6221,14 @@ class _Exchange:
     secret the daemon's own refusal is the answer.
     """
 
-    def __init__(self, url, host, port, payload, *, timeout, generation, execution_deadline):
+    def __init__(self, url, host, port, payload, *, timeout, generation, execution_deadline, cancellation):
         self.url = url
         self.host = host
         self.port = port
         self.payload = payload
         self.generation = generation
         self.execution_deadline = execution_deadline
+        self.cancellation = cancellation
         self.deadline = time.monotonic() + timeout
 
     def deliver(self, *, explicit: bool) -> list[dict]:
@@ -6268,6 +6303,8 @@ class _Exchange:
         self._check_generation()
         kwargs = ({'prepare_body': self._prepare_body}
                   if self.execution_deadline is not None or self.generation is not None else {})
+        if self.cancellation is not None:
+            kwargs['cancellation'] = self.cancellation
         return _post_jsonrpc_once(self.url, self.payload, timeout=self._remaining(), headers=headers, **kwargs)
 
     def _prepare_body(self) -> bytes:
@@ -6293,6 +6330,7 @@ def post_jsonrpc(
     explicit: bool | None = None,
     generation=None,
     execution_deadline: float | None = None,
+    cancellation=None,
 ) -> list[dict]:
     """POST one JSON-RPC frame carrying a per-frame ticket for this run's secret.
 
@@ -6325,6 +6363,7 @@ def post_jsonrpc(
         explicit = url in _EXPLICIT_URLS
     exchange = _Exchange(
         url, host, port, payload, timeout=timeout, generation=generation, execution_deadline=execution_deadline,
+        cancellation=cancellation,
     )
     return exchange.deliver(explicit=explicit)
 
@@ -6415,6 +6454,7 @@ def _post_jsonrpc_once(
     timeout: float,
     headers: dict,
     prepare_body=None,
+    cancellation=None,
 ) -> list[dict]:
     """POST one JSON-RPC frame; return the daemon's response frames.
 
@@ -6434,6 +6474,8 @@ def _post_jsonrpc_once(
     data = json.dumps(payload).encode("utf-8")
     request = _build_request(url, data=data, headers=headers, method="POST")
     kwargs = {'before_send': prepare_body} if prepare_body is not None else {}
+    if cancellation is not None:
+        kwargs['cancellation'] = cancellation
     try:
         with urlopen(request, timeout=timeout, **kwargs) as response:  # noqa: S310 - localhost daemon
             status = response.status
@@ -6754,6 +6796,14 @@ def _is_notification(frame: dict) -> bool:
     return _frame_method(frame) is not None and _frame_id(frame) is None
 
 
+def _cancelled_request(frame: dict):
+    """The request a host's cancellation names, or ``None`` for any other frame."""
+    if _frame_method(frame) != "notifications/cancelled" or not _is_notification(frame):
+        return None
+    params = frame.get("params")
+    return params.get("requestId") if isinstance(params, dict) else None
+
+
 def _retry_me_error(request_id, message: str | None = None) -> dict:
     """A JSON-RPC error telling the host to retry a write that a daemon swap
     left unconfirmed, or to enable an installation deliberately disabled.
@@ -6899,6 +6949,7 @@ class _RelayAttempt:
         self.never_sent = False
         self.replayed = False
         self.outage_sequence = 0
+        self.cancellation = Cancellation()
 
     def remaining(self):
         remaining = self.deadline - time.monotonic()
@@ -6992,11 +7043,13 @@ class _RelayState:
         return None
 
     def live(self, attempt):
-        return self.pending.get(_frame_id(attempt.frame)) is attempt
+        return self.pending.get(_frame_id(attempt.frame)) is attempt and not attempt.cancellation.requested
 
     def attempt(self, frame):
         value = self.pending.get(_frame_id(frame))
-        return value if value is not None and value.frame is frame else None
+        if value is None or value.frame is not frame or value.cancellation.requested:
+            return None
+        return value
 
     def notice_generation(self, generation, *, recovered=False):
         if generation is None and not recovered:
@@ -7085,6 +7138,22 @@ class _RelayState:
     def settle(self, request_id) -> None:
         """Drop a pending request once its response reached the host."""
         if request_id is not None:
+            self.pending.pop(request_id, None)
+
+    def cancel(self, request_id) -> None:
+        """Give up a request the host cancelled: nothing answers it, and its connection closes.
+
+        Close first, without the lock: taking or leaving it can wait on a write
+        the host has blocked, and only the reader, this thread, admits requests.
+        A cancelled attempt reads as gone, so its own cut is never an outage.
+        """
+        if type(request_id) not in (str, int):
+            return
+        attempt = self.pending.get(request_id)
+        if attempt is None:
+            return
+        attempt.cancellation.request()
+        with self.locked():
             self.pending.pop(request_id, None)
 
     @staticmethod
@@ -7463,6 +7532,7 @@ def _post_attempt(frame, state) -> bool:
     kwargs = {'generation': generation} if generation is not None else {}
     if _frame_method(frame) == 'tools/call':
         kwargs['execution_deadline'] = attempt.execution_deadline
+        kwargs['cancellation'] = attempt.cancellation
     try:
         frames = post_jsonrpc(url, frame, timeout=timeout, **kwargs)
     except _EndpointChanged as exc:
@@ -7678,8 +7748,11 @@ def _recover_unreachable_daemon(frame, state, *, never_sent=False, draining=Fals
 # finish out of order afterwards. One state owner coordinates daemon generations
 # and reconnects; no network operation holds its lock. Each pending request owns
 # its original timeout and identity, so a late reply cannot settle a reused id.
-# Notifications remain ordered input and are dropped. In particular cancellation
-# cannot stop a synchronous daemon tool; it does not invent that guarantee here.
+# Notifications remain ordered input and are dropped, except a cancellation.
+# That settles its request without a reply and closes the connection carrying a
+# tool call. Closing is how the sessionless protocol cancels: the daemon then
+# stops a call still waiting to run and discards the reply of one already running,
+# whose body finishes because a synchronous tool cannot be stopped from outside.
 # --------------------------------------------------------------------------- #
 
 
@@ -7832,9 +7905,10 @@ def _pump_frames(in_stream, state, timeout: float) -> None:
     ) as senders:
         admission = _Admission(state, senders, timeout)
         for frame in _relay_frames(in_stream):
-            if not _is_request(frame) or type(_frame_id(frame)) not in (str, int):
-                continue  # Notifications, including cancellation, have no daemon action.
-            admission.admit(frame)
+            if _is_request(frame) and type(_frame_id(frame)) in (str, int):
+                admission.admit(frame)
+            else:
+                state.cancel(_cancelled_request(frame))
 
 
 def run_relay(

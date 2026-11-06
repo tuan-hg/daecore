@@ -177,13 +177,14 @@ class _Exchange:
     secret the daemon's own refusal is the answer.
     """
 
-    def __init__(self, url, host, port, payload, *, timeout, generation, execution_deadline):
+    def __init__(self, url, host, port, payload, *, timeout, generation, execution_deadline, cancellation):
         self.url = url
         self.host = host
         self.port = port
         self.payload = payload
         self.generation = generation
         self.execution_deadline = execution_deadline
+        self.cancellation = cancellation
         self.deadline = time.monotonic() + timeout
 
     def deliver(self, *, explicit: bool) -> list[dict]:
@@ -258,6 +259,8 @@ class _Exchange:
         self._check_generation()
         kwargs = ({'prepare_body': self._prepare_body}
                   if self.execution_deadline is not None or self.generation is not None else {})
+        if self.cancellation is not None:
+            kwargs['cancellation'] = self.cancellation
         return _post_jsonrpc_once(self.url, self.payload, timeout=self._remaining(), headers=headers, **kwargs)
 
     def _prepare_body(self) -> bytes:
@@ -283,6 +286,7 @@ def post_jsonrpc(
     explicit: bool | None = None,
     generation=None,
     execution_deadline: float | None = None,
+    cancellation=None,
 ) -> list[dict]:
     """POST one JSON-RPC frame carrying a per-frame ticket for this run's secret.
 
@@ -315,6 +319,7 @@ def post_jsonrpc(
         explicit = url in _EXPLICIT_URLS
     exchange = _Exchange(
         url, host, port, payload, timeout=timeout, generation=generation, execution_deadline=execution_deadline,
+        cancellation=cancellation,
     )
     return exchange.deliver(explicit=explicit)
 
@@ -405,6 +410,7 @@ def _post_jsonrpc_once(
     timeout: float,
     headers: dict,
     prepare_body=None,
+    cancellation=None,
 ) -> list[dict]:
     """POST one JSON-RPC frame; return the daemon's response frames.
 
@@ -424,6 +430,8 @@ def _post_jsonrpc_once(
     data = json.dumps(payload).encode("utf-8")
     request = identity._build_request(url, data=data, headers=headers, method="POST")
     kwargs = {'before_send': prepare_body} if prepare_body is not None else {}
+    if cancellation is not None:
+        kwargs['cancellation'] = cancellation
     try:
         with identity.urlopen(request, timeout=timeout, **kwargs) as response:  # noqa: S310 - localhost daemon
             status = response.status

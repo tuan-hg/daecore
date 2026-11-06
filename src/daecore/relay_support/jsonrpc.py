@@ -39,6 +39,14 @@ def _is_notification(frame: dict) -> bool:
     return _frame_method(frame) is not None and _frame_id(frame) is None
 
 
+def _cancelled_request(frame: dict):
+    """The request a host's cancellation names, or ``None`` for any other frame."""
+    if _frame_method(frame) != "notifications/cancelled" or not _is_notification(frame):
+        return None
+    params = frame.get("params")
+    return params.get("requestId") if isinstance(params, dict) else None
+
+
 def _retry_me_error(request_id, message: str | None = None) -> dict:
     """A JSON-RPC error telling the host to retry a write that a daemon swap
     left unconfirmed, or to enable an installation deliberately disabled.

@@ -67,6 +67,29 @@ class _AddressResolution:
         return self.result[0]
 
 
+class Cancellation:
+    """Let the stdin reader close whichever connection a request owns, now or once it opens."""
+
+    def __init__(self):
+        self.gate = threading.Lock()
+        self.requested = False
+        self.attempt = None
+
+    def bind(self, attempt):
+        with self.gate:
+            self.attempt = attempt
+            requested = self.requested
+        if requested:
+            attempt.cancel()
+
+    def request(self):
+        with self.gate:
+            self.requested = True
+            attempt = self.attempt
+        if attempt is not None:
+            attempt.cancel()
+
+
 class HttpAttempt:
     """Own one connection's deadline and socket through response consumption.
 
@@ -81,12 +104,20 @@ class HttpAttempt:
         self.gate = threading.Lock()
         self.active_socket = None
         self.finished = False
+        self.cancelled = False
         self.timer = (None if self.deadline is None else
                       threading.Timer(max(0., self.deadline - time.monotonic()), self.expire))
 
     def check(self):
+        if self.cancelled:
+            raise ConnectionAbortedError('the host cancelled this request')
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise TimeoutError('daemon HTTP deadline expired')
+
+    def cancel(self):
+        # Sticky: closing one socket alone would let connection setup try the next address.
+        self.cancelled = True
+        self.expire()
 
     def expire(self):
         import socket

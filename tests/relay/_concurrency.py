@@ -12,6 +12,10 @@ def request(rid, method='tools/call'):
     return {'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': {'name': 'health'}}
 
 
+def cancelled(rid):
+    return {'jsonrpc': '2.0', 'method': 'notifications/cancelled', 'params': {'requestId': rid}}
+
+
 class Host:
     def __init__(self):
         self.input = queue.Queue()

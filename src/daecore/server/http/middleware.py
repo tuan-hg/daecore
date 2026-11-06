@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from daecore import read_posture
 from daecore._exclusive_lock import LockFault
@@ -21,6 +21,40 @@ from daecore.relay_support.protocol import (
     UPDATE_WINDOW_VERSION,
 )
 from daecore.server import attachments as server_attachments
+
+
+class ClientLeftASGI:
+    """Close a request whose client left before any response began.
+
+    Leaving is how a client cancels: the SDK ends the request in silence, and
+    BaseHTTPMiddleware reports silence as an application error. This answers
+    for the SDK, inside the drain gate, with a status nobody is left to read.
+    Silence from a client that stayed remains that error.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get('type') != 'http':
+            await self.app(scope, receive, send)
+            return
+        client_left = response_began = False
+
+        async def watched_receive():
+            nonlocal client_left
+            message = await receive()
+            client_left = client_left or message.get('type') == 'http.disconnect'
+            return message
+
+        async def watched_send(message):
+            nonlocal response_began
+            response_began = response_began or message.get('type') == 'http.response.start'
+            await send(message)
+
+        await self.app(scope, watched_receive, watched_send)
+        if client_left and not response_began:
+            await Response(status_code=499)(scope, receive, send)
 
 
 class DrainGateMiddleware(BaseHTTPMiddleware):

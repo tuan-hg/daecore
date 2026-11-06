@@ -60,8 +60,11 @@ request waits for capacity. Initialize is an ordered barrier, and replies may
 finish out of order afterwards. One state owner coordinates daemon generations
 and reconnects; no network operation holds its lock. Each pending request owns
 its original timeout and identity, so a late reply cannot settle a reused id.
-Notifications remain ordered input and are dropped. In particular cancellation
-cannot stop a synchronous daemon tool; it does not invent that guarantee here.
+Notifications remain ordered input and are dropped, except a cancellation.
+That settles its request without a reply and closes the connection carrying a
+tool call. Closing is how the sessionless protocol cancels: the daemon then
+stops a call still waiting to run and discards the reply of one already running,
+whose body finishes because a synchronous tool cannot be stopped from outside.
 """
 from __future__ import annotations
 
@@ -236,9 +239,10 @@ def _pump_frames(in_stream, state, timeout: float) -> None:
     ) as senders:
         admission = _Admission(state, senders, timeout)
         for frame in jsonrpc._relay_frames(in_stream):
-            if not jsonrpc._is_request(frame) or type(jsonrpc._frame_id(frame)) not in (str, int):
-                continue  # Notifications, including cancellation, have no daemon action.
-            admission.admit(frame)
+            if jsonrpc._is_request(frame) and type(jsonrpc._frame_id(frame)) in (str, int):
+                admission.admit(frame)
+            else:
+                state.cancel(jsonrpc._cancelled_request(frame))
 
 
 def run_relay(

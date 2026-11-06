@@ -26,11 +26,12 @@ def wrap_http_app(app):
     from starlette.routing import Route
 
     from daecore.server.http import admin, retrieval, routes
-    from daecore.server.http.middleware import DrainGateMiddleware, RequestSpanASGI
+    from daecore.server.http.middleware import ClientLeftASGI, DrainGateMiddleware, RequestSpanASGI
 
     maintenance_cache = server_http_admission.MaintenanceAdmissionCache(
         server_maintenance.maintenance_admission_refusal,
     )
+    app.add_middleware(ClientLeftASGI)
     app.add_middleware(DrainGateMiddleware, maintenance_cache=maintenance_cache)
     table = (
         (ATTACH_ROUTE_ACQUIRE, routes.attach_acquire, 'POST'),

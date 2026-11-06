@@ -94,6 +94,7 @@ def _post_attempt(frame, state) -> bool:
     kwargs = {'generation': generation} if generation is not None else {}
     if jsonrpc._frame_method(frame) == 'tools/call':
         kwargs['execution_deadline'] = attempt.execution_deadline
+        kwargs['cancellation'] = attempt.cancellation
     try:
         frames = http_transport.post_jsonrpc(url, frame, timeout=timeout, **kwargs)
     except http_transport._EndpointChanged as exc:

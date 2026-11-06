@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.relay._attachment_support import TicketVerifier, current_pidfile_document, write_pidfile
-from tests.relay._concurrency import answer, pump, request
+from tests.relay._concurrency import answer, cancelled, pump, request
 from tests.relay._support import DISCOVER_RESULT, load_relay, run_http_server, stub_reachable_daemon
 
 
@@ -52,7 +52,7 @@ def test_eight_posts_overlap_ninth_waits_and_replies_correlate(monkeypatch):
     assert [f['id'] for f in host.replies] == [0, 8, 9, 7, 6, 5, 4, 3, 2, 1]
 
 
-def test_initialize_is_a_barrier_and_cancellation_is_read_without_stopping_work():
+def test_initialize_is_an_ordered_barrier():
     relay = load_relay()
     discovering = threading.Event()
     discovered = threading.Event()
@@ -78,11 +78,6 @@ def test_initialize_is_a_barrier_and_cancellation_is_read_without_stopping_work(
             discovered.set()
             assert called.wait(3)
             assert host.replies[0]['id'] == 0
-            cancel = {'jsonrpc': '2.0', 'method': 'notifications/cancelled',
-                      'params': {'requestId': 1}}
-            host.send(cancel)
-            host.wait(lambda: cancel in host.consumed)
-            assert len(host.replies) == 1
             release.set()
             assert 'result' in host.reply(1)
         finally:
@@ -288,13 +283,8 @@ def test_expiring_discovery_leader_does_not_expire_its_later_peer():
     assert posted == [(2, 0.5), (3, 2.0)]
 
 
-def test_eight_calls_cross_real_pinned_http_with_independent_tickets(monkeypatch, tmp_path):
-    relay = load_relay()
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    tickets = TicketVerifier('concurrent-secret')
-    calls = []
-    changed = threading.Condition()
-    release = threading.Event()
+def _pinned_daemon(relay, tickets, on_call):
+    """A daemon stand-in that proves its ticket, answers discovery and hands each call to ``on_call``."""
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -323,13 +313,27 @@ def test_eight_calls_cross_real_pinned_http_with_independent_tickets(monkeypatch
             if frame['method'] == 'server/discover':
                 self.reply(200, answer(frame, DISCOVER_RESULT)[0])
                 return
-            with changed:
-                calls.append(frame['id'])
-                changed.notify_all()
-            assert release.wait(30)
-            self.reply(200, answer(frame)[0])
+            on_call(self, frame)
 
-    with run_http_server(Handler) as (address, port):
+    return Handler
+
+
+def test_eight_calls_cross_real_pinned_http_with_independent_tickets(monkeypatch, tmp_path):
+    relay = load_relay()
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    tickets = TicketVerifier('concurrent-secret')
+    calls = []
+    changed = threading.Condition()
+    release = threading.Event()
+
+    def on_call(handler, frame):
+        with changed:
+            calls.append(frame['id'])
+            changed.notify_all()
+        assert release.wait(30)
+        handler.reply(200, answer(frame)[0])
+
+    with run_http_server(_pinned_daemon(relay, tickets, on_call)) as (address, port):
         write_pidfile(tmp_path, current_pidfile_document(port=port, attach_token='concurrent-secret'))
         with pump(relay, relay.post_jsonrpc, timeout=30, url=f'https://{address}:{port}/mcp', port=port) as host:
             try:
@@ -349,6 +353,158 @@ def test_eight_calls_cross_real_pinned_http_with_independent_tickets(monkeypatch
     assert sorted(calls) == list(range(1, 9))
     assert tickets.accepted == 9  # One discover and eight independently authenticated calls.
     assert len(tickets.spent) == 9
+
+
+def test_cancelling_a_call_closes_its_real_connection_and_answers_nothing(monkeypatch, tmp_path):
+    """The daemon sees the connection end, the slot comes back, and no outage is reported."""
+    relay = load_relay()
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    tickets = TicketVerifier('cancel-secret')
+    entered, closed = threading.Event(), threading.Event()
+    events = []
+
+    def on_call(handler, frame):
+        if frame['id'] != 1:
+            handler.reply(200, answer(frame)[0])
+            return
+        entered.set()
+        handler.connection.settimeout(20)
+        try:
+            handler.connection.recv(1)
+        except TimeoutError:
+            return
+        except OSError:
+            pass
+        closed.set()
+        handler.close_connection = True
+
+    def observer(event, **_fields):
+        events.append(event)
+
+    with run_http_server(_pinned_daemon(relay, tickets, on_call)) as (address, port):
+        write_pidfile(tmp_path, current_pidfile_document(port=port, attach_token='cancel-secret'))
+        with pump(relay, relay.post_jsonrpc, timeout=30, url=f'https://{address}:{port}/mcp', port=port,
+                  observer=observer) as host:
+            host.send(request(0, 'initialize'))
+            assert 'result' in host.reply(0)
+            host.send(request(1))
+            assert entered.wait(10)
+            host.send(cancelled(1))
+            assert closed.wait(10)
+            host.send(request(2))
+            assert 'result' in host.reply(2)
+    assert [frame['id'] for frame in host.replies] == [0, 2]
+    assert events == []
+
+
+def test_a_call_cancelled_before_its_post_sends_no_content(monkeypatch, tmp_path):
+    relay = load_relay()
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    tickets = TicketVerifier('cancel-secret')
+    posted = []
+    cancellation = relay.Cancellation()
+    cancellation.request()
+
+    with run_http_server(_pinned_daemon(relay, tickets, lambda _handler, frame: posted.append(frame))) as (address, port):
+        write_pidfile(tmp_path, current_pidfile_document(port=port, attach_token='cancel-secret'))
+        url = f'https://{address}:{port}/mcp'
+        with pytest.raises(relay._DaemonUnreachable) as refused:
+            relay.post_jsonrpc(url, request(1), timeout=10, cancellation=cancellation)
+    assert not refused.value.never_sent  # A cancel never turns into permission to replay.
+    assert posted == []
+
+
+def test_a_cancel_closes_the_connection_before_it_can_wait_on_the_host():
+    """Leaving the state lock can write to a host that has stopped reading."""
+    relay = load_relay()
+    frame = request(1)
+    at_write = []
+
+    class Host:
+        def write(self, _text):
+            at_write.append((attempt.cancellation.requested, state.live(attempt), state.attempt(frame)))
+
+        def flush(self):
+            pass
+
+    endpoint = relay.RelayEndpoint('http://x/mcp', '127.0.0.1', 1, 60.0, True)
+    state = relay._RelayState(out=Host(), timeout=5.0, endpoint=endpoint)
+    state.initialize_request = {'id': 0}
+    attempt = state.observe_downstream(frame)
+    state._announcement.set()
+
+    state.cancel(1)
+
+    assert at_write == [(True, False, None)]
+    assert 1 not in state.pending
+
+
+def test_a_cancelled_attempt_reads_as_gone_before_its_id_is_freed():
+    """The close comes first, and that cut must not look like an outage while the reader waits."""
+    relay = load_relay()
+    state = relay._RelayState(timeout=5.0)
+    frame = request(1)
+    attempt = state.observe_downstream(frame)
+
+    attempt.cancellation.request()
+
+    assert 1 in state.pending
+    assert state.attempt(frame) is None
+    assert not state.live(attempt)
+
+
+def test_a_late_answer_to_a_cancelled_request_never_settles_its_reused_id():
+    relay = load_relay()
+    entered, release = threading.Event(), threading.Event()
+
+    def post(_url, frame, **_kwargs):
+        if frame['method'] == 'server/discover':
+            return answer(frame, DISCOVER_RESULT)
+        if frame['method'] == 'tools/list':
+            entered.set()
+            assert release.wait(5)
+            return answer(frame, {'answer': 'late'})
+        return answer(frame, {'answer': 'current'})
+
+    with pump(relay, post) as host:
+        try:
+            host.send(request(1, 'tools/list'))
+            assert entered.wait(3)
+            host.send(cancelled(1))
+            host.wait(lambda: cancelled(1) in host.consumed)
+            host.send(request(1, 'resources/list'))
+            assert host.reply(1)['result'] == {'answer': 'current'}
+            release.set()
+        finally:
+            release.set()
+    assert [frame['id'] for frame in host.replies] == [1]
+
+
+@pytest.mark.parametrize('params', [
+    {'requestId': 9}, {'requestId': ['listed']}, {'requestId': {'nested': 1}}, {'requestId': True}, {}, 'text', None,
+])
+def test_a_cancellation_naming_no_pending_request_changes_nothing(params):
+    relay = load_relay()
+    entered, release = threading.Event(), threading.Event()
+
+    def post(_url, frame, **_kwargs):
+        if frame['method'] == 'server/discover':
+            return answer(frame, DISCOVER_RESULT)
+        entered.set()
+        assert release.wait(5)
+        return answer(frame)
+
+    with pump(relay, post) as host:
+        try:
+            host.send(request(1))
+            assert entered.wait(3)
+            host.send({'jsonrpc': '2.0', 'method': 'notifications/cancelled', 'params': params})
+            host.send(request(2, 'ping'))
+            assert 'result' in host.reply(2)  # The reader outlived the frame, whatever it named.
+            release.set()
+            assert 'result' in host.reply(1)
+        finally:
+            release.set()
 
 
 def test_discovery_from_a_replaced_daemon_never_supplies_the_host_handshake(monkeypatch):

@@ -122,8 +122,8 @@ def test_real_stdio_cancellation_and_credit_do_not_block_later_responses(tmp_pat
     assert "stdio-return-ok" in _run("PROTOCOL = " + repr(protocol) + "\n" + _STDIO, tmp_path)
 
 
-_HTTP = r"""
-import asyncio, json, os, sys
+_HTTP_APP = r"""
+import asyncio, json, os, sys, threading
 from pathlib import Path
 from types import SimpleNamespace
 from mcp.server.mcpserver import Context
@@ -175,8 +175,11 @@ def controlled_execution(request):
     return read_execution.RetrievalExecution(request=request, response=response, bundle=bundle)
 read_execution.execute_retrieval = controlled_execution
 app_server.remove_tool('recall')
+tool_entered, client_left = threading.Event(), threading.Event()
 @app_server.tool(name='recall', structured_output=False)
 def controlled_recall(ctx: Context) -> ToolPacket:
+    tool_entered.set()
+    assert client_left.wait(10)
     result = PendingToolResult({**envelope('recall', outcome='served', duration_ms=0.0),
                           'items': [{'id': record.id, 'content': body,
                                      'memory_revision': bundle['items'][0]['memory_revision']}]})
@@ -187,8 +190,14 @@ def controlled_recall(ctx: Context) -> ToolPacket:
 from daecore.server.tool_requests import harden_registered_tool_arguments
 harden_registered_tool_arguments(app_server)
 app = app_server.streamable_http_app()
+"""
 
-async def drive(*, fail=False):
+_HTTP = _HTTP_APP + r"""
+async def drive(*, fail=False, disconnect=False):
+    tool_entered.clear()
+    client_left.clear()
+    if not disconnect:
+        client_left.set()
     frame = {'jsonrpc':'2.0','id':7,'method':'tools/call','params':{'name':'recall','arguments':{}}}
     _stamp_daemon_meta(frame, _RelayState())
     payload = frame if ROUTE == '/mcp' else RetrievalRequest.search('which gate?', cwd=str(home)).to_payload()
@@ -199,6 +208,10 @@ async def drive(*, fail=False):
         if not sent:
             sent = True
             return {'type':'http.request','body':raw,'more_body':False}
+        if disconnect:
+            await asyncio.to_thread(tool_entered.wait, 10)
+            client_left.set()
+            return {'type':'http.disconnect'}
         await asyncio.Event().wait()
     async def send(message):
         if fail and message['type']=='http.response.body' and message.get('body'):
@@ -214,7 +227,10 @@ async def drive(*, fail=False):
         await app(scope,receive,send)
     except Exception:
         if not fail: raise
-    if not fail:
+    if disconnect:
+        assert tool_entered.is_set(), 'the call must have started before the client left'
+        assert not any(message['type']=='http.response.body' and message.get('body') for message in messages), messages
+    elif not fail:
         start=next(message for message in messages if message['type']=='http.response.start')
         assert start['status']==200, messages
         wire=b''.join(message.get('body',b'') for message in messages if message['type']=='http.response.body')
@@ -238,6 +254,9 @@ async def main():
     try:
         await drive(fail=True)
         assert store.database._connection().execute('SELECT count(*) FROM response_writes').fetchone()[0] == 0
+        if ROUTE == '/mcp':
+            await drive(disconnect=True)
+            assert store.database._connection().execute('SELECT count(*) FROM response_writes').fetchone()[0] == 0
         await drive()
     finally:
         await requests.put({'type':'lifespan.shutdown'})
@@ -257,6 +276,95 @@ close_serving()
 store.close()
 print('http-return-ok')
 """
+
+
+_SOCKET = _HTTP_APP + r"""
+import logging, time, urllib.request, uvicorn
+from daecore.daemon import drain
+from daecore.daemon.tls import generate_identity, server_config
+from daecore.relay_support import identity, pinned_http
+
+client_gone = threading.Event()
+
+async def observed(scope, receive, send):
+    async def watched():
+        message = await receive()
+        if message.get('type') == 'http.disconnect':
+            client_gone.set()
+        return message
+    await app(scope, watched, send)
+
+errors = []
+class Errors(logging.Handler):
+    def emit(self, record):
+        errors.append(record.getMessage())
+
+certificate, key = generate_identity()
+config = server_config(observed, host='127.0.0.1', port=0, certificate=certificate, private_key=key, log_level='error')
+logging.getLogger('uvicorn.error').addHandler(Errors())
+served = uvicorn.Server(config)
+thread = threading.Thread(target=served.run, daemon=True)
+thread.start()
+deadline = time.monotonic() + 30
+while not served.started:
+    assert time.monotonic() < deadline and thread.is_alive(), 'the server did not start'
+    time.sleep(0.01)
+port = served.servers[0].sockets[0].getsockname()[1]
+
+def post(cancellation=None):
+    frame = {'jsonrpc':'2.0','id':7,'method':'tools/call','params':{'name':'recall','arguments':{}}}
+    _stamp_daemon_meta(frame, _RelayState())
+    name, value = ticket_header_bytes(registry, 'test-token')
+    headers = {**daemon_headers(frame), 'Host': '127.0.0.1:7424', name.decode(): value.decode()}
+    request = urllib.request.Request(f'https://127.0.0.1:{port}{ROUTE}', data=json.dumps(frame).encode(),
+                                     headers=headers, method='POST')
+    with identity.urlopen(request, timeout=20, certificate=certificate, cancellation=cancellation) as response:
+        return response.status, response.read()
+
+def writes():
+    return store.database._connection().execute('SELECT count(*) FROM response_writes').fetchone()[0]
+
+def settled(predicate):
+    deadline = time.monotonic() + 15
+    while not predicate():
+        assert time.monotonic() < deadline, 'the request did not settle'
+        time.sleep(0.02)
+
+cancellation = pinned_http.Cancellation()
+outcome = []
+def cancelled_call():
+    try:
+        outcome.append(post(cancellation))
+    except OSError as exc:
+        outcome.append(exc)
+caller = threading.Thread(target=cancelled_call)
+caller.start()
+assert tool_entered.wait(15)
+started = time.monotonic()
+cancellation.request()
+caller.join(5)
+assert not caller.is_alive() and time.monotonic() - started < 5, 'cancelling must free the caller at once'
+assert isinstance(outcome[0], OSError), outcome
+assert client_gone.wait(10), 'the daemon must see the connection end'
+client_left.set()
+settled(lambda: drain.get_controller().active_request_count == 0)
+assert writes() == 0, 'a reply nobody received earns no credit'
+
+tool_entered.clear()
+status, body = post()
+assert status == 200, body
+settled(lambda: writes() == 1)
+served.should_exit = True
+thread.join(15)
+assert errors == [], errors
+close_serving()
+store.close()
+print('socket-cancel-ok')
+"""
+
+
+def test_a_cancel_crosses_a_real_socket_and_earns_no_credit(tmp_path):
+    assert "socket-cancel-ok" in _run("ROUTE = '/mcp'\n" + _SOCKET, tmp_path)
 
 
 @pytest.mark.smoke
