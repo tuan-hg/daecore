@@ -337,6 +337,14 @@ class ErasureAuthority:
                               [*current.cancellations.values(), decision]).normalized()
         return self.import_exclusions(incoming)
 
+    def complete_pending_cancellations(self) -> None:
+        """Finish each cancellation a published store already reflects, no earlier than its decision."""
+        from daecore.time_utils import parse_time, utc_now
+
+        for identity in self.pending_cancellations():
+            decision = self.exclusions().cancellations[identity]
+            self.complete_cancellation(identity, at=max(utc_now(), parse_time(decision.canceled_at)))
+
     def complete_cancellation(self, correction_id, *, at):
         require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
         self._conn.execute('BEGIN IMMEDIATE')

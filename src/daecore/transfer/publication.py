@@ -453,12 +453,8 @@ def complete_publication(
     publish_started = time.perf_counter()
     published = _publish_store(config, master_key=master_key, prepared=prepared, generation=erasure.generation)
     if prepared.accepts_authority:
-        from daecore.time_utils import parse_time, utc_now
-
         with ErasureAuthority.open(home, master_key=master_key) as authority:
-            for identity in authority.pending_cancellations():
-                decision = authority.exclusions().cancellations[identity]
-                authority.complete_cancellation(identity, at=max(utc_now(), parse_time(decision.canceled_at)))
+            authority.complete_pending_cancellations()
     withheld = len(refused)
     timings['publish'] = _elapsed(publish_started)
     report(

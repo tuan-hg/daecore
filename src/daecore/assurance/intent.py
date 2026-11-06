@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -225,27 +224,6 @@ def _validate_intent(
         raise ValueError("enabled intent requires reason_code='operator_enabled'")
 
 
-def _atomic_write(path: Path, payload: dict[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-    with temporary.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(encoded)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
-    try:
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(directory_fd)
-    except OSError:
-        pass
-    finally:
-        os.close(directory_fd)
-
-
 def write_capability_intent(
     path: Path | str,
     *,
@@ -262,6 +240,7 @@ def write_capability_intent(
         raise ValueError("intent source and source_version must be non-empty")
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    from daecore._atomic_file import publish_bytes
     from daecore.held_lock import acquire_held_lock
 
     lock = acquire_held_lock(target.with_suffix(target.suffix + ".lock"))
@@ -287,12 +266,12 @@ def write_capability_intent(
         records = dict(current.records)
         records[record.feature_id] = record
         history = (*current.history, record)
-        _atomic_write(target, {
+        publish_bytes(target, (json.dumps({
             "schema_version": INTENT_SCHEMA_VERSION,
             "registry_revision": revision,
             "records": {key: value.as_dict() for key, value in sorted(records.items())},
             "history": [value.as_dict() for value in history],
-        })
+        }, indent=2, sort_keys=True) + "\n").encode("utf-8"))
         return IntentRegistry(revision=revision, records=records, history=history)
 
 

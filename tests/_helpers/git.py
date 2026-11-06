@@ -8,5 +8,9 @@ def run_git(root, *args, date=None):
                    'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.invalid'}
     if date is not None:
         environment.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
-    return subprocess.run(['git', '-c', 'commit.gpgsign=false', *args], cwd=root, env=environment,
-                          capture_output=True, text=True, check=True).stdout.strip()
+    try:
+        return subprocess.run(['git', '-c', 'commit.gpgsign=false', *args], cwd=root, env=environment,
+                              capture_output=True, text=True, check=True).stdout.strip()
+    except subprocess.CalledProcessError as failed:
+        failed.add_note(failed.stderr)
+        raise

@@ -608,7 +608,6 @@ def _enforce_erasure_authority(
     from daecore.memory.exclusion_recovery import converge_exclusions
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.security.key_material import derive_memory_key
-    from daecore.time_utils import parse_time, utc_now
 
     if master_key is None:
         return 0
@@ -627,9 +626,7 @@ def _enforce_erasure_authority(
         with proof as (references, deadline), ErasureAuthority.open(home, master_key=master_key) as authority:
             counts = converge_exclusions(store, snapshot.exclusions, source_references=references,
                                          deadline=deadline, admit=authority.import_exclusions)
-            for identity in authority.pending_cancellations():
-                decision = authority.exclusions().cancellations[identity]
-                authority.complete_cancellation(identity, at=max(utc_now(), parse_time(decision.canceled_at)))
+            authority.complete_pending_cancellations()
         return counts.records_deleted
     finally:
         store.close()
