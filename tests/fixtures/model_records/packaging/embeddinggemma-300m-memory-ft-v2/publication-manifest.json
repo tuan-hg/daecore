@@ -1,0 +1,159 @@
+{
+  "schema": "daecore.retrieval-publication-manifest",
+  "tool_sha256": "126414fafb5b9cfeb339a34060e2afadc20b00470a86b551fa09dc2097af3f40",
+  "model_id": "embeddinggemma-300m-memory-ft-v2",
+  "public_repo": "Daecore/embeddinggemma-300m-memory-ft-v2",
+  "role": "dense-retriever",
+  "base": {
+    "model_id": "google/embeddinggemma-300m",
+    "revision": "kaggle:google/embeddinggemma/transformers/embeddinggemma-300m/1",
+    "tree_sha256": "24b175205b9fc9a4ba6480a54ee8ea8c26178d52ef33752d6f82d53921e96b4d"
+  },
+  "export_receipt_sha256": "e24e1692f7e03c9af8040bb3f6e310a061d305f485861007f1f37d36808b20d8",
+  "serving_sha256": "8c088b1635875d5406e148782b303cfc5a961138600783fb4842b413b98a98c3",
+  "source_model_tree_sha256": "30a7b9f1c42b1fcee29a6729742685d5b744e8fa87d13cefab2fd2d49ea9150e",
+  "staged_at": "2026-09-29T11:56:39+00:00",
+  "files": {
+    "added_tokens.json": {
+      "sha256": "50b2f405ba56a26d4913fd772089992252d7f942123cc0a034d96424221ba946",
+      "size": 35,
+      "binding": "export receipt (file hash)"
+    },
+    "config.json": {
+      "sha256": "ca1f955552087e2025d4cd2781efc3683fdd9d7f2b1b93cd67bb04eb95adfaf0",
+      "size": 1515,
+      "binding": "export receipt (file hash)"
+    },
+    "model.onnx": {
+      "sha256": "04eb85c8ab0991122030856f246f4f9cb922a7c61c3045b8978a32df5d1cb4d3",
+      "size": 4392411,
+      "binding": "export receipt (file hash)"
+    },
+    "model.onnx.data": {
+      "sha256": "56af931663f87a32abce8dd213bc87e595c1aafb12668b60408bf005cace2247",
+      "size": 1230372864,
+      "binding": "export receipt (file hash)"
+    },
+    "serving.json": {
+      "sha256": "17cf2e92caa17ad8fdd3ff37b24afe148c8bea2ecd4724e084565387ae7cd668",
+      "size": 804,
+      "binding": "export receipt (file hash)"
+    },
+    "special_tokens_map.json": {
+      "sha256": "2f7b0adf4fb469770bb1490e3e35df87b1dc578246c5e7e6fc76ecf33213a397",
+      "size": 662,
+      "binding": "export receipt (file hash)"
+    },
+    "tokenizer.json": {
+      "sha256": "216e2a79606fe879c9f17c529c71cd241338407fd5646b595ffd3c4b9ea1d503",
+      "size": 33385262,
+      "binding": "export receipt (file hash)"
+    },
+    "tokenizer_config.json": {
+      "sha256": "5cf4fdd1d8d40f8107f3fb5e3e92449c039c835d9c32e578443347a2183bc338",
+      "size": 861682,
+      "binding": "export receipt (file hash)"
+    },
+    "vulkan-derivation.json": {
+      "sha256": "3a8bd536fa3c6bf70bea7c70d3b452e3911ca1f6032ff5a1aa2bc0c1d9056fac",
+      "size": 767,
+      "binding": "export receipt (file hash)"
+    },
+    "LICENSE": {
+      "sha256": "1035e3b717a5dc47d13f36a37c1f4b7aed1dc832399c95e606a874f12551732f",
+      "size": 8916,
+      "binding": "packaging record"
+    },
+    "GEMMA_PROHIBITED_USE_POLICY.txt": {
+      "sha256": "5a6e86f6268a85896fe073e7ea64246f549778a440ebaa1358fccd0e49c18745",
+      "size": 3887,
+      "binding": "packaging record"
+    },
+    "NOTICE": {
+      "sha256": "1109569113111d00c0db230bb887f8fa4ee15dc23415f12878412b89a99467fa",
+      "size": 652,
+      "binding": "packaging record"
+    },
+    "MODIFICATIONS.md": {
+      "sha256": "bb0edbda8a9f91558e35c6c266d8c7066cd1dd1e1a902979b57706588fe6a377",
+      "size": 2739,
+      "binding": "packaging record"
+    },
+    "evaluation/README.md": {
+      "sha256": "3750eb00fcca3ece452897c3266afe827f3bdc964f8615c11900fc8362f348d9",
+      "size": 7334,
+      "binding": "packaging record"
+    },
+    "evaluation/serving-qualification.json": {
+      "sha256": "42cccfd2e6ea134d4532cfbbdecb629dc03f9b44c971b56d580be3607ad2502a",
+      "size": 1255,
+      "binding": "packaging record"
+    },
+    "evaluation/metrics.py": {
+      "sha256": "175cd34c626edbb502a6fb69f3a78cac8a023e5cbc478788a3a3ff7ebd9c7d5e",
+      "size": 14828,
+      "binding": "packaging record"
+    },
+    "evaluation/retriever.json": {
+      "sha256": "169722c802bee8a3aa240e82d1b49e909192d0e111a24a221a04fd7b8e132d57",
+      "size": 318331,
+      "binding": "packaging record"
+    },
+    "evaluation/retriever-summary.json": {
+      "sha256": "b3c61ebdb624ced6a0af65eef60fcd22a34d316a7bd5ab2fc17d487d3f45dcfc",
+      "size": 2271,
+      "binding": "packaging record"
+    },
+    "evaluation/dimensions.json": {
+      "sha256": "a6f999513a4b1e044901af4cb4a9797cb6f3d0ae6d1124e68bf406983a02f3ac",
+      "size": 762884,
+      "binding": "packaging record"
+    },
+    "evaluation/dimensions-summary.json": {
+      "sha256": "d42adc93268a44675bcda3321a431f8cd92e6c9178efdb44e0314372468a7c6e",
+      "size": 1253,
+      "binding": "packaging record"
+    },
+    "evaluation/promotion.json": {
+      "sha256": "dca79b36c99e2f90c05bff12227634fe175f1370a2ac83368da084ccf7aeffc3",
+      "size": 816500,
+      "binding": "packaging record"
+    },
+    "evaluation/promotion-summary.json": {
+      "sha256": "3dcd954b778e8955f90c7e160790227602b701eea0897d539ecc1f8ab265567a",
+      "size": 3724,
+      "binding": "packaging record"
+    },
+    "evaluation/serving.json": {
+      "sha256": "0c017dbd0e66734c465d617eef24b2affb2670a96f7fd5b2c001514c3cc1381a",
+      "size": 500118,
+      "binding": "packaging record"
+    },
+    "evaluation/serving-summary.json": {
+      "sha256": "3a7c6a2c96495917e65a7dabde9c02c7c457b5416df51cbb58bb7267d5c74fda",
+      "size": 3162,
+      "binding": "packaging record"
+    },
+    "evaluation/figures.py": {
+      "sha256": "7cebbf3111664de8f08c88fae1b9b40e9212549b30bcb28f45d1459a4dc50e53",
+      "size": 5805,
+      "binding": "packaging record"
+    },
+    "evaluation/svg_figures.py": {
+      "sha256": "c68b7e26e072e3875f111b592f8031322261272fcf285ae2a3edbe378e70740d",
+      "size": 21536,
+      "binding": "packaging record"
+    },
+    "figures/gemma-comparison.svg": {
+      "sha256": "4e9fa6536f3a08fe7cfff16d48f7218fff065ee9b77967b2a42ed5d5216895ab",
+      "size": 9252,
+      "binding": "packaging record"
+    },
+    "README.md": {
+      "sha256": "d321faf5d4e422c051b71cdadec912f6aea9e646f826b75b5303b35be38e0352",
+      "size": 13845,
+      "binding": "model card with upload-relative links",
+      "source_sha256": "8b3f1168f3bfcf7ee826167a2ca87fd33de5e2ed3d1477b1b32430cff033aa51"
+    }
+  }
+}

@@ -209,8 +209,8 @@ _DATED_LABEL_BULLET = re.compile(r'^\s*- [A-Z][A-Z0-9_]*\s*\(\d{4}-\d{2}-\d{2}\)
 
 # Confidence bands operate on the top-2 RELATIVE margin (top1-top2)/top1, so the
 # thresholds are scale-invariant across tiny and huge files. Calibrated on the
-# eval corpus (eval/parser/) and pinned here as frozen constants that ship with
-# the package; re-derive from `shape_metrics` when the corpus changes — never
+# parser fixtures (tests/fixtures/parser/) and pinned here as frozen constants
+# that ship with the package; re-derive them when the corpus changes — never
 # hand-tune in isolation.
 _TAU_HIGH = 0.18   # margin ≥ τ_high → CONFIDENT
 _TAU_LOW = 0.08    # τ_low ≤ margin < τ_high → LOW; below → ABSTAIN

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,20 +26,28 @@ from daecore.inference.sequence_budget import (
     tokenizer_post_processor_fingerprint,
 )
 
+# Read here, before any test isolates the home directory.
+_INSTALLED_MODEL = Path.home() / ".daecore/models/managed/ettin-150m-memory-reranker-ft-v1"
+_RELEASE_MANIFEST = (
+    Path(__file__).resolve().parents[1]
+    / "fixtures/model_records/packaging/ettin-150m-memory-reranker-ft-v1/cuda-vulkan"
+    / "publication-manifest.json"
+)
+
 
 def _registered_tokenizer_path() -> Path:
-    return (
-        Path(__file__).resolve().parents[2]
-        / "eval/private/retrieval/selected/ettin-150m-memory-reranker-ft-v1/onnx-export-v2"
-        / "tokenizer.json"
-    )
+    """The published tokenizer from installed models; a clean machine skips."""
+    release = json.loads(_RELEASE_MANIFEST.read_text(encoding="utf-8"))
+    expected = release["files"]["tokenizer.json"]["sha256"]
+    for path in sorted(_INSTALLED_MODEL.glob("*/tokenizer.json")):
+        if hashlib.sha256(path.read_bytes()).hexdigest() == expected:
+            return path
+    pytest.skip("published Ettin tokenizer is not installed on this machine")
 
 
 def _envelope_only_reranker():
     tokenizers = pytest.importorskip("tokenizers")
     tokenizer_path = _registered_tokenizer_path()
-    if not tokenizer_path.is_file():
-        pytest.skip("published Ettin tokenizer fixture is unavailable")
     instance = reranker_module.LoraOnnxReranker.__new__(
         reranker_module.LoraOnnxReranker
     )
@@ -126,8 +135,6 @@ def test_query_overflow_is_typed_before_pair_assembly() -> None:
 
 def test_training_pair_ids_match_registered_serving_assembly() -> None:
     tokenizer_path = _registered_tokenizer_path()
-    if not tokenizer_path.is_file():
-        pytest.skip("published Ettin tokenizer fixture is unavailable")
 
     from tokenizers import Tokenizer
 
@@ -200,8 +207,6 @@ def test_tokenizer_identity_separates_content_from_pair_template(
     tmp_path: Path,
 ) -> None:
     tokenizer_path = _registered_tokenizer_path()
-    if not tokenizer_path.is_file():
-        pytest.skip("published Ettin tokenizer fixture is unavailable")
     original = json.loads(tokenizer_path.read_text(encoding="utf-8"))
     changed_geometry = {**original, "padding": None, "truncation": None}
     changed_content = {

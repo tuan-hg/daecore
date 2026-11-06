@@ -1,0 +1,148 @@
+{
+  "schema": "daecore.retrieval-publication-manifest",
+  "tool_sha256": "126414fafb5b9cfeb339a34060e2afadc20b00470a86b551fa09dc2097af3f40",
+  "model_id": "ettin-150m-memory-reranker-ft-v1",
+  "public_repo": "Daecore/ettin-150m-memory-reranker-ft-v1",
+  "role": "cross-encoder-reranker",
+  "base": {
+    "model_id": "cross-encoder/ettin-reranker-150m-v1",
+    "revision": "025501c4e0f9bbeb4c5b198318e0089ff061cc14",
+    "tree_sha256": "e0edfb38cc495f23507de50233d0965f4e72ad0872e70e6f4e8fc889d394ea01"
+  },
+  "export_receipt_sha256": "92cc733460256c481547efc3e3aaeee460bd35b2f417caf40cd5b312693f7d46",
+  "serving_sha256": "ce05a6a810007372c6de0f4c56dc94f652e1d28f2eeddf1878b64a170b4c48c2",
+  "source_model_tree_sha256": "bd8028b5dbc6ab2cd2ab9a6019346de7b25536f50022617194bcb8503d4467ad",
+  "retirement": {
+    "parent_revision": "2e1d6d0bef0e3a1a801496fac1fbb9c0d87effd4",
+    "predecessor_manifest_sha256": "dfb9d18a795c431ea75dd9fde14509cd4e12e8be962ebc5b591e7b069c099999",
+    "files": {
+      "model.directml.onnx": {
+        "sha256": "05abdc03628b599712a993381919aef1e22fcc5ad6384608abc2e069c402e369",
+        "size": 2242802
+      },
+      "serving.directml.json": {
+        "sha256": "7a43e53663efc6e82db9b29a13fa3775a35d73bd6731e1163601f8f36748925f",
+        "size": 711
+      }
+    }
+  },
+  "staged_at": "2026-09-29T11:56:41+00:00",
+  "files": {
+    "config.json": {
+      "sha256": "a897acffc99f97238bb5bc0e1bccd6b7fe8fdfebe1450d4db3a9ab026cce6795",
+      "size": 2020,
+      "binding": "export receipt (file hash)"
+    },
+    "model.onnx": {
+      "sha256": "7df4a3b3cd89d216c016abd7d169f0fd215e9f79c06a2ffed57bac1abf556073",
+      "size": 2231565,
+      "binding": "export receipt (file hash)"
+    },
+    "model.onnx.data": {
+      "sha256": "78ddab681c2f506d62bbcd475fec5c10c62d867ed60d97a0170828efaff5bdde",
+      "size": 299270144,
+      "binding": "export receipt (file hash)"
+    },
+    "model.vulkan.onnx": {
+      "sha256": "cf27725a15982be3a0c329aec48486e5e048de5b4d3028f0cf88915eafa79b40",
+      "size": 2243288,
+      "binding": "export receipt (file hash)"
+    },
+    "serving.json": {
+      "sha256": "381c2fba69bd65cd1e90eac10b4048f1bcaac35f77bac358709194e05432f742",
+      "size": 704,
+      "binding": "export receipt (file hash)"
+    },
+    "serving.vulkan.json": {
+      "sha256": "908e092f9c2197fe1028ece2aa8aa142dc088528dacc7237b25c81bfdd44a837",
+      "size": 946,
+      "binding": "export receipt (file hash)"
+    },
+    "tokenizer.json": {
+      "sha256": "6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30",
+      "size": 3583228,
+      "binding": "export receipt (file hash)"
+    },
+    "tokenizer_config.json": {
+      "sha256": "49f7e9eb9f8224fb11a34784684bfff2dd896f5f7941be3b56f5be54b194685d",
+      "size": 488,
+      "binding": "export receipt (file hash)"
+    },
+    "vulkan-derivation.json": {
+      "sha256": "e3b08005807fb6b9974d327fa8db1d90df317109879762be55397d8a4c42baa3",
+      "size": 972,
+      "binding": "export receipt (file hash)"
+    },
+    "LICENSE": {
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size": 11357,
+      "binding": "packaging record"
+    },
+    "NOTICE": {
+      "sha256": "abec15f90b83c36dfb5abb41d64a3e92f42a85c3429c2cd82d8c35071343d36c",
+      "size": 499,
+      "binding": "packaging record"
+    },
+    "MODIFICATIONS.md": {
+      "sha256": "18e06084d4a6e34b6c7a976da739cb8b28383f7132552a89c2d4d0f0f7189257",
+      "size": 2164,
+      "binding": "packaging record"
+    },
+    "evaluation/README.md": {
+      "sha256": "aa8d2f4fcc79e5556684366f039c08d2d63e093266836bef0a28dc1e9750a444",
+      "size": 6042,
+      "binding": "packaging record"
+    },
+    "evaluation/serving-qualification.json": {
+      "sha256": "6204f2fbc632af10695c04f7afec76e3d280276afcf66f8157f1d98478d83cad",
+      "size": 2209,
+      "binding": "packaging record"
+    },
+    "evaluation/metrics.py": {
+      "sha256": "175cd34c626edbb502a6fb69f3a78cac8a023e5cbc478788a3a3ff7ebd9c7d5e",
+      "size": 14828,
+      "binding": "packaging record"
+    },
+    "evaluation/reranker.json": {
+      "sha256": "20b5760a462c3c2d2281607f2c5045d3f60210123a0c11c8b2d92580c3cccd3e",
+      "size": 1145459,
+      "binding": "packaging record"
+    },
+    "evaluation/reranker-summary.json": {
+      "sha256": "8d97bc2f5e632522cf07d5c034b58b700f60cba357a7e4b171db9cb1664728ac",
+      "size": 6944,
+      "binding": "packaging record"
+    },
+    "evaluation/serving.json": {
+      "sha256": "0c017dbd0e66734c465d617eef24b2affb2670a96f7fd5b2c001514c3cc1381a",
+      "size": 500118,
+      "binding": "packaging record"
+    },
+    "evaluation/serving-summary.json": {
+      "sha256": "3a7c6a2c96495917e65a7dabde9c02c7c457b5416df51cbb58bb7267d5c74fda",
+      "size": 3162,
+      "binding": "packaging record"
+    },
+    "evaluation/figures.py": {
+      "sha256": "7cebbf3111664de8f08c88fae1b9b40e9212549b30bcb28f45d1459a4dc50e53",
+      "size": 5805,
+      "binding": "packaging record"
+    },
+    "evaluation/svg_figures.py": {
+      "sha256": "c68b7e26e072e3875f111b592f8031322261272fcf285ae2a3edbe378e70740d",
+      "size": 21536,
+      "binding": "packaging record"
+    },
+    "figures/ettin-comparison.svg": {
+      "sha256": "dd2ef7fe22c0ddc05540a40599dc2978aea574eb9c9102248560a90e86e78d2d",
+      "size": 15072,
+      "binding": "packaging record"
+    },
+    "README.md": {
+      "sha256": "742b11d6c9f06c679fdab720c334dc5657389abdcdb12d6fdde853dc4c8eebda",
+      "size": 11774,
+      "binding": "model card with upload-relative links",
+      "source_sha256": "a4af2d0d8df101b1130959a76128438b10e6adba2b8010f51aba8ac6e727b1b0"
+    }
+  }
+}

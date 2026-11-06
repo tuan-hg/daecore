@@ -1,0 +1,15 @@
+{
+  "schema": "daecore.retrieval-publication-upload",
+  "uploaded_at": "2026-09-29T11:58:19+00:00",
+  "public_repo": "Daecore/ettin-150m-memory-reranker-ft-v1",
+  "revision": "f037e4840872b0cc83ce995e14b7fec52d3c4dde",
+  "parent_revision": "ee1b1445d91b4fe177d348b23a3c232d799d52d0",
+  "retired_files": [
+    "model.directml.onnx",
+    "serving.directml.json"
+  ],
+  "commit_url": "https://huggingface.co/Daecore/ettin-150m-memory-reranker-ft-v1/commit/f037e4840872b0cc83ce995e14b7fec52d3c4dde",
+  "uploader": "tnh0527",
+  "manifest_sha256": "d6984996cb1aba4039bab433a026a4208728553d50144a60207a62f4def13b92",
+  "tool_sha256": "126414fafb5b9cfeb339a34060e2afadc20b00470a86b551fa09dc2097af3f40"
+}

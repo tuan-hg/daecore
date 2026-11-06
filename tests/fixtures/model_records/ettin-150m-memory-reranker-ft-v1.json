@@ -1,0 +1,268 @@
+{
+  "schema": "daecore.retrieval-model.v1",
+  "model_id": "ettin-150m-memory-reranker-ft-v1",
+  "published_id": "daecore/ettin-150m-memory-reranker-ft-v1",
+  "published_revision": "f037e4840872b0cc83ce995e14b7fec52d3c4dde",
+  "role": "cross-encoder-reranker",
+  "status": "published-runtime-transition-pending",
+  "base": {
+    "model_id": "cross-encoder/ettin-reranker-150m-v1",
+    "revision": "025501c4e0f9bbeb4c5b198318e0089ff061cc14",
+    "tree_sha256": "e0edfb38cc495f23507de50233d0965f4e72ad0872e70e6f4e8fc889d394ea01"
+  },
+  "artifact": {
+    "locator": "selected-ettin-merged-model",
+    "tree_sha256": "bd8028b5dbc6ab2cd2ab9a6019346de7b25536f50022617194bcb8503d4467ad",
+    "training_result_sha256": "58544c80e16bdd63deda0aeab02c8d24eb41a72d4cbb4b1ba4c76f4daabbab04",
+    "checkpoint_sha256": "e2ac7730eea169c5153d55eeedd6acff315d089f0eba0e819493a74e543de5aa"
+  },
+  "runtime_artifact": {
+    "locator": "unchanged-ettin-with-vulkan-mask-derivation",
+    "receipt_sha256": "92cc733460256c481547efc3e3aaeee460bd35b2f417caf40cd5b312693f7d46",
+    "serving_sha256": "ce05a6a810007372c6de0f4c56dc94f652e1d28f2eeddf1878b64a170b4c48c2"
+  },
+  "provenance": {
+    "recipe_id": "final-listnet-adjacent-loraplus16-full-coverage-w16-lr5e5",
+    "contract_sha256": "94bebdc59ded42c8ca47ceb07c8e89e5a83d2d683d46b5e4976968354e7ad818",
+    "data_manifest_sha256": "286318992c584ae790a72a5a86b0e7d03d8860f8ae93c35f6cead4b08b4d395a",
+    "schedule_sha256": "e98d3cec2533b6edcded7c0b5017cba432e4af0e73fd68fca84997f934fa8f63"
+  },
+  "serving_contract": {
+    "pool_depth": 50,
+    "pair_total_tokens": 1153,
+    "length_sort": true,
+    "forbidden_user_runtime_dependencies": [
+      "torch",
+      "transformers",
+      "sentence-transformers",
+      "peft"
+    ],
+    "export_build_transformers_version": "5.2.0",
+    "export_build_sentence_transformers_version": "5.5.1",
+    "cuda_p50_seconds_per_top50_query": 0.9925100499967812,
+    "cuda_p95_seconds_per_top50_query": 1.2328425450068607,
+    "cuda_p95_target_seconds": 1.0,
+    "cuda_p95_target_policy": "advisory",
+    "activation_scope": "per installation; not represented by this artifact registry",
+    "realizations": [
+      {
+        "name": "cuda-fp16",
+        "graph": "model.onnx",
+        "precision": "fp16",
+        "provider": "CUDAExecutionProvider",
+        "runtime_requirement": "onnxruntime-gpu[cuda,cudnn]==1.24.4",
+        "cpu_control": true,
+        "batch_rows": {
+          "minimum": 1,
+          "maximum": 16,
+          "selection": "available memory and padded sequence length"
+        }
+      },
+      {
+        "name": "vulkan-fp32",
+        "graph": "model.vulkan.onnx",
+        "precision": "fp32",
+        "provider": "WebGpuExecutionProvider",
+        "runtime_requirements": [
+          "onnxruntime==1.24.4",
+          "onnxruntime-ep-webgpu==0.4.0"
+        ],
+        "provider_options": {
+          "dawnBackendType": "Vulkan",
+          "enableInt64": "1",
+          "storageBufferCacheMode": "lazyRelease"
+        },
+        "cpu_control": true,
+        "batch_rows": {
+          "minimum": 1,
+          "maximum": 8,
+          "selection": "fresh available memory and padded sequence length"
+        }
+      }
+    ]
+  },
+  "license": {
+    "identifier": "apache-2.0",
+    "source": "artifact README.md",
+    "redistribution": "include-license-and-notices",
+    "accepted_for_bundle": true,
+    "required_distribution_files": [
+      "notice",
+      "modifications",
+      "apache_license"
+    ],
+    "distribution_files": {
+      "notice": {
+        "path": "eval/retrieval/model_registry/packaging/memory-retrieval-bundle-v1/NOTICE",
+        "sha256": "83c6f6d4dfc9d4cba8c7f400acc56db6ea41223abc7c18672f4f512511fe5df9"
+      },
+      "modifications": {
+        "path": "eval/retrieval/model_registry/packaging/memory-retrieval-bundle-v1/MODIFICATIONS.md",
+        "sha256": "dceb2fb2fd6e7c744938a97df88db13fa451b4e2ff15fed175ba8d59dda723ca"
+      },
+      "apache_license": {
+        "path": "eval/retrieval/model_registry/packaging/memory-retrieval-bundle-v1/LICENSE-APACHE-2.0.txt",
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      }
+    }
+  },
+  "training_summary": {
+    "adapter": "LoRA+",
+    "rank": 16,
+    "alpha": 32,
+    "target_modules": "all-linear",
+    "learning_rate_a_and_head": 5e-05,
+    "learning_rate_b": 0.0008,
+    "objective": "grade-gain ListNet plus adjacent-grade RankNet",
+    "list_width": 16,
+    "optimizer_steps": 2882,
+    "unique_pairs_seen": 144100,
+    "candidate_presentations": 184448,
+    "export_merge_max_abs_delta": 0.0,
+    "export_reload_max_abs_delta": 0.0
+  },
+  "development_evaluation": {
+    "scope": "fully judged fixed production-shaped top-50 pools",
+    "total_queries": 553,
+    "answerable_queries": 441,
+    "unjudged_pairs": 0,
+    "conditional_ndcg_at_10": 0.7621257734347425,
+    "conditional_hit_at_1": 0.8072562358276644,
+    "conditional_hit_at_5": 0.9410430839002267,
+    "conditional_hit_at_10": 0.9614512471655329,
+    "conditional_hit_at_20": 0.9841269841269841,
+    "conditional_hit_at_50": 1.0,
+    "full_panel_ndcg_at_10": 0.6077711864099846,
+    "full_panel_hit_at_1": 0.64376130198915,
+    "full_panel_hit_at_5": 0.7504520795660036,
+    "full_panel_hit_at_10": 0.7667269439421338,
+    "full_panel_hit_at_20": 0.7848101265822784,
+    "full_panel_hit_at_50": 0.7974683544303798,
+    "evidence_id": "fixed-pool-development-v1"
+  },
+  "promotion_evaluation": {
+    "status": "protected-gate-1-pass-not-yet-activated",
+    "scope": "same selected-retriever fixed top-50, answerable queries",
+    "queries": 865,
+    "ndcg_at_10": 0.7279822756101334,
+    "production_ndcg_at_10": 0.5951877999460612,
+    "delta": 0.13279447566407213,
+    "one_sided_95_low": 0.1191236652368075,
+    "judge_noise_band": 0.003585978006552052,
+    "critical_slices_passed": true,
+    "training_query_overlap": 0,
+    "training_family_overlap": 0,
+    "evidence_sha256": "8caf74acbc6386b96c6b160216cbec09a479f8b4f089bd5025eb3d2760a75f97"
+  },
+  "predecessor": {
+    "published_revision": "2e1d6d0bef0e3a1a801496fac1fbb9c0d87effd4"
+  },
+  "historical_qualification": {
+    "offline_status": "pass",
+    "torch_free_runtime": true,
+    "exact_runtime_parity": "fail",
+    "exact_runtime_parity_policy": "advisory",
+    "bounded_quality_equivalence": "pass",
+    "quality_noninferiority": "pass",
+    "serving_equivalence": "pass under the frozen bounded-quality contract",
+    "latency_target": "advisory miss: 1.0325 seconds p95 versus desired 1.0 second",
+    "package_mechanics": "pass",
+    "onnx_disposition": "offline-qualified: bounded quality parity passes; exact parity and the desired one-second p95 target remain advisory warnings",
+    "production_runtime_status": "source-registered; activation is installation-specific",
+    "onnx_export_receipt_sha256": "0b9698df82a890a1688ab23dca2e32182fbccd31f6b460deea0222678d8ce99c",
+    "runtime_recheck_2026_09_04": {
+      "status": "fail",
+      "disposition": "accepted by the operator on 2026-09-04: the recorded development-panel qualification stands, with this recheck disclosed; thresholds unchanged",
+      "policy": "frozen bounded-quality contract with unchanged thresholds",
+      "panel": "training fit partition, 2,882 queries and 144,100 pairs; a separate diagnostic from the original development qualification",
+      "reference": "Torch FP16 scores of the selected model on the same panel",
+      "parity_receipt_sha256": "4c1cd114e8fbd0fb6af053e22aec1cc867a15173fafbec0e232126febfbb5cfd",
+      "failed_checks": {
+        "hit_metrics_noninferior": "hit@1 -0.000346981263011803, one query of 2,882",
+        "maximum_rank_displacement_within_limit": "16 against a limit of 4"
+      },
+      "passed_checks": {
+        "ndcg_noninferior": -9.07977106822111e-05,
+        "p95_score_delta_within_limit": 0.0078125,
+        "top1_change_fraction_within_limit": "10 of 2,882",
+        "top10_membership_change_fraction_within_limit": "73 of 2,882"
+      },
+      "score_drift": {
+        "mean_abs_delta": 0.0027085827176228402,
+        "p95_abs_delta": 0.0078125,
+        "max_abs_delta": 0.080078125
+      },
+      "diagnosis": "all 10 top-1 changes and all 73 top-10 membership changes occur between passages whose FP16 scores are exactly tied in one run and one FP16 unit apart in the other, so the tie-break decides the order; the four largest displacements are swaps inside plateaus of equally graded passages; the largest score delta sits at rank 47 on a negative score",
+      "latency_seconds_per_top50_pool": {
+        "onnx_p50": 0.5844447999988915,
+        "onnx_p95": 0.9117818549984802,
+        "torch_float16_p50": 0.5322550500022771,
+        "torch_float16_p95": 0.7772302699966527,
+        "gpu": "RTX 3060 Ti, otherwise idle"
+      }
+    },
+    "release_package_status": "published-and-anonymously-verified",
+    "resource_planned_runtime": {
+      "panel_queries": 970,
+      "panel_pairs": 48500,
+      "score_receipt_sha256": "f0da1bdc09693761631be83a063a6c74e5b1bf3c4cbb5133b19e3329673fadf8",
+      "verdict_sha256": "fdda125131c8aa0044982ff1105699c801af4237cb111687a26d7e1223f688fd",
+      "mean_ndcg10_delta": -0.00024778677836795863,
+      "useful_top1_delta_queries": 0,
+      "p50_seconds": 0.9925100499967812,
+      "p95_seconds": 1.2328425450068607,
+      "hardware": "Windows RTX 3060 Ti 8 GB",
+      "limits": "Desktop measurements; no cross-platform latency claim."
+    }
+  },
+  "qualification": {
+    "status": "local-model-serving-checks-complete-release-transition-pending",
+    "learned_model_unchanged": true,
+    "cuda_graph_and_weights_unchanged": true,
+    "exact_runtime_parity": "not-bit-exact-across-fp16-and-fp32",
+    "new_vulkan_replay": {
+      "queries": 970,
+      "unjudged_top20": 0,
+      "quality_evidence": "serving.json",
+      "quality_receipt_sha256": "805a1b0acd7baaf248e182908bc23cd52171e40aa8f1281799a20d15b58c6905",
+      "full_replay_seconds_p50_p95": [
+        1.7189999999827705,
+        2.610000000044238
+      ],
+      "matched_20_pool_seconds_p50_p95": {
+        "vulkan": [
+          1.5565476999909151,
+          2.1063475799834124
+        ],
+        "predecessor_directml": [
+          1.9197023500164505,
+          2.701977299965802
+        ]
+      },
+      "pressure": "One preflight refusal after 322 queries with lazy release; resumed all remaining rows with zero further retries. An earlier default-cache run stopped after 424. No native OOM observed.",
+      "precision": "FP32 Vulkan versus FP16 CUDA; rankings not bit-exact",
+      "selector": "Prior CUDA mapping transferred only for this comparison; release mappings separately refitted and bound to the published packages"
+    },
+    "publication": "published-anonymous-cold-fetch-pass",
+    "activation": "not-performed",
+    "platform_scope": "Windows x64 NVIDIA measured; AMD/Intel/Linux unmeasured",
+    "worker_recovery": {
+      "receipt_sha256": "46205d39521bde40d1228c837e57f88e1a941d42f6846f4a244c48b513347cc6",
+      "all_three_consumer_outputs_identical_after_owned_worker_crash": true,
+      "ettin_maximum_envelope": {
+        "tokens": 1153,
+        "max_abs_logit_delta_vs_cpu": 5.91278076171875e-05
+      }
+    },
+    "remaining": [
+      "isolated-package-update-and-index-rebuild-recovery",
+      "operator-activation-and-readback"
+    ],
+    "release_package_status": "published-anonymous-cold-fetch-pass"
+  },
+  "publication": {
+    "manifest": "eval/retrieval/model_registry/packaging/ettin-150m-memory-reranker-ft-v1/cuda-vulkan/publication-manifest.json",
+    "upload": "eval/retrieval/model_registry/packaging/ettin-150m-memory-reranker-ft-v1/cuda-vulkan/publication-upload.json",
+    "cold_fetch": "eval/retrieval/model_registry/packaging/ettin-150m-memory-reranker-ft-v1/cuda-vulkan/publication-cold-fetch.json"
+  }
+}

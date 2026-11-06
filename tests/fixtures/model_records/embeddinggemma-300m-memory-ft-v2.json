@@ -1,0 +1,343 @@
+{
+  "artifact": {
+    "checkpoint_sha256": "0acf3d23e7f905f151145cb6d2c65de6bef0e00f0f3214fc4e73f97ac9c7a1b6",
+    "locator": "selected-embeddinggemma-graded-retention-merged-model",
+    "training_result_sha256": "4d4423b938415099cc48c78907db24189cbd4012620cea1a3b3bab9c7a1e303d",
+    "tree_sha256": "30a7b9f1c42b1fcee29a6729742685d5b744e8fa87d13cefab2fd2d49ea9150e"
+  },
+  "base": {
+    "model_id": "google/embeddinggemma-300m",
+    "revision": "kaggle:google/embeddinggemma/transformers/embeddinggemma-300m/1",
+    "tree_sha256": "24b175205b9fc9a4ba6480a54ee8ea8c26178d52ef33752d6f82d53921e96b4d"
+  },
+  "development_evaluation": {
+    "evidence": "https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2/resolve/6ca39f135a487199694dee9a11a5be944bfe8348/evaluation/promotion.json",
+    "evidence_sha256": "dca79b36c99e2f90c05bff12227634fe175f1370a2ac83368da084ccf7aeffc3",
+    "metrics": {
+      "10": {
+        "excluded_positions": 26,
+        "hit": 0.8989690721649485,
+        "known_positive_recall": 0.28045885967323153,
+        "macro_precision": 0.6722631320569465,
+        "mean_retained": 9.97319587628866,
+        "mean_useful": 6.7,
+        "ndcg": 0.6610872123112499,
+        "precision": 0.67180070291503,
+        "recall_queries": 895,
+        "retained": 9674,
+        "useful": 6499
+      },
+      "20": {
+        "excluded_positions": 52,
+        "hit": 0.9103092783505154,
+        "known_positive_recall": 0.4887591886594314,
+        "macro_precision": 0.6184956360634603,
+        "mean_retained": 19.94639175257732,
+        "mean_useful": 12.32577319587629,
+        "ndcg": 0.684223528795109,
+        "precision": 0.61794500723589,
+        "recall_queries": 895,
+        "retained": 19348,
+        "useful": 11956
+      },
+      "3": {
+        "excluded_positions": 11,
+        "hit": 0.8536082474226804,
+        "known_positive_recall": 0.09526530468586906,
+        "macro_precision": 0.7166666666666667,
+        "mean_retained": 2.988659793814433,
+        "mean_useful": 2.1391752577319587,
+        "ndcg": 0.6576832474683237,
+        "precision": 0.7157640565712314,
+        "recall_queries": 895,
+        "retained": 2899,
+        "useful": 2075
+      },
+      "5": {
+        "excluded_positions": 11,
+        "hit": 0.8845360824742268,
+        "known_positive_recall": 0.15391852985862914,
+        "macro_precision": 0.7031786941580757,
+        "mean_retained": 4.988659793814433,
+        "mean_useful": 3.5061855670103093,
+        "ndcg": 0.6554718901879515,
+        "precision": 0.7028311634635255,
+        "recall_queries": 895,
+        "retained": 4839,
+        "useful": 3401
+      },
+      "selected": {
+        "excluded_positions": 17,
+        "hit": 0.8618556701030928,
+        "known_positive_recall": 0.20805438995183476,
+        "macro_precision": 0.7040325511660611,
+        "mean_retained": 7.387628865979382,
+        "mean_useful": 5.935051546391753,
+        "ndcg": 0.6599128936120324,
+        "precision": 0.8033770583310076,
+        "recall_queries": 895,
+        "retained": 7166,
+        "useful": 5757
+      }
+    },
+    "public_dense": {
+      "arguana": {
+        "ndcg@10": {
+          "candidate": 0.6258634411077135,
+          "upstream": 0.6431541443325537
+        },
+        "queries": 1406
+      },
+      "fiqa": {
+        "ndcg@10": {
+          "candidate": 0.446838124778398,
+          "production": 0.4008741437969072,
+          "upstream": 0.474145026242454
+        },
+        "queries": 648
+      },
+      "nfcorpus": {
+        "ndcg@10": {
+          "candidate": 0.3889646280478944,
+          "upstream": 0.3932480325545885
+        },
+        "queries": 323
+      },
+      "scidocs": {
+        "ndcg@10": {
+          "candidate": 0.18521860884727676,
+          "upstream": 0.19447454865159183
+        },
+        "queries": 1000
+      },
+      "scifact": {
+        "ndcg@10": {
+          "candidate": 0.7782845713792622,
+          "production": 0.7678535660256963,
+          "upstream": 0.7875641458078616
+        },
+        "queries": 300
+      }
+    },
+    "queries": 970,
+    "scope": "970 reused hybrid-search queries; unchanged Ettin; 65 judging abstentions excluded without backfill; seven reviewed grade corrections"
+  },
+  "license": {
+    "acceptance_basis": "explicit operator response after qualification preflight",
+    "accepted_at": "2026-08-31",
+    "accepted_by": "operator",
+    "accepted_for_bundle": true,
+    "distribution_files": {
+      "gemma_prohibited_use_policy": {
+        "path": "eval/retrieval/model_registry/packaging/memory-retrieval-bundle-v1/GEMMA_PROHIBITED_USE_POLICY.txt",
+        "sha256": "5a6e86f6268a85896fe073e7ea64246f549778a440ebaa1358fccd0e49c18745"
+      },
+      "gemma_terms": {
+        "path": "eval/retrieval/model_registry/packaging/memory-retrieval-bundle-v1/GEMMA_TERMS_OF_USE.txt",
+        "sha256": "1035e3b717a5dc47d13f36a37c1f4b7aed1dc832399c95e606a874f12551732f"
+      },
+      "modifications": {
+        "path": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/MODIFICATIONS.md",
+        "sha256": "bb0edbda8a9f91558e35c6c266d8c7066cd1dd1e1a902979b57706588fe6a377"
+      },
+      "notice": {
+        "path": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/NOTICE",
+        "sha256": "1109569113111d00c0db230bb887f8fa4ee15dc23415f12878412b89a99467fa"
+      }
+    },
+    "identifier": "gemma",
+    "redistribution": "include-terms-notice-use-restrictions-and-modification-disclosure",
+    "required_distribution_files": [
+      "notice",
+      "modifications",
+      "gemma_terms",
+      "gemma_prohibited_use_policy"
+    ],
+    "source": "https://ai.google.dev/gemma/terms"
+  },
+  "model_id": "embeddinggemma-300m-memory-ft-v2",
+  "predecessor": {
+    "published_revision": "d4b3438923217e05c2ff7b85de77e74ea99be4f6"
+  },
+  "promotion_evaluation": {
+    "all_public_losses_resolved": false,
+    "decision": "More useful-evidence coverage and partial public recovery accepted despite lower private graded nDCG",
+    "independent_holdout_claim": false,
+    "status": "operator-selected-tradeoff-serving-gates-pending"
+  },
+  "provenance": {
+    "data_manifest_sha256": "5ea7a6f275286474953937621dd276190f95cada3e9f5b8b9861ab515822c7f6",
+    "pair_contract_sha256": "668d4f9d0d804d557c9a5ef1d19f3e7de2270c1d738c4d06f48d43c533bb3841",
+    "schedule_sha256": "44289b4044bbd531a348f444f22dfe50ddd73736211e3fa5d1aa93d24ecf1c29",
+    "training_exposure_receipt_sha256": "d3e23ba9f9d3cc262caf5fea3c6f809e6aae9b54724d8ca14dfbb2f729d286d2"
+  },
+  "published_id": "daecore/embeddinggemma-300m-memory-ft-v2",
+  "published_revision": "6ca39f135a487199694dee9a11a5be944bfe8348",
+  "qualification": {
+    "export_status": "pass",
+    "onnx_ranking_parity": "pass on the 74-vector serving panel",
+    "onnx_vector_parity": "pass",
+    "production_runtime_status": "candidate-source-registered-operator-activation-pending",
+    "release_package_status": "published-anonymous-cold-fetch-pass",
+    "remaining": [
+      "isolated-package-update-and-index-rebuild-recovery",
+      "operator-activation-and-readback"
+    ],
+    "runtime_probe_date": "2026-09-28",
+    "runtime_probe_receipts": {
+      "cpu": {
+        "receipt_sha256": "31851791104fa95d6b7b25d35f950b25e239a3d6f8fa458addb2a44917c25cb4",
+        "maximum_vector_delta": 3.0174851417541504e-07,
+        "concurrent_delta": 0.0
+      },
+      "cuda": {
+        "receipt_sha256": "6977d0aa0ebf9c39ea0fd24078c47367d1d50e81184653225fcd10758961903e",
+        "maximum_vector_delta": 2.644956111907959e-07,
+        "concurrent_delta": 2.2351741790771484e-08
+      },
+      "vulkan": {
+        "receipt_sha256": "567fb89ea195e8b188203d2334f3eda82994ae8c7fc97f2126fac3e6f4766079",
+        "maximum_vector_delta": 5.438923835754395e-07,
+        "concurrent_delta": 0.0
+      }
+    },
+    "status": "local-model-serving-checks-complete-release-transition-pending",
+    "admission": {
+      "cases": 3841,
+      "semantic_fallbacks": 679,
+      "new_useful_exclusions": 0,
+      "additional_noise_retained": 2,
+      "receipt_sha256": "71550f606c95c1e1192dd5939488b280d5f2f2f091f99413f6b63f4408a5bc2c"
+    },
+    "worker_recovery": {
+      "receipt_sha256": "46205d39521bde40d1228c837e57f88e1a941d42f6846f4a244c48b513347cc6",
+      "all_three_consumer_outputs_identical_after_owned_worker_crash": true,
+      "ettin_maximum_envelope": {
+        "tokens": 1153,
+        "max_abs_logit_delta_vs_cpu": 5.91278076171875e-05
+      }
+    },
+    "publication": "published-anonymous-cold-fetch-pass"
+  },
+  "role": "dense-retriever",
+  "runtime_artifact": {
+    "locator": "prepared-embeddinggemma-cuda-vulkan-onnx",
+    "receipt_sha256": "e24e1692f7e03c9af8040bb3f6e310a061d305f485861007f1f37d36808b20d8",
+    "serving_sha256": "8c088b1635875d5406e148782b303cfc5a961138600783fb4842b413b98a98c3"
+  },
+  "schema": "daecore.retrieval-model.v1",
+  "serving_contract": {
+    "activation_scope": "per installation; not represented by this artifact registry",
+    "dimensions": [
+      768,
+      512,
+      256,
+      128
+    ],
+    "document_prefix": "title: none | text: ",
+    "export_build_sentence_transformers_version": "5.5.1",
+    "export_build_transformers_version": "4.57.6",
+    "forbidden_user_runtime_dependencies": [
+      "torch",
+      "transformers",
+      "sentence-transformers",
+      "peft"
+    ],
+    "passage_tokens": 1024,
+    "production_posture": "dense lane inside the existing BM25 plus dense reciprocal-rank-fusion pipeline",
+    "provider_runtime_dependencies": {
+      "cpu": [
+        "onnxruntime==1.24.4"
+      ],
+      "cuda": [
+        "onnxruntime==1.24.4",
+        "onnxruntime-gpu[cuda,cudnn]==1.24.4"
+      ],
+      "vulkan": [
+        "onnxruntime==1.24.4",
+        "onnxruntime-ep-webgpu==0.4.0"
+      ]
+    },
+    "qualification_scope": "Windows x64 NVIDIA measured; Linux x64 and AMD/Intel intended but unmeasured",
+    "qualified_gpu_precision": "float32",
+    "query_prefix": "task: search result | query: ",
+    "query_tokens": 128,
+    "runtime_backend": "fastembed-0.8.0-plus-onnxruntime-1.24.4",
+    "runtime_dependencies": [
+      "fastembed==0.8.0",
+      "tokenizers==0.22.2"
+    ],
+    "selected_dimension": 768,
+    "tokenizer_fix_mistral_regex": false
+  },
+  "status": "published-runtime-transition-pending",
+  "training_summary": {
+    "completed_optimizer_steps": 2260,
+    "data_purpose": "English agent-workflow passage relevance, public supporting-evidence supervision, and upstream retention; model-written private content and labels",
+    "effective_batch_queries": 64,
+    "graded_preference_weight": 0.25,
+    "learning_rate": 5e-05,
+    "learning_rate_schedule": "10-percent-warmup-cosine",
+    "precision": "float16-with-loss-scaling",
+    "retention_weight": 2,
+    "selected_checkpoint_exposure": {
+      "daecore": {
+        "available_negative_pairs": 95198,
+        "available_positive_pairs": 129127,
+        "available_queries": 2165,
+        "negative_presentations": 59086,
+        "positive_presentations": 76461,
+        "query_group_presentations": 21806,
+        "seen_negative_pairs": 59086,
+        "seen_positive_pairs": 73130,
+        "seen_queries": 2165
+      },
+      "finqa": {
+        "available_negative_pairs": 0,
+        "available_positive_pairs": 9765,
+        "available_queries": 5754,
+        "negative_presentations": 0,
+        "positive_presentations": 4966,
+        "query_group_presentations": 2908,
+        "seen_negative_pairs": 0,
+        "seen_positive_pairs": 4966,
+        "seen_queries": 2905
+      },
+      "hotpotqa": {
+        "available_negative_pairs": 0,
+        "available_positive_pairs": 180544,
+        "available_queries": 90272,
+        "negative_presentations": 0,
+        "positive_presentations": 90280,
+        "query_group_presentations": 45140,
+        "seen_negative_pairs": 0,
+        "seen_positive_pairs": 90280,
+        "seen_queries": 45140
+      },
+      "multidoc2dial": {
+        "available_negative_pairs": 0,
+        "available_positive_pairs": 5006,
+        "available_queries": 4931,
+        "negative_presentations": 0,
+        "positive_presentations": 2508,
+        "query_group_presentations": 2466,
+        "seen_negative_pairs": 0,
+        "seen_positive_pairs": 2508,
+        "seen_queries": 2466
+      }
+    },
+    "selected_optimizer_step": 1130,
+    "source_loss_weights": {
+      "daecore": 0.6666666666666666,
+      "finqa": 0.1111111111111111,
+      "hotpotqa": 0.1111111111111111,
+      "multidoc2dial": 0.1111111111111111
+    },
+    "weight_decay": 0.01
+  },
+  "publication": {
+    "manifest": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/publication-manifest.json",
+    "upload": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/publication-upload.json",
+    "cold_fetch": "eval/retrieval/model_registry/packaging/embeddinggemma-300m-memory-ft-v2/publication-cold-fetch.json"
+  }
+}

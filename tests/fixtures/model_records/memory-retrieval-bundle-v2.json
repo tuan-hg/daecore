@@ -1,0 +1,32 @@
+{
+  "schema": "daecore.retrieval-bundle.v1",
+  "bundle_id": "memory-retrieval-bundle-v2",
+  "status": "published-runtime-transition-pending",
+  "predecessor": "memory-retrieval-bundle-v1",
+  "retriever": {
+    "model_id": "embeddinggemma-300m-memory-ft-v2",
+    "published_id": "daecore/embeddinggemma-300m-memory-ft-v2",
+    "published_revision": "6ca39f135a487199694dee9a11a5be944bfe8348"
+  },
+  "reranker": {
+    "model_id": "ettin-150m-memory-reranker-ft-v1",
+    "published_id": "daecore/ettin-150m-memory-reranker-ft-v1",
+    "published_revision": "f037e4840872b0cc83ce995e14b7fec52d3c4dde"
+  },
+  "first_stage": {
+    "dense_role": "semantic candidate discovery",
+    "lexical_role": "wording and identifier coverage",
+    "fusion": "reciprocal-rank fusion",
+    "rrf_rank_constant": 60,
+    "pool_depth": 50
+  },
+  "development_evaluation": {
+    "evidence": "https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2/resolve/6ca39f135a487199694dee9a11a5be944bfe8348/evaluation/promotion.json",
+    "queries": 970,
+    "scope": "Reused development queries; current Gemma with unchanged Ettin and the prior score mapping"
+  },
+  "serving_evaluation": {
+    "evidence": "https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2/resolve/6ca39f135a487199694dee9a11a5be944bfe8348/evaluation/serving.json",
+    "scope": "CUDA FP16 versus Vulkan FP32 Ettin on fixed current-Gemma pools"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "daecore.retrieval-publication-upload",
+  "uploaded_at": "2026-09-29T11:58:15+00:00",
+  "public_repo": "Daecore/embeddinggemma-300m-memory-ft-v2",
+  "revision": "6ca39f135a487199694dee9a11a5be944bfe8348",
+  "parent_revision": "7063b48dac136d56bb6152f5b4fa1a4a9174f8a2",
+  "retired_files": [],
+  "commit_url": "https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2/commit/6ca39f135a487199694dee9a11a5be944bfe8348",
+  "uploader": "tnh0527",
+  "manifest_sha256": "da2003dcd6b9002bea42662fac1273a6fe9a6b94e28d51ca9ba48dde8a47622c",
+  "tool_sha256": "126414fafb5b9cfeb339a34060e2afadc20b00470a86b551fa09dc2097af3f40"
+}

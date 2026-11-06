@@ -6,6 +6,7 @@
 # Preserve them through Git rather than changing their recorded SHA-256 values.
 eval/**/publication-*.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 eval/model_rollout/evidence/*-summary.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+tests/fixtures/model_records/**/publication-*.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 
 # Binary artifacts — never line-ending-normalize or text-diff.
 *.onnx   binary

@@ -13,7 +13,9 @@ from daecore.inference.roles.lora_reranker import RERANK_BUNDLE_SPECS
 from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
 from daecore.storage.index.model_policy import ALLOWED_EMBEDDER_MODELS, ALLOWED_RERANKER_MODELS
 
-REGISTRY = Path(__file__).resolve().parents[2] / 'eval/retrieval/model_registry'
+REGISTRY = Path(__file__).resolve().parents[1] / 'fixtures/model_records'
+# Release records name each other by where publication keeps them.
+PUBLISHED_REGISTRY = 'eval/retrieval/model_registry/'
 CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE = (
     execution_profile.profile_for_mode(mode) for mode in ('cpu', 'cuda', 'vulkan')
 )
@@ -26,9 +28,10 @@ def test_production_manifests_match_the_published_artifacts(model_id):
     name = model_id.split('/')[-1]
     bundle = embed_bundle(model_id) if model_id == EMBEDDER_MODEL_ID else RERANK_BUNDLE_SPECS[model_id].managed_bundle()
     record = json.loads((REGISTRY / f'{name}.json').read_text())
-    repository = REGISTRY.parents[2]
-    publication = json.loads((repository / record['publication']['manifest']).read_text())
-    upload = json.loads((repository / record['publication']['upload']).read_text())
+    publication, upload = (
+        json.loads((REGISTRY / record['publication'][kind].removeprefix(PUBLISHED_REGISTRY)).read_text())
+        for kind in ('manifest', 'upload')
+    )
     assert bundle.hf_repo == publication['public_repo'] == upload['public_repo']
     assert bundle.revision == upload['revision'] == record['published_revision']
     assert model_id == record['published_id'].lower()

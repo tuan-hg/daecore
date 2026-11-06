@@ -37,7 +37,7 @@ From a source checkout with the development environment prepared and `src` on
 `PYTHONPATH`, use isolated Daecore home, control and model directories, then run:
 
 ```text
-python -m eval.parser.scripts.equivalence_corpus
+python -m tests._helpers.equivalence_corpus
 ```
 
 This uses committed public parser fixtures. It compares automatic shape dispatch
@@ -53,10 +53,9 @@ The command prints each fixture's result and exits successfully only when the
 comparison passes. This is **parser equivalence**, not reproduction of private
 retrieval scores, a model benchmark, or a measurement of agent benefit. It does
 not need model downloads or private evaluation data. The
-[parser guide](https://github.com/tuan-hg/daecore/blob/main/eval/parser/README.md)
-and [regression tests](https://github.com/tuan-hg/daecore/blob/main/tests/eval/test_parser_equivalence.py)
-explain the comparison. See [development tests](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
-for the source environment; evaluation tools are not installed CLI commands.
+[regression tests](https://github.com/tuan-hg/daecore/blob/main/tests/indexing/test_parser_equivalence.py)
+show the comparison. See [development tests](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
+for the source environment; this check is not an installed CLI command.
 
 ## Interpreting a local result
 
