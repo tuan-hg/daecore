@@ -446,7 +446,8 @@ def test_child_created_after_the_first_tree_snapshot_is_still_stopped(isolated_h
             inherited.extend(psutil.Process(child['pid']) for child in found)
             launch.touch()
             deadline = time.monotonic() + 5
-            while not receipt.exists() and time.monotonic() < deadline:
+            # write_text creates the file before it fills it, so wait for the content.
+            while not (receipt.exists() and receipt.read_text()) and time.monotonic() < deadline:
                 time.sleep(.01)
             observed.append(psutil.Process(int(receipt.read_text())))
             if publishes:
