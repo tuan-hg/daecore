@@ -1,7 +1,6 @@
 """Name history row access inside the canonical database's owned snapshots."""
 from __future__ import annotations
 
-import hashlib
 from collections import defaultdict
 from dataclasses import fields
 
@@ -13,7 +12,6 @@ from daecore.memory.name_state import (
     NameTarget,
     advance_round,
     assertion_basis,
-    current_targets,
 )
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference
@@ -164,42 +162,41 @@ def _forget_name(conn, key) -> int:
                for table in ('name_observations', 'name_targets', 'name_reviews'))
 
 
-def apply_round(conn, targets, observations, *, record_reader, event_reader, cancelled=None) -> int:
-    """Commit captured evidence only while its record instance/text still exists.
+def apply_batch(conn, targets, observations, *, extracted, record_reader, event_reader) -> int:
+    """Commit one batch of captured evidence while its record instance/text still exists.
 
     Previously tracked assertions keep their evidence through later assertions
     and undo. A newly captured assertion that changed before this transaction
     cannot start history under an obsolete binding. Reads trust the stored names
     of a current assertion, so one the extraction rules no longer find leaves here.
+
+    An unchanged assertion means unchanged text, so ``extracted`` still answers
+    which names it holds. Extracting them again here would only make every other
+    writer wait for the same answer.
     """
-    targets = tuple(targets)
     by_record = defaultdict(list)
     for target in targets:
         by_record[target.record_id].append(target)
     old = histories(conn, by_record)
-    existing = {(target.record_id, target.assertion_id, target.key): target for target in read_targets(conn, cancelled=cancelled)}
+    existing = {(target.record_id, target.assertion_id, target.key): target
+                for stored in assertion_targets(conn, by_record).values() for target in stored}
     changed = 0
     for record_id, selected in by_record.items():
-        if cancelled is not None and cancelled():
-            raise InterruptedError('name history publication cancelled')
         record = record_reader(record_id)
         if record is None:
             continue
-        digest = hashlib.sha256(record.content.encode('utf-8')).hexdigest()
-        events = event_reader(record_id)
-        assertion = assertion_basis(record, events).identity
-        current = {(target.record_id, target.assertion_id, target.key): target
-                   for target in current_targets(record, events)}
+        basis = assertion_basis(record, event_reader(record_id))
         for target in selected:
             key = (record_id, target.assertion_id, target.key)
-            if target.assertion_id == assertion and key not in current:
+            unchanged = target.assertion_id == basis.identity
+            if unchanged and key not in extracted:
                 changed += _forget_name(conn, key)
                 continue
             received = observations.get(target, ())
             if not received:
                 continue
-            if (target.incarnation_id != record.incarnation_id or target.content_digest != digest
-                    or target != existing.get(key, current.get(key))):
+            if (target.incarnation_id != record.incarnation_id or target.content_digest != basis.content_digest
+                    or target != existing.get(key, target if unchanged else None)):
                 continue
             if key not in existing:
                 conn.execute('INSERT INTO name_targets VALUES(?,?,?,?,?,?,?,?)',
@@ -223,7 +220,11 @@ def apply_round(conn, targets, observations, *, record_reader, event_reader, can
                              + ','.join(f'{column}=excluded.{column}' for column in _HISTORY_COLUMNS[1:]),
                              (*key, *(getattr(history, column) for column in _HISTORY_COLUMNS)))
                 changed += 1
+    return changed
+
+
+def finish_round(conn, changed: int) -> None:
+    """Close a round. Its batches share one revision, so each can check nothing newer ran."""
     if changed:
         _prune_coverage(conn)
         _advance_revision(conn)
-    return changed

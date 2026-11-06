@@ -339,6 +339,8 @@ def test_unpersisted_write_errors_cannot_claim_success(monkeypatch, failure):
     if isinstance(failure, StoreAccessBusyError | MemoryStoreLockTimeout):
         assert packet['code'] == 'memory_store_busy' and packet['retryable'] is True
         assert 'This attempt did not apply the requested change' in body
+        # A busy store is ordinary contention: waiting cures it, a diagnosis does not.
+        assert packet['action'].startswith('Wait a few seconds, then retry the identical call')
     else:
         assert str(failure) in body and 'memory write was not persisted' in body
     assert store.list_records() == []

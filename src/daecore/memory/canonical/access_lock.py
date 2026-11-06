@@ -49,6 +49,7 @@ from daecore.memory.canonical.errors import (
     MemoryStoreLockTimeout,
     MemoryWriteTimeError,
 )
+from daecore.observability.rolling import record_store_lease_hold
 
 ACCESS_LOCK_FILENAME = '.store-access.lock'
 DEFAULT_ACCESS_TIMEOUT_SECONDS = 5.0
@@ -216,6 +217,7 @@ def store_access(
             raise _busy(path, waited)
         raise StoreAccessBusyError.held(waited, entry[2], thread=True)
     opened: IO | None = None
+    taken_at = 0.0
     try:
         with _registry_guard:
             entry = _held.get(key)
@@ -229,6 +231,7 @@ def store_access(
                     f'{operation} could not take the canonical store lease {path}', exc,
                 ) from exc
             opened = handle
+            taken_at = time.monotonic()
             with _registry_guard:
                 _held[key] = [handle, 1, holder]
         else:
@@ -255,6 +258,7 @@ def store_access(
                 finally:
                     drop_handle.close()
                     opened = None
+                record_store_lease_hold(operation, time.monotonic() - taken_at)
     finally:
         if opened is not None and opened.closed is False and key not in _held:
             opened.close()

@@ -221,7 +221,8 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
         return audited(PendingToolResult(envelope(
             tool_name, outcome='error', ok=False, code='memory_store_busy', retryable=True,
             error=f'{busy}. This attempt did not apply the requested change. Retry the identical call.',
-            action='Retry the identical call once. If it fails again, the operator runs `daecore doctor`.',
+            action='Wait a few seconds, then retry the identical call. Another writer holds the store for '
+                   'now; if it stays busy for several minutes, the operator runs `daecore doctor`.',
             duration_ms=0.0,
         )))
     except MemoryRecoveryRequired as exc:

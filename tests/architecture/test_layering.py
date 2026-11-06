@@ -160,7 +160,11 @@ ALLOWED: dict[str, set[str]] = {
                   "request_deadline"},  # Caller expiry cannot become model degradation.
     # operations: guarded store writers require admitted operation authority.
     # chunking: native parsing shares the pure structural header-boundary validator.
-    "memory": {"assurance", "chunking", "classifier", "evidence_dates", "operations", "storage", "workspace"},
+    "memory": {
+        "assurance", "chunking", "classifier", "evidence_dates",
+        "observability",  # The store lease records how long each operation held it.
+        "operations", "storage", "workspace",
+    },
     # Event continuity publishes its own bounded assurance provider.
     "observability": {"assurance"},
     # Read models compose persisted source state; observers never own syncing.

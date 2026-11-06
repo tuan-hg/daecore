@@ -18,6 +18,11 @@ from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference, extract_names
 
 ABSENCE_SECONDS = 24 * 60 * 60
+# One transaction's share of a round. Every writer in the installation waits on
+# the store lease, so a round stays short enough that a waiting write never gives up.
+ROUND_BATCH_NAMES = 1024
+# Longer than a waiting writer's lease poll, so it finds the lease free.
+ROUND_BATCH_PAUSE_SECONDS = 0.06
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +140,26 @@ class NameCapture:
     histories: dict[tuple[str, str, str], dict[str, NameHistory]]
     erasure_generation: int
     history_revision: int
+    # Record, assertion and name of every target the extraction rules found. An
+    # assertion binds a record's instance and text, so while it stands this
+    # answer stands too, and committing need not extract names again.
+    extracted: frozenset[tuple[str, str, str]]
+
+
+def round_batches(targets) -> tuple[tuple[NameTarget, ...], ...]:
+    """Split a round for short transactions, keeping each record's names together."""
+    by_record: dict[str, list[NameTarget]] = {}
+    for target in targets:
+        by_record.setdefault(target.record_id, []).append(target)
+    batches, batch = [], []
+    for selected in by_record.values():
+        if batch and len(batch) + len(selected) > ROUND_BATCH_NAMES:
+            batches.append(tuple(batch))
+            batch = []
+        batch.extend(selected)
+    if batch:
+        batches.append(tuple(batch))
+    return tuple(batches)
 
 
 def advance_history(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float,
@@ -230,5 +255,6 @@ class NameReview:
     model: str | None
 
 
-__all__ = ['ABSENCE_SECONDS', 'AssertionBasis', 'assertion_basis', 'NameTarget', 'current_targets',
+__all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_NAMES', 'ROUND_BATCH_PAUSE_SECONDS', 'AssertionBasis',
+           'assertion_basis', 'NameTarget', 'current_targets', 'round_batches',
            'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'advance_history', 'advance_round', 'missing_workspaces']

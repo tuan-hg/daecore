@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: the hourly name check no longer locks writers out of memory (2026-11-05).**
+  The job that checks the names memories mention wrote each round in one long
+  transaction while holding the store, which refused memory writes with
+  `memory_store_busy` for up to a minute or more. It now writes about 1,024 names at
+  a time and lets writers through between batches, and it no longer extracts names a
+  second time while holding the store. A round cut short leaves what it wrote, which
+  reads as not yet checked, and the next round finishes it. `memory_store_busy` now
+  says to wait a few seconds before retrying and when to run `daecore doctor`; it
+  names the job holding the store, and `health` reports the longest hold per job
+  under `store_lease_holds`.
 - **Fixed: Codex memory import reads what Codex keeps (2026-11-05).** Import now
   reads `memories_v2/` as well as `memories/` under one connection, so a Codex home
   with only the newer folder is no longer missed. From `memories/` it takes the

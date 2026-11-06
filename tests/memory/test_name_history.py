@@ -4,19 +4,25 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from daecore.memory import name_state
 from daecore.memory.annotation_writes import annotate_record
+from daecore.memory.canonical import access_lock
+from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.name_state import (
     ABSENCE_SECONDS,
     NameObservation,
+    NameTarget,
     assertion_basis,
     current_targets,
     missing_workspaces,
 )
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.store import MemoryStore
+from daecore.name_coverage import NameCoverage
+from daecore.named_references import NamedReference
 from tests._helpers.memory_revisions import reviewed_revisions
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -215,6 +221,239 @@ def test_erasure_deletes_observations_and_prevents_an_inflight_recreation(store)
     assert new.incarnation_id != record.incarnation_id and not current_flags(store, new.id)
 
 
+def _one_name_per_batch(monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_NAMES', 1)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+
+
+def _observed(capture, at, present):
+    observed = NameObservation('workspace', f'scan-{at}', 'boot', at, at + 1, 'a' * 64, present)
+    return {target: (observed,) for target in capture.targets}
+
+
+def test_batches_keep_a_record_whole_and_stay_near_their_limit(monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_NAMES', 3)
+    targets = tuple(NameTarget(record, 'instance', 'assertion', 0.0, 'digest', NamedReference(value, frozenset({'path'})))
+                    for record, values in (('a', 'pq'), ('b', 'r'), ('c', 'stuv'), ('d', 'w'))
+                    for value in values)
+
+    batches = name_state.round_batches(targets)
+
+    assert [[target.record_id for target in batch] for batch in batches] == [
+        ['a', 'a', 'b'], ['c', 'c', 'c', 'c'], ['d'],
+    ]
+
+
+def test_the_real_limits_split_a_large_round_and_let_a_waiting_writer_in():
+    targets = tuple(NameTarget(f'record-{number}', 'instance', 'assertion', 0.0, 'digest',
+                               NamedReference('name.py', frozenset({'path'}))) for number in range(2500))
+
+    # Measured 2026-11-05: a batch this size holds the store for about 100 ms.
+    assert [len(batch) for batch in name_state.round_batches(targets)] == [1024, 1024, 452]
+    # A pause shorter than the writer's poll hands the store straight back to the job.
+    assert name_state.ROUND_BATCH_PAUSE_SECONDS > access_lock._RETRY_INTERVAL_SECONDS
+
+
+def test_a_later_assertion_keeps_the_evidence_of_the_earlier_one(store):
+    record = store.remember('Use `old.py`.', now=NOW).record
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    earlier = set(store.name_histories((record.id,)))
+
+    store.remember(record.content, now=NOW + timedelta(seconds=300))
+    capture_and_observe(store, NOW.timestamp() + 400, True)
+
+    assert earlier < set(store.name_histories((record.id,)))
+
+
+def test_a_round_writes_without_extracting_names_again(store, monkeypatch):
+    record = store.remember('Use `old.py`.', now=NOW).record
+    capture = store.capture_name_targets()
+
+    def refuse(_text):
+        raise AssertionError('extraction ran while the round was writing')
+
+    monkeypatch.setattr(name_state, 'extract_names', refuse)
+
+    assert store.commit_name_observations(capture, _observed(capture, NOW.timestamp() + 1, True)) == 1
+    assert store.name_histories((record.id,))
+
+
+def test_a_name_the_rules_dropped_still_leaves_without_a_second_extraction(store, monkeypatch):
+    record = store.remember('Use `old.py`.', now=NOW).record
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    monkeypatch.setattr(name_state, 'extract_names', lambda _text: ())
+    capture = store.capture_name_targets()
+
+    assert store.commit_name_observations(capture, _observed(capture, NOW.timestamp() + 2, True)) == 2
+
+    assert store.name_histories((record.id,)) == {}
+    assert store.database.name_targets() == ()
+
+
+def test_a_write_passes_between_the_batches_of_a_round(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
+    for number in range(3):
+        store.remember(f'Use `old{number}.py`.', now=NOW)
+    capture = store.capture_name_targets()
+    saved = []
+
+    def between():
+        saved.append(store.remember(f'Saved during the round, {len(saved)}.', now=NOW).record)
+        return False
+
+    observations = _observed(capture, NOW.timestamp() + 1, True)
+
+    assert store.commit_name_observations(capture, observations, cancelled=between) == 3
+    assert len(saved) == 3
+
+
+@pytest.mark.parametrize(('observed_before', 'stops'), [
+    (True, True),  # Removing its rows moves the history revision.
+    (False, False),  # Nothing moved, and its batch finds no memory to write for.
+])
+def test_erasure_between_batches_leaves_nothing_of_that_memory(store, monkeypatch, observed_before, stops):
+    _one_name_per_batch(monkeypatch)
+    for name in ('first', 'second'):
+        store.remember(f'Use `{name}.py`.', now=NOW)
+    if observed_before:
+        capture_and_observe(store, NOW.timestamp() + 1, True)
+    capture = store.capture_name_targets()
+    _written, (erased, *_rest) = name_state.round_batches(capture.targets)
+    checks = iter([False, True])
+
+    def between():
+        if next(checks):
+            store.database.commit_erasure({erased.record_id: erased.incarnation_id})
+        return False
+
+    observations = _observed(capture, NOW.timestamp() + 2, True)
+
+    assert (store.commit_name_observations(capture, observations, cancelled=between) is None) is stops
+    connection = store.database._connection()
+    for table in ('name_targets', 'name_observations', 'name_reviews'):
+        assert connection.execute(f'SELECT COUNT(*) FROM {table} WHERE record_id=?',
+                                  (erased.record_id,)).fetchone()[0] == 0
+
+
+def test_a_newer_history_change_between_batches_stops_the_round(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
+    for name in ('first', 'second'):
+        store.remember(f'Use `{name}.py`.', now=NOW)
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    capture = store.capture_name_targets()
+    checks = iter([False, True])
+
+    def between():
+        if next(checks):
+            store.database.invalidate_name_observations(history_revision=capture.history_revision)
+        return False
+
+    observations = _observed(capture, NOW.timestamp() + 2, False)
+    later = name_state.round_batches(capture.targets)[1][0]
+
+    assert store.commit_name_observations(capture, observations, cancelled=between) is None
+    # The batch after the change wrote nothing over what that change left.
+    histories = store.name_histories((later.record_id,))
+    assert {row.state for rows in histories.values() for row in rows.values()} == {'unknown'}
+
+
+def test_a_change_after_the_last_batch_keeps_the_round_from_closing(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
+    store.remember('Use `first.py`.', now=NOW)
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    capture = store.capture_name_targets()
+    commit = store.database.commit_name_observations
+
+    def then_a_newer_change(*args, **kwargs):
+        written = commit(*args, **kwargs)
+        store.database.invalidate_name_observations(history_revision=capture.history_revision)
+        return written
+
+    monkeypatch.setattr(store.database, 'commit_name_observations', then_a_newer_change)
+    observations = _observed(capture, NOW.timestamp() + 2, True)
+
+    assert store.commit_name_observations(capture, observations) is None
+
+
+def test_a_round_with_news_advances_the_history_revision_once(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
+    for name in ('first', 'second'):
+        store.remember(f'Use `{name}.py`.', now=NOW)
+
+    assert capture_and_observe(store, NOW.timestamp() + 1, True) > 0
+
+    assert store.database.name_history_revision() == 1
+
+
+def test_a_finished_round_drops_coverage_nothing_refers_to(store):
+    store.remember('Use `old.py`.', now=NOW)
+
+    def round_with(root, at):
+        capture = store.capture_name_targets()
+        coverage = NameCoverage(root, 'recipe', True, (), (('', ()),), ())
+        observed = NameObservation('workspace', f'scan-{at}', 'boot', at, at + 1, coverage.digest, True,
+                                   coverage=coverage)
+        store.commit_name_observations(capture, {target: (observed,) for target in capture.targets})
+        return coverage
+
+    round_with('first', NOW.timestamp() + 1)
+    kept = round_with('second', NOW.timestamp() + 2)
+
+    rows = store.database._connection().execute('SELECT coverage_hash FROM name_coverage').fetchall()
+    assert [row[0] for row in rows] == [kept.digest]
+
+
+def test_a_cancelled_round_still_clears_the_evidence_it_captured(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
+    records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second')]
+    capture_and_observe(store, NOW.timestamp() + 1, True)
+    capture = store.capture_name_targets()
+    checks = iter([False, True])
+    observations = _observed(capture, NOW.timestamp() + 2, False)
+
+    with pytest.raises(InterruptedError):
+        store.commit_name_observations(capture, observations, cancelled=lambda: next(checks))
+
+    assert store.invalidate_name_observations(capture) == 2
+    histories = store.name_histories(record.id for record in records)
+    assert {row.state for rows in histories.values() for row in rows.values()} == {'unknown'}
+
+
+def test_a_round_that_cannot_reach_the_lock_stops_and_keeps_its_progress(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
+    records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second')]
+    capture = store.capture_name_targets()
+    commit = store.database.commit_name_observations
+    calls = []
+
+    def busy_on_the_second_batch(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise MemoryStoreLockTimeout('another writer holds the store')
+        return commit(*args, **kwargs)
+
+    monkeypatch.setattr(store.database, 'commit_name_observations', busy_on_the_second_batch)
+    observations = _observed(capture, NOW.timestamp() + 1, True)
+
+    assert store.commit_name_observations(capture, observations) is None
+    assert len(store.name_histories(record.id for record in records)) == 1
+
+
+def test_the_store_lease_names_the_job_holding_it(store, monkeypatch):
+    from daecore.observability import rolling
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    store.remember('Use `old.py`.', now=NOW)
+    monkeypatch.setattr(rolling, 'STORE_LEASE_HOLDS', rolling.RollingWindow())
+
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+        capture_and_observe(store, NOW.timestamp() + 1, True)
+
+    assert 'name observation' in {entry['operation'] for entry in rolling.STORE_LEASE_HOLDS.entries()}
+
+
 def test_a_failed_history_write_rolls_back_its_targets_rows_and_revision(store):
     from daecore.storage.database import DB_ERRORS
 
@@ -232,7 +471,8 @@ def test_a_failed_history_write_rolls_back_its_targets_rows_and_revision(store):
     assert capture_and_observe(store, NOW.timestamp() + 2, True) == 1
 
 
-def test_cancellation_stops_capture_and_rolls_back_a_partly_written_round(store):
+def test_cancellation_stops_capture_and_the_batches_still_to_come(store, monkeypatch):
+    _one_name_per_batch(monkeypatch)
     store.remember('Use `old.py`.', now=NOW)
     store.remember('Use `another.py`.', now=NOW)
     with pytest.raises(InterruptedError, match='capture cancelled'):
@@ -241,12 +481,13 @@ def test_cancellation_stops_capture_and_rolls_back_a_partly_written_round(store)
     at = NOW.timestamp() + 1
     observed = NameObservation('workspace', 'cancelled-scan', 'boot', at, at + 1, 'a' * 64, True)
     connection = store.database._connection()
-    # Cancel only after a real row has been inserted in the open transaction.
+    # Cancel only after a real row has been committed by the first batch.
     def cancelled():
         return connection.execute('SELECT COUNT(*) FROM name_observations').fetchone()[0] > 0
     with pytest.raises(InterruptedError, match='publication cancelled'):
         store.commit_name_observations(capture, {target: (observed,) for target in capture.targets}, cancelled=cancelled)
-    assert store.database.name_targets() == () and store.database.name_history_revision() == 0
+    # The second batch never ran, and the round never closed.
+    assert len(store.database.name_targets()) == 1 and store.database.name_history_revision() == 0
 
 
 @pytest.mark.parametrize('change', ['unchanged', 'body', 'revoked'])

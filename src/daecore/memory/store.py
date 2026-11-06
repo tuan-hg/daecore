@@ -35,6 +35,7 @@ from daecore.memory.records.schema import (
     MemoryRecord,
 )
 from daecore.memory.writes import MemoryWriter
+from daecore.operations.context import current_operation_context
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
@@ -54,6 +55,15 @@ def _canonical_store_mutation(method):
             return method(*args, **kwargs)
 
     return guarded
+
+
+def _writer_name() -> str:
+    """The running operation in words, so a waiter and health can name the holder."""
+    context = current_operation_context()
+    if context is None or context.descriptor.operation_type == _DIRECT_STORE_MUTATION:
+        return 'memory write'
+    return context.descriptor.operation_type.rsplit('.', 1)[-1].replace('_', ' ')
+
 
 if os.name == 'nt':
     import msvcrt
@@ -372,7 +382,7 @@ class MemoryStore:
                        if self._check_exclusions_on_write else nullcontext())
         with publication, store_access(
             self._access_home,
-            operation='memory write',
+            operation=_writer_name(),
             timeout_seconds=self.lock_timeout_seconds if deadline is None else remaining(),
         ):
             with self._locked_store(timeout_seconds=remaining()):
@@ -588,16 +598,19 @@ class MemoryStore:
             history_revision = reader.name_history_revision()
             targets = {(target.record_id, target.assertion_id, target.key): target
                        for target in reader.name_targets(cancelled=cancelled)}
+            extracted = set()
             for batch in reader.iter_record_batches(batch_size=256):
                 events = reader.subject_events_for_records(record.id for record in batch)
                 for record in batch:
                     if cancelled is not None and cancelled():
                         raise InterruptedError('name target capture cancelled')
-                    targets.update(((target.record_id, target.assertion_id, target.key), target)
-                                   for target in current_targets(record, events[record.id]))
+                    found = {(target.record_id, target.assertion_id, target.key): target
+                             for target in current_targets(record, events[record.id])}
+                    targets.update(found)
+                    extracted.update(found)
             values = tuple(targets.values())
             histories = reader.name_histories(target.record_id for target in values)
-            return NameCapture(values, histories, generation, history_revision)
+            return NameCapture(values, histories, generation, history_revision, frozenset(extracted))
 
     def name_histories(self, record_ids):
         with self._observation_snapshot() as reader:
@@ -605,10 +618,36 @@ class MemoryStore:
 
     @_canonical_store_mutation
     def commit_name_observations(self, capture, observations, *, cancelled=None) -> int | None:
-        with self._locked():
-            return self._database.commit_name_observations(capture.targets, observations,
-                                                         erasure_generation=capture.erasure_generation,
-                                                         history_revision=capture.history_revision, cancelled=cancelled)
+        """Publish one round in short transactions, so other writers pass between them.
+
+        Each transaction rechecks the round's erasure and history guards. ``None``
+        asks for a new capture: something newer ran, or the lease stayed out of
+        reach. What earlier batches wrote stands, because reads treat a record
+        this round has not reached as unresolved.
+        """
+        from daecore.memory import name_state
+        from daecore.memory.canonical.access_lock import StoreAccessBusyError
+
+        guards = {'erasure_generation': capture.erasure_generation,
+                  'history_revision': capture.history_revision}
+        changed = 0
+        try:
+            for position, targets in enumerate(name_state.round_batches(capture.targets)):
+                if position:
+                    time.sleep(name_state.ROUND_BATCH_PAUSE_SECONDS)
+                if cancelled is not None and cancelled():
+                    raise InterruptedError('name history publication cancelled')
+                with self._locked():
+                    written = self._database.commit_name_observations(
+                        targets, observations, extracted=capture.extracted, **guards,
+                    )
+                if written is None:
+                    return None
+                changed += written
+            with self._locked():
+                return self._database.finish_name_round(changed, **guards)
+        except (StoreAccessBusyError, MemoryStoreLockTimeout):
+            return None
 
     @_canonical_store_mutation
     def invalidate_name_observations(self, capture) -> int | None:

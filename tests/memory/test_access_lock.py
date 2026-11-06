@@ -83,6 +83,18 @@ def test_a_busy_lease_names_the_process_and_operation_holding_it(tmp_path):
     assert (tmp_path / '.store-access.lock').read_text(encoding='utf-8').splitlines()[0] == str(os.getpid())
 
 
+def test_a_released_lease_records_how_long_its_outermost_operation_held_it(tmp_path, monkeypatch):
+    from daecore.observability import rolling
+
+    monkeypatch.setattr(rolling, 'STORE_LEASE_HOLDS', rolling.RollingWindow())
+
+    with store_access(tmp_path, operation='outer'), store_access(tmp_path, operation='inner'):
+        pass
+
+    (entry,) = rolling.STORE_LEASE_HOLDS.entries()
+    assert entry['operation'] == 'outer' and entry['duration_ms'] >= 0
+
+
 def test_a_waiter_behind_a_queued_thread_names_the_holder_it_waits_for(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 

@@ -1261,7 +1261,8 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
         readiness = parse_health_readiness(result.meta[HEALTH_READINESS_META_KEY])
         assert packet['ok'] is True and result.is_error is False
         assert packet['readiness'] == {'memory': 'ready', 'index': readiness.index}
-        assert set(packet['performance']) == {'mcp_calls', 'recalls', 'rerank_attempts', 'write_attribution', 'background_model_holds'}
+        assert set(packet['performance']) == {'mcp_calls', 'recalls', 'rerank_attempts', 'write_attribution',
+                                              'background_model_holds', 'store_lease_holds'}
         assert packet['faults']['window_seconds'] == 24 * 3600
         if index_present:
             assert packet['outcome'] in {'healthy', 'degraded'} and readiness.index == 'ready'

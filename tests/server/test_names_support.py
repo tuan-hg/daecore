@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from daecore.config import load_authority, resolve_workspace_policy
-from daecore.memory import index_projection
+from daecore.memory import index_projection, name_state
 from daecore.memory.name_state import ABSENCE_SECONDS, NameObservation
 from daecore.retrieval.name_history import current_observation_epoch
 from daecore.storage.index import connections
@@ -34,7 +34,7 @@ def remember(served, text, *, project=True):
     return record
 
 
-def observe(served, *, present=False, age=0, boot=None, complete=True):
+def observe(served, *, present=False, age=0, boot=None, complete=True, cancelled=None):
     _, base, store = served
     registry = load_registry()
     registry = Registry(tuple(replace(entry, root_identity=root_identity(Path(entry.root_path)))
@@ -53,7 +53,8 @@ def observe(served, *, present=False, age=0, boot=None, complete=True):
     capture = store.capture_name_targets()
     store.commit_name_observations(capture, {target: tuple(NameObservation(
         scan.workspace_id, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at,
-        scan.coverage_hash, present if scan.complete else None) for scan in scans) for target in capture.targets})
+        scan.coverage_hash, present if scan.complete else None) for scan in scans) for target in capture.targets},
+        cancelled=cancelled)
 
 
 def flag(served):
@@ -133,6 +134,27 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
     assert revisions == (store.database.query_revision(), store.observe(first.id).memory_revision)
     for name, item in _views(tools, first.id):
         assert 'names' not in item.get('support', {}), name
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'unknown_memories': 0}
+
+
+def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(served, monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_NAMES', 1)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    tools, _, _ = served
+    records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(2)]
+    flag(served)
+    assert rendered(tools['health']())['names']['flagged_memories'] == 2
+
+    # The names came back, but the job dies after one batch, so no cleanup runs.
+    checks = iter([False, True])
+    with pytest.raises(InterruptedError):
+        observe(served, present=True, cancelled=lambda: next(checks))
+
+    # The batch it never wrote still holds the older absence, which must not stand.
+    for record in records:
+        for name, item in _views(tools, record.id):
+            assert 'names' not in item.get('support', {}), name
+    observe(served, present=True)
     assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'unknown_memories': 0}
 
 

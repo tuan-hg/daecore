@@ -4,8 +4,8 @@ Bounded process windows: the last 1,000 MCP calls by tool and outcome,
 the last 1,000 recall calls by served state and stage timing, the last 1,000
 reranker attempts for the degradation objective, the last 1,000 memory writes
 by host runtime and where their model came from, 1,000 background native hold
-durations by provider and operation, and faults from the last 24
-hours by kind. Entries carry codes, counts, durations and host runtime names
+durations by provider and operation, 1,000 store lease holds by operation, and
+faults from the last 24 hours by kind. Entries carry codes, counts, durations and host runtime names
 only; no query, result text, record identity or path enters a window.
 """
 from __future__ import annotations
@@ -94,6 +94,7 @@ RECALLS = RollingWindow()
 RERANK_ATTEMPTS = RollingWindow()
 WRITE_ATTRIBUTIONS = RollingWindow()
 FAULTS = FaultWindow()
+STORE_LEASE_HOLDS = RollingWindow()
 
 
 def record_mcp_call(tool: str, outcome: str, duration_ms: float, *, stages: dict | None = None) -> None:
@@ -109,6 +110,13 @@ def record_background_model_hold(provider: str, operation: str, seconds: float |
         BACKGROUND_MODEL_HOLDS.record(provider=provider, operation=operation, outcome=outcome,
                                      duration_ms=None if seconds is None else round(seconds * 1000, 1))
     except Exception:  # noqa: BLE001 - telemetry cannot change a model operation's result
+        pass
+
+
+def record_store_lease_hold(operation: str, seconds: float) -> None:
+    try:
+        STORE_LEASE_HOLDS.record(operation=operation, duration_ms=round(seconds * 1000, 1))
+    except Exception:  # noqa: BLE001 - telemetry cannot change a write's result
         pass
 
 
@@ -173,6 +181,15 @@ def _background_holds():
     return summary
 
 
+def _lease_holds():
+    entries = STORE_LEASE_HOLDS.entries()
+    longest: dict[str, float] = {}
+    for row in entries:
+        longest[row['operation']] = max(longest.get(row['operation'], 0.0), row['duration_ms'])
+    return {**_summarize(entries, STORE_LEASE_HOLDS.capacity, groups=('operation',)),
+            'longest_ms': dict(sorted(longest.items()))}
+
+
 def health_windows() -> dict:
     """The call windows as health reports them: counts, codes and timings only.
 
@@ -193,6 +210,7 @@ def health_windows() -> dict:
                             'objective': {'max_degraded_per_window': 1, 'breached': degraded > 1}},
         'write_attribution': _attribution_window(),
         'background_model_holds': _background_holds(),
+        'store_lease_holds': _lease_holds(),
     }
 
 

@@ -404,12 +404,22 @@ class ModelHoldWindow(TypedDict):
     by_execution: dict[str, dict[str, ModelHoldGroup]]
 
 
+class LeaseHoldWindow(TypedDict):
+    window: int
+    count: int
+    p50_ms: float | None
+    p95_ms: float | None
+    by_operation: dict[str, int]
+    longest_ms: dict[str, float]
+
+
 class HealthWindows(TypedDict):
     mcp_calls: CallWindow
     recalls: RecallWindow
     rerank_attempts: RerankWindow
     write_attribution: AttributionWindow
     background_model_holds: ModelHoldWindow
+    store_lease_holds: LeaseHoldWindow
 
 
 class FaultWindowSnapshot(TypedDict):

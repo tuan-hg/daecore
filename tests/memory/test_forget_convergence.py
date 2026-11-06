@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory import name_state
 from daecore.memory.canonical.reference_index import rebuild_reference_index
 from daecore.memory.forget import (
     FORGET_DELAY,
@@ -89,6 +90,35 @@ def test_one_history_larger_than_sql_parameter_limit_can_be_forgotten(tmp_path):
     assert conn.execute("SELECT COUNT(*) FROM durable_reference_index WHERE owner_kind='event' AND target_id=?",
                         (survivor.id,)).fetchone()[0] == 0
     assert store.get(target.id) is None and store.get(survivor.id) is not None
+    store.close()
+
+
+def test_a_forget_between_name_batches_stops_the_round_and_leaves_nothing_behind(tmp_path, monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_NAMES', 1)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    for name in ('first', 'second'):
+        _remember(store, f'Use `{name}.py`.')
+    capture = store.capture_name_targets()
+    _written, (erased, *_rest) = name_state.round_batches(capture.targets)
+    _schedule(config, store.get(erased.record_id))
+    at = _NOW.timestamp() + 1
+    observed = name_state.NameObservation('workspace', 'scan', 'boot', at, at + 1, 'a' * 64, True)
+    checks = iter([False, True])
+
+    def between():
+        if next(checks):
+            assert len(execute_due_forgets(config, now=_DUE, store=store)) == 1
+        return False
+
+    observations = {target: (observed,) for target in capture.targets}
+
+    assert store.commit_name_observations(capture, observations, cancelled=between) is None
+    assert store.get(erased.record_id) is None
+    conn = store.database._connection()
+    for table in ('name_targets', 'name_observations', 'name_reviews'):
+        assert conn.execute(f'SELECT COUNT(*) FROM {table} WHERE record_id=?', (erased.record_id,)).fetchone()[0] == 0
     store.close()
 
 

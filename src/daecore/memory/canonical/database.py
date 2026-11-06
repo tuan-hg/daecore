@@ -555,16 +555,30 @@ class CanonicalDatabase(StoreConnections):
                 return None
             return _name_history.invalidate(conn)
 
+    def _name_round_stands(self, conn, *, erasure_generation: int, history_revision: int) -> bool:
+        return (self.erasure_generation_floor(connection=conn) == erasure_generation
+                and _name_history.revision(conn) == history_revision)
+
     @_requires_store_effect(Effect.MUTATE)
-    def commit_name_observations(self, targets, observations, *, erasure_generation: int,
-                                 history_revision: int, cancelled=None) -> int | None:
+    def commit_name_observations(self, targets, observations, *, extracted, erasure_generation: int,
+                                 history_revision: int) -> int | None:
         """Write machine-local observations without changing record or query revisions."""
         with self._worker_transaction() as conn:
-            if (self.erasure_generation_floor(connection=conn) != erasure_generation
-                    or _name_history.revision(conn) != history_revision):
+            if not self._name_round_stands(conn, erasure_generation=erasure_generation,
+                                           history_revision=history_revision):
                 return None
-            return _name_history.apply_round(conn, targets, observations, record_reader=self.get_record,
-                                             event_reader=self.subject_events_for_record, cancelled=cancelled)
+            return _name_history.apply_batch(conn, targets, observations, extracted=extracted,
+                                             record_reader=self.get_record,
+                                             event_reader=self.subject_events_for_record)
+
+    @_requires_store_effect(Effect.MUTATE)
+    def finish_name_round(self, changed: int, *, erasure_generation: int, history_revision: int) -> int | None:
+        with self._worker_transaction() as conn:
+            if not self._name_round_stands(conn, erasure_generation=erasure_generation,
+                                           history_revision=history_revision):
+                return None
+            _name_history.finish_round(conn, changed)
+            return changed
 
     # ------------------------------------------------------------------
     # Classifier labels, keyed by the exact text they describe

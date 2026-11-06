@@ -39,6 +39,8 @@ def test_checkpoint_keeps_history_and_still_requires_the_new_process_check(tmp_p
                 observed = NameObservation('workspace', f'scan-{offset}', 'previous-process',
                                            at + offset, at + offset + 1, 'a' * 64, present)
                 database.commit_name_observations(targets, {target: (observed,) for target in targets},
+                                                 extracted=frozenset((target.record_id, target.assertion_id, target.key)
+                                                                     for target in targets),
                                                  history_revision=database.name_history_revision(), erasure_generation=0)
             before = database.name_histories((record_id,))
             assert before

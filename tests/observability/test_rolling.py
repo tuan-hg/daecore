@@ -122,10 +122,23 @@ def test_health_windows_report_calls_by_tool_and_outcome(monkeypatch):
     rolling.record_mcp_call('recall', 'completed', 100.0)
     rolling.record_mcp_call('remember', 'refused:action_preflight.content_invalid', 2.0)
     windows = rolling.health_windows()
-    assert set(windows) == {'mcp_calls', 'recalls', 'rerank_attempts', 'write_attribution', 'background_model_holds'}
+    assert set(windows) == {'mcp_calls', 'recalls', 'rerank_attempts', 'write_attribution', 'background_model_holds',
+                            'store_lease_holds'}
     assert windows['mcp_calls']['by_tool'] == {'recall': 1, 'remember': 1}
     assert windows['mcp_calls']['by_outcome'] == {'completed': 1, 'refused:action_preflight.content_invalid': 1}
     assert windows['mcp_calls']['count'] == 2
+
+
+def test_store_lease_holds_are_summarized_by_operation_with_each_longest(monkeypatch):
+    monkeypatch.setattr(rolling, 'STORE_LEASE_HOLDS', rolling.RollingWindow())
+    rolling.record_store_lease_hold('remember', 0.25)
+    rolling.record_store_lease_hold('remember', 0.5)
+    rolling.record_store_lease_hold('name observation', 2.0)
+
+    holds = rolling.health_windows()['store_lease_holds']
+
+    assert holds['by_operation'] == {'name observation': 1, 'remember': 2}
+    assert holds['longest_ms'] == {'name observation': 2000.0, 'remember': 500.0}
 
 
 def test_served_attempts_are_not_degraded_and_a_failed_one_is(monkeypatch):
