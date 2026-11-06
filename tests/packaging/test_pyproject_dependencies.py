@@ -215,13 +215,13 @@ def test_release_sdist_selects_public_roots_without_nested_namesakes(
     assert members == set(public) | relay | {'PKG-INFO'}
 
 
-def test_distributions_leave_out_the_evaluation_package(tmp_path: Path, relay_bundle) -> None:
-    """Evaluation code serves source-tree development, so neither archive carries it."""
+def test_distributions_leave_out_evaluation_code(tmp_path: Path, relay_bundle) -> None:
+    """Evaluation code sits beside the source tree, so neither archive carries it."""
     files = {
         'src/daecore/__init__.py': '',
         'src/daecore/_version.py': "__version__ = '0.2.0'\n",
-        'src/daecore/eval/__init__.py': '',
-        'src/daecore/eval/memory.py': 'SCORE = 1\n',
+        'eval/__init__.py': '',
+        'eval/memory.py': 'SCORE = 1\n',
         'docs/development/tests.md': 'Development guide',
         'docs/development/nested/rules.md': 'Nested development guide',
         'src/_daecore_entry.py': '',
@@ -253,7 +253,7 @@ def test_distributions_leave_out_the_evaluation_package(tmp_path: Path, relay_bu
 
     assert 'daecore/__init__.py' in wheel_names and 'src/daecore/__init__.py' in sdist_names
     assert not [name for name in (*wheel_names, *sdist_names)
-                if 'daecore/eval' in name or name.startswith('docs/development/')]
+                if name.startswith(('eval/', 'docs/development/'))]
 
 
 def test_readme_documents_canonical_install_and_language_limit() -> None:

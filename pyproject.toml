@@ -202,8 +202,6 @@ exclude = [
     # Git ignore rules alone are not a distribution boundary.
     "/docs/master-design",
     "/docs/development",
-    # Evaluation code serves source-tree development; nothing installed imports it.
-    "/src/daecore/eval",
 ]
 
 [tool.hatch.build.hooks.custom]

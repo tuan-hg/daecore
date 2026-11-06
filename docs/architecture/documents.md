@@ -41,10 +41,6 @@ sources. Parser support does not automatically make a file eligible for director
 discovery. This distinction keeps copied text corpora, run logs, structured
 datasets and other machine output from entering ordinary search merely because
 the parser can read them.
-Evaluation discovery remains narrower than reading an entire evaluation tree:
-raw inputs, labels, captures and protected subtrees are excluded before content
-classification. The [discovery owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/admission/discovery.py)
-defines that boundary.
 
 Document providers validate the captured file's format and extract its text before
 the admission cascade samples it. They run in a separate process with a time
