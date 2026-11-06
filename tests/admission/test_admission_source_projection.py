@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from daecore.admission.cascade import AdmissionReport, FileVerdict, build_config_data
+from daecore.admission.report import AdmissionReport, FileVerdict
+from daecore.admission.source_naming import build_config_data
 
 
 def _report(root: Path, *paths: str) -> AdmissionReport:

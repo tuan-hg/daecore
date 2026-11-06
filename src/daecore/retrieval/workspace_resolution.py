@@ -16,8 +16,10 @@ import hashlib
 import json
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from daecore import file_probe
+from daecore.admission import source_naming
 from daecore.config import Config, SourceConfig
 from daecore.document_extraction import DocumentExtractionError
 from daecore.filesystem_walk import resolved_logical_path
@@ -27,6 +29,9 @@ from daecore.retrieval.build import discovery
 from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
 from daecore.storage.index import connections, metadata
 from daecore.storage.index.generations import index_exists
+
+if TYPE_CHECKING:
+    from daecore.config import WorkspacePolicy
 
 _AUTHORITY_MEMO_LOCK = threading.Lock()
 _AUTHORITY_MEMO: dict = {"identity": None, "doc": None}
@@ -104,11 +109,10 @@ def sources_from_admission_report(
 ) -> tuple:
     """Rebuild discovery-owned source rows from an admission receipt."""
 
-    import daecore.admission.cascade as _admission
     from daecore.config import parse_sources
 
     data = _stamp_discovered_sources(
-        _admission.build_config_data(report),
+        source_naming.build_config_data(report),
         subtype,
     )
     if not data.get("sources"):
@@ -123,7 +127,7 @@ def sources_from_admission_report(
         if name in used_names:
             base, suffix = name, 2
             while name in used_names:
-                name = _admission.cap_source_name(
+                name = source_naming.cap_source_name(
                     f"{base}_{suffix}", salt=str(suffix)
                 )
                 suffix += 1
@@ -131,6 +135,17 @@ def sources_from_admission_report(
         used_names.add(name)
         rebuilt.append(source)
     return tuple(rebuilt)
+
+
+def _with_admission_evidence(cfg: Config, report, *, embed: bool) -> Config:
+    """Carry an admission report, and the copies it froze, on the Config built from it."""
+    return dataclasses.replace(
+        cfg,
+        discovery_inventory=report.discovery_inventory,
+        admission_report=report,
+        discovery_snapshot_required=embed,
+        discovery_content_snapshot_store=report.content_snapshot_store,
+    )
 
 
 def autodetect_workspace_config(
@@ -182,10 +197,6 @@ def autodetect_workspace_config(
             admission_pass, rules=rules,
             task_message=f'detecting relevant files ({scope_label or root.name})',
         )
-        snapshot_store = report.content_snapshot_store
-        if not admission_pass.embed and snapshot_store is not None:
-            snapshot_store.close()
-            snapshot_store = None
         # Discovery contributes only source rows. Every installation-wide
         # value still comes from the configuration authority; synthesizing a
         # complete v1 Config here used to resurrect a second default stack.
@@ -198,14 +209,9 @@ def autodetect_workspace_config(
             installation,
             sources=sources_from_admission_report(report),
         )
-        resolved = dataclasses.replace(
-            base,
-            discovery_inventory=report.discovery_inventory,
-            admission_report=report,
-            discovery_snapshot_required=admission_pass.embed,
-            discovery_content_snapshot_store=snapshot_store,
+        return discovery_module.freeze_build_source_plan(
+            _with_admission_evidence(base, report, embed=admission_pass.embed),
         )
-        return discovery_module.freeze_build_source_plan(resolved)
     except (discovery_module.DiscoveryInputsChangedError, InputBudgetExceeded, DocumentExtractionError):
         # Changed inputs, resource limits and decoder failures cannot authorize
         # publication of a partial source plan.
@@ -593,6 +599,75 @@ def _discovery_lane_report(
         return None
 
 
+def _with_lane_report(cfg: Config, report, *, embed: bool) -> Config:
+    """Bind the lane's receipt to the Config, refusing one taken under another policy."""
+    from daecore.retrieval.build import discovery as discovery_module
+
+    inventory = report.discovery_inventory
+    if inventory is None or inventory.ignore_sha256 != cfg.policy_hash:
+        if report.content_snapshot_store is not None:
+            report.content_snapshot_store.close()
+        raise discovery_module.DiscoveryInputsChangedError(
+            "corpus policy changed while resolving workspace sources"
+        )
+    return _with_admission_evidence(cfg, report, embed=embed)
+
+
+def _report_beyond_declared_sources(cfg: Config, report):
+    """The lane's report without the paths declared sources already own.
+
+    Declared ownership removes an overlapping path from the discovery
+    admission set. Record that boundary as a walker exclusion so source
+    synthesis still excludes the path from a sibling discovery glob,
+    while the persisted report has one authoritative admission vote.
+    """
+    from daecore.admission.discovery import ExcludedPath
+    from daecore.retrieval.build import discovery as discovery_module
+
+    declared_paths = {
+        resolved_logical_path(path)
+        for path in discovery_module.collect_source_files(cfg)
+    }
+    all_decision_paths = {
+        verdict.rel_path
+        for verdict in (*report.admitted, *report.rejected)
+    }
+    covered_paths = frozenset(
+        rel_path
+        for rel_path in all_decision_paths
+        if resolved_logical_path(cfg.repo_root / rel_path) in declared_paths
+    )
+    return dataclasses.replace(
+        report,
+        admitted=tuple(
+            verdict
+            for verdict in report.admitted
+            if verdict.rel_path not in covered_paths
+        ),
+        rejected=tuple(
+            verdict
+            for verdict in report.rejected
+            if verdict.rel_path not in covered_paths
+        ),
+        unsure=tuple(
+            verdict
+            for verdict in report.unsure
+            if verdict.rel_path not in covered_paths
+        ),
+        walker_excluded=tuple(
+            item
+            for item in report.walker_excluded
+            if item.rel_path not in covered_paths
+        ) + tuple(
+            ExcludedPath(
+                rel_path=rel_path,
+                reason='covered by declared source',
+            )
+            for rel_path in sorted(covered_paths)
+        ),
+    )
+
+
 def _merge_discovery_lane(
     cfg: Config, *, admission: WorkspaceAdmission, admission_pass: AdmissionPass,
     scope_label: str | None, skip_discovery_lane: bool,
@@ -624,14 +699,11 @@ def _merge_discovery_lane(
     Unexpected discovery failures fall back to `cfg` unchanged. Authority,
     input-budget and decoder faults stop resolution to preserve membership.
     """
-    if skip_discovery_lane:
+    if skip_discovery_lane or not cfg.discovery.cascade:
         return cfg
 
     from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.retrieval.build import discovery as discovery_module
-
-    if not cfg.discovery.cascade:
-        return cfg
 
     try:
         report = _discovery_lane_report(
@@ -640,76 +712,10 @@ def _merge_discovery_lane(
         )
         if report is None:
             return cfg
-        inventory = report.discovery_inventory
-        if inventory is None or inventory.ignore_sha256 != cfg.policy_hash:
-            if report.content_snapshot_store is not None:
-                report.content_snapshot_store.close()
-            raise discovery_module.DiscoveryInputsChangedError(
-                "corpus policy changed while resolving workspace sources"
-            )
-        snapshot_store = report.content_snapshot_store
-        if not admission_pass.embed and snapshot_store is not None:
-            snapshot_store.close()
-            snapshot_store = None
-        cfg = dataclasses.replace(
-            cfg,
-            discovery_inventory=report.discovery_inventory,
-            admission_report=report,
-            discovery_snapshot_required=admission_pass.embed,
-            discovery_content_snapshot_store=snapshot_store,
-        )
-        declared_paths = {
-            resolved_logical_path(path)
-            for path in discovery_module.collect_source_files(cfg)
-        }
-
-        # Declared ownership removes an overlapping path from the discovery
-        # admission set. Record that boundary as a walker exclusion so source
-        # synthesis still excludes the path from a sibling discovery glob,
-        # while the persisted report has one authoritative admission vote.
-        from daecore.admission.discovery import ExcludedPath
-
-        all_decision_paths = {
-            verdict.rel_path
-            for verdict in (*report.admitted, *report.rejected)
-        }
-        covered_paths = frozenset(
-            rel_path
-            for rel_path in all_decision_paths
-            if resolved_logical_path(cfg.repo_root / rel_path) in declared_paths
-        )
-        remainder_admitted = [
-            verdict
-            for verdict in report.admitted
-            if verdict.rel_path not in covered_paths
-        ]
-        effective_report = dataclasses.replace(
-            report,
-            admitted=tuple(remainder_admitted),
-            rejected=tuple(
-                verdict
-                for verdict in report.rejected
-                if verdict.rel_path not in covered_paths
-            ),
-            unsure=tuple(
-                verdict
-                for verdict in report.unsure
-                if verdict.rel_path not in covered_paths
-            ),
-            walker_excluded=tuple(
-                item
-                for item in report.walker_excluded
-                if item.rel_path not in covered_paths
-            ) + tuple(
-                ExcludedPath(
-                    rel_path=rel_path,
-                    reason='covered by declared source',
-                )
-                for rel_path in sorted(covered_paths)
-            ),
-        )
+        cfg = _with_lane_report(cfg, report, embed=admission_pass.embed)
+        effective_report = _report_beyond_declared_sources(cfg, report)
         cfg = dataclasses.replace(cfg, admission_report=effective_report)
-        if not remainder_admitted:
+        if not effective_report.admitted:
             return cfg
         discovered_sources = sources_from_admission_report(
             effective_report,
@@ -728,6 +734,96 @@ def _merge_discovery_lane(
             f"({e}); serving declared [[sources]] only"
         )
         return cfg
+
+
+@dataclasses.dataclass(frozen=True)
+class _SourceResolution:
+    """One workspace's stanza, and how this caller wants its sources resolved."""
+
+    workspace_id: str
+    root: Path
+    policy: WorkspacePolicy
+    installation: Config
+    admission: WorkspaceAdmission
+    admission_pass: AdmissionPass
+    manifest_index_path: Path | None
+    manifest_only: bool
+    scope_label: str | None
+    skip_discovery_lane: bool
+
+    def _pinned_manifest(self):
+        """The build-pinned Config under the current policy, when the caller named an index."""
+        if self.manifest_index_path is None:
+            return None
+        return _matching_manifest_config(
+            self.workspace_id,
+            self.root,
+            self.manifest_index_path,
+            self.policy.policy_hash,
+        )
+
+    def convention(self):
+        """A stanza without sources: the build-pinned set, or discovery over the workspace."""
+        pinned = self._pinned_manifest()
+        if pinned is not None:
+            return pinned
+        if self.manifest_only:
+            return None
+        return autodetect_workspace_config(
+            self.admission, admission_pass=self.admission_pass, scope_label=self.scope_label,
+            base_config=self.installation,
+        )
+
+    def declared(self):
+        """A stanza's sovereign sources, plus whatever its discovery lane adds."""
+        from daecore.config import DiscoveryConfig
+
+        policy = self.policy
+        cfg = dataclasses.replace(
+            self.installation,
+            sources=policy.sources,
+            discovery=DiscoveryConfig(
+                cascade=policy.cascade,
+                cascade_explicit=policy.cascade_explicit,
+            ),
+            ignore_patterns=policy.ignore_patterns,
+            policy_hash=policy.policy_hash,
+        )
+        lane_applies = cfg.discovery.cascade and not self.skip_discovery_lane
+        # Watcher/hot-path oscillation guard. A hot-path caller
+        # (the watcher) passes `manifest_index_path` and resolves with
+        # embed_for_admission=False. Re-running `_merge_discovery_lane`
+        # under that flag skips Stage 3, so each student abstention admits
+        # fail-open. That produces a superset of the build's source set, so
+        # a live edit to a file the build confidently EXCLUDED gets
+        # delta-indexed until the next full rebuild re-excludes it. When the
+        # build wrote a pinned manifest for this cascade workspace, reuse
+        # that build-time source set (declared and discovered) instead — the
+        # SAME build-pinned contract the
+        # source-less path already gets via `convention`. The
+        # stanza's own Config-level fields are preserved; the manifest
+        # supplies the build-pinned sources and their admission evidence.
+        # `skip_discovery_lane` keeps declared-only, never pinned.
+        pinned = self._pinned_manifest() if lane_applies else None
+        if pinned is not None:
+            return dataclasses.replace(
+                cfg,
+                sources=pinned.sources,
+                admission_report=pinned.admission_report,
+                discovery_inventory=pinned.discovery_inventory,
+            )
+        if self.manifest_only and lane_applies:
+            return None
+        # Two-lane hybrid discovery: the stanza's [[sources]] stay
+        # sovereign, but `_merge_discovery_lane` ALSO sweeps the repo
+        # remainder when the stanza's `cascade` is True (default). The
+        # build path (manifest_index_path=None) is the manifest's WRITER
+        # and always takes this branch. A manifest MISS (cold index /
+        # pre-update) falls here too.
+        return _merge_discovery_lane(
+            cfg, admission=self.admission, admission_pass=self.admission_pass,
+            scope_label=self.scope_label, skip_discovery_lane=self.skip_discovery_lane,
+        )
 
 
 def resolve_workspace_config(
@@ -787,8 +883,6 @@ def resolve_workspace_config(
     own source set or nothing. Declared-only stanzas need no manifest and
     resolve as usual.
     """
-    import dataclasses
-
     from daecore.config import config_from_authority, resolve_workspace_policy
     from daecore.retrieval.build import discovery as discovery_module
     root = Path(entry.root_path)
@@ -809,92 +903,24 @@ def resolve_workspace_config(
     )
     # Both discovery lanes admit under the stanza's composed policy, judged
     # by the resolving embedder, and run admission the way the caller asked.
-    admission = WorkspaceAdmission.from_policy(root, policy, embedder_model)
-    admission_pass = AdmissionPass(
-        embed=embed_for_admission,
-        persistent_cache=persistent_admission_cache,
-        reuse_decisions=reuse_admission_decisions,
-        lease=embed_lease,
+    resolution = _SourceResolution(
+        workspace_id=entry.workspace_id,
+        root=root,
+        policy=policy,
+        installation=installation,
+        admission=WorkspaceAdmission.from_policy(root, policy, embedder_model),
+        admission_pass=AdmissionPass(
+            embed=embed_for_admission,
+            persistent_cache=persistent_admission_cache,
+            reuse_decisions=reuse_admission_decisions,
+            lease=embed_lease,
+        ),
+        manifest_index_path=manifest_index_path,
+        manifest_only=manifest_only,
+        scope_label=scope_label,
+        skip_discovery_lane=skip_discovery_lane,
     )
-
-    def _discovery_only_config():
-        if manifest_index_path is not None:
-            mcfg = _matching_manifest_config(
-                entry.workspace_id,
-                root,
-                manifest_index_path,
-                policy.policy_hash,
-            )
-            if mcfg is not None:
-                return mcfg
-        if manifest_only:
-            return None
-        return autodetect_workspace_config(
-            admission, admission_pass=admission_pass, scope_label=scope_label,
-            base_config=installation,
-        )
-
-    if policy.sources:
-        from daecore.config import DiscoveryConfig
-
-        cfg = dataclasses.replace(
-            installation,
-            sources=policy.sources,
-            discovery=DiscoveryConfig(
-                cascade=policy.cascade,
-                cascade_explicit=policy.cascade_explicit,
-            ),
-            ignore_patterns=policy.ignore_patterns,
-            policy_hash=policy.policy_hash,
-        )
-        # Watcher/hot-path oscillation guard. A hot-path caller
-        # (the watcher) passes `manifest_index_path` and resolves with
-        # embed_for_admission=False. Re-running `_merge_discovery_lane`
-        # under that flag skips Stage 3, so each student abstention admits
-        # fail-open. That produces a superset of the build's source set, so
-        # a live edit to a file the build confidently EXCLUDED gets
-        # delta-indexed until the next full rebuild re-excludes it. When the
-        # build wrote a pinned manifest for this cascade workspace, reuse
-        # that build-time source set (declared and discovered) instead — the
-        # SAME build-pinned contract the
-        # source-less path already gets via `_discovery_only_config`. The
-        # stanza's own Config-level fields are preserved; the manifest
-        # supplies the build-pinned sources and their admission evidence.
-        # `skip_discovery_lane` keeps declared-only, never pinned.
-        pinned_manifest_config = None
-        if (
-            manifest_index_path is not None
-            and not skip_discovery_lane
-            and cfg.discovery.cascade
-        ):
-            pinned_manifest_config = _matching_manifest_config(
-                entry.workspace_id,
-                root,
-                manifest_index_path,
-                policy.policy_hash,
-            )
-        if pinned_manifest_config is not None:
-            cfg = dataclasses.replace(
-                cfg,
-                sources=pinned_manifest_config.sources,
-                admission_report=pinned_manifest_config.admission_report,
-                discovery_inventory=pinned_manifest_config.discovery_inventory,
-            )
-        elif manifest_only and cfg.discovery.cascade and not skip_discovery_lane:
-            return None
-        else:
-            # Two-lane hybrid discovery: the stanza's [[sources]] stay
-            # sovereign, but `_merge_discovery_lane` ALSO sweeps the repo
-            # remainder when the stanza's `cascade` is True (default). The
-            # build path (manifest_index_path=None) is the manifest's WRITER
-            # and always takes this branch. A manifest MISS (cold index /
-            # pre-update) falls here too.
-            cfg = _merge_discovery_lane(
-                cfg, admission=admission, admission_pass=admission_pass,
-                scope_label=scope_label, skip_discovery_lane=skip_discovery_lane,
-            )
-    else:
-        cfg = _discovery_only_config()
+    cfg = resolution.declared() if policy.sources else resolution.convention()
     if cfg is None:
         return None
     resolved = dataclasses.replace(

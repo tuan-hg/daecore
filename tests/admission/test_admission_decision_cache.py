@@ -4,6 +4,7 @@ import hashlib
 import json
 
 import daecore.admission.cascade as cascade
+from daecore.admission import snapshot
 from daecore.admission.cache import (
     AdmissionCachedDecision,
     AdmissionDecisionCache,
@@ -11,6 +12,7 @@ from daecore.admission.cache import (
     admission_route_fingerprint,
 )
 from daecore.admission.prototypes import RELEASE_BANDS, ProtoScore
+from daecore.admission.report import FileVerdict
 from daecore.admission.student import STAGE2_ELIGIBLE_PROSE_REASON, StudentScore
 
 
@@ -145,7 +147,7 @@ def test_decision_cache_recomputes_for_changed_samples_of_identical_bytes(tmp_pa
 
     monkeypatch.setattr(cascade, 'ProtoScorer', Scorer)
     monkeypatch.setattr(cascade, 'stage1_classify', lambda candidate, _rules:
-                        cascade.FileVerdict(candidate.rel_path, 'unsure', 'stage1', STAGE2_ELIGIBLE_PROSE_REASON))
+                        FileVerdict(candidate.rel_path, 'unsure', 'stage1', STAGE2_ELIGIBLE_PROSE_REASON))
     arguments = dict(student_model=_AbstainingStudent(), embed_fn=lambda texts: [[1.0, 0.0] for _ in texts],
                      embedder_fingerprint='test', decision_cache=AdmissionDecisionCache(tmp_path / 'cache.sqlite3'),
                      bands=RELEASE_BANDS)
@@ -155,7 +157,7 @@ def test_decision_cache_recomputes_for_changed_samples_of_identical_bytes(tmp_pa
     # Hold source bytes and every policy field fixed while changing the exact
     # gate input. Source hashing alone must not replay the previous verdict.
     with monkeypatch.context() as patch:
-        patch.setattr(cascade, 'ADMISSION_SAMPLE_MAX_CHARS', 1024)
+        patch.setattr(snapshot, 'ADMISSION_SAMPLE_MAX_CHARS', 1024)
         changed = cascade.classify_workspace(tmp_path, **arguments)
         assert cascade.classify_workspace(tmp_path, **arguments).admitted == changed.admitted
     assert len(samples) == 2 and samples[0] != samples[1]
@@ -232,7 +234,7 @@ def test_cascade_does_not_reuse_a_shortcut_across_stage1_routes(
     calls = {"scores": 0}
 
     def classify(candidate, _ignore_rules):
-        return cascade.FileVerdict(
+        return FileVerdict(
             candidate.rel_path,
             "unsure",
             "stage1",
@@ -354,7 +356,7 @@ def test_cold_deduplication_never_crosses_stage1_routes(tmp_path, monkeypatch):
             if candidate.rel_path == "outside-a.md"
             else "structured JSONL requires semantic review"
         )
-        return cascade.FileVerdict(
+        return FileVerdict(
             candidate.rel_path,
             "unsure",
             "stage1",

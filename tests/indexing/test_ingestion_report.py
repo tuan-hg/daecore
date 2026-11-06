@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from daecore.admission.cascade import AdmissionReport, FileVerdict
 from daecore.admission.discovery import CandidateFingerprint, DiscoveryInventory
+from daecore.admission.report import AdmissionReport, FileVerdict
 from daecore.config import (
     Config,
     SourceConfig,

@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from daecore.admission.cascade import AdmissionReport
 from daecore.admission.discovery import DiscoveryInventory
+from daecore.admission.report import AdmissionReport
 from daecore.retrieval import workspace_resolution
 from daecore.storage.index import chunk_projection, connections, metadata
 

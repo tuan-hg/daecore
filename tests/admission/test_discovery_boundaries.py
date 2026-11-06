@@ -50,8 +50,8 @@ def test_automatic_discovery_checks_the_resolved_alias_destination(tmp_path, ali
 def test_discovered_source_glob_cannot_admit_an_unreviewed_sibling(tmp_path, monkeypatch):
     from dataclasses import replace
 
-    from daecore.admission.cascade import AdmissionReport, FileVerdict
     from daecore.admission.discovery import DiscoveryContentSnapshotStore
+    from daecore.admission.report import AdmissionReport, FileVerdict
     from daecore.config import Config
     from daecore.retrieval.build.discovery import collect_source_files, freeze_build_source_plan
     from daecore.retrieval.build.source import plan_workspace_source_files

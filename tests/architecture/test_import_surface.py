@@ -31,7 +31,8 @@ KNOWN_OPTIONAL_TOPLEVEL = frozenset({'scipy'})
 # harvest so drift is loud).
 AUTO_PROVENANCE_REGISTER = frozenset({
     'src/daecore/admission/cascade.py', 'src/daecore/admission/cache.py',
-    'src/daecore/admission/prototypes.py', 'src/daecore/admission/student.py',
+    'src/daecore/admission/prototypes.py', 'src/daecore/admission/snapshot.py',
+    'src/daecore/admission/student.py',
     'src/daecore/admission/discovery.py', 'src/daecore/config/__init__.py',
     'src/daecore/config/loader.py', 'src/daecore/config/schema.py',
     'src/daecore/chunk_identity.py', 'src/daecore/chunking/contract.py', 'src/daecore/chunking/counter.py',

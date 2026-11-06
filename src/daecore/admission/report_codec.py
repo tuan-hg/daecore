@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from daecore.admission.report import AdmissionReport, FileVerdict
 from daecore.digests import is_sha256
 
 _VERDICTS = frozenset({"admit", "reject", "unsure"})
@@ -52,8 +53,6 @@ def _verdict_payload(verdict: Any) -> dict[str, object]:
 
 
 def _verdict_from_payload(payload: object):
-    from daecore.admission.cascade import FileVerdict
-
     if not isinstance(payload, Mapping):
         raise ValueError("admission receipt verdict must be an object")
     verdict = _required_text(payload.get("verdict"), "verdict")
@@ -188,7 +187,6 @@ def inventory_from_payload(payload: object):
 def report_from_payload(payload: object, *, root: Path):
     """Validate and restore one content-free admission decision receipt."""
 
-    from daecore.admission.cascade import AdmissionReport
     from daecore.admission.discovery import ExcludedPath
 
     if payload is None:

@@ -54,7 +54,7 @@ class AdmissionLoaderTuiTests:
             root = Path(td)
             with mock.patch.dict(prototypes.ADMISSION_BANDS, {'m': prototypes.RELEASE_BANDS}), \
                  mock.patch('daecore.admission.cascade.classify_workspace') as classify, \
-                 mock.patch('daecore.admission.cascade.build_config_data', return_value={}), \
+                 mock.patch('daecore.admission.source_naming.build_config_data', return_value={}), \
                  mock.patch(
                      'daecore.config.load_config',
                      return_value=_FakeCfg(repo_root=root),
@@ -88,7 +88,7 @@ class AdmissionLoaderTuiTests:
             root = Path(td)
             with mock.patch.dict(prototypes.ADMISSION_BANDS, {'m': prototypes.RELEASE_BANDS}), \
                  mock.patch('daecore.admission.cascade.classify_workspace', return_value=_report()), \
-                 mock.patch('daecore.admission.cascade.build_config_data', return_value={}), \
+                 mock.patch('daecore.admission.source_naming.build_config_data', return_value={}), \
                  mock.patch(
                      'daecore.config.load_config',
                      return_value=_FakeCfg(repo_root=root),

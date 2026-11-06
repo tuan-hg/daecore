@@ -13,6 +13,7 @@ from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEven
 
 from daecore.admission import cascade, prototypes
 from daecore.admission.discovery import CandidateFingerprint, DiscoveryInventory
+from daecore.admission.report import AdmissionReport, FileVerdict
 from daecore.retrieval import delta as delta_module
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery, ingest
@@ -42,16 +43,16 @@ class _CarriedConfig:
 
 def _receipt(
     root: Path, policy_hash: str, content: bytes, tag: str, *, identities=_RUNTIME, ignore_files=(),
-) -> cascade.AdmissionReport:
+) -> AdmissionReport:
     inventory = DiscoveryInventory(
         (CandidateFingerprint(GUIDE, hashlib.sha256(content).hexdigest()),), ignore_sha256=policy_hash,
         ignore_files=ignore_files,
     )
-    return cascade.AdmissionReport(
+    return AdmissionReport(
         root=root,
-        admitted=(cascade.FileVerdict(GUIDE, 'admit', 'stage1', 'fixture', discovered_by='cascade'),),
+        admitted=(FileVerdict(GUIDE, 'admit', 'stage1', 'fixture', discovered_by='cascade'),),
         # Names the receipt a delta was judged against: admitting one file again keeps every other verdict.
-        rejected=(cascade.FileVerdict(f'receipt-{tag}.md', 'reject', 'stage1', 'fixture'),),
+        rejected=(FileVerdict(f'receipt-{tag}.md', 'reject', 'stage1', 'fixture'),),
         unsure=(), discovery_inventory=inventory,
         prototype_fingerprint=identities['prototype'], embedder_fingerprint=identities['embedder'],
         student_fingerprint=identities['student'],
@@ -188,7 +189,7 @@ def test_an_unreadable_published_receipt_defers_the_delta_until_it_reads(discove
     carried = _receipt(corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'before-update')
     _publish(corpus.base, corpus.policy, replace(
         carried,
-        admitted=carried.admitted + (cascade.FileVerdict('notes/sibling.md', 'admit', 'stage1', 'fixture'),),
+        admitted=carried.admitted + (FileVerdict('notes/sibling.md', 'admit', 'stage1', 'fixture'),),
         discovery_inventory=replace(carried.discovery_inventory, candidates=(
             *carried.discovery_inventory.candidates,
             CandidateFingerprint('notes/sibling.md', hashlib.sha256(sibling.read_bytes()).hexdigest()),
@@ -230,7 +231,7 @@ def test_a_publication_that_newly_rejects_a_deleted_path_routes_it_to_discovery(
     # Published after routing: the carried receipt never heard of this path.
     _publish(corpus.base, corpus.policy, replace(
         previous,
-        rejected=(cascade.FileVerdict('notes/rejected.md', 'reject', 'stage1', 'fixture'),),
+        rejected=(FileVerdict('notes/rejected.md', 'reject', 'stage1', 'fixture'),),
         discovery_inventory=replace(previous.discovery_inventory, candidates=(
             *previous.discovery_inventory.candidates, CandidateFingerprint('notes/rejected.md', 'f' * 64),
         )),

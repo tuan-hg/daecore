@@ -68,6 +68,23 @@ def test_single_file_discovery_takes_the_same_formats_in_every_folder(tmp_path):
         assert "unsupported discovery suffix" in exclusion.reason
 
 
+def test_one_file_leaves_the_ignore_file_list_to_the_workspace_receipt(tmp_path):
+    from daecore.ignore_policy import WorkspaceIgnore
+
+    _write(tmp_path / ".git" / "HEAD", "ref: refs/heads/main\n")
+    _write(tmp_path / ".gitignore", "drafts/\n")
+    document = tmp_path / "docs" / "guide.md"
+    _write(document, "# Guide\n\nUseful operating guidance.\n")
+
+    one = admission.classify_discovery_file(
+        tmp_path, document, ignore_rules=WorkspaceIgnore(tmp_path, ()), bands=RELEASE_BANDS,
+    )
+    whole = admission.classify_workspace(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, ()), bands=RELEASE_BANDS)
+
+    assert one.discovery_inventory.ignore_files == ()
+    assert whole.discovery_inventory.ignore_files != ()
+
+
 def test_single_file_admission_does_not_enumerate_the_workspace(tmp_path):
     document = tmp_path / "docs" / "guide.md"
     _write(document, "# Guide\n\nUseful operating guidance.\n")

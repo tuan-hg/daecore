@@ -46,57 +46,47 @@ change; the bands of the configured embedder enter the policy identity. Structur
 """
 from __future__ import annotations
 
-import hashlib
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from itertools import islice
-from pathlib import Path, PurePosixPath
-from typing import Literal
+from pathlib import Path
 
 from daecore import exception_text
-from daecore.admission.cache import (
-    AdmissionCachedDecision,
-    AdmissionDecisionCache,
-    admission_policy_fingerprint,
-    admission_route_fingerprint,
-)
+from daecore.admission.cache import AdmissionDecisionCache
+from daecore.admission.decisions import ModelDecisions, decision_memory, reuse_or_decide
 from daecore.admission.discovery import (
     Candidate,
-    CandidateFingerprint,
-    DiscoveryContentSnapshotStore,
-    DiscoveryInventory,
     ExcludedPath,
+    _fallback_ignore_rules,
     consider_discovery_file,
     discover_candidates_with_report,
 )
 from daecore.admission.prototypes import (
-    ADMISSION_SAMPLE_MAX_CHARS,
     DEFAULT_SCORING_MODE,
     AdmissionBands,
     ProtoScorer,
     prototype_fingerprint,
+)
+from daecore.admission.report import AdmissionReport, FileVerdict
+from daecore.admission.snapshot import (
+    AdmissionInputs,
+    candidate_admission_sample,
+    candidate_sniff_sample,
+    snapshot_admission_inputs,
 )
 from daecore.admission.student import (
     STAGE2_ELIGIBLE_PROSE_REASON,
     StudentModel,
     load_student_model,
 )
-from daecore.cpu_capacity import available_cpu_count
 from daecore.filesystem_walk import resolved_logical_path
-
-Verdict = Literal['admit', 'reject', 'unsure']
+from daecore.ignore_policy import WorkspaceIgnore
 
 # --- Stage-1 data-dump sniff parameters ------------------------------------
 #
 # These cutoffs separate operator prose from a machine-emitted data dump. They
 # are intentionally conservative: a borderline file lands UNSURE and is
 # decided by the embedding gate instead of being rejected here.
-
-# A file is sampled (not fully read) for the sniff -- a dump reveals its shape
-# in the first window, and reading a 50 MB log to classify it is wasteful.
-SNIFF_SAMPLE_BYTES: int = 64_000
 
 # Fraction of non-empty lines that must share a near-identical length for the
 # file to read as machine-generated (telemetry / CSV / fixed-width dump). Real
@@ -116,69 +106,6 @@ SNIFF_MIN_LINES: int = 8
 # `LINE_LENGTH_BUCKET`-wide bucket count as "the same length". Tolerates the
 # minor jitter a real dump still has (timestamps of varying ms precision).
 LINE_LENGTH_BUCKET: int = 4
-
-# --- Shared Stage-2/Stage-3 admission-sample parameters --------------------
-#
-# Admission extracts a bounded SAMPLE for each Stage-1-UNSURE file. The sample
-# is the document HEAD plus up to
-# two INTERIOR windows: head-only sampling misreads TOC-headed /
-# heterogeneous files (a README whose head is a link index; a source file whose
-# head is a license banner) where the knowledge-vs-junk signal sits in the body.
-# Stage 2 handles the common case without inference; only its abstentions incur
-# one independent Stage-3 sample embedding.
-#
-# Admission is a file-classification path, separate from retrieval and reranker
-# passage geometry. Samples first use a 2,048-character I/O envelope; the
-# dedicated admission wrapper then enforces the independent exact 512-token
-# content budget by selecting token-level head, middle, and tail regions. Both
-# limits live in `prototypes`; the token geometry is part of the vector-cache
-# key.
-ADMISSION_SEMANTIC_SAMPLE_GEOMETRY = "head-half-middle-quarter-late-quarter-v3"
-_SNAPSHOT_PARALLEL_MIN_FILES = 32
-_SNAPSHOT_MAX_WORKERS = 8
-_SNAPSHOT_TASK_WINDOW = 256
-
-
-@dataclass(frozen=True)
-class FileVerdict:
-    """One file's admission decision, carrying its reason for the report.
-
-    `stage` names the mechanism that decided: `stage1` (path and file-pattern
-    checks), `stage2` (the fast selective student), `stage3` (the
-    two-class prototype scorer), or `fail-open` (admitted because Stage 3 could
-    not run: no embedder available, or the embedder raised). The retired
-    `cold-start` value is gone -- the in-wheel prototype set is always
-    present, so there is no too-few-docs branch to fall back on.
-    """
-    rel_path: str                 # POSIX, repo-root-relative
-    verdict: Verdict
-    stage: Literal['stage1', 'stage2', 'stage3', 'fail-open', 'extraction']
-    reason: str
-    confidence: float | None = None   # Student logit or prototype margin
-    # Provenance: 'cascade' marks a discovery-lane admit; None for the declared
-    # lane / non-discovery callers. Consumed by report/doctor/audit, not ranking.
-    discovered_by: str | None = None
-
-
-@dataclass(frozen=True)
-class AdmissionReport:
-    """Operator-reviewable outcome of an admission pass."""
-    root: Path
-    admitted: tuple[FileVerdict, ...]
-    rejected: tuple[FileVerdict, ...]
-    unsure: tuple[FileVerdict, ...]   # flagged admits (uncertain-band + fail-open), for review
-    walker_excluded: tuple[ExcludedPath, ...] = ()
-    discovery_inventory: DiscoveryInventory | None = None
-    content_snapshot_store: DiscoveryContentSnapshotStore | None = None
-    prototype_fingerprint: str | None = None
-    embedder_fingerprint: str | None = None
-    student_fingerprint: str | None = None
-    student_error: str | None = None
-
-    @property
-    def admitted_paths(self) -> tuple[str, ...]:
-        return tuple(v.rel_path for v in self.admitted)
-
 
 # ---------------------------------------------------------------------------
 # Ignore policy (operator exclude layers)
@@ -203,313 +130,9 @@ class AdmissionReport:
 # This governs the DISCOVERY lane only -- declared sources are authoritative
 # allowlists whose `files` lines are their own.
 
-# Keep ignore-policy ownership separate so the config-load hot path can read a
-# small file without importing this cascade, the prototype scorer, or numpy.
-from daecore.ignore_policy import WorkspaceIgnore, workspace_ignore_case  # noqa: E402
-
 # ---------------------------------------------------------------------------
 # Stage-1: pure-Python path / extension / data-dump sniff
 # ---------------------------------------------------------------------------
-
-def _read_sample(path: Path, n_bytes: int, *, offset: int = 0) -> str | None:
-    """Read up to `n_bytes` of `path` starting at byte `offset`, decoded UTF-8
-    (errors replaced). None on IO error.
-
-    `offset` defaults to 0 -- a plain head read, the Stage-1 dump-sniff's
-    contract. The admission sampler (`_read_admission_sample`) passes interior
-    byte offsets to append body windows past the head. Seeking mid-file can
-    split a multibyte char at the window boundary; `errors='replace'` turns that
-    into a lone replacement char rather than a decode failure -- harmless for an
-    embedding sample.
-    """
-    try:
-        with open(path, 'rb') as f:
-            if offset:
-                f.seek(offset)
-            raw = f.read(n_bytes)
-    except OSError:
-        return None
-    return raw.decode('utf-8', errors='replace')
-
-
-def _admission_windows(size: int, max_chars: int) -> dict[str, tuple[int, int]]:
-    """Byte offsets and read lengths; decoding still uses a character envelope."""
-    if size <= max_chars:
-        return {'admission_head': (0, max_chars)}
-    return {
-        'admission_head': (0, max_chars // 2),
-        'admission_mid': (size // 2, max_chars // 4),
-        'admission_late': ((size * 3) // 4, max_chars // 4),
-    }
-
-
-def _assemble_admission_sample(parts: Iterable[str | None], max_chars: int) -> str | None:
-    """Require the head, omit missing interiors, and cap the assembled text."""
-    samples = iter(parts)
-    head = next(samples)
-    if head is None:
-        return None
-    return '\n[...]\n'.join([head, *(sample for sample in samples if sample)])[:max_chars]
-
-
-def _snapshot_candidate(candidate: Candidate, destination: Path | None, root: Path, budget, extraction) -> Candidate:
-    """Take samples and the parser copy from the one authorized capture."""
-    from contextlib import nullcontext
-
-    from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
-    from daecore.source_capture import capture_source
-
-    if candidate.path.suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
-        return _snapshot_extracted_candidate(candidate, destination, root, budget, extraction)
-
-    max_chars = ADMISSION_SAMPLE_MAX_CHARS
-    captured = {}
-
-    def observe(block, position, size):
-        windows = _admission_windows(size, max_chars)
-        ranges = {'sniff': (0, min(size, SNIFF_SAMPLE_BYTES)),
-                  **{name: (offset, min(size, offset + length))
-                     for name, (offset, length) in windows.items()}}
-        block_end = position + len(block)
-        for name, (start, end) in ranges.items():
-            overlap_start = max(start, position)
-            overlap_end = min(end, block_end)
-            if overlap_start < overlap_end:
-                captured.setdefault(name, bytearray()).extend(
-                    block[overlap_start - position:overlap_end - position]
-                )
-
-    with destination.open('xb') if destination is not None else nullcontext() as output:
-        capture = capture_source(candidate.path, root=root, budget=budget, destination=output, observe=observe)
-    windows = _admission_windows(capture.size, max_chars)
-
-    def _decode(name: str) -> str:
-        return bytes(captured.get(name, b'')).decode('utf-8', errors='replace')
-
-    sniff_sample = _decode('sniff')
-    admission_sample = _assemble_admission_sample((_decode(name) for name in windows), max_chars)
-    return replace(
-        candidate,
-        size_bytes=capture.size,
-        snapshot_sha256=capture.sha256,
-        snapshot_sniff_sample=sniff_sample,
-        snapshot_admission_sample=admission_sample,
-    )
-
-
-def _snapshot_extracted_candidate(candidate, destination, root, budget, extraction):
-    from contextlib import nullcontext
-
-    from daecore.input_budget import DocumentLimitExceeded, document_input_limit
-    from daecore.source_capture import capture_source
-
-    with extraction.source_snapshot() if destination is None else nullcontext(destination) as destination:
-        try:
-            with destination.open('xb') as output:
-                capture = capture_source(candidate.path, root=root, budget=budget, destination=output,
-                                         max_bytes=document_input_limit(candidate.path.suffix))
-        except DocumentLimitExceeded as exc:
-            # Inventories name an oversized document by its size; it is never read.
-            capture = capture_source(candidate.path, root=root, budget=budget)
-            return _left_out(candidate, capture, exc.reason)
-        try:
-            extracted = extraction.extract(destination, suffix=candidate.path.suffix, sha256=capture.sha256)
-        except DocumentLimitExceeded as exc:
-            return _left_out(candidate, capture, exc.reason)
-        data = extracted.text.encode('utf-8')
-        windows = _admission_windows(len(data), ADMISSION_SAMPLE_MAX_CHARS)
-        sample = _assemble_admission_sample(
-            (data[offset:offset + length].decode('utf-8', errors='replace')
-             for offset, length in windows.values()), ADMISSION_SAMPLE_MAX_CHARS,
-        )
-        snapshot = replace(candidate, snapshot_sniff_sample=data[:SNIFF_SAMPLE_BYTES].decode('utf-8', errors='replace'),
-                           snapshot_admission_sample=sample)
-        if extracted.disposition != 'parsed':
-            return _left_out(snapshot, capture, extracted.reason)
-        return replace(snapshot, size_bytes=capture.size, snapshot_sha256=capture.sha256)
-
-
-def _left_out(candidate, capture, reason):
-    """Reject one document at extraction, keeping its fingerprint and a closing count."""
-    import logging
-
-    logging.getLogger(__name__).warning(
-        'document left out at extraction path=%s reason=%s', candidate.rel_path, reason,
-        extra={'live_aggregate': 'documents left out at extraction',
-               'live_aggregate_hint': 'per-file detail via `daecore sources`'},
-    )
-    return replace(candidate, size_bytes=capture.size, snapshot_sha256=capture.sha256, extraction_failure=reason)
-
-
-def _snapshot_worker_count(candidate_count: int) -> int:
-    """Bound file-read concurrency; small walks stay on the calling thread."""
-
-    if candidate_count < _SNAPSHOT_PARALLEL_MIN_FILES:
-        return 1
-    return max(1, min(candidate_count, available_cpu_count(), _SNAPSHOT_MAX_WORKERS))
-
-
-def _capture_snapshot_job(job):
-    from daecore.file_read import FileChangedError
-
-    candidate, destination, root, budget, extraction = job
-    try:
-        try:
-            snapshot = _snapshot_candidate(candidate, destination, root, budget, extraction)
-        except FileChangedError:
-            # A file saved while it was read gets one more read.
-            if destination is not None:
-                destination.unlink(missing_ok=True)
-            snapshot = _snapshot_candidate(candidate, destination, root, budget, extraction)
-        return candidate, destination, snapshot, None
-    except OSError as exc:
-        return candidate, destination, None, exc
-
-
-def _snapshot_job_windows(
-    candidates: Sequence[Candidate],
-    content_store: DiscoveryContentSnapshotStore | None,
-    root: Path,
-    budget,
-    extraction,
-):
-    iterator = iter(candidates)
-    while batch := tuple(islice(iterator, _SNAPSHOT_TASK_WINDOW)):
-        yield tuple(
-            (
-                candidate,
-                (
-                    content_store.destination_for(candidate.rel_path)
-                    if content_store is not None
-                    else None
-                ),
-                root,
-                budget,
-                extraction,
-            )
-            for candidate in batch
-        )
-
-
-def _snapshot_admission_inputs(
-    root: Path,
-    candidates: Sequence[Candidate],
-    *,
-    capture_content_snapshot: bool,
-    policy_hash: str | None = None,
-    ignore_files: tuple[tuple[str, bool, str | None], ...] = (),
-) -> tuple[
-    list[Candidate],
-    DiscoveryInventory,
-    DiscoveryContentSnapshotStore | None,
-]:
-    """Freeze the exact bytes used by admission and their inventory receipt.
-
-    ``policy_hash`` is the canonical identity of the composed ignore patterns
-    (recorded as the inventory's ``ignore_sha256``) and ``ignore_files`` the
-    repository ignore files the walk read, so a later change to either is
-    visible against this receipt.
-    """
-    snapshots: list[Candidate] = []
-    fingerprints: list[CandidateFingerprint] = []
-    content_store = (
-        DiscoveryContentSnapshotStore()
-        if capture_content_snapshot
-        else None
-    )
-    complete = True
-    error: str | None = None
-    from daecore.input_budget import CaptureBudget
-
-    budget = content_store.capture_budget if content_store is not None else CaptureBudget()
-    from daecore.document_extraction.session import ExtractionSession
-
-    extraction = content_store.extraction_session if content_store is not None else ExtractionSession()
-    job_windows = _snapshot_job_windows(candidates, content_store, root, budget, extraction)
-    workers = _snapshot_worker_count(len(candidates))
-    executor: ThreadPoolExecutor | None = None
-    if workers == 1:
-        results = (
-            result
-            for window in job_windows
-            for result in map(_capture_snapshot_job, window)
-        )
-    else:
-        executor = ThreadPoolExecutor(
-            max_workers=workers,
-            thread_name_prefix="daecore-admission-read",
-        )
-        results = (
-            result
-            for window in job_windows
-            for result in executor.map(_capture_snapshot_job, window)
-        )
-    from daecore.file_read import FileChangedError
-
-    primary: BaseException | None = None
-    try:
-        for candidate, destination, captured, exc in results:
-            if isinstance(exc, FileChangedError | FileNotFoundError):
-                # Still changing or already removed: absent from this snapshot,
-                # and the next sync indexes whatever the file becomes.
-                if destination is not None:
-                    destination.unlink(missing_ok=True)
-                continue
-            if exc is None:
-                snapshot = captured
-                assert snapshot is not None
-            else:
-                assert isinstance(exc, OSError)
-                snapshot = replace(candidate, snapshot_failed=True)
-                complete = False
-                error = error or exception_text.type_name(exc)
-            if destination is not None:
-                # A document rejected at extraction is never parsed, so its
-                # copy is dropped; its fingerprint below still binds the plan.
-                if exc is not None or snapshot.extraction_failure is not None:
-                    destination.unlink(missing_ok=True)
-                elif content_store is not None:
-                    assert snapshot.snapshot_sha256 is not None
-                    content_store.register(
-                        candidate.rel_path,
-                        destination,
-                        snapshot.snapshot_sha256,
-                        original_path=candidate.path,
-                    )
-            snapshots.append(snapshot)
-            if snapshot.snapshot_sha256 is not None:
-                fingerprints.append(CandidateFingerprint(
-                    rel_path=snapshot.rel_path,
-                    sha256=snapshot.snapshot_sha256,
-                ))
-    except BaseException as exc:
-        primary = exc
-        raise
-    finally:
-        if executor is not None:
-            executor.shutdown(wait=True, cancel_futures=primary is not None)
-        try:
-            if content_store is None:
-                extraction.close()
-            elif primary is not None:
-                content_store.close()
-            else:
-                extraction.stop_worker()
-        except Exception as cleanup:  # noqa: BLE001 - preserve the admission failure
-            if primary is None:
-                raise
-            primary.add_note(f'document extraction cleanup failed: {cleanup}')
-
-    inventory = DiscoveryInventory(
-        candidates=tuple(sorted(fingerprints, key=lambda item: item.rel_path)),
-        ignore_sha256=policy_hash,
-        complete=complete,
-        error=error,
-        ignore_files=ignore_files,
-    )
-    return snapshots, inventory, content_store
-
-
 
 # Shared reason prefixes keep sniff construction and Stage-1 routing aligned.
 _JSONL_SHAPE_REASON_PREFIX: str = 'json-per-line shape'
@@ -599,15 +222,7 @@ def stage1_classify(
     if ignore_rules is not None and ignore_rules.is_ignored(rel):
         return FileVerdict(rel, 'reject', 'stage1', 'matched ignore policy')
 
-    sample = (
-        None
-        if candidate.snapshot_failed
-        else (
-            candidate.snapshot_sniff_sample
-            if candidate.snapshot_sha256 is not None
-            else _read_sample(candidate.path, SNIFF_SAMPLE_BYTES)
-        )
-    )
+    sample = candidate_sniff_sample(candidate)
     if sample is None:
         # Unreadable now (race / permissions): fail-open to UNSURE, let the
         # prototype gate (or the fail-open path) decide rather than silently drop.
@@ -640,128 +255,6 @@ def stage1_classify(
 # Stage-2: dependency-free selective student
 # ---------------------------------------------------------------------------
 
-
-def _candidate_admission_sample(candidate: Candidate) -> str | None:
-    if candidate.snapshot_failed:
-        return None
-    if candidate.snapshot_sha256 is not None:
-        return candidate.snapshot_admission_sample
-    return _read_admission_sample(candidate.path)
-
-
-def _decision_input_sha256(candidate: Candidate) -> str | None:
-    """Bind exact source bytes and the exact semantic sample seen by the gates."""
-
-    if candidate.snapshot_sha256 is None:
-        return None
-    sample = _candidate_admission_sample(candidate)
-    if sample is None:
-        return None
-    payload = {
-        "schema": "daecore.admission-decision-input.v1",
-        "source_sha256": candidate.snapshot_sha256,
-        "sample_sha256": hashlib.sha256(sample.encode("utf-8")).hexdigest(),
-    }
-    encoded = json.dumps(
-        payload,
-        ensure_ascii=False,
-        allow_nan=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def _deduplicate_model_candidates(
-    candidates: Sequence[Candidate],
-    *,
-    stage1_reasons: Mapping[str, str],
-) -> tuple[list[Candidate], dict[str, tuple[Candidate, ...]]]:
-    """Select one representative per exact input and Stage-1 route.
-
-    The persistent decision cache helps later refreshes. This local grouping
-    also avoids scoring byte-identical files repeatedly during their first
-    workspace pass. Candidates without a verified snapshot identity or route
-    remain independent.
-    """
-
-    representatives: list[Candidate] = []
-    groups: dict[str, list[Candidate]] = {}
-    representative_by_key: dict[tuple[str, str], Candidate] = {}
-    for candidate in candidates:
-        identity = _decision_input_sha256(candidate)
-        reason = stage1_reasons.get(candidate.rel_path)
-        key = (
-            (identity, reason)
-            if identity is not None and isinstance(reason, str) and reason
-            else None
-        )
-        representative = representative_by_key.get(key) if key is not None else None
-        if representative is None:
-            representatives.append(candidate)
-            groups[candidate.rel_path] = [candidate]
-            if key is not None:
-                representative_by_key[key] = candidate
-        else:
-            groups[representative.rel_path].append(candidate)
-    return representatives, {
-        rel_path: tuple(group)
-        for rel_path, group in groups.items()
-    }
-
-
-def _expand_model_verdicts(
-    verdicts: Sequence[FileVerdict],
-    groups: Mapping[str, Sequence[Candidate]],
-) -> list[FileVerdict]:
-    """Fan one representative decision back out to every matching path."""
-
-    expanded: list[FileVerdict] = []
-    for verdict in verdicts:
-        group = groups.get(verdict.rel_path)
-        if not group:
-            expanded.append(verdict)
-            continue
-        expanded.extend(
-            replace(verdict, rel_path=candidate.rel_path)
-            for candidate in group
-        )
-    return expanded
-
-
-def _expand_model_flags(
-    flagged_paths: set[str],
-    groups: Mapping[str, Sequence[Candidate]],
-) -> None:
-    """Apply a representative review flag to all equivalent paths."""
-
-    representative_flags = tuple(
-        rel_path for rel_path in groups if rel_path in flagged_paths
-    )
-    for rel_path in representative_flags:
-        flagged_paths.update(candidate.rel_path for candidate in groups[rel_path])
-
-
-def _expand_model_errors(
-    errors: Sequence[str],
-    groups: Mapping[str, Sequence[Candidate]],
-) -> list[str]:
-    """Retain per-path diagnostics when one equivalent sample fails."""
-
-    expanded: list[str] = []
-    for error in errors:
-        rel_path, separator, detail = error.partition(": ")
-        group = groups.get(rel_path)
-        if not separator or not group:
-            expanded.append(error)
-            continue
-        expanded.extend(
-            f"{candidate.rel_path}: {detail}"
-            for candidate in group
-        )
-    return expanded
-
-
 def stage2_select_unsure(
     unsure_candidates: list[Candidate],
     model: StudentModel,
@@ -788,7 +281,7 @@ def stage2_select_unsure(
         if not model.may_shortcut_stage1_reason(stage1_reason):
             abstained.append(candidate)
             continue
-        sample = _candidate_admission_sample(candidate)
+        sample = candidate_admission_sample(candidate)
         if sample is None or not sample.strip():
             abstained.append(candidate)
             continue
@@ -822,43 +315,56 @@ def stage2_select_unsure(
 
 EmbedFn = Callable[[list[str]], list]
 
-def _read_admission_sample(path: Path) -> str | None:
-    """Assemble the semantic admission sample: the document HEAD plus up to
-    two INTERIOR windows, concatenated at the 2,048-character sampling
-    envelope. The admission teacher separately compacts the result across its
-    head, middle, and tail to 512 exact model tokens.
 
-    None when stat or the head is unreadable; unavailable interior windows are
-    omitted. The caller admits and flags an unreadable sample (fail-open).
-
-    A small file (<= the char budget) is returned head-only (interior windows
-    would just re-read the head). A larger file is sampled at the head (half the
-    budget, the most signal-dense region) plus ~mid-file and ~three-quarters
-    through (a quarter each), so a TOC / license-banner head cannot dominate the
-    file-level vector -- the whole point of interior windows.
-    """
-    max_chars = ADMISSION_SAMPLE_MAX_CHARS
-    try:
-        size = path.stat().st_size
-    except OSError:
-        return None
-    return _assemble_admission_sample(
-        (_read_sample(path, length, offset=offset)
-         for offset, length in _admission_windows(size, max_chars).values()),
-        max_chars,
+def _prototype_verdict(rel_path: str, s, bands: AdmissionBands) -> FileVerdict:
+    """State one scored file's band, with the margin and thresholds that placed it there."""
+    if s.band == 'admit':
+        return FileVerdict(
+            rel_path, 'admit', 'stage3',
+            f'prototype margin {s.margin:.3f} >= admit_hi {bands.admit_hi:.2f}',
+            confidence=s.margin,
+        )
+    if s.band == 'exclude':
+        return FileVerdict(
+            rel_path, 'reject', 'stage3',
+            f'prototype margin {s.margin:.3f} <= excl_lo {bands.excl_lo:.2f}; '
+            f'junk similarity {s.junk_sim:.3f} >= support_min '
+            f'{bands.junk_support_min:.2f}',
+            confidence=s.margin,
+        )
+    # uncertain -> admit + FLAG (fail-open)
+    return FileVerdict(
+        rel_path, 'admit', 'stage3',
+        f'uncertain: prototype margin {s.margin:.3f}; junk '
+        f'similarity {s.junk_sim:.3f}; reject requires margin <= '
+        f'{bands.excl_lo:.2f} and junk support >= {bands.junk_support_min:.2f} '
+        '-> fail-open admit+flag',
+        confidence=s.margin,
     )
 
 
-def _score_prototypes(
+def stage3_admit_unsure(
     unsure_candidates: list[Candidate],
     embed_fn: EmbedFn,
-    embedder_fingerprint: str | None,
+    *,
+    embedder_fingerprint: str | None = None,
     bands: AdmissionBands,
 ) -> tuple[list[FileVerdict], list[FileVerdict]]:
-    """Score every UNSURE file's sample against the in-wheel prototypes and band
-    it. Returns (all_verdicts, flagged) where `flagged` is the uncertain-band
-    admits (admitted, but surfaced for operator review). Lets an `embed_fn`
-    exception propagate -- `classify_workspace` owns the fail-open catch.
+    """Score each Stage-2 abstention against the two-class in-wheel prototype
+    set (`ProtoScorer`, nearest-exemplar) and band it three ways:
+
+      - margin >= ADMIT_HI  -> admit     (confident knowledge)
+      - margin <= EXCL_LO and junk similarity >= JUNK_SUPPORT_MIN
+                              -> reject    (supported junk -- the ONLY sanctioned
+                                           drop)
+      - otherwise            -> uncertain -> admit + FLAG (fail-open -- an
+                                           uncertain file is never dropped)
+
+    Returns (all_verdicts, flagged) where `flagged` is the uncertain-band
+    admits (admitted, but surfaced for operator review). NO cold-start branch:
+    the prototype set ships in-wheel and is always present, so there is never a
+    too-few-docs fallback. An `embed_fn` exception propagates to the caller's
+    fail-open catch (mirroring `ProtoScorer`, which also does not swallow it).
 
     A candidate whose admission sample is unreadable (`None`, an IO race)
     or empty/whitespace-only never reaches the embedder at all -- it is
@@ -866,6 +372,10 @@ def _score_prototypes(
     signal; scoring it against the prototypes could land in ANY band by
     geometric accident, INCLUDING confident-exclude, which would silently
     drop a file for a transient read failure rather than failing open.
+
+    `embedder_fingerprint` keys the prototype-vector cache. Production passes
+    the exact admission realization. A custom caller that leaves it None uses
+    only the scorer's in-memory vectors, without writing a guessed cache identity.
     """
     verdicts: list[FileVerdict] = []
     flagged: list[FileVerdict] = []
@@ -873,15 +383,7 @@ def _score_prototypes(
     scoreable: list[Candidate] = []
     samples: list[str] = []
     for c in unsure_candidates:
-        sample = (
-            None
-            if c.snapshot_failed
-            else (
-                c.snapshot_admission_sample
-                if c.snapshot_sha256 is not None
-                else _read_admission_sample(c.path)
-            )
-        )
+        sample = candidate_admission_sample(c)
         if sample is None or not sample.strip():
             v = FileVerdict(
                 c.rel_path, 'admit', 'stage3',
@@ -903,76 +405,147 @@ def _score_prototypes(
         )
         scores = scorer.score_batch(samples)
         for c, s in zip(scoreable, scores, strict=True):
-            if s.band == 'admit':
-                v = FileVerdict(
-                    c.rel_path, 'admit', 'stage3',
-                    f'prototype margin {s.margin:.3f} >= admit_hi {bands.admit_hi:.2f}',
-                    confidence=s.margin,
-                )
-            elif s.band == 'exclude':
-                v = FileVerdict(
-                    c.rel_path, 'reject', 'stage3',
-                    f'prototype margin {s.margin:.3f} <= excl_lo {bands.excl_lo:.2f}; '
-                    f'junk similarity {s.junk_sim:.3f} >= support_min '
-                    f'{bands.junk_support_min:.2f}',
-                    confidence=s.margin,
-                )
-            else:  # uncertain -> admit + FLAG (fail-open)
-                v = FileVerdict(
-                    c.rel_path, 'admit', 'stage3',
-                    f'uncertain: prototype margin {s.margin:.3f}; junk '
-                    f'similarity {s.junk_sim:.3f}; reject requires margin <= '
-                    f'{bands.excl_lo:.2f} and junk support >= {bands.junk_support_min:.2f} '
-                    '-> fail-open admit+flag',
-                    confidence=s.margin,
-                )
+            v = _prototype_verdict(c.rel_path, s, bands)
+            if s.band not in ('admit', 'exclude'):
                 flagged.append(v)
             verdicts.append(v)
 
     return verdicts, flagged
 
 
-def stage3_admit_unsure(
-    unsure_candidates: list[Candidate],
-    embed_fn: EmbedFn,
-    *,
-    embedder_fingerprint: str | None = None,
-    bands: AdmissionBands,
-) -> tuple[list[FileVerdict], list[FileVerdict]]:
-    """Score each Stage-2 abstention against the two-class in-wheel prototype
-    set (`ProtoScorer`, nearest-exemplar) and band it three ways:
-
-      - margin >= ADMIT_HI  -> admit     (confident knowledge)
-      - margin <= EXCL_LO and junk similarity >= JUNK_SUPPORT_MIN
-                              -> reject    (supported junk -- the ONLY sanctioned
-                                           drop)
-      - otherwise            -> uncertain -> admit + FLAG (fail-open -- an
-                                           uncertain file is never dropped)
-
-    Returns (all_verdicts, flagged). NO cold-start branch: the prototype set
-    ships in-wheel and is always present, so there is never a too-few-docs
-    fallback. An `embed_fn` exception propagates to `classify_workspace`'s
-    fail-open catch (mirroring `ProtoScorer`, which also does not swallow it).
-
-    `embedder_fingerprint` keys the prototype-vector cache. Production passes
-    the exact admission realization. A custom caller that leaves it None uses
-    only the scorer's in-memory vectors, without writing a guessed cache identity.
-    """
-    if not unsure_candidates:
-        return [], []
-    return _score_prototypes(
-        unsure_candidates, embed_fn, embedder_fingerprint, bands,
-    )
-
-
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
 
-def _stamp_discovery(verdict: FileVerdict) -> FileVerdict:
-    """Stamp discovery provenance on an admitted file."""
+def _fail_open(candidates: list[Candidate], why: str) -> tuple[list[FileVerdict], list[FileVerdict]]:
+    """Admit and flag files the teacher could not judge: a document is never dropped for that."""
+    verdicts = [
+        FileVerdict(candidate.rel_path, 'admit', 'fail-open', f'fail-open: {why}')
+        for candidate in candidates
+    ]
+    return verdicts, verdicts
 
-    return replace(verdict, discovered_by='cascade')
+
+def _student_error_summary(errors: list[str]) -> str | None:
+    """The first few per-file student errors, with a count of the rest."""
+    if not errors:
+        return None
+    suffix = "" if len(errors) <= 3 else f"; +{len(errors) - 3} more"
+    return "; ".join(errors[:3]) + suffix
+
+
+@dataclass(frozen=True)
+class _Judges:
+    """Everything that decides a file apart from the file.
+
+    The two entry points differ only in what they capture. Judging is this one
+    path, so a file admitted alone meets the same policy, cache and fallbacks
+    as one admitted in a full pass.
+    """
+
+    ignore_rules: WorkspaceIgnore
+    bands: AdmissionBands
+    embed_fn: EmbedFn | None
+    embedder_fingerprint: str | None
+    student_model: StudentModel | None
+    reuse_decisions: bool
+    decision_cache: AdmissionDecisionCache | None
+
+    def judge(self, root: Path, inputs: AdmissionInputs, walker_excluded: Iterable[ExcludedPath]) -> AdmissionReport:
+        """Decide every captured file and gather the verdicts for review."""
+        by_path = {candidate.rel_path: candidate for candidate in inputs.candidates}
+        stage1 = [stage1_classify(candidate, self.ignore_rules) for candidate in inputs.candidates]
+        stage1_reasons = {verdict.rel_path: verdict.reason for verdict in stage1 if verdict.verdict == 'unsure'}
+        student, load_error = self._student()
+        student_fingerprint = None if student is None else str(student.fingerprint)
+        effective_prototype_fingerprint = prototype_fingerprint(self.embedder_fingerprint)
+        decided = reuse_or_decide(
+            [by_path[rel_path] for rel_path in stage1_reasons],
+            stage1_reasons,
+            memory=decision_memory(
+                student_fingerprint=student_fingerprint,
+                prototype_fingerprint=effective_prototype_fingerprint,
+                embedder_fingerprint=self.embedder_fingerprint,
+                bands=self.bands,
+                cache=self.decision_cache,
+            ),
+            replay=self.reuse_decisions,
+            decide=lambda candidates: self._ask_models(candidates, student, stage1_reasons),
+        )
+
+        admitted = sorted(
+            (replace(verdict, discovered_by='cascade') for verdict in decided.verdicts if verdict.verdict == 'admit'),
+            key=lambda verdict: verdict.rel_path,
+        )
+        rejected = sorted(
+            (*(verdict for verdict in stage1 if verdict.verdict == 'reject'),
+             *(verdict for verdict in decided.verdicts if verdict.verdict != 'admit')),
+            key=lambda verdict: verdict.rel_path,
+        )
+        return AdmissionReport(
+            root=root,
+            admitted=tuple(admitted),
+            rejected=tuple(rejected),
+            unsure=tuple(verdict for verdict in admitted if verdict.rel_path in decided.flagged),
+            walker_excluded=tuple(walker_excluded),
+            discovery_inventory=inputs.inventory,
+            content_snapshot_store=inputs.content_store,
+            prototype_fingerprint=effective_prototype_fingerprint,
+            embedder_fingerprint=self.embedder_fingerprint,
+            student_fingerprint=student_fingerprint,
+            student_error=_student_error_summary(decided.errors) or load_error,
+        )
+
+    def _student(self) -> tuple[StudentModel | None, str | None]:
+        """The student in force, or why the packaged one will not load.
+
+        Its fingerprint is stamped even when Stage 1 decides a whole batch.
+        Incremental reconciliation compares report identities across events;
+        making the fingerprint depend on whether one batch happened to contain
+        an abstention would turn a valid Stage-1-only add or delete into false
+        policy drift.
+        """
+        if self.student_model is not None:
+            return self.student_model, None
+        try:
+            return load_student_model(), None
+        except Exception as exc:  # noqa: BLE001 - Stage 3 remains authoritative
+            return None, f"packaged student unavailable: {exception_text.error_kind(exc)}"
+
+    def _ask_models(
+        self, candidates: list[Candidate], student: StudentModel | None, stage1_reasons: Mapping[str, str],
+    ) -> ModelDecisions:
+        """Run the student, then the teacher on whatever the student left.
+
+        Every student shortcut, and every file the teacher flags, is surfaced
+        for review.
+        """
+        if not candidates or student is None:
+            shortcuts, abstained, errors = [], candidates, []
+        else:
+            shortcuts, abstained, errors = stage2_select_unsure(candidates, student, stage1_reasons=stage1_reasons)
+        verdicts, flagged = self._ask_teacher(abstained)
+        return ModelDecisions(
+            [*shortcuts, *verdicts],
+            {verdict.rel_path for verdict in (*shortcuts, *flagged)},
+            errors,
+        )
+
+    def _ask_teacher(self, candidates: list[Candidate]) -> tuple[list[FileVerdict], list[FileVerdict]]:
+        """Stage 3's verdicts and flags, failing open when the teacher is absent or fails."""
+        if not candidates:
+            return [], []
+        if self.embed_fn is None:
+            return _fail_open(candidates, 'no embedder available for the Stage-3 prototype gate')
+        try:
+            return stage3_admit_unsure(
+                candidates,
+                self.embed_fn,
+                embedder_fingerprint=self.embedder_fingerprint,
+                bands=self.bands,
+            )
+        except Exception as exc:  # noqa: BLE001 - the gate fails open and names the error in each verdict
+            return _fail_open(candidates, f'Stage-3 prototype gate unavailable ({exception_text.error_kind(exc)})')
 
 
 def classify_workspace(
@@ -988,7 +561,6 @@ def classify_workspace(
     ignore_rules: WorkspaceIgnore | None = None,
     policy_hash: str | None = None,
     bands: AdmissionBands,
-    _single_path: Path | None = None,
 ) -> AdmissionReport:
     """Run the full cascade over `root`, returning an operator-reviewable report.
 
@@ -1018,260 +590,26 @@ def classify_workspace(
     repository-local ignore files are never read.
     """
     root = resolved_logical_path(root)
-    if ignore_rules is None:
-        from daecore.admission.discovery import _fallback_ignore_rules
-
-        ignore_rules = _fallback_ignore_rules(root)
-    if _single_path is None:
-        candidates, walker_excluded, traversal = discover_candidates_with_report(
-            root, extra_skip_dirs=extra_skip_dirs, ignore_rules=ignore_rules,
-        )
-        ignore_files = ignore_rules.ignore_files()
-    else:
-        candidate, exclusion = consider_discovery_file(
-            root,
-            _single_path,
-            extra_skip_dirs=extra_skip_dirs,
-            ignore_rules=ignore_rules,
-        )
-        candidates = [] if candidate is None else [candidate]
-        walker_excluded = [] if exclusion is None else [exclusion]
-        traversal = None
-        # One file's check reads only the ignore files on its path; the
-        # workspace receipt keeps the full walk's list.
-        ignore_files = ()
-    (
-        candidates,
-        discovery_inventory,
-        content_snapshot_store,
-    ) = _snapshot_admission_inputs(
+    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules(root)
+    candidates, walker_excluded, traversal = discover_candidates_with_report(
+        root, extra_skip_dirs=extra_skip_dirs, ignore_rules=rules,
+    )
+    inputs = snapshot_admission_inputs(
         root,
         candidates,
         capture_content_snapshot=capture_content_snapshot,
         policy_hash=policy_hash,
-        ignore_files=ignore_files,
+        ignore_files=rules.ignore_files(),
     )
-    if traversal is not None:
-        discovery_inventory = replace(
-            discovery_inventory,
-            complete=discovery_inventory.complete and traversal.complete,
-            error=discovery_inventory.error or traversal.error,
-            directories_seen=traversal.directories_seen,
-            files_seen=traversal.files_seen,
-        )
-    by_path: dict[str, Candidate] = {c.rel_path: c for c in candidates}
-    stage1 = [stage1_classify(c, ignore_rules) for c in candidates]
-
-    admitted: list[FileVerdict] = []
-    rejected: list[FileVerdict] = [v for v in stage1 if v.verdict == 'reject']
-    unsure1 = [v for v in stage1 if v.verdict == 'unsure']
-
-    stage2_candidates = [by_path[v.rel_path] for v in unsure1]
-    stage1_reasons = {verdict.rel_path: verdict.reason for verdict in unsure1}
-
-    # Stage-3 fail-open and uncertain-band admits are surfaced for review.
-    flagged_paths: set[str] = set()
-    student_error: str | None = None
-    active_student = student_model
-    # Stamp the effective student policy even when this particular file set is
-    # decided entirely at Stage 1. Incremental reconciliation compares report
-    # identities across events; making the fingerprint depend on whether one
-    # batch happened to contain an abstention would turn a valid Stage-1-only
-    # add/delete into false policy drift.
-    if active_student is None:
-        try:
-            active_student = load_student_model()
-        except Exception as exc:  # noqa: BLE001 - Stage 3 remains authoritative
-            student_error = f"packaged student unavailable: {exception_text.error_kind(exc)}"
-
-    effective_prototype_fingerprint = prototype_fingerprint(embedder_fingerprint)
-    policy_fingerprint: str | None = None
-    cache_backend: AdmissionDecisionCache | None = None
-    cached_verdicts: list[FileVerdict] = []
-    if active_student is not None and embedder_fingerprint:
-        policy_fingerprint = admission_policy_fingerprint(
-            student_fingerprint=str(active_student.fingerprint),
-            prototype_fingerprint=effective_prototype_fingerprint,
-            embedder_fingerprint=embedder_fingerprint,
-            sample_geometry=ADMISSION_SEMANTIC_SAMPLE_GEOMETRY,
-            stage3_scoring_mode=DEFAULT_SCORING_MODE,
-            admit_hi=bands.admit_hi,
-            excl_lo=bands.excl_lo,
-            junk_support_min=bands.junk_support_min,
-        )
-        cache_backend = decision_cache or AdmissionDecisionCache()
-    routed_policy_by_path = {
-        candidate.rel_path: admission_route_fingerprint(
-            policy_fingerprint,
-            stage1_reasons[candidate.rel_path],
-        )
-        for candidate in stage2_candidates
-    } if policy_fingerprint is not None else {}
-    cache_hits: dict[tuple[str, str], AdmissionCachedDecision] = {}
-    if (
-        reuse_decisions
-        and cache_backend is not None
-        and policy_fingerprint is not None
-    ):
-        identities_by_policy: dict[str, list[str]] = {}
-        for candidate in stage2_candidates:
-            identity = _decision_input_sha256(candidate)
-            if identity is None:
-                continue
-            routed_policy = routed_policy_by_path[candidate.rel_path]
-            identities_by_policy.setdefault(routed_policy, []).append(identity)
-        for routed_policy, identities in identities_by_policy.items():
-            for identity, decision in cache_backend.lookup_many(
-                tuple(identities),
-                routed_policy,
-            ).items():
-                cache_hits[(identity, routed_policy)] = decision
-    uncached_candidates: list[Candidate] = []
-    for candidate in stage2_candidates:
-        input_identity = _decision_input_sha256(candidate)
-        routed_policy = routed_policy_by_path.get(candidate.rel_path)
-        cached = (
-            cache_hits.get((input_identity, routed_policy))
-            if input_identity is not None and routed_policy is not None
-            else None
-        )
-        if cached is None:
-            uncached_candidates.append(candidate)
-            continue
-        verdict = FileVerdict(
-            candidate.rel_path,
-            cached.verdict,
-            cached.stage,
-            cached.reason,
-            confidence=cached.confidence,
-        )
-        cached_verdicts.append(verdict)
-        if cached.flagged:
-            flagged_paths.add(candidate.rel_path)
-
-    model_candidates, equivalent_candidate_groups = _deduplicate_model_candidates(
-        uncached_candidates,
-        stage1_reasons=stage1_reasons,
-    )
-
-    if not model_candidates or active_student is None:
-        stage2_verdicts: list[FileVerdict] = []
-        stage3_candidates = model_candidates
-    else:
-        stage2_verdicts, stage3_candidates, student_errors = stage2_select_unsure(
-            model_candidates,
-            active_student,
-            stage1_reasons=stage1_reasons,
-        )
-        flagged_paths.update(verdict.rel_path for verdict in stage2_verdicts)
-        if student_errors:
-            student_errors = _expand_model_errors(
-                student_errors,
-                equivalent_candidate_groups,
-            )
-            shown = "; ".join(student_errors[:3])
-            suffix = (
-                ""
-                if len(student_errors) <= 3
-                else f"; +{len(student_errors) - 3} more"
-            )
-            student_error = shown + suffix
-
-    if not stage3_candidates:
-        stage3_verdicts: list[FileVerdict] = []
-    elif embed_fn is None:
-        stage3_verdicts = [
-            FileVerdict(
-                candidate.rel_path,
-                "admit",
-                "fail-open",
-                "fail-open: no embedder available for the Stage-3 prototype gate",
-            )
-            for candidate in stage3_candidates
-        ]
-        flagged_paths.update(candidate.rel_path for candidate in stage3_candidates)
-    else:
-        try:
-            stage3_verdicts, flagged = stage3_admit_unsure(
-                stage3_candidates,
-                embed_fn,
-                embedder_fingerprint=embedder_fingerprint,
-                bands=bands,
-            )
-        except Exception as exc:  # noqa: BLE001 - the gate fails open and names the error in each verdict
-            stage3_verdicts = [
-                FileVerdict(
-                    candidate.rel_path,
-                    "admit",
-                    "fail-open",
-                    f"fail-open: Stage-3 prototype gate unavailable ({exception_text.error_kind(exc)})",
-                )
-                for candidate in stage3_candidates
-            ]
-            flagged_paths.update(candidate.rel_path for candidate in stage3_candidates)
-        else:
-            flagged_paths.update(verdict.rel_path for verdict in flagged)
-
-    _expand_model_flags(flagged_paths, equivalent_candidate_groups)
-    representative_verdicts = (*stage2_verdicts, *stage3_verdicts)
-    fresh_verdicts = _expand_model_verdicts(
-        representative_verdicts,
-        equivalent_candidate_groups,
-    )
-    if cache_backend is not None and policy_fingerprint is not None:
-        cache_rows: list[
-            tuple[str, str, AdmissionCachedDecision]
-        ] = []
-        for verdict in representative_verdicts:
-            candidate = by_path[verdict.rel_path]
-            if (
-                verdict.stage not in {"stage2", "stage3"}
-                or verdict.confidence is None
-                or (input_identity := _decision_input_sha256(candidate)) is None
-            ):
-                continue
-            cache_rows.append(
-                (
-                    input_identity,
-                    routed_policy_by_path[verdict.rel_path],
-                    AdmissionCachedDecision(
-                        verdict=verdict.verdict,
-                        stage=verdict.stage,
-                        reason=verdict.reason,
-                        confidence=verdict.confidence,
-                        flagged=verdict.rel_path in flagged_paths,
-                    ),
-                ),
-            )
-        cache_backend.store_many(tuple(cache_rows))
-
-    for v in (*cached_verdicts, *fresh_verdicts):
-        if v.verdict == 'admit':
-            admitted.append(v)
-        else:
-            rejected.append(v)
-
-    admitted = [_stamp_discovery(verdict) for verdict in admitted]
-
-    admitted.sort(key=lambda v: v.rel_path)
-    rejected.sort(key=lambda v: v.rel_path)
-
-    flagged_report = tuple(v for v in admitted if v.rel_path in flagged_paths)
-    return AdmissionReport(
-        root=root,
-        admitted=tuple(admitted),
-        rejected=tuple(rejected),
-        unsure=flagged_report,
-        walker_excluded=tuple(walker_excluded),
-        discovery_inventory=discovery_inventory,
-        content_snapshot_store=content_snapshot_store,
-        prototype_fingerprint=effective_prototype_fingerprint,
-        embedder_fingerprint=embedder_fingerprint,
-        student_fingerprint=(
-            str(active_student.fingerprint) if active_student is not None else None
-        ),
-        student_error=student_error,
-    )
+    inputs = inputs._replace(inventory=replace(
+        inputs.inventory,
+        complete=inputs.inventory.complete and traversal.complete,
+        error=inputs.inventory.error or traversal.error,
+        directories_seen=traversal.directories_seen,
+        files_seen=traversal.files_seen,
+    ))
+    judges = _Judges(rules, bands, embed_fn, embedder_fingerprint, student_model, reuse_decisions, decision_cache)
+    return judges.judge(root, inputs, walker_excluded)
 
 
 def classify_discovery_file(
@@ -1295,144 +633,16 @@ def classify_discovery_file(
     exact decision cache used by a full workspace pass. No directory
     enumeration is performed.
     """
-
-    return classify_workspace(
+    root = resolved_logical_path(root)
+    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules(root)
+    candidate, exclusion = consider_discovery_file(root, path, extra_skip_dirs=extra_skip_dirs, ignore_rules=rules)
+    # One file's check reads only the ignore files on its path; the workspace
+    # receipt keeps the full walk's list.
+    inputs = snapshot_admission_inputs(
         root,
-        embed_fn=embed_fn,
-        extra_skip_dirs=extra_skip_dirs,
-        embedder_fingerprint=embedder_fingerprint,
-        student_model=student_model,
-        reuse_decisions=reuse_decisions,
-        decision_cache=decision_cache,
-        bands=bands,
+        [] if candidate is None else [candidate],
         capture_content_snapshot=False,
-        ignore_rules=ignore_rules,
         policy_hash=policy_hash,
-        _single_path=path,
     )
-
-
-# ---------------------------------------------------------------------------
-# Synthetic-config builder (replaces the emit_toml -> tomllib.loads roundtrip)
-# ---------------------------------------------------------------------------
-
-_NAME_SANITIZE_FALLBACK = 'docs'
-
-# The loader's source-name regex is `^[a-z][a-z0-9_]{0,31}$` (config/loader.py
-# `_SOURCE_NAME_RE`): a max-32-char provenance identifier. A synthesized name
-# that overflows this raises `ConfigError`
-# in `_parse_source`, which aborts the WHOLE config build -- and the indexer's
-# broad `except` (autodetect) converts that into a silent `return None`, so a
-# registered toml-less workspace with an ordinary deep doc dir indexes ZERO
-# chunks with no surfaced error. Every name this module emits MUST therefore be
-# capped to this length, INCLUDING the `_N` collision-break suffix.
-_MAX_SOURCE_NAME_LEN = 32
-
-# Bytes of blake2s digest appended on overflow (each byte -> 2 hex chars).
-_NAME_HASH_BYTES = 3
-
-
-def cap_source_name(name: str, *, salt: str = '') -> str:
-    """Cap `name` to `_MAX_SOURCE_NAME_LEN`, hash-suffixing on overflow.
-
-    A short name is returned unchanged. A long name keeps a
-    readable leading prefix and gains a deterministic `_<hash>` suffix so two
-    distinct long inputs stay distinct rather than colliding after truncation.
-    `salt` distinguishes otherwise-identical names (e.g. the `_N` collision
-    suffix) so re-capping a suffixed candidate does not fold back onto the base.
-    """
-    if len(name) <= _MAX_SOURCE_NAME_LEN:
-        return name
-    digest = hashlib.blake2s(
-        (name + '\x00' + salt).encode('utf-8'), digest_size=_NAME_HASH_BYTES,
-    ).hexdigest()
-    keep = _MAX_SOURCE_NAME_LEN - len(digest) - 1   # room for the '_' separator
-    prefix = name[:keep].rstrip('_')
-    capped = f'{prefix}_{digest}'
-    # `prefix` came from an already-valid name, so it still starts with a letter.
-    return capped
-
-
-def _source_name_for_dir(rel_dir: str) -> str:
-    """Deterministic, valid source name from a directory path.
-
-    Directories get a path-joined, underscore-separated, lowercased identifier, capped
-    to the loader's 32-char source-name limit (a deep dir hash-suffixes rather
-    than overflowing and silently aborting the autodetect config build).
-    """
-    if rel_dir in ('.', ''):
-        return 'top_level_md'
-    parts = [p for p in rel_dir.split('/') if p not in ('', '.')]
-    raw = '_'.join(parts)
-    # Keep only identifier-safe chars; collapse the rest to underscores.
-    cleaned = ''.join(ch if (ch.isalnum() or ch == '_') else '_' for ch in raw).lower()
-    cleaned = cleaned.strip('_')
-    if not cleaned or not cleaned[0].isalpha():
-        cleaned = f'{_NAME_SANITIZE_FALLBACK}_{cleaned}'.strip('_')
-    return cap_source_name(cleaned or _NAME_SANITIZE_FALLBACK)
-
-
-def _source_name_for_group(rel_dir: str, extension: str) -> str:
-    """Return a stable source identity for one directory/suffix group.
-
-    Identity must not depend on which sibling groups happen to be admitted:
-    otherwise deleting one file can renumber an unchanged source and leave
-    stale parser evidence behind. Only the established Markdown source names
-    retain their clean spelling; every other group carries its own short key.
-    """
-
-    base = _source_name_for_dir(rel_dir)
-    if extension == ".md" and (
-        rel_dir in ("", ".", "decisions", "rules", "design")
-    ):
-        return base
-    suffix = extension.removeprefix(".").lower() or "files"
-    digest = hashlib.blake2s(
-        f"{rel_dir}\x00{extension}".encode(),
-        digest_size=_NAME_HASH_BYTES,
-    ).hexdigest()
-    return cap_source_name(f"{base}_{suffix}_{digest}")
-
-
-def build_config_data(report: AdmissionReport) -> dict:
-    """Turn an AdmissionReport into a source-payload `data` dict.
-
-    One `[[sources]]` per admitted (directory, suffix) pair: `path=<dir>` and
-    `files=['/*<suffix>']`, the directory's own files with that suffix (the
-    auto parser shape-detects per file). The line describes a source group,
-    not its members: a rejected sibling, or one that arrives after admission,
-    matches it too. Discovery consumers therefore keep only the exact admitted
-    paths from the generation's receipt (`build.discovery.paths_for_source`).
-    Suffixes group under the workspace's case rule, the rule the line matches
-    with.
-
-    A `.md` group keeps the established `decisions`/`rules`/`design` source name.
-    Other groups use a
-    directory-and-suffix-derived identity that cannot renumber when an
-    unrelated sibling is added or removed.
-
-    Returns an empty `sources` list when nothing was admitted -- a toml-less
-    workspace with no knowledge docs contributes zero chunks (the build core
-    tolerates an empty source list), never an autodetect crash.
-    """
-    fold = workspace_ignore_case(Path(report.root))
-    groups: set[tuple[str, str]] = set()
-    for verdict in report.admitted:
-        rel_path = PurePosixPath(verdict.rel_path)
-        suffix = rel_path.suffix.lower() if fold else rel_path.suffix
-        groups.add((rel_path.parent.as_posix(), suffix))
-
-    sources: list[dict] = []
-    used_names: set[str] = set()
-    for rel_dir, suffix in sorted(groups):
-        name = _source_name_for_group(rel_dir, suffix)
-        if name in used_names:
-            raise ValueError(f"discovery source identity collision: {name}")
-        used_names.add(name)
-        sources.append({
-            'name': name,
-            'path': '.' if rel_dir in ('.', '') else rel_dir,
-            'files': [f'/*{suffix}'],
-        })
-
-    return {'sources': sources}
+    judges = _Judges(rules, bands, embed_fn, embedder_fingerprint, student_model, reuse_decisions, decision_cache)
+    return judges.judge(root, inputs, [] if exclusion is None else [exclusion])

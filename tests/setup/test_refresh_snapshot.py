@@ -11,13 +11,13 @@ from pathlib import Path
 
 import pytest
 
-from daecore.admission.cascade import AdmissionReport, FileVerdict
 from daecore.admission.discovery import (
     CandidateFingerprint,
     DiscoveryContentSnapshotStore,
     DiscoveryInventory,
     ExcludedPath,
 )
+from daecore.admission.report import AdmissionReport, FileVerdict
 from daecore.admission.report_codec import report_from_payload, report_to_payload
 from daecore.config import SourceConfig
 from daecore.operation_files import WorkArea

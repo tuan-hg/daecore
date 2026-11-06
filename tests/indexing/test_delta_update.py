@@ -229,8 +229,8 @@ class DeltaUpdateTests:
         assert not freshness.workspace_matches_index(self.cfg)
 
     def test_declared_records_outside_discovery_keep_their_own_content_evidence(self) -> None:
-        from daecore.admission.cascade import AdmissionReport
         from daecore.admission.discovery import capture_discovery_inventory
+        from daecore.admission.report import AdmissionReport
 
         records = self.repo / 'records'
         records.mkdir()

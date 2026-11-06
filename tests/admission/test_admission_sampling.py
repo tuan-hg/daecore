@@ -8,6 +8,7 @@ import pytest
 from daecore.admission import cascade
 from daecore.admission.discovery import Candidate
 from daecore.admission.prototypes import RELEASE_BANDS, ProtoScore
+from daecore.admission.report import FileVerdict
 from daecore.admission.student import STAGE2_ELIGIBLE_PROSE_REASON
 from tests.admission._support import _AbstainingStudent
 
@@ -26,7 +27,7 @@ def sampled(monkeypatch):
 
     monkeypatch.setattr(cascade, 'ProtoScorer', Scorer)
     monkeypatch.setattr(cascade, 'stage1_classify', lambda candidate, _rules:
-                        cascade.FileVerdict(candidate.rel_path, 'unsure', 'stage1', STAGE2_ELIGIBLE_PROSE_REASON))
+                        FileVerdict(candidate.rel_path, 'unsure', 'stage1', STAGE2_ELIGIBLE_PROSE_REASON))
 
     def read(path, *, snapshot):
         samples.clear()

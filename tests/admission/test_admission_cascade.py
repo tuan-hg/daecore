@@ -37,14 +37,11 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore.admission.cascade import (
-    AdmissionReport,
-    FileVerdict,
-    build_config_data,
-    classify_workspace,
-)
+from daecore.admission.cascade import classify_workspace
 from daecore.admission.discovery import discover_candidates_with_report
 from daecore.admission.prototypes import RELEASE_BANDS
+from daecore.admission.report import AdmissionReport, FileVerdict
+from daecore.admission.source_naming import build_config_data
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval.workspace_admission import AdmissionPass, WorkspaceAdmission
 from tests._helpers.embedders import FakeEmbedder
@@ -534,7 +531,7 @@ def test_admission_sample_small_file_is_head_only(tmp_path, monkeypatch):
 
 
 def test_admission_sample_includes_head_and_interior_windows(tmp_path, monkeypatch):
-    from daecore.admission.cascade import ADMISSION_SAMPLE_MAX_CHARS
+    from daecore.admission.prototypes import ADMISSION_SAMPLE_MAX_CHARS
 
     # A file well over the budget: a distinct HEAD token, then a DENSE repeat of
     # an INTERIOR token so any mid / three-quarter window lands on at least one.
@@ -548,7 +545,7 @@ def test_admission_sample_includes_head_and_interior_windows(tmp_path, monkeypat
 
 
 def test_admission_sample_caps_at_the_character_envelope(tmp_path, monkeypatch):
-    from daecore.admission.cascade import ADMISSION_SAMPLE_MAX_CHARS
+    from daecore.admission.prototypes import ADMISSION_SAMPLE_MAX_CHARS
 
     sample = _embedded_sample(tmp_path, monkeypatch, "huge.md", "z" * 100_000)
     assert sample is not None

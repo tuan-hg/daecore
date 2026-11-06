@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from daecore.admission import cascade
+from daecore.admission import cascade, snapshot
 from daecore.admission.discovery import discover_candidates_with_report
 from daecore.admission.prototypes import RELEASE_BANDS
 from tests.admission._support import _AbstainingStudent
@@ -33,7 +33,7 @@ def test_snapshot_capture_parallelizes_without_reordering(tmp_path, monkeypatch)
         return real_open(self, **kwargs)
 
     monkeypatch.setattr(source_capture, 'open_checked_regular', recording_open)
-    monkeypatch.setattr(cascade, "available_cpu_count", lambda: 12)
+    monkeypatch.setattr(snapshot, "available_cpu_count", lambda: 12)
 
     report = cascade.classify_workspace(
         tmp_path, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
@@ -65,8 +65,8 @@ def test_snapshot_workers_respect_the_process_cpu_allocation(
         configured_workers.append(kwargs["max_workers"])
         return ThreadPoolExecutor(*args, **kwargs)
 
-    monkeypatch.setattr(cascade, "available_cpu_count", lambda: available_cpus)
-    monkeypatch.setattr(cascade, "ThreadPoolExecutor", capture_pool)
+    monkeypatch.setattr(snapshot, "available_cpu_count", lambda: available_cpus)
+    monkeypatch.setattr(snapshot, "ThreadPoolExecutor", capture_pool)
     report = cascade.classify_workspace(
         tmp_path, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
     )
@@ -89,8 +89,8 @@ def test_snapshot_submission_is_bounded_for_large_candidate_sets(tmp_path, monke
             windows.append(len(window))
             return super().map(fn, window, **kwargs)
 
-    monkeypatch.setattr(cascade, "ThreadPoolExecutor", RecordingPool)
-    monkeypatch.setattr(cascade, "available_cpu_count", lambda: 4)
+    monkeypatch.setattr(snapshot, "ThreadPoolExecutor", RecordingPool)
+    monkeypatch.setattr(snapshot, "available_cpu_count", lambda: 4)
 
     report = cascade.classify_workspace(
         tmp_path, student_model=_AbstainingStudent(), bands=RELEASE_BANDS,
