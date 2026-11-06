@@ -43,7 +43,9 @@ relay answers the stdio host's handshake locally from ``server/discover``,
 which doubles as the attachment probe and the capability cache. The daemon
 emits NO server-initiated messages outside a POST response (daecore tools
 call no ``report_progress`` / ``ctx.info`` / ``send_log_message`` --
-verified), so this relay omits the SDK's standalone GET SSE stream.
+verified), so this relay omits the SDK's standalone GET SSE stream. The relay
+itself answers ``subscriptions/listen``: its swap nudge is the only change
+notice there is, and a held stream would keep the daemon from going idle.
 
 After a daemon swap (``daecore update``) the pidfile proves the generation
 changed BEFORE the next frame is posted, so the relay re-discovers first and

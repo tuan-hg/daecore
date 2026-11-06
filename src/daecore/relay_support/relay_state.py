@@ -80,6 +80,8 @@ class _RelayState:
         # tools to a handshake answered without them.
         self.installation_endpoint = endpoint is not None and endpoint.allow_spawn
         self.awaiting_tools = False
+        # Open ``subscriptions/listen`` requests that asked for tool changes.
+        self.tool_subscriptions: set = set()
         self.epoch = 0
         self._generation_seen = False
         self.outage_open = False
@@ -107,9 +109,19 @@ class _RelayState:
         self._announcement.clear()
         self.awaiting_tools = False
         try:
-            jsonrpc._write_frame(self.out, jsonrpc._list_changed_notification())
+            for frame in self._tool_refreshes():
+                jsonrpc._write_frame(self.out, frame)
         except (OSError, ValueError):
             pass
+
+    def _tool_refreshes(self):
+        """Who hears of a tool change: a host that shook hands, or the streams others opened.
+
+        A modern host never sends ``initialize``, and only hears what it asked for.
+        """
+        if self.initialize_request is not None:
+            return [jsonrpc._list_changed_notification()]
+        return [jsonrpc._list_changed_notification(request_id) for request_id in self.tool_subscriptions]
 
     def available(self):
         self._announcement.set()
@@ -249,6 +261,7 @@ class _RelayState:
         attempt.cancellation.request()
         with self.locked():
             self.pending.pop(request_id, None)
+            self.tool_subscriptions.discard(request_id)
 
     @staticmethod
     def is_replay_safe(frame: dict) -> bool:

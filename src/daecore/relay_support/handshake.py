@@ -24,6 +24,36 @@ def _answer_locally(state, request_id, result: dict) -> None:
     state.write({"jsonrpc": "2.0", "id": request_id, "result": result})
 
 
+def _open_subscription(frame: dict, state) -> None:
+    """Hold a modern host's ``subscriptions/listen`` open here, where the swap nudge starts.
+
+    The daemon never sees it, because a held stream would keep it from going
+    idle or draining. The request stays pending without an answer or a sender
+    slot until the host cancels it or the pipe closes.
+    """
+    request_id = jsonrpc._frame_id(frame)
+    params = frame.get("params")
+    wanted = params.get("notifications") if isinstance(params, dict) else None
+    honored = {}
+    if isinstance(wanted, dict) and wanted.get("toolsListChanged") is True:
+        honored["toolsListChanged"] = True
+        state.tool_subscriptions.add(request_id)
+    state.write(jsonrpc._subscription_acknowledged(request_id, honored))
+
+
+def _for_host(frame: dict, response: dict) -> dict:
+    """The daemon's answer as the host reads it: discovery gains the relay's own tool refresh."""
+    if jsonrpc._frame_method(frame) != "server/discover":
+        return response
+    result = response.get("result")
+    capabilities = result.get("capabilities") if isinstance(result, dict) else None
+    tools = capabilities.get("tools") if isinstance(capabilities, dict) else None
+    if not isinstance(tools, dict):
+        return response
+    capabilities = {**capabilities, "tools": {**tools, "listChanged": True}}
+    return {**response, "result": {**result, "capabilities": capabilities}}
+
+
 def _settle_unavailable(state, frame: dict) -> None:
     """Settle a frame while the daemon is disabled, unreachable, or mid-update.
 

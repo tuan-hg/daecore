@@ -6,6 +6,11 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: open sessions refresh their tools after an update (2026-11-05).** A host on
+  MCP 2026-07-28 never heard that the tool list had changed, because the notice only
+  reached hosts using the older handshake, so an open session kept its old tools until
+  a manual reconnect. The relay now serves `subscriptions/listen` itself and delivers
+  the notice on that stream.
 - **Fixed: cancelling a tool call now stops it (2026-11-05).** When a host cancels a
   call, the relay answers nothing and closes that call's connection, so its slot comes
   back at once. A call still waiting for readiness never runs. One already running

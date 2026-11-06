@@ -92,8 +92,8 @@ def _build_instructions(features: AgentFeatures) -> str:
 
 # Freshness hints for the static list surfaces (2026-07-28 CacheableResult).
 # The tool/resource surfaces change only on a daemon swap; the relay
-# nudges legacy hosts with list_changed, and 5 minutes bounds modern clients
-# that poll. Private scope: a localhost daemon has no shared intermediary.
+# nudges hosts with list_changed, and 5 minutes bounds a client it cannot
+# reach. Private scope: a localhost daemon has no shared intermediary.
 _CACHE_HINTS = {
     'tools/list': CacheHint(ttl_ms=300_000, scope='private'),
     'resources/list': CacheHint(ttl_ms=300_000, scope='private'),

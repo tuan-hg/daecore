@@ -125,7 +125,9 @@ approval policy still applies to the tools' read-only and destructive hints.
 A new host session loads its configured instructions and connection. Confirm
 that the host can call `health`: written configuration, a ready service and a
 connected host are separate checks. Reconnect after an update when you need the
-new server instructions or tool definitions.
+new server instructions. Tool definitions refresh by themselves on a host that
+acts on MCP's tool-change notice; on one that does not, such as Codex by default,
+reconnect for those too.
 
 ## Setup skill and other MCP hosts
 

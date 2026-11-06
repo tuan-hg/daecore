@@ -40,7 +40,7 @@ def _deliver_responses(state, frame: dict, frames: list) -> bool:
         if jsonrpc._is_notification(response):
             state.write(response)
         elif not answered and type(response_id) is type(rid) and response_id == rid:
-            state.write(response)
+            state.write(handshake._for_host(frame, response))
             state.settle(rid)
             answered = True
     if not answered:
@@ -121,6 +121,9 @@ def _forward_request(frame, state) -> bool:
     rid = jsonrpc._frame_id(frame)
     with state.locked():
         if state.attempt(frame) is None:
+            return False
+        if method == 'subscriptions/listen':
+            handshake._open_subscription(frame, state)
             return False
         if method == 'tools/list' and state.awaiting_tools:
             handshake._answer_locally(state, rid, {'tools': []})

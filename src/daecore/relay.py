@@ -6769,6 +6769,8 @@ def start_readiness_reporter(
 #: (-32000): the condition clears only by an operator action, never by itself.
 _UNSERVICEABLE_ERROR_CODE = -32001
 
+_SUBSCRIPTION_META_KEY = "io.modelcontextprotocol/subscriptionId"
+
 
 # One connection episode per host<->relay attachment. Minted at import (the
 # relay process IS the attachment), survives daemon swaps, dies with the
@@ -6838,10 +6840,22 @@ def _unserviceable_error(request_id, reason: str) -> dict:
     }
 
 
-def _list_changed_notification() -> dict:
+def _list_changed_notification(subscription=None) -> dict:
     """Nudge the host to re-list tools after a daemon swap (the new daemon may
-    expose a different surface)."""
-    return {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+    expose a different surface). A modern host hears it on the stream it opened."""
+    frame = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+    if subscription is not None:
+        frame["params"] = {"_meta": {_SUBSCRIPTION_META_KEY: subscription}}
+    return frame
+
+
+def _subscription_acknowledged(subscription, honored: dict) -> dict:
+    """Open a stream: the first message on it, naming what the relay will deliver."""
+    return {
+        "jsonrpc": "2.0",
+        "method": "notifications/subscriptions/acknowledged",
+        "params": {"_meta": {_SUBSCRIPTION_META_KEY: subscription}, "notifications": honored},
+    }
 
 
 # The pump and the conversation worker's tool announcement share the host pipe.
@@ -6986,6 +7000,8 @@ class _RelayState:
         # tools to a handshake answered without them.
         self.installation_endpoint = endpoint is not None and endpoint.allow_spawn
         self.awaiting_tools = False
+        # Open ``subscriptions/listen`` requests that asked for tool changes.
+        self.tool_subscriptions: set = set()
         self.epoch = 0
         self._generation_seen = False
         self.outage_open = False
@@ -7013,9 +7029,19 @@ class _RelayState:
         self._announcement.clear()
         self.awaiting_tools = False
         try:
-            _write_frame(self.out, _list_changed_notification())
+            for frame in self._tool_refreshes():
+                _write_frame(self.out, frame)
         except (OSError, ValueError):
             pass
+
+    def _tool_refreshes(self):
+        """Who hears of a tool change: a host that shook hands, or the streams others opened.
+
+        A modern host never sends ``initialize``, and only hears what it asked for.
+        """
+        if self.initialize_request is not None:
+            return [_list_changed_notification()]
+        return [_list_changed_notification(request_id) for request_id in self.tool_subscriptions]
 
     def available(self):
         self._announcement.set()
@@ -7155,6 +7181,7 @@ class _RelayState:
         attempt.cancellation.request()
         with self.locked():
             self.pending.pop(request_id, None)
+            self.tool_subscriptions.discard(request_id)
 
     @staticmethod
     def is_replay_safe(frame: dict) -> bool:
@@ -7250,6 +7277,36 @@ def _answer_locally(state, request_id, result: dict) -> None:
     """Answer a request in the daemon's place: a relay-authored settle."""
     state.settle(request_id)
     state.write({"jsonrpc": "2.0", "id": request_id, "result": result})
+
+
+def _open_subscription(frame: dict, state) -> None:
+    """Hold a modern host's ``subscriptions/listen`` open here, where the swap nudge starts.
+
+    The daemon never sees it, because a held stream would keep it from going
+    idle or draining. The request stays pending without an answer or a sender
+    slot until the host cancels it or the pipe closes.
+    """
+    request_id = _frame_id(frame)
+    params = frame.get("params")
+    wanted = params.get("notifications") if isinstance(params, dict) else None
+    honored = {}
+    if isinstance(wanted, dict) and wanted.get("toolsListChanged") is True:
+        honored["toolsListChanged"] = True
+        state.tool_subscriptions.add(request_id)
+    state.write(_subscription_acknowledged(request_id, honored))
+
+
+def _for_host(frame: dict, response: dict) -> dict:
+    """The daemon's answer as the host reads it: discovery gains the relay's own tool refresh."""
+    if _frame_method(frame) != "server/discover":
+        return response
+    result = response.get("result")
+    capabilities = result.get("capabilities") if isinstance(result, dict) else None
+    tools = capabilities.get("tools") if isinstance(capabilities, dict) else None
+    if not isinstance(tools, dict):
+        return response
+    capabilities = {**capabilities, "tools": {**tools, "listChanged": True}}
+    return {**response, "result": {**result, "capabilities": capabilities}}
 
 
 def _settle_unavailable(state, frame: dict) -> None:
@@ -7478,7 +7535,7 @@ def _deliver_responses(state, frame: dict, frames: list) -> bool:
         if _is_notification(response):
             state.write(response)
         elif not answered and type(response_id) is type(rid) and response_id == rid:
-            state.write(response)
+            state.write(_for_host(frame, response))
             state.settle(rid)
             answered = True
     if not answered:
@@ -7559,6 +7616,9 @@ def _forward_request(frame, state) -> bool:
     rid = _frame_id(frame)
     with state.locked():
         if state.attempt(frame) is None:
+            return False
+        if method == 'subscriptions/listen':
+            _open_subscription(frame, state)
             return False
         if method == 'tools/list' and state.awaiting_tools:
             _answer_locally(state, rid, {'tools': []})
@@ -7731,7 +7791,9 @@ def _recover_unreachable_daemon(frame, state, *, never_sent=False, draining=Fals
 # which doubles as the attachment probe and the capability cache. The daemon
 # emits NO server-initiated messages outside a POST response (daecore tools
 # call no ``report_progress`` / ``ctx.info`` / ``send_log_message`` --
-# verified), so this relay omits the SDK's standalone GET SSE stream.
+# verified), so this relay omits the SDK's standalone GET SSE stream. The relay
+# itself answers ``subscriptions/listen``: its swap nudge is the only change
+# notice there is, and a held stream would keep the daemon from going idle.
 #
 # After a daemon swap (``daecore update``) the pidfile proves the generation
 # changed BEFORE the next frame is posted, so the relay re-discovers first and

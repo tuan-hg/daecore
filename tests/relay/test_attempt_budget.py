@@ -29,6 +29,7 @@ def test_recovery_probes_nothing_after_a_host_write_outlasts_the_request(monkeyp
 
     endpoint = relay.RelayEndpoint('http://x/mcp', '127.0.0.1', 1, 60.0, True)
     state = relay._RelayState(out=BlockedHost(), timeout=5.0, endpoint=endpoint)
+    state.tool_subscriptions.add('listening')
     frame = request(1, 'ping')
     attempt = state.observe_downstream(frame)
     checked = attempt.remaining

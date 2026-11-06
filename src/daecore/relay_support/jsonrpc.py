@@ -12,6 +12,8 @@ from daecore.relay_support import identity, protocol, startup
 #: (-32000): the condition clears only by an operator action, never by itself.
 _UNSERVICEABLE_ERROR_CODE = -32001
 
+_SUBSCRIPTION_META_KEY = "io.modelcontextprotocol/subscriptionId"
+
 
 # One connection episode per host<->relay attachment. Minted at import (the
 # relay process IS the attachment), survives daemon swaps, dies with the
@@ -81,10 +83,22 @@ def _unserviceable_error(request_id, reason: str) -> dict:
     }
 
 
-def _list_changed_notification() -> dict:
+def _list_changed_notification(subscription=None) -> dict:
     """Nudge the host to re-list tools after a daemon swap (the new daemon may
-    expose a different surface)."""
-    return {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+    expose a different surface). A modern host hears it on the stream it opened."""
+    frame = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+    if subscription is not None:
+        frame["params"] = {"_meta": {_SUBSCRIPTION_META_KEY: subscription}}
+    return frame
+
+
+def _subscription_acknowledged(subscription, honored: dict) -> dict:
+    """Open a stream: the first message on it, naming what the relay will deliver."""
+    return {
+        "jsonrpc": "2.0",
+        "method": "notifications/subscriptions/acknowledged",
+        "params": {"_meta": {_SUBSCRIPTION_META_KEY: subscription}, "notifications": honored},
+    }
 
 
 # The pump and the conversation worker's tool announcement share the host pipe.
