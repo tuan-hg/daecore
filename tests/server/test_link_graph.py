@@ -771,7 +771,7 @@ _IN = ('cites_in', 'links_in')
     ('doc_x', 'document', {'direction': 'incoming'}, _IN),
     ('doc_x', 'document', {'direction': 'both'}, ('links_out', *_IN)),
     ('doc_x', 'document', {'direction': 'both', 'structure': True}, ('links_out', 'structure', 'contains', *_IN)),
-    ('corp_x', 'document', {'direction': 'both', 'structure': True}, ('links_out', *_IN)),
+    ('corp_x', 'document', {'direction': 'both', 'structure': True}, ('links_out', 'structure', *_IN)),
 ])
 def test_each_kind_of_item_follows_its_edges_in_one_order(world, store, item, kind, options, edges):
     conn, _memories = world

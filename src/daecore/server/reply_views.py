@@ -255,7 +255,7 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
     if occurrence.get('updated_at') is not None:
         view['revision_first_seen_at'] = occurrence['updated_at']
     detail = {key: occurrence[key] for key in (
-        'origin', 'origin_subtype', 'governance', 'corpus_state', 'parent_id',
+        'origin', 'origin_subtype', 'governance', 'corpus_state',
         'passage_ordinal', 'passage_count', 'title', 'source') if key in occurrence}
     if 'workspace_id' in occurrence:
         detail['workspace'] = extras.workspace

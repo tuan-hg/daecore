@@ -68,7 +68,7 @@ def explore_link(
     ))] = False,
     structure: Annotated[bool, Field(description=(
         'Also follow child headings (`contains`), the enclosing heading or file (`part_of`) and adjacent '
-        'headings in file order (`next`, `previous`), with bounded outlines.'
+        'headings in file order (`next`, `previous`), with bounded outlines. A passage follows only `part_of`.'
     ))] = False,
     workspaces: Workspaces = 'current',
     cursor: Annotated[str | None, Field(description=(
@@ -91,7 +91,8 @@ def explore_link(
     Effective use: to find what relies on a file before editing it, use its
     path as `root` with direction `incoming`; to trace a memory's evidence,
     its id with `outgoing` and depth 2; to follow a decision through its
-    replacements, add history=true.
+    replacements, add history=true; to read a passage's whole section, add
+    structure=true and inspect the `doc_` it reaches.
 
     Arguments: `root` (required): one id a read tool returned (`mem_`, `imp_`,
     `corp_` or `doc_`; the short form or a unique prefix of at least 8
@@ -101,7 +102,8 @@ def explore_link(
     `mentions` (default false): also follow file paths written in inline code
     and section references. `history` (default false): also reach retired
     memories and follow replacement links (`replaced_by`). `structure` (default false): also follow child headings,
-    the enclosing heading or file, and adjacent headings. `workspaces`
+    the enclosing heading or file, and adjacent headings; from a passage, only
+    the enclosing heading or file. `workspaces`
     (default `current`): whose documents count: `current`, `all` or a list of
     enabled workspace names. `cursor` (default none): the previous page's
     cursor, with every other argument unchanged.

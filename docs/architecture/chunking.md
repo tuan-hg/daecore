@@ -53,22 +53,22 @@ Passage C: parent_id=section-123     embedded
 
 ## What search and inspection return
 
-Search returns the matching passages. It does not follow `parent_id` to swap a
-passage for its complete section, and it does not add neighboring text. The
+Search returns the matching passages. It does not swap a passage for its
+complete section, and it does not add neighboring text. The
 retained section is the parser's assembled text, including any title or record
 labels it added, so it is not necessarily the untouched original file.
 
-To read around a passage, use `inspect`:
+To read around a passage:
 
-| You want | Pass to `inspect` | You get |
+| You want | Use | You get |
 |---|---|---|
-| A passage and its surroundings | Its `corp_` id | The full passage, an excerpt of the retained section and excerpts of nearby passages |
-| A whole file or heading | A `doc_` id | The indexed text, as [documents and indexing](documents.md#a-document-is-more-than-its-passages) describes |
+| A passage and its surroundings | `inspect` on its `corp_` id, with `context` | The full passage, an excerpt of the retained section and excerpts of nearby passages |
+| The whole section | `explore_link` from that id with `structure`, then `inspect` on the `doc_` id it reaches | The indexed text of the heading that holds the passage |
+| A whole file | `inspect` on the file's `doc_` id | The indexed text, as [documents and indexing](documents.md#a-document-is-more-than-its-passages) describes |
 
-A retained section is context for its passages, not a result of its own: passing
-its `parent_id` to `inspect` is refused as `stale_id`. Records files such as CSV,
-JSON and logs have no whole-document text, so their `corp_` passages remain the
-way to read them.
+A retained section is context for its passages, not a result of its own, so no
+reply gives it an id to open. Records files such as CSV, JSON and logs have no
+whole-document text, so their `corp_` passages remain the way to read them.
 
 ## Chunking methods
 

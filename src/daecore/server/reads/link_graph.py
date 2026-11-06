@@ -285,16 +285,24 @@ class IndexGraph:
             return Link(inverse[kind], target, source)
         return Link(kind, source, target)
 
-    def _structure(self, document: WalkDocument, resume: int | None, examine: int) -> Expanded:
-        if document.entry is None:
-            return Expanded((), 0)
-        start = resume or 0
+    @staticmethod
+    def _neighbors(document: WalkDocument) -> list[tuple[int, str]]:
+        """The outline positions around an item, in file order."""
         entry = document.entry
+        if document.item.startswith('corp_'):
+            # A passage's holder is the heading with its words, or its file.
+            return [(entry.ordinal if entry is not None else 0, 'part_of')]
+        if entry is None:
+            return []
         neighbors = [(entry.parent, 'part_of')]
         if entry.ordinal > 1:
             neighbors.append((entry.ordinal - 1, 'previous'))
         neighbors.append((entry.ordinal + 1, 'next'))
-        neighbors.sort(key=lambda item: item[0])
+        return sorted(neighbors, key=lambda item: item[0])
+
+    def _structure(self, document: WalkDocument, resume: int | None, examine: int) -> Expanded:
+        start = resume or 0
+        neighbors = self._neighbors(document)
         steps = []
         for position, (ordinal, kind) in enumerate(neighbors[start:start + examine], start + 1):
             heading = self._view.outline_entry(document.visible, ordinal)
@@ -493,6 +501,10 @@ def _outgoing_imported(request: WalkRequest, item: str) -> bool:
 
 
 def _structural(request: WalkRequest, item: str) -> bool:
+    return request.structure
+
+
+def _holds_headings(request: WalkRequest, item: str) -> bool:
     return request.structure and not item.startswith('corp_')
 
 
@@ -512,7 +524,7 @@ _EDGES = {
     'document': {edge.name: edge for edge in (
         _Edge('links_out', _outgoing, IndexGraph._document_links),
         _Edge('structure', _structural, IndexGraph._structure),
-        _Edge('contains', _structural, IndexGraph._contains),
+        _Edge('contains', _holds_headings, IndexGraph._contains),
         _Edge('cites_in', _incoming, IndexGraph._document_cites_in),
         _Edge('links_in', _incoming, IndexGraph._document_links_in),
     )},

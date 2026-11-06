@@ -472,6 +472,8 @@ def test_corpus_inspection_hydrates_parent_and_passage_siblings(_index_conn):
     assert payload['context']['parent'] == {'content': 'the retained canonical parent body',
                                             'recorded_at': None, 'time_basis': 'unknown'}
     assert [s['id'] for s in payload['context']['siblings']] == [second_id]
+    # A retained section is context: no read opens it, so no reply names it.
+    assert 'parent_id' not in payload['occurrence']
 
 
 def test_cut_context_says_so_with_its_original_length(_index_conn):

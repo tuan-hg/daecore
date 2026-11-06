@@ -144,6 +144,43 @@ def test_a_passage_in_an_archive_folder_is_an_ordinary_root(tool, short):
     assert packet['items'][0]['content'] == 'Old evidence.'
 
 
+def _indexed_passage(tool, path, text, words):
+    """Index one file with a passage of ``words`` and return the passage's id."""
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    with closing(connections.open_db(tool.base)) as conn:
+        (chunk,) = project_chunks([make_chunk(words, source_path=path, workspace_id=WS)])
+        rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+        passage = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
+        write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='live',
+                                             input_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                                             outline=outline_document(text, markdown=True)))
+        conn.commit()
+    return passage
+
+
+@pytest.mark.parametrize(('text', 'heading'), [
+    ('# Guide\n\n## Steps\n\nFirst the long part.\n\n## Later\n\nOther words.\n', ('Guide', 'Steps')),
+    ('First the long part.\n', None),
+])
+def test_structure_takes_a_passage_to_what_holds_its_words(tool, text, heading):
+    from daecore.memory.evidence_inspection import inspect_evidence
+
+    path = 'docs/long.md'
+    passage = _indexed_passage(tool, path, text, 'First the long part.')
+    holder = document_id(WS, path) if heading is None else heading_id(WS, path, heading, 0)
+
+    assert len(_packet(tool, root=passage)['items']) == 1
+    packet = _packet(tool, root=passage, structure=True)
+    assert packet['ok'], packet
+    (_root, reached) = packet['items']
+    assert reached['id'] == shown(holder)
+    assert [link['kind'] for link in reached['links']] == ['part_of']
+    # The id the walk hands over reads the whole section.
+    with closing(connections.open_db(tool.base)) as conn:
+        assert 'First the long part.' in inspect_evidence(holder, index_conn=conn)['document']['content']
+
+
 def test_a_missing_file_root_is_not_available(tool):
     missing = _packet(tool, root='docs/missing.md')
     assert missing['code'] == 'not_available' and 'history' not in missing['action']
