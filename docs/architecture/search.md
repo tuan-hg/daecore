@@ -108,22 +108,46 @@ fully available path.
 
 ## Choose how much to return
 
-The final ranking is a candidate list, not the reply. A separate selector takes
-an unchanged prefix of that list. With suitable reranker scores and matching
-calibration data, it estimates passage relevance and keeps the leading results
-that clear its threshold, subject to a fixed return ceiling. Calibration must
-match the model, runtime and search pipeline being used. It is not a generic
-conversion that can be carried over to unrelated scores.
+The final ranking is a candidate list, not the reply. A separate
+[selector](https://github.com/tuan-hg/daecore/blob/main/src/daecore/retrieval/prefix_selection.py)
+decides how many leading results to return and never reorders them. It is a small
+score calculation after reranking: it makes no extra model call and learns nothing
+from your use.
 
-There is also a small fallback size. If too few leading candidates clear the
-threshold, the selector can still return that small prefix, marking the weaker
-items as below the threshold. If calibration is unavailable or incompatible, the
-ranking lacks the required healthy scores, or the profile runs no reranker,
-nothing estimates relevance: the selector returns a deeper prefix in the existing
-order, marked unconfirmed, and names a profile without a reranker apart from a
-failure, since that is its normal state. If fewer candidates exist, only those
-candidates can return. An empty candidate list stays empty. Search does not
-invent filler to reach a target size.
+With suitable reranker scores and matching calibration data, the selector converts
+each score into an estimated probability that the passage is useful evidence. It
+keeps results from the top until one falls below 75%, within a ceiling of 20.
+
+| Situation | What returns |
+|---|---|
+| Scores and calibration are usable | The leading results at 75% or higher, up to 20 |
+| Fewer than three clear 75% | The first three, with the weaker ones marked below the threshold |
+| Fewer than three candidates exist | Those candidates; an empty list stays empty |
+| No usable calibrated scores | Up to ten results in the existing order, marked unconfirmed |
+| The same, and the query embedder did not run | Up to three, marked unconfirmed |
+
+Scores are unusable when calibration is unavailable or incompatible, the ranking
+lacks the required healthy scores, or the profile runs no reranker. Then nothing
+estimates relevance, and the reply names a profile without a reranker apart from a
+failure, since that is its normal state. When the query embedder did not run,
+keyword matching alone found the candidates, so the list stays short. Search does
+not invent filler to reach a target size.
+
+The minimum of three keeps a reply from shrinking to one result when the top score
+improves, and the ceiling of 20 limits context size. A strong leading result cannot
+carry a weak one past that minimum, and a result below the threshold earns no
+lifecycle credit.
+
+The 75% figure is a selection threshold, not a measure of accuracy. The estimate
+describes passage relevance under the labeling rules used to fit the mapping. It
+does not establish truth, novelty, answer completeness or that an agent will use
+the passage. Calibration also cannot supply missing evidence or remove repetition:
+several passages may repeat one fact, and a question with no useful evidence may
+still receive the best available material.
+
+Each mapping belongs to one exact model, runtime and search pipeline, so it is not
+a generic conversion that can be carried over to unrelated scores. A different
+model or provider cannot borrow it.
 
 Reranking scores at most 50 candidates. With valid calibration, recall keeps the
 leading candidates with at least 75% estimated relevance, returning at most 20

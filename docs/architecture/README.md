@@ -6,8 +6,8 @@ findings and their history. Search brings eligible evidence from both into one
 ranking while keeping its identity and source visible. Start with
 [how search works](search.md) for the query path and
 [how memory works](memory.md) for saving, corrections and imports.
-Continue with the deep dives on [storage](storage.md) and
-[documents](documents.md).
+Continue with the deep dives on [storage](storage.md),
+[documents](documents.md), [admission](admission.md) and [chunking](chunking.md).
 
 ## From your agent to the service
 

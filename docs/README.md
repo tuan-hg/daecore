@@ -41,6 +41,8 @@ capability discovery and the setup skill.
 - [How memory works](architecture/memory.md): saving, publication, corrections, lifecycle and imports.
 - [Storage and recovery](architecture/storage.md): encryption, checkpoints, transfer and failure recovery.
 - [Documents and indexing](architecture/documents.md): discovery, parsing, document structure and synchronization.
+- [How admission works](architecture/admission.md): which discovered files enter the index, and why uncertain ones stay.
+- [How chunking works](architecture/chunking.md): how documents become passages, and the alternatives left out.
 - [Tests](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
 - [Schema versioning](https://github.com/tuan-hg/daecore/blob/main/docs/development/schema-versioning.md)
 - [Dependency updates](https://github.com/tuan-hg/daecore/blob/main/docs/development/dependencies.md)

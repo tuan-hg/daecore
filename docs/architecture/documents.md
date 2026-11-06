@@ -99,6 +99,7 @@ classifier can admit suitable knowledge-shaped content or abstain; it does not
 exclude a file. Semantic scoring compares a bounded sample against shipped
 examples of useful knowledge and disposable output. Confident unwanted content
 can be excluded; uncertainty is retained and flagged for review.
+[How admission works](admission.md) explains each check and how to read a decision.
 
 An unavailable or failed semantic scorer also admits and flags rather than
 silently discarding uncertain knowledge. This fallback concerns the content
@@ -198,7 +199,8 @@ including template overhead. Oversized material becomes bounded passages;
 overflow parents can retain the larger unit for reconstruction. The index records
 the geometry and embedding contract it used. A per-file update refuses a
 mismatched contract and calls for a rebuild instead of mixing incompatible
-passage layouts or vectors in one searchable index.
+passage layouts or vectors in one searchable index. [How chunking works](chunking.md)
+explains the order of these steps, each method and the alternatives left out.
 
 ## A document is more than its passages
 
