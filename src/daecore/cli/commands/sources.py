@@ -41,8 +41,6 @@ def _admission_phrase(item) -> str:
     reason = item['reason']
     if reason == 'matched ignore policy':
         return 'matches your ignore rules'
-    if reason.startswith('data dump'):
-        return 'generated data'
     if item['stage'] == 'stage2':
         return 'structural document'
     if item['flagged']:

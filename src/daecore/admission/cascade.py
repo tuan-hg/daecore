@@ -6,9 +6,9 @@ or disposable machine output that slipped the walker.
 
 Three stages, cheapest first:
 
-  Stage-1 (pure-Python, no model): path / extension rules + a structural sniff
-    (line-length uniformity plus JSONL shape detection). Verdict per file:
-      REJECT  -- excluded path/ext, or a structural data dump
+  Stage-1 (pure-Python, no model): the operator's ignore policy + a structural
+    sniff (line-length uniformity plus JSONL shape detection). Verdict per file:
+      REJECT  -- an ignored file, or a document that could not be extracted
       UNSURE  -- eligible content requires a content decision
 
   Stage-2 (selective structural gate, eligible UNSURE files only): a small,
@@ -82,16 +82,16 @@ from daecore.admission.student import (
 from daecore.filesystem_walk import resolved_logical_path
 from daecore.ignore_policy import WorkspaceIgnore
 
-# --- Stage-1 data-dump sniff parameters ------------------------------------
+# --- Stage-1 shape sniff parameters -----------------------------------------
 #
-# These cutoffs separate operator prose from a machine-emitted data dump. They
-# are intentionally conservative: a borderline file lands UNSURE and is
-# decided by the embedding gate instead of being rejected here.
+# These cutoffs pick out machine-shaped files. Similar line lengths alone
+# cannot distinguish repeated facts from machine output, so such a file goes
+# straight to the embedding gate, which can still reject supported noise.
 
 # Fraction of non-empty lines that must share a near-identical length for the
 # file to read as machine-generated (telemetry / CSV / fixed-width dump). Real
 # prose has high line-length variance; a dump is monotonous.
-LINE_UNIFORMITY_REJECT_RATIO: float = 0.90
+LINE_UNIFORMITY_RATIO: float = 0.90
 
 # Fraction of non-empty lines that must each parse as a standalone JSON object
 # for Stage 1 to recognize JSONL record shape in any eligible text format.
@@ -131,22 +131,17 @@ LINE_LENGTH_BUCKET: int = 4
 # allowlists whose `files` lines are their own.
 
 # ---------------------------------------------------------------------------
-# Stage-1: pure-Python path / extension / data-dump sniff
+# Stage-1: pure-Python ignore check and shape sniff
 # ---------------------------------------------------------------------------
 
-# Shared reason prefixes keep sniff construction and Stage-1 routing aligned.
-_JSONL_SHAPE_REASON_PREFIX: str = 'json-per-line shape'
-_DUMP_REASON_UNIFORMITY_PREFIX: str = 'line-length uniformity'
-
-
-def _is_data_dump(sample: str) -> tuple[bool, str]:
-    """Heuristic: does `sample` read as a machine-emitted data dump?
+def _machine_shape(sample: str) -> str | None:
+    """Why `sample`'s shape needs semantic review, or None for ordinary prose.
 
     JSON-object density identifies record shape in any eligible text format.
     That shape routes to semantic review and bypasses line uniformity: valid,
     similarly-sized Q&A records are not junk evidence.
 
-    A weaker shape signal, routed to semantic review by Stage 1, is:
+    A weaker shape signal, also routed to semantic review, is:
       - line-length uniformity: most non-empty, NON-TABLE lines share a
         near-identical length (CSV, fixed-width, or repetitive log lines).
         Markdown-table rows (a stripped line starting with `|`) are EXEMPT
@@ -155,14 +150,13 @@ def _is_data_dump(sample: str) -> tuple[bool, str]:
         to a naive bucket count, but it is prose structure (a compat matrix,
         a reference table), not a machine dump. A file that is mostly table
         rows therefore abstains on this signal (too few non-table lines to
-        judge) rather than false-rejecting the table.
+        judge) and takes the ordinary prose route.
 
-    Returns (is_dump, reason). A JSONL shape also returns False, with
-    a distinct reason consumed by Stage 1. Abstains below SNIFF_MIN_LINES.
+    Abstains below SNIFF_MIN_LINES.
     """
     lines = [ln for ln in sample.splitlines() if ln.strip()]
     if len(lines) < SNIFF_MIN_LINES:
-        return False, 'too few lines to sniff'
+        return None
 
     # json-per-line density (over ALL lines -- table rows never parse as a
     # JSON object, so this signal needs no table exemption).
@@ -178,9 +172,9 @@ def _is_data_dump(sample: str) -> tuple[bool, str]:
             pass
     json_ratio = json_obj_lines / len(lines)
     if json_ratio >= JSONL_DENSITY_SHAPE_RATIO:
-        return False, (
-            f'{_JSONL_SHAPE_REASON_PREFIX} {json_ratio:.0%} >= '
-            f'{JSONL_DENSITY_SHAPE_RATIO:.0%}'
+        return (
+            'structured JSONL requires semantic review: json-per-line shape '
+            f'{json_ratio:.0%} >= {JSONL_DENSITY_SHAPE_RATIO:.0%}'
         )
 
     # line-length uniformity: bucket lengths and find the dominant bucket,
@@ -193,13 +187,13 @@ def _is_data_dump(sample: str) -> tuple[bool, str]:
             buckets[b] = buckets.get(b, 0) + 1
         dominant = max(buckets.values())
         uniformity = dominant / len(non_table_lines)
-        if uniformity >= LINE_UNIFORMITY_REJECT_RATIO:
-            return True, (
-                f'{_DUMP_REASON_UNIFORMITY_PREFIX} {uniformity:.0%} >= '
-                f'{LINE_UNIFORMITY_REJECT_RATIO:.0%}'
+        if uniformity >= LINE_UNIFORMITY_RATIO:
+            return (
+                'uniformity signal requires semantic review: line-length uniformity '
+                f'{uniformity:.0%} >= {LINE_UNIFORMITY_RATIO:.0%}'
             )
 
-    return False, 'prose-shaped'
+    return None
 
 
 def stage1_classify(
@@ -211,7 +205,7 @@ def stage1_classify(
     The walker already applied folder and extension exclusions, including the
     repository's ignore files, so every candidate reaching here is an eligible
     file outside the excluded folders. Stage 1 adds, in order:
-    the operator's composed ignore policy and the data-dump sniff. A folder
+    the operator's composed ignore policy and the shape sniff. A folder
     name is not sufficient evidence to bypass the content gates.
     """
     rel = candidate.rel_path
@@ -228,27 +222,8 @@ def stage1_classify(
         # prototype gate (or the fail-open path) decide rather than silently drop.
         return FileVerdict(rel, 'unsure', 'stage1', 'sample unreadable')
 
-    is_dump, dump_reason = _is_data_dump(sample)
-    if dump_reason.startswith(_JSONL_SHAPE_REASON_PREFIX):
-        return FileVerdict(
-            rel,
-            'unsure',
-            'stage1',
-            f'structured JSONL requires semantic review: {dump_reason}',
-        )
-    if is_dump:
-        # Similar line lengths alone cannot distinguish repeated facts from
-        # machine output. Apply the same protection to every eligible format
-        # and location; the semantic gate can still reject supported noise.
-        if dump_reason.startswith(_DUMP_REASON_UNIFORMITY_PREFIX):
-            return FileVerdict(
-                rel, 'unsure', 'stage1',
-                f'uniformity signal requires semantic review: {dump_reason}',
-            )
-        return FileVerdict(rel, 'reject', 'stage1', f'data dump: {dump_reason}')
-
-    # The ordinary-prose route is the same in every eligible location.
-    return FileVerdict(rel, 'unsure', 'stage1', STAGE2_ELIGIBLE_PROSE_REASON)
+    # The same routes apply in every eligible format and location.
+    return FileVerdict(rel, 'unsure', 'stage1', _machine_shape(sample) or STAGE2_ELIGIBLE_PROSE_REASON)
 
 
 # ---------------------------------------------------------------------------

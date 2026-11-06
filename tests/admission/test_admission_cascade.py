@@ -158,9 +158,9 @@ def test_knowledge_shaped_fixture_under_eval_rejected_by_path(tmp_path):
 # Aligned markdown tables must not read as a machine dump
 # ---------------------------------------------------------------------------
 
-def test_is_data_dump_exempts_markdown_table_rows_from_uniformity(tmp_path):
-    # Sniff-level: the dump sniff must not count aligned `|`-led table rows at
-    # all, so Stage 1 takes the ordinary prose route rather than any dump
+def test_shape_sniff_exempts_markdown_table_rows_from_uniformity(tmp_path):
+    # Sniff-level: the shape sniff must not count aligned `|`-led table rows at
+    # all, so Stage 1 takes the ordinary prose route rather than any review
     # route. This isolates the sniff fix from the Stage-1 order fix below.
     from daecore.admission.cascade import STAGE2_ELIGIBLE_PROSE_REASON, stage1_classify
 
@@ -173,7 +173,7 @@ def test_is_data_dump_exempts_markdown_table_rows_from_uniformity(tmp_path):
     (candidate,), _excluded, _report = discover_candidates_with_report(tmp_path / "repo")
     verdict = stage1_classify(candidate)
     assert (verdict.verdict, verdict.reason) == ("unsure", STAGE2_ELIGIBLE_PROSE_REASON), (
-        f"aligned table rows must not trip the dump sniff: {verdict.reason}"
+        f"aligned table rows must not trip the shape sniff: {verdict.reason}"
     )
 
 
