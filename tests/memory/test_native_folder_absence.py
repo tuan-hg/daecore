@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 import time
@@ -144,14 +145,47 @@ def test_a_probe_that_cannot_run_is_an_outage(tmp_path, monkeypatch):
     assert _kept(cfg) == {OLD_FOLDER_FILE, NEW_FOLDER_FILE}
 
 
-def test_a_folder_never_seen_present_stays_an_outage(tmp_path, monkeypatch):
+def test_a_folder_that_vanished_before_it_was_ever_identified_still_counts_down(tmp_path, monkeypatch):
     home, cfg, old, _new = _connected(monkeypatch, tmp_path)
     shutil.rmtree(old)
     native_folders.folders_path().unlink()
 
-    report = _sync(home, cfg)  # The real probe has no identity to confirm against.
+    report = _sync(home, cfg)  # The real probe: what is left above the folder stands in.
 
-    assert report.transient_unavailable_sources == 1 and report.waiting_folders == {}
+    assert report.transient_unavailable_sources == 0 and report.errors == []
+    assert list(report.waiting_folders) == [old]
+
+
+def test_a_linked_folder_takes_its_memory_with_it(tmp_path, monkeypatch):
+    home = _wire_home(monkeypatch, tmp_path)
+    real, new = tmp_path / 'elsewhere', home / '.codex' / 'memories_v2'
+    real.mkdir()
+    new.mkdir(parents=True)
+    (real / OLD_FOLDER_FILE).write_text('Kept behind a link.', encoding='utf-8')
+    (new / NEW_FOLDER_FILE).write_text('Kept in the newer folder.', encoding='utf-8')
+    link = home / '.codex' / 'memories'
+    if os.name == 'nt':
+        import _winapi
+
+        _winapi.CreateJunction(str(real), str(link))
+    else:
+        link.symlink_to(real, target_is_directory=True)
+    sources = discover_native_memory_sources(home)
+    _grant_consent(*sources)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, sources)
+    assert _kept(cfg) == {OLD_FOLDER_FILE, NEW_FOLDER_FILE}
+
+    _probes_see(monkeypatch, 'missing')
+    link.rmdir() if os.name == 'nt' else link.unlink()
+    assert list(_sync(home, cfg).waiting_folders) == [link]
+    assert _kept(cfg) == {OLD_FOLDER_FILE, NEW_FOLDER_FILE}
+    _waited_out(link)
+
+    report = _sync(home, cfg)
+
+    assert report.records_withdrawn == 1 and report.left_folders == [link]
+    assert _kept(cfg) == {NEW_FOLDER_FILE}
 
 
 def test_a_folder_back_inside_the_wait_clears_its_countdown(tmp_path, monkeypatch):
@@ -231,8 +265,7 @@ def test_the_last_folder_leaving_disconnects_its_source(tmp_path, monkeypatch):
 
     report = _sync(home, cfg)
 
-    ref = consent_state()[CODEX]['source_ref']
-    assert report.gone_sources == [ref] and report.records_withdrawn == 0
+    assert report.gone_sources == [CODEX] and report.records_withdrawn == 0
     assert retire_gone_sources(report.gone_sources) == []
     entry = consent_state()[CODEX]
     assert entry['enabled'] is False and entry['lifecycle'] == 'disconnected'
@@ -258,6 +291,90 @@ def test_a_new_folder_keeps_the_source_when_the_old_one_leaves(tmp_path, monkeyp
 
     assert report.gone_sources == [] and report.records_withdrawn == 1
     assert _kept(cfg) == {NEW_FOLDER_FILE}
+    assert consent_state()[CODEX]['source_paths'] == [str(new)]
+
+
+def test_a_stale_report_cannot_disconnect_a_source_that_came_back(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path, only_old=True)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    _waited_out(old)
+    gone = _sync(home, cfg).gone_sources
+
+    # Another sync reads the returned folder before this one acts on its report.
+    old.mkdir()
+    (old / OLD_FOLDER_FILE).write_text('Back again.', encoding='utf-8')
+    _sync(home, cfg)
+
+    assert retire_gone_sources(gone) == []
+    entry = consent_state()[CODEX]
+    assert entry['enabled'] is True and entry['lifecycle'] == 'current'
+    assert _kept(cfg) == {OLD_FOLDER_FILE}
+
+
+def _disconnect_stops_partway(monkeypatch, gone):
+    def store_busy(*_arguments):
+        raise OSError('the store is busy')
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr('daecore.memory.native_import.remove_native_mirror', store_busy)
+        return retire_gone_sources(gone)
+
+
+def test_a_disconnection_that_stopped_partway_finishes_at_the_next_sync(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path, only_old=True)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    _waited_out(old)
+    gone = _sync(home, cfg).gone_sources
+
+    assert _disconnect_stops_partway(monkeypatch, gone)
+    assert consent_state()[CODEX]['lifecycle'] == 'disconnecting'
+
+    lanes = catchup._catch_up_native()
+
+    assert all(lane.ok for lane in lanes)
+    assert consent_state()[CODEX]['lifecycle'] == 'disconnected'
+    assert _kept(cfg) == set()
+
+
+def test_the_daemon_finishes_a_disconnection_that_stopped_partway(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path, only_old=True)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    _waited_out(old)
+    gone = _sync(home, cfg).gone_sources
+
+    assert _disconnect_stops_partway(monkeypatch, gone)
+
+    # Nothing is left to select, and the daemon still has to come back to it.
+    assert _daemon(cfg).sync_sources(cfg, []) is True
+
+    assert consent_state()[CODEX]['lifecycle'] == 'disconnected'
+    assert _kept(cfg) == set()
+
+
+def test_a_file_where_the_folder_stood_waits_and_leaves_like_any_gone_folder(tmp_path, monkeypatch):
+    _home, cfg, old, new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    route = next(item for item in consented_native_memory_routes() if item.path == old)
+    shutil.rmtree(old)
+    old.write_text('not a folder', encoding='utf-8')
+
+    waiting = import_native_memory_sources(
+        cfg, [refresh_native_memory_source(route)], complete_source_set=False,
+    )
+    assert waiting.errors == [] and list(waiting.waiting_folders) == [old]
+    _waited_out(old)
+
+    leaving = import_native_memory_sources(
+        cfg, [refresh_native_memory_source(route)], complete_source_set=False,
+    )
+
+    assert leaving.errors == [] and leaving.records_withdrawn == 1
     assert consent_state()[CODEX]['source_paths'] == [str(new)]
 
 
@@ -341,11 +458,23 @@ def test_sync_disconnects_a_source_whose_last_folder_left(tmp_path, monkeypatch)
 
     lanes = catchup._catch_up_native()
 
-    assert [lane.detail for lane in lanes if lane.applicable] == [
-        'disconnected: every folder stayed missing past the wait',
-    ]
+    said = 'disconnected: every folder stayed missing past the wait, and their memory has left'
+    assert [lane.detail for lane in lanes if lane.applicable] == [said]
+    assert [warning for lane in lanes for warning in lane.warnings] == [said]
     assert all(lane.ok for lane in lanes)
     assert consent_state()[CODEX]['lifecycle'] == 'disconnected'
+
+
+def test_sync_says_when_one_folder_of_a_source_left(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    _waited_out(old)
+
+    lanes = catchup._catch_up_native()
+
+    assert [warning for lane in lanes for warning in lane.warnings] == [f'folder gone: {old}; its memory has left']
 
 
 def _daemon(cfg):

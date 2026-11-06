@@ -186,6 +186,8 @@ def _route_for_record(
         source
         for source in sources
         if _path_within_or_equal(source_path, source.path)
+        or (source.absence is not None and source.absence.root
+            and _path_within_or_equal(source_path, source.absence.root))
     ]
     if not matches:
         return None

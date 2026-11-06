@@ -464,6 +464,9 @@ def _native_consent_record(
         repair = 'daecore sync'
     elif lifecycle == LIFECYCLE_UNAVAILABLE:
         repair = 'daecore sync'
+    elif lifecycle == LIFECYCLE_MISSING:
+        # With every folder gone there is nothing to watch, so an idle watcher is no fault.
+        repair = None
     elif policy.automatic and daemon_alive and watcher_state != 'active':
         lifecycle = LIFECYCLE_UNKNOWN
         repair = 'daecore sync --auto'

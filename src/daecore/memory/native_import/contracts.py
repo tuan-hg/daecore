@@ -107,13 +107,16 @@ class NativeImportReport:
     # the item's earlier mirrors stay.
     skipped: list[SkippedItem] = field(default_factory=list)
     records_withdrawn: int = 0
+    # Folders that outlived the wait while another folder keeps the source going.
+    left_folders: list[Path] = field(default_factory=list)
     records_pending_removal: int = 0
     # The source folders holding those records, each owed a second look.
     pending_removal_sources: set[Path] = field(default_factory=set)
     transient_unavailable_sources: int = 0
     # Folders proved gone and still inside their wait, with when each leaves.
     waiting_folders: dict[Path, float] = field(default_factory=dict)
-    # Sources whose every folder outlived the wait, which the caller retires.
+    # Consent keys of sources whose every folder outlived the wait, for the
+    # caller to retire.
     gone_sources: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     # Telemetry only: files replayed with every chunk byte-unchanged, and the

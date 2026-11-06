@@ -33,12 +33,16 @@ class FolderAbsence:
     leaves_at: float
     # The wait is over and this pass proved the absence again.
     expired: bool = False
+    # Where the folder really lived, when a link led there: its records name
+    # that place, and the link no longer resolves to it.
+    root: str = ''
 
 
 @dataclass(frozen=True)
 class FolderState:
     identity: str = ''
     missing_since: float = 0.0
+    root: str = ''
 
 
 @dataclass(frozen=True)
@@ -66,9 +70,11 @@ def read_folder_states() -> dict[str, FolderState]:
     for key, row in folders.items():
         identity = row.get('identity') if isinstance(row, dict) else None
         missing_since = row.get('missing_since') if isinstance(row, dict) else None
-        if not isinstance(identity, str) or type(missing_since) not in {int, float} or missing_since < 0:
+        root = row.get('root') if isinstance(row, dict) else None
+        if (not isinstance(identity, str) or not isinstance(root, str)
+                or type(missing_since) not in {int, float} or missing_since < 0):
             return {}
-        states[key] = FolderState(identity, float(missing_since))
+        states[key] = FolderState(identity, float(missing_since), root)
     return states
 
 
@@ -82,7 +88,7 @@ def _save_folder_states(states: dict[str, FolderState]) -> None:
     payload = {
         'schema_version': FOLDERS_SCHEMA_VERSION,
         'folders': {
-            key: {'identity': state.identity, 'missing_since': state.missing_since}
+            key: {'identity': state.identity, 'missing_since': state.missing_since, 'root': state.root}
             for key, state in states.items()
         },
     }
@@ -101,7 +107,7 @@ def _seen(route: Any) -> Any:
     from daecore.workspace.filesystem import RootObservation, root_identity
 
     try:
-        return RootObservation('present', str(route.path), root_identity(route.path))
+        return RootObservation('present', str(route.path.resolve(strict=True)), root_identity(route.path))
     except OSError as exc:
         return RootObservation('inaccessible', str(route.path), detail=str(exc))
 
@@ -152,15 +158,16 @@ def settle_folders(routes: Sequence[Any], consents: dict[str, dict[str, Any]]) -
             observation = observed[key]
             state = saved.get(key, FolderState())
             missing_since = next_missing_since(state.missing_since, observation, now=now)
-            states[key] = FolderState(observation.identity or state.identity, missing_since)
+            root = observation.path if observation.state == 'present' else state.root
+            states[key] = FolderState(observation.identity or state.identity, missing_since, root)
             leaves_at = missing_since + MISSING_GRACE_SECONDS
             if absence_expired(missing_since, observation, now=now):
                 route = replace(
-                    route, absence=FolderAbsence(leaves_at, expired=True), files=(),
+                    route, absence=FolderAbsence(leaves_at, expired=True, root=root), files=(), blocked_files=(),
                     readable=True, scan_complete=True, withdrawal_safe=True,
                 )
             elif observation.state == 'missing':
-                route = replace(route, absence=FolderAbsence(leaves_at))
+                route = replace(route, absence=FolderAbsence(leaves_at, root=root), blocked_files=())
             settled.append(route)
         if states != saved:
             _save_folder_states(states)

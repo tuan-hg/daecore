@@ -28,10 +28,37 @@ def test_a_folder_moved_away_counts_as_absent(tmp_path):
     assert inspect_folder(str(folder), identity).state == 'missing'
 
 
-def test_a_folder_absent_without_an_identity_is_unverified(tmp_path):
-    observed = inspect_folder(str(tmp_path / 'memory'))
+def test_a_folder_never_identified_is_unverified_under_an_empty_parent(tmp_path):
+    observed = inspect_folder(str(tmp_path / 'memory'))  # Perhaps a mount point with nothing mounted.
 
     assert observed.state == 'inaccessible' and 'unverified' in observed.detail
+
+
+def test_a_folder_never_identified_is_absent_when_its_parent_still_holds_something(tmp_path):
+    (tmp_path / 'sibling').mkdir()
+
+    assert inspect_folder(str(tmp_path / 'memory')).state == 'missing'
+
+
+def test_a_folder_never_identified_is_judged_by_the_nearest_surviving_parent(tmp_path):
+    (tmp_path / 'sibling').mkdir()
+
+    assert inspect_folder(str(tmp_path / 'project' / 'memory')).state == 'missing'
+
+
+def test_a_folder_behind_a_broken_link_stays_unverified(tmp_path):
+    drive = tmp_path / 'drive'
+    drive.mkdir()
+    link = tmp_path / 'link'
+    if os.name == 'nt':
+        import _winapi
+
+        _winapi.CreateJunction(str(drive), str(link))
+    else:
+        link.symlink_to(drive, target_is_directory=True)
+    drive.rmdir()
+
+    assert inspect_folder(str(link / 'memory')).state == 'inaccessible'
 
 
 def test_a_file_where_a_folder_stood_counts_as_absent(tmp_path):

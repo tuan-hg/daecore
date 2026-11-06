@@ -132,6 +132,15 @@ def test_stopped_demand_start_daemon_is_not_a_watcher_fault():
     assert not snapshot.needs_action and snapshot.error is None
 
 
+def test_a_source_waiting_on_gone_folders_asks_no_repair_of_an_idle_watcher(monkeypatch):
+    monkeypatch.setattr('daecore.sync.snapshot.waiting_folders', lambda paths: {path: 1.0 for path in paths})
+    consent = _codex_consent(source_paths=['C:/gone/memories'], source_segments={'C:/gone/memories': ''})
+
+    (record,) = _snapshot(consent=(consent,), watcher={'native_memory': {'state': 'not_running'}}).sources
+
+    assert record.lifecycle == 'missing' and record.repair is None
+
+
 def test_live_pending_work_is_visible_without_failing_an_active_worker(capsys):
     record = _consent_record('active')
     watcher = {

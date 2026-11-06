@@ -115,6 +115,22 @@ def remove_native_mirror(
         store.close()
 
 
+def _report_blocked_files(paths: set[Path], report: NativeImportReport) -> None:
+    for blocked_path in sorted(paths):
+        try:
+            blocked_size = blocked_path.stat().st_size
+        except OSError as exc:
+            report.errors.append(f'{blocked_path}: {exception_text.reason(exc)}')
+        else:
+            if blocked_size > MAX_NATIVE_MEMORY_BYTES:
+                report.skipped.append(SkippedItem(
+                    blocked_path,
+                    f'{blocked_size} bytes is over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
+                ))
+            else:
+                report.errors.append(f'{blocked_path}: source file could not be read safely')
+
+
 def import_native_memory_sources(
     config: Any,
     sources: list[NativeMemorySource] | tuple[NativeMemorySource, ...],
@@ -194,29 +210,7 @@ def import_native_memory_sources(
                 changed_before = report.changed_records
                 errors_before = len(report.errors)
                 seen_record_ids: set[str] = set()
-                blocked_source_paths = {
-                    Path(path)
-                    for source in source_group
-                    for path in source.blocked_files
-                }
-                for blocked_path in sorted(blocked_source_paths):
-                    try:
-                        blocked_size = blocked_path.stat().st_size
-                    except OSError as exc:
-                        report.errors.append(
-                            f'{blocked_path}: {exception_text.reason(exc)}'
-                        )
-                    else:
-                        if blocked_size > MAX_NATIVE_MEMORY_BYTES:
-                            report.skipped.append(SkippedItem(
-                                blocked_path,
-                                f'{blocked_size} bytes is over the '
-                                f'{MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
-                            ))
-                        else:
-                            report.errors.append(
-                                f'{blocked_path}: source file could not be read safely'
-                            )
+                blocked_source_paths: set[Path] = set()
                 reconciliation_complete = True
                 for source in source_group:
                     for item in source.files:
@@ -263,12 +257,17 @@ def import_native_memory_sources(
                             *current_consent['source_paths'], *(route.path for route in source_group),
                         )
                     }:
-                        report.gone_sources.append(current_consent['source_ref'])
+                        report.gone_sources.append(consent_key)
                         continue
                     report.waiting_folders.update({
                         route.path: route.absence.leaves_at for route in source_group
                         if route.absence is not None and not route.absence.expired
                     })
+                    # Judged after the folders settle: a root proved gone is no
+                    # longer a file that could not be read.
+                    blocked_files = {Path(path) for route in source_group for path in route.blocked_files}
+                    _report_blocked_files(blocked_files, report)
+                    blocked_source_paths |= blocked_files
                     # A folder proved gone owes nothing more; an outage still does.
                     reconciliation_complete = reconciliation_complete and all(
                         route.absence is not None or (route.readable and route.scan_complete)
@@ -284,6 +283,8 @@ def import_native_memory_sources(
                         source_id=source_id,
                         reproject_unchanged=reproject_unchanged,
                     )
+                    report.left_folders.extend(route.path for route in source_group
+                                               if root_key(route.path) in expired)
                     prior_receipt = current_consent
                     complete = (
                         reconciliation_complete

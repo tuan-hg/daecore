@@ -298,16 +298,58 @@ def apply_disconnect(plan: DisconnectPlan) -> ConsentOutcome:
         )
 
 
-def retire_gone_sources(source_refs: Iterable[str]) -> list[str]:
+def unfinished_disconnections() -> tuple[str, ...]:
+    """The references of sources whose consent is revoked but whose mirror remains."""
+    from daecore.memory.consent import consent_state
+
+    return tuple(
+        str(entry['source_ref']) for entry in consent_state().values()
+        if entry.get('lifecycle') == LIFECYCLE_DISCONNECTING
+    )
+
+
+def retire_gone_sources(consent_keys: Iterable[str]) -> list[str]:
     """Disconnect each source whose every folder outlived the wait; return what failed.
 
     With its folders gone this is an ordinary disconnect: the mirror goes, the
     entry stands as a decision, and a folder that returns waits for `sync connect`.
+    The report that named a source can be stale by now, so its absence is proved
+    again under the lock that admits the disconnection. A disconnection that
+    stopped partway finishes here first, because import no longer selects it and
+    nothing else comes back to it.
     """
+    from daecore.memory.consent import consent_state
+
     errors: list[str] = []
-    for source_ref in source_refs:
+    for source_ref in unfinished_disconnections():
         errors.extend(apply_disconnect(plan_disconnect(source_ref)).errors)
+    entries = consent_state()
+    for consent_key in consent_keys:
+        entry = entries.get(consent_key)
+        if entry is None:
+            continue
+        with source_transition_guard(entry['source_id']):
+            if _every_folder_gone(consent_key):
+                errors.extend(apply_disconnect(plan_disconnect(entry['source_ref'])).errors)
     return errors
+
+
+def _every_folder_gone(consent_key: str) -> bool:
+    from daecore.memory.consent import consent_state
+    from daecore.memory.native_folders import settle_folders
+    from daecore.memory.native_import import (
+        consented_native_memory_routes,
+        refresh_native_memory_source,
+    )
+
+    routes = [
+        refresh_native_memory_source(route)
+        for route in consented_native_memory_routes() if route.consent_key == consent_key
+    ]
+    settled = settle_folders(routes, consent_state())
+    return bool(settled) and all(
+        route.absence is not None and route.absence.expired for route in settled
+    )
 
 
 def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = None) -> None:
@@ -869,4 +911,5 @@ __all__ = [
     'plan_connect',
     'plan_disconnect',
     'retire_gone_sources',
+    'unfinished_disconnections',
 ]

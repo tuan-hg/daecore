@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -177,6 +178,25 @@ def _original_storage_accessible(root: Path, identity: str) -> bool:
             parent = parent.parent
 
 
+def _storage_still_here(root: Path) -> bool:
+    """The closest proof available for a folder with no recorded volume to compare.
+
+    A broken link on the way up means the folder's real home is out of reach, and
+    an empty directory may be a mount point with nothing mounted.
+    """
+    parent = root.parent
+    while True:
+        try:
+            parent.stat()
+        except FileNotFoundError:
+            if os.path.lexists(parent) or parent == parent.parent:
+                return False
+            parent = parent.parent
+            continue
+        with os.scandir(parent) as entries:
+            return next(entries, None) is not None
+
+
 def _present_observation(path: Path, identity: str) -> RootObservation:
     # Attributes may be readable even when directory listing is denied. Check
     # root access without walking children or opening their contents; failures
@@ -218,12 +238,12 @@ def inspect_root(root: str, identity: str = '') -> RootObservation:
             'a different directory occupies the registered path; '
             f'run `daecore add {command_argument(root)}` to adopt it'
         ))
-    return _absence(path, root, identity)
+    return _absence(root, lambda: _original_storage_accessible(path, identity))
 
 
-def _absence(path: Path, root: str, identity: str) -> RootObservation:
+def _absence(root: str, storage_accessible: Callable[[], bool]) -> RootObservation:
     try:
-        if _original_storage_accessible(path, identity):
+        if storage_accessible():
             return RootObservation('missing', root)
     except OSError as exc:
         return RootObservation('inaccessible', root, detail=str(exc))
@@ -234,12 +254,16 @@ def inspect_folder(root: str, identity: str = '') -> RootObservation:
     """``inspect_root`` for a folder an agent app owns, known by its path alone.
 
     The app may recreate it, which is the same folder, and nothing follows it to
-    a new path, so moving it away counts as absence.
+    a new path, so moving it away counts as absence. A folder that vanished before
+    its identity was ever recorded still has to leave some day, so what is left
+    above it stands in for the volume comparison.
     """
     path = Path(root)
     try:
         return _present_observation(path, root_identity(path))
     except (FileNotFoundError, NotADirectoryError):
-        return _absence(path, root, identity)
+        if identity:
+            return _absence(root, lambda: _original_storage_accessible(path, identity))
+        return _absence(root, lambda: _storage_still_here(path))
     except OSError as exc:
         return RootObservation('inaccessible', root, detail=str(exc))

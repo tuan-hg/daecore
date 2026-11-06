@@ -16,9 +16,11 @@ Notable changes to Daecore are recorded here. The format follows
   memory for seven days and fails nothing; `daecore sync` names it, `daecore sources`
   shows it as missing and `-v` shows when it leaves. A folder that comes back clears
   the countdown. After the wait its memory leaves and the folder drops from the
-  connection. A source that loses its last folder is disconnected, so a folder that
-  returns later needs `daecore sync connect`. A drive that is offline never counts,
-  and leaving needs a fresh proof of absence.
+  connection, and `daecore sync` says so. A source that loses its last folder is
+  disconnected, so a folder that returns later needs `daecore sync connect`. A drive
+  that is offline never counts, and leaving needs a fresh proof of absence. A folder
+  that vanished before Daecore first recorded it counts down too, judged by what is
+  left above it; a broken link or an empty parent stays an outage.
 - **Fixed: the hourly name check no longer locks writers out of memory (2026-11-05).**
   The job that checks the names memories mention wrote each round in one long
   transaction while holding the store, which refused memory writes with
