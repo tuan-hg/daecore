@@ -1,7 +1,6 @@
 """Transfer scratch lifetimes and bounded cleanup under their producer locks."""
 from __future__ import annotations
 
-import os
 import stat
 import time
 from contextlib import contextmanager
@@ -10,6 +9,7 @@ from pathlib import Path
 from daecore import exception_text, file_probe
 from daecore.digests import is_sha256
 from daecore.operation_files import WorkArea, WorkResult
+from daecore.private_files import write_private
 from daecore.transfer.contracts import TransferRefusal
 from daecore.transfer.request import (
     PHASE_BOUND,
@@ -59,8 +59,8 @@ def temporary_tls_files(home: Path, request_id: str, certificate: bytes, private
         ) as group:
             group.payload.mkdir(mode=0o700)
             key_path, cert_path = group.payload / 'key.pem', group.payload / 'cert.pem'
-            _write_private_file(key_path, private_key)
-            _write_private_file(cert_path, certificate)
+            write_private(key_path, private_key)
+            write_private(cert_path, certificate)
             yield cert_path, key_path
     finally:
         if group is not None and (group.cleanup is None or group.cleanup.status not in {'removed', 'absent'}):
@@ -68,19 +68,6 @@ def temporary_tls_files(home: Path, request_id: str, certificate: bytes, private
                 'destination_not_ready',
                 'the temporary TLS private material could not be removed; the listener was not started',
             )
-
-
-def _write_private_file(path: Path, payload: bytes) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        handle = os.fdopen(fd, 'wb')
-    except BaseException:
-        os.close(fd)
-        raise
-    with handle:
-        handle.write(payload)
-        handle.flush()
-        os.fsync(handle.fileno())
 
 
 def receive_lock(home: Path):

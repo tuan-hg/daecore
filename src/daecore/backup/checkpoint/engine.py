@@ -39,6 +39,7 @@ from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
+from daecore.private_files import write_private
 from daecore.security.key_material import derive_meta_key
 from daecore.storage.database import database_family_paths
 from daecore.storage.encrypted_snapshot import (
@@ -99,14 +100,7 @@ def collect_checkpoint_artifacts(home: Path) -> tuple[WorkResult, ...]:
 def _write_private_file(path: Path, body: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with path.open("xb") as handle:
-            handle.write(body)
-            handle.flush()
-            os.fsync(handle.fileno())
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass
+        write_private(path, body)
     except OSError as exc:
         raise CheckpointError(f"could not write staged checkpoint file {path.name}") from exc
 

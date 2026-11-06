@@ -142,6 +142,20 @@ def open_private(path: Path, *, mode: int = 0o600, readers=(), read_write: bool 
         raise OSError(f'could not create a private file: {path}: {exc}') from exc
 
 
+def write_private(path: Path, payload: bytes) -> None:
+    """Exclusively create a private file holding ``payload``, on disk when this returns."""
+    fd = open_private(path)
+    try:
+        handle = os.fdopen(fd, 'wb')
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def create_private_directory(path: Path) -> None:
     """Exclusively create an owned directory with privacy from its first entry."""
     with control_directory(path.parent, trusted=True) as parent:

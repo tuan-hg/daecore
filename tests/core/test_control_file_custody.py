@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from daecore import private_files
 from daecore._exclusive_lock import acquire_exclusive, acquire_lease, exclusive_lock_held
 from daecore.held_lock import acquire_held_lock
 from daecore.private_files import control_descriptor, open_private, read_control_bytes
@@ -129,3 +130,14 @@ def test_control_metadata_budget_is_checked_before_reading(tmp_path, monkeypatch
     monkeypatch.setattr(os, 'fdopen', lambda *_a, **_kw: pytest.fail('oversized metadata was read'))
     with pytest.raises(OSError, match='exceeds 64 bytes'):
         read_control_bytes(journal, max_bytes=64)
+
+
+def test_write_private_creates_exclusively_with_its_content_in_place(tmp_path):
+    target = tmp_path / 'secret.pem'
+
+    private_files.write_private(target, b'first')
+
+    assert target.read_bytes() == b'first'
+    with pytest.raises(FileExistsError):
+        private_files.write_private(target, b'second')
+    assert target.read_bytes() == b'first'

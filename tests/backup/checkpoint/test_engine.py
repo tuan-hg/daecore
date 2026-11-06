@@ -284,6 +284,30 @@ def test_explicit_empty_checkpoint_binds_identity_without_provisioning_a_store(
     assert verification.scratch_removed is True
 
 
+def test_a_staged_checkpoint_file_is_private_from_the_moment_it_exists(tmp_path, monkeypatch) -> None:
+    """Written and then restricted would leave a window in which others could read it."""
+    from daecore import private_files
+    from daecore.backup.checkpoint.contracts import MANIFEST_DIGEST_NAME, MANIFEST_NAME
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.storage.meta_store import open_meta_store
+
+    home = tmp_path / "home"
+    open_meta_store(home, MASTER_KEY).close()
+    created = []
+    real_open = private_files.open_private
+
+    def recording_open(path, **options):
+        created.append(path.name)
+        return real_open(path, **options)
+
+    monkeypatch.setattr(private_files, "open_private", recording_open)
+
+    result = CanonicalCheckpointEngine(home, MASTER_KEY).create_explicit(tmp_path / "checkpoint")
+
+    assert {MANIFEST_NAME, MANIFEST_DIGEST_NAME} <= set(created)
+    assert {path.name for path in result.path.iterdir()} >= {MANIFEST_NAME, MANIFEST_DIGEST_NAME}
+
+
 def test_provisioned_empty_stores_remain_non_applicable_but_are_restorable(
     tmp_path,
 ) -> None:
