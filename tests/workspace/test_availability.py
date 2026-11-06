@@ -5,7 +5,9 @@ import pytest
 
 from daecore.workspace.availability import (
     MISSING_GRACE_SECONDS,
+    absence_expired,
     mark_caught_up,
+    next_missing_since,
     record_observation,
     removal_due,
 )
@@ -31,6 +33,31 @@ def entry(tmp_path, monkeypatch):
 
 def observation(entry, state):
     return RootObservation(state, entry.root_path, entry.root_identity if state == 'present' else '')
+
+
+@pytest.mark.parametrize(('since', 'state', 'paused', 'expected'), [
+    (0.0, 'missing', False, 100.0),  # A confirmed absence starts the countdown.
+    (40.0, 'missing', False, 40.0),  # Later looks keep the first date.
+    (0.0, 'missing', True, 0.0),  # A paused source starts nothing.
+    (0.0, 'inaccessible', False, 0.0),  # An outage starts nothing.
+    (40.0, 'inaccessible', False, 40.0),  # And it clears nothing.
+    (40.0, 'present', False, 0.0),  # A return clears it.
+    (40.0, 'replaced', False, 0.0),  # So does another directory at the path.
+])
+def test_only_a_confirmed_absence_moves_the_countdown(since, state, paused, expected):
+    observation = RootObservation(state, 'C:/folder')
+
+    assert next_missing_since(since, observation, now=100.0, paused=paused) == expected
+
+
+@pytest.mark.parametrize(('since', 'state', 'waited', 'expected'), [
+    (40.0, 'missing', MISSING_GRACE_SECONDS, True),
+    (40.0, 'missing', MISSING_GRACE_SECONDS - 1, False),
+    (40.0, 'inaccessible', MISSING_GRACE_SECONDS, False),
+    (0.0, 'missing', MISSING_GRACE_SECONDS, False),
+])
+def test_expiry_needs_the_full_wait_and_a_fresh_proof(since, state, waited, expected):
+    assert absence_expired(since, RootObservation(state, 'C:/folder'), now=since + waited) is expected
 
 
 def test_absence_survives_restart_but_expiry_requires_fresh_absence(entry):

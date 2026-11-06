@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -295,6 +296,18 @@ def apply_disconnect(plan: DisconnectPlan) -> ConsentOutcome:
             lifecycle=LIFECYCLE_DISCONNECTED,
             detail='disconnected; original source files were not changed',
         )
+
+
+def retire_gone_sources(source_refs: Iterable[str]) -> list[str]:
+    """Disconnect each source whose every folder outlived the wait; return what failed.
+
+    With its folders gone this is an ordinary disconnect: the mirror goes, the
+    entry stands as a decision, and a folder that returns waits for `sync connect`.
+    """
+    errors: list[str] = []
+    for source_ref in source_refs:
+        errors.extend(apply_disconnect(plan_disconnect(source_ref)).errors)
+    return errors
 
 
 def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = None) -> None:
@@ -855,4 +868,5 @@ __all__ = [
     'grant_install_sources',
     'plan_connect',
     'plan_disconnect',
+    'retire_gone_sources',
 ]

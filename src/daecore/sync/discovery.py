@@ -16,6 +16,7 @@ from typing import Any
 
 from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
+from daecore.memory.native_folders import waiting_folders
 from daecore.memory.native_providers import validate_provider_identity
 from daecore.paths import home
 from daecore.sync.identity import consent_identity_fields
@@ -302,8 +303,10 @@ def _project_discovery_rows(
                 root_key(path)
                 for path in segments
             }
+            # A folder proved gone is already accounted for, and it owes no catch-up.
+            waiting = waiting_folders(persisted_segments)
             missing_persisted_path = any(
-                root_key(path) not in discovered_keys
+                root_key(path) not in discovered_keys and path not in waiting
                 for path in persisted_segments
             )
         row = DiscoveredNativeSource(

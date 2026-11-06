@@ -18,6 +18,7 @@ from daecore.memory.consent import (
     LIFECYCLE_DISCONNECTING,
     LIFECYCLE_PENDING,
 )
+from daecore.memory.native_folders import waiting_folders
 from daecore.memory.native_providers import provider_for_kind
 from daecore.sync.discovery import (
     DiscoveredNativeSource,
@@ -30,6 +31,8 @@ from daecore.workspace.identity import (
 )
 
 LIFECYCLE_AVAILABLE = 'available'
+# Every folder is proved gone and waiting to leave, which no action repairs.
+LIFECYCLE_MISSING = 'missing'
 LIFECYCLE_STALE = 'stale'
 LIFECYCLE_UNAVAILABLE = 'unavailable'
 LIFECYCLE_INVALID = 'invalid'
@@ -63,6 +66,8 @@ class SourceRecord:
     watcher: dict[str, Any]
     repair: str | None
     unrecognized: tuple[str, ...] = ()
+    # Folders counting down to leaving, each with its path and epoch ``leaves_at``.
+    missing_folders: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -414,17 +419,24 @@ def _native_consent_record(
         LIFECYCLE_DISCONNECTING,
         LIFECYCLE_DISCONNECTED,
     }
+    consented_paths = entry.get('source_paths') or ()
+    waiting = waiting_folders(consented_paths) if enabled and not keeps_lifecycle else {}
+    unreadable = (
+        LIFECYCLE_MISSING if waiting and len(waiting) == len(consented_paths)
+        else LIFECYCLE_UNAVAILABLE
+    )
     if discovered is None:
         availability = 'unavailable'
         if not keeps_lifecycle:
-            lifecycle = LIFECYCLE_UNAVAILABLE
+            lifecycle = unreadable
     elif not discovered.readable:
         availability = 'unavailable'
         if not keeps_lifecycle:
-            lifecycle = LIFECYCLE_UNAVAILABLE
+            lifecycle = unreadable
     else:
         availability = 'available'
-        if not discovered.scan_complete and lifecycle == LIFECYCLE_CURRENT:
+        # A waiting folder is why discovery found less, and it owes no catch-up.
+        if not discovered.scan_complete and lifecycle == LIFECYCLE_CURRENT and not waiting:
             lifecycle = LIFECYCLE_PENDING
     imported = entry.get('imported_count')
     if imported is not None and type(imported) is not int:
@@ -483,6 +495,9 @@ def _native_consent_record(
         },
         repair=repair,
         unrecognized=discovered.unrecognized if discovered is not None else (),
+        missing_folders=[
+            {'path': path, 'leaves_at': leaves_at} for path, leaves_at in sorted(waiting.items())
+        ],
     )
 
 
@@ -547,6 +562,7 @@ def _bounded_watcher_evidence() -> tuple[bool, dict[str, Any]]:
 
 __all__ = [
     'LIFECYCLE_AVAILABLE',
+    'LIFECYCLE_MISSING',
     'LIFECYCLE_CURRENT',
     'LIFECYCLE_DISCONNECTED',
     'LIFECYCLE_DISCONNECTING',

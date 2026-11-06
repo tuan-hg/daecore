@@ -127,6 +127,7 @@ def _workspaces_behind(config: Any, entries: list[Any]) -> set[str]:
 
 def _catch_up_native() -> list[LaneResult]:
     from daecore.config import load_config
+    from daecore.memory.native_folders import leaving_note
     from daecore.memory.native_import import (
         discover_native_memory_sources,
         import_native_memory_sources,
@@ -144,7 +145,7 @@ def _catch_up_native() -> list[LaneResult]:
             for entry in (registry.workspaces if registry is not None else ())
         }
         from daecore.memory.consent import consent_state
-        from daecore.sync.consent import connect_registered_workspaces
+        from daecore.sync.consent import connect_registered_workspaces, retire_gone_sources
 
         discovery_rows = persist_native_discovery(
             discovered,
@@ -202,6 +203,7 @@ def _catch_up_native() -> list[LaneResult]:
         identity = consent[consent_key]['source_ref']
         try:
             report = import_native_memory_sources(config, source_group)
+            retirement_errors = retire_gone_sources(report.gone_sources)
         except Exception as exc:  # noqa: BLE001 - remaining native lanes still run
             lanes.append(LaneResult(
                 lane_id=consent_key,
@@ -212,7 +214,7 @@ def _catch_up_native() -> list[LaneResult]:
                 repair='daecore sync',
             ))
             continue
-        errors = [str(error) for error in report.errors]
+        errors = [*(str(error) for error in report.errors), *retirement_errors]
         if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
             errors.append('one or more native-memory directories could not be fully read')
         lanes.append(LaneResult(
@@ -221,14 +223,18 @@ def _catch_up_native() -> list[LaneResult]:
             source_ref=identity,
             ok=not errors,
             detail=(
-                'current'
-                if not errors
-                else '; '.join(errors)
+                '; '.join(errors) if errors
+                else 'disconnected: every folder stayed missing past the wait' if report.gone_sources
+                else 'current'
             ),
             repair=(
                 None if not errors else 'daecore sync'
             ),
-            # A size refusal is a warning: syncing again cannot repair it.
-            warnings=tuple(f'skipped {item}' for item in getattr(report, 'skipped', ()) or ()),
+            # Neither fails the lane: syncing again repairs neither a size
+            # refusal nor a folder that is gone.
+            warnings=(
+                *(f'skipped {item}' for item in getattr(report, 'skipped', ()) or ()),
+                *(leaving_note(path, leaves_at) for path, leaves_at in report.waiting_folders.items()),
+            ),
         ))
     return lanes

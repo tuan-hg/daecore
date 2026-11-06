@@ -283,8 +283,15 @@ def record_import_complete(
     *,
     imported_count: int,
     complete_source_set: bool = True,
+    departed: frozenset[str] | set[str] = frozenset(),
 ) -> bool:
-    """Update one source after a complete scan or one partial route refresh."""
+    """Update one source after a complete scan or one partial route refresh.
+
+    ``departed`` holds the ``root_key`` of each folder that outlived its wait
+    and leaves the connection here.
+    """
+    from daecore.workspace.identity import root_key
+
     if not sources:
         raise ValueError('native import completion requires at least one source directory')
     source = sources[0]
@@ -312,6 +319,7 @@ def record_import_complete(
         refreshed_segments = {
             str(item.path): item.segment_key
             for item in sorted(sources, key=lambda item: str(item.path))
+            if root_key(item.path) not in departed
         }
         if complete_source_set:
             saved_segments = refreshed_segments
@@ -320,11 +328,7 @@ def record_import_complete(
                 str(path): str(segment)
                 for path, segment in entry['source_segments'].items()
             }
-            from daecore.workspace.identity import root_key
-
-            refreshed_keys = {
-                root_key(path): path for path in refreshed_segments
-            }
+            refreshed_keys = {root_key(item.path) for item in sources}
             saved_segments = {
                 path: segment
                 for path, segment in saved_segments.items()

@@ -30,6 +30,7 @@ from typing import Any
 from daecore import exception_text
 from daecore.memory import consent as _consent
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
+from daecore.memory.native_folders import settle_folders
 from daecore.memory.native_import.contracts import (
     NativeImportReport,
     NativeMemoryChunk,
@@ -52,6 +53,7 @@ from daecore.memory.native_import.reconcile import (
     _reconcile_native_records,
 )
 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+from daecore.workspace.identity import root_key
 
 
 def native_mirror_record_ids(
@@ -153,6 +155,11 @@ def import_native_memory_sources(
     externally coordinated mutation unit. It is entered once per file and
     once more with ``item=None`` for that logical source's reconciliation and receipt.
     The default keeps direct import behavior unchanged.
+
+    A folder proved gone fails nothing: it waits in ``report.waiting_folders``
+    until it leaves. A source that loses its last folder lands in
+    ``report.gone_sources`` with nothing changed, for a caller that can
+    disconnect it; any other caller's report simply repeats at the next sync.
     """
     owned_store = store is None
     store = store or MemoryStore(config)
@@ -175,7 +182,8 @@ def import_native_memory_sources(
                 continue
             source_id = selected['source_id']
             with source_transition_guard(source_id):
-                current_consent = _consent.consent_state().get(consent_key)
+                consents = _consent.consent_state()
+                current_consent = consents.get(consent_key)
                 if (not current_consent or current_consent.get('enabled') is not True
                         or current_consent['source_id'] != source_id):
                     report.errors.append(
@@ -209,10 +217,7 @@ def import_native_memory_sources(
                             report.errors.append(
                                 f'{blocked_path}: source file could not be read safely'
                             )
-                reconciliation_complete = all(
-                    source.readable and source.scan_complete
-                    for source in source_group
-                )
+                reconciliation_complete = True
                 for source in source_group:
                     for item in source.files:
                         unit = (
@@ -248,6 +253,27 @@ def import_native_memory_sources(
                     else nullcontext()
                 )
                 with final_unit:
+                    source_group = settle_folders(source_group, consents)
+                    expired = {
+                        root_key(route.path) for route in source_group
+                        if route.absence is not None and route.absence.expired
+                    }
+                    if expired and expired >= {
+                        root_key(path) for path in (
+                            *current_consent['source_paths'], *(route.path for route in source_group),
+                        )
+                    }:
+                        report.gone_sources.append(current_consent['source_ref'])
+                        continue
+                    report.waiting_folders.update({
+                        route.path: route.absence.leaves_at for route in source_group
+                        if route.absence is not None and not route.absence.expired
+                    })
+                    # A folder proved gone owes nothing more; an outage still does.
+                    reconciliation_complete = reconciliation_complete and all(
+                        route.absence is not None or (route.readable and route.scan_complete)
+                        for route in source_group
+                    )
                     imported_count = _reconcile_native_records(
                         store,
                         tuple(source_group),
@@ -274,6 +300,7 @@ def import_native_memory_sources(
                             source_group,
                             imported_count=imported_count,
                             complete_source_set=complete_source_set,
+                            departed=expired,
                         )
         return report
     finally:

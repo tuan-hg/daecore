@@ -63,7 +63,7 @@ def _reconcile_native_records(
         _path_identity(path).rstrip('/') for path in blocked_source_paths
     )
     report.transient_unavailable_sources += sum(
-        not item.withdrawal_authoritative for item in sources
+        not item.withdrawal_authoritative and item.absence is None for item in sources
     )
     changed_records: list[MemoryRecord] = []
     withdrawal_events: list[MemoryEvent] = []
@@ -105,7 +105,10 @@ def _reconcile_native_records(
                 readable
                 and not present
                 and source_identity
-                and source_identity in positive_paths
+                and (
+                    source_identity in positive_paths
+                    or (route.absence is not None and route.absence.expired)
+                )
             )
             state = observe_mirror_presence(
                 prior_states.get(record.id),

@@ -4,7 +4,44 @@ import shutil
 
 import pytest
 
-from daecore.workspace.filesystem import inspect_root, root_identity
+from daecore.workspace.filesystem import inspect_folder, inspect_root, root_identity
+
+
+def test_a_folder_the_app_recreated_is_the_same_folder(tmp_path):
+    folder = tmp_path / 'memory'
+    folder.mkdir()
+    identity = root_identity(folder)
+    folder.rmdir()
+    folder.mkdir()
+
+    observed = inspect_folder(str(folder), identity)
+
+    assert observed.state == 'present' and observed.identity == root_identity(folder)
+
+
+def test_a_folder_moved_away_counts_as_absent(tmp_path):
+    folder = tmp_path / 'memory'
+    folder.mkdir()
+    identity = root_identity(folder)
+    folder.rename(tmp_path / 'elsewhere')
+
+    assert inspect_folder(str(folder), identity).state == 'missing'
+
+
+def test_a_folder_absent_without_an_identity_is_unverified(tmp_path):
+    observed = inspect_folder(str(tmp_path / 'memory'))
+
+    assert observed.state == 'inaccessible' and 'unverified' in observed.detail
+
+
+def test_a_file_where_a_folder_stood_counts_as_absent(tmp_path):
+    folder = tmp_path / 'memory'
+    folder.mkdir()
+    identity = root_identity(folder)
+    folder.rmdir()
+    folder.write_text('not a folder', encoding='utf-8')
+
+    assert inspect_folder(str(folder), identity).state == 'missing'
 
 
 def test_original_alias_reports_the_canonical_moved_directory(tmp_path):

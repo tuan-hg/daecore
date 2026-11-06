@@ -310,6 +310,14 @@ is reported and retained, not treated as deleted. Missing records are withdrawn
 only when removal is confirmed. Imported agent memory is searchable as memory; it is
 not a workspace document.
 
+A connected folder that is gone follows the workspace rule. Once Daecore confirms it
+is missing from storage that is still there, it keeps that folder's memory for seven
+days, and `daecore sources` shows the folder as missing and `-v` shows when it leaves.
+If the folder comes back in time, nothing changes. If it is still gone afterwards, its
+memory leaves; when it was the source's last folder the source is disconnected, so a
+folder that returns later needs `daecore sync connect`. A drive that is offline never
+counts as missing.
+
 ## Synchronization
 
 Automatic synchronization is on by default for workspace documents and approved

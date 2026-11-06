@@ -167,6 +167,28 @@ def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
     assert 'connect: daecore sync connect claude:unregistered@08a8ee61' in detailed
 
 
+def test_sources_say_when_a_missing_folder_leaves(capsys):
+    from daecore.cli.commands.sources import render_sources
+
+    gone = [{'path': 'C:/data/memory', 'leaves_at': 1792637520.0}]
+    payload = {
+        'sources': [_row('native', 'claude', 'One', lifecycle='missing', availability='unavailable',
+                         missing_folders=gone),
+                    _row('native', 'codex', 'Two', missing_folders=gone)],
+        'sections': {}, 'scope': {'workspace_id': None}, 'watcher': {}, 'pending_unknown': False,
+        'policy': {'automatic': True}, 'complete': True, 'needs_action': False,
+    }
+
+    render_sources(payload)
+    brief = capsys.readouterr().out
+    render_sources(payload, verbose=True)
+    verbose = capsys.readouterr().out
+
+    assert 'folder missing' in brief and '1 folder missing' in brief
+    assert 'leaves after' not in brief
+    assert verbose.count('its memory leaves after') == 2
+
+
 def test_scoped_unreadable_registry_is_a_failure_not_bad_user_input(source_home, capsys):
     from argparse import Namespace
 
@@ -361,7 +383,8 @@ def test_sources_json_shows_its_times_in_local_time(monkeypatch, capsys):
     at = '2026-10-22T02:52:00+00:00'
     observed = {
         'complete': True, 'needs_action': False, 'generated_at': at,
-        'sources': [{'last_reconciled_at': at, 'decisions': {'summary': {'finalized_at': at}}}],
+        'sources': [{'last_reconciled_at': at, 'missing_folders': [{'leaves_at': 1792637520.0}],
+                     'decisions': {'summary': {'finalized_at': at}}}],
         'watcher': {'corpus': {'index_rebuild': {'started_at': 1792637520.0}, 'pause': {'latched_at': at},
                                'pauses': [{'latched_at': at}]},
                     'workspace_lifecycle': {'workspaces': [{'missing_since': 1792637520.0,
@@ -373,7 +396,8 @@ def test_sources_json_shows_its_times_in_local_time(monkeypatch, capsys):
     assert command.cmd_sources(Namespace(json=True)) == 0
     shown = json.loads(capsys.readouterr().out)
     source, corpus = shown['sources'][0], shown['watcher']['corpus']
-    assert {shown['generated_at'], source['last_reconciled_at'], source['decisions']['summary']['finalized_at'],
+    assert {shown['generated_at'], source['last_reconciled_at'], source['missing_folders'][0]['leaves_at'],
+            source['decisions']['summary']['finalized_at'],
             corpus['index_rebuild']['started_at'], corpus['pause']['latched_at'], corpus['pauses'][0]['latched_at'],
             *shown['watcher']['workspace_lifecycle']['workspaces'][0].values()} == {'2026-10-21T21:52:00-05:00'}
     # The observation keeps UTC.

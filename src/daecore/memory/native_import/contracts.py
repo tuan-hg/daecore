@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from daecore.memory.native_folders import FolderAbsence
+
 DEFAULT_MIRROR_EPOCH_SEPARATION = timedelta(seconds=10)
 
 
@@ -60,6 +62,8 @@ class NativeMemorySource:
     # a workspace.  Those directories share one workspace-level consent unit,
     # while this key keeps same-named files in different directories distinct.
     segment_key: str = ''
+    # Set once the folder is proved gone rather than merely out of reach.
+    absence: FolderAbsence | None = None
 
     @property
     def provenance(self) -> str:
@@ -107,6 +111,10 @@ class NativeImportReport:
     # The source folders holding those records, each owed a second look.
     pending_removal_sources: set[Path] = field(default_factory=set)
     transient_unavailable_sources: int = 0
+    # Folders proved gone and still inside their wait, with when each leaves.
+    waiting_folders: dict[Path, float] = field(default_factory=dict)
+    # Sources whose every folder outlived the wait, which the caller retires.
+    gone_sources: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     # Telemetry only: files replayed with every chunk byte-unchanged, and the
     # milliseconds spent per stage (read, parse, compare, classify, write).

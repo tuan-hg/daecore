@@ -218,9 +218,28 @@ def inspect_root(root: str, identity: str = '') -> RootObservation:
             'a different directory occupies the registered path; '
             f'run `daecore add {command_argument(root)}` to adopt it'
         ))
+    return _absence(path, root, identity)
+
+
+def _absence(path: Path, root: str, identity: str) -> RootObservation:
     try:
         if _original_storage_accessible(path, identity):
             return RootObservation('missing', root)
     except OSError as exc:
         return RootObservation('inaccessible', root, detail=str(exc))
     return RootObservation('inaccessible', root, detail='original storage is unavailable or unverified')
+
+
+def inspect_folder(root: str, identity: str = '') -> RootObservation:
+    """``inspect_root`` for a folder an agent app owns, known by its path alone.
+
+    The app may recreate it, which is the same folder, and nothing follows it to
+    a new path, so moving it away counts as absence.
+    """
+    path = Path(root)
+    try:
+        return _present_observation(path, root_identity(path))
+    except (FileNotFoundError, NotADirectoryError):
+        return _absence(path, root, identity)
+    except OSError as exc:
+        return RootObservation('inaccessible', root, detail=str(exc))

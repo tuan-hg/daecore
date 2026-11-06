@@ -27,11 +27,28 @@ def status_rows(registry) -> tuple[dict, ...]:
     } for entry in registry.workspaces)
 
 
+def next_missing_since(missing_since: float, observation: RootObservation, *, now: float,
+                       paused: bool = False) -> float:
+    """When absence began: only a confirmed absence starts it, and an outage leaves it."""
+    if observation.state in {'present', 'replaced'}:
+        return 0.0
+    if observation.state == 'missing' and not paused and not missing_since:
+        return now
+    return missing_since
+
+
+def absence_expired(missing_since: float, observation: RootObservation, *, now: float) -> bool:
+    """Expiry always needs this pass's positive absence proof, never a cached error."""
+    return (observation.state == 'missing' and missing_since > 0
+            and now >= missing_since + MISSING_GRACE_SECONDS)
+
+
 def observed_entry(entry: WorkspaceEntry, observation: RootObservation, *, now: float) -> WorkspaceEntry:
     """Pure transition; callers compare the sampled entry again before writing."""
     if entry.availability == 'removing' and not entry.missing_since:
         return entry
-    missing_since = 0.0 if entry.disabled else entry.missing_since
+    missing_since = next_missing_since(0.0 if entry.disabled else entry.missing_since, observation,
+                                       now=now, paused=entry.disabled)
     identity = entry.root_identity
     if observation.state == 'present':
         from daecore.workspace.identity import root_key
@@ -39,18 +56,14 @@ def observed_entry(entry: WorkspaceEntry, observation: RootObservation, *, now: 
         if identity and observation.identity != identity:
             raise ValueError('a different directory cannot inherit workspace registration')
         identity = observation.identity
-        missing_since = 0.0
         availability = (
             'available' if entry.availability == 'available'
             and root_key(observation.path) == root_key(entry.root_path) else 'catchup'
         )
     elif observation.state == 'missing':
         availability = 'removing' if entry.availability == 'removing' else 'missing'
-        if not entry.disabled and not missing_since:
-            missing_since = now
     elif observation.state == 'replaced':
         availability = 'inaccessible'
-        missing_since = 0.0
     else:
         availability = 'removing' if entry.availability == 'removing' else 'inaccessible'
     updated = replace(
@@ -70,12 +83,8 @@ def record_observation(entry: WorkspaceEntry, observation: RootObservation, *, n
 
 
 def removal_due(entry: WorkspaceEntry, observation: RootObservation, *, now: float) -> bool:
-    """Expiry always needs this pass's positive absence proof, never a cached error."""
-    return (
-        not entry.disabled and entry.availability == 'missing'
-        and observation.state == 'missing' and entry.missing_since > 0
-        and now >= entry.missing_since + MISSING_GRACE_SECONDS
-    )
+    return (not entry.disabled and entry.availability == 'missing'
+            and absence_expired(entry.missing_since, observation, now=now))
 
 
 def mark_caught_up(entry: WorkspaceEntry) -> bool:

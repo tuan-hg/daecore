@@ -29,6 +29,7 @@ from daecore.memory.native_import import (
 from daecore.memory.native_providers import SOURCE_CLAUDE, SOURCE_CODEX
 from daecore.memory.store import MemoryStore
 from daecore.sync.consent import connect_registered_workspaces
+from daecore.workspace.filesystem import RootObservation
 from daecore.workspace.registry import load_registry
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.native_import import (
@@ -244,6 +245,12 @@ def test_an_unreadable_epoch_neither_confirms_nor_resets_a_pending_removal(tmp_p
         cfg, [refresh_native_memory_source(source)], reconciliation=_reconciliation(1),
     )
     codex_memory.rmdir()
+    monkeypatch.setattr(
+        'daecore.workspace.probes.probe_workspaces',
+        lambda entries, **_options: {
+            entry.workspace_id: RootObservation('inaccessible', entry.root_path) for entry in entries
+        },
+    )
     unavailable = import_native_memory_sources(
         cfg, [refresh_native_memory_source(source)], reconciliation=_reconciliation(2),
     )
@@ -361,7 +368,7 @@ def test_positive_file_removal_deletes_notes_and_restoration_starts_without_them
     assert active_annotations(current) == [] and active_annotations(old) == []
 
 
-def test_missing_source_directory_is_transient_and_preserves_annotations(
+def test_a_missing_source_directory_waits_and_preserves_annotations(
     tmp_path,
     monkeypatch,
 ):
@@ -393,7 +400,8 @@ def test_missing_source_directory_is_transient_and_preserves_annotations(
 
     records = MemoryStore(cfg).list_records(include_inactive=True)
     states = MemoryStore(cfg)._database.read_mirror_presence_states()
-    assert report.transient_unavailable_sources == 1
+    assert list(report.waiting_folders) == [codex_memory]
+    assert report.transient_unavailable_sources == 0
     assert report.records_withdrawn == 0
     assert len(records) == 1
     assert records[0].is_current

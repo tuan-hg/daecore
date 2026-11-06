@@ -20,6 +20,7 @@ from daecore.daemon.sync_policy import (
     SyncPolicyWrite,
     read_sync_policy,
 )
+from daecore.memory.native_import import NativeImportReport
 
 
 def _args(
@@ -225,7 +226,7 @@ def test_native_only_sync_imports_under_the_accepted_gpu_reserve(tmp_path, monke
 
     def imported(_config, _sources):
         seen.append(gpu_reserve_mb())
-        return SimpleNamespace(errors=(), records_imported=1, records_updated=0)
+        return NativeImportReport(records_imported=1)
 
     with (
         _catchup_home(tmp_path, monkeypatch, entries=(), native=(native,)),
@@ -344,7 +345,7 @@ def test_sync_auto_enables_only_after_every_lane_succeeds(
         ),
         patch(
             'daecore.memory.native_import.import_native_memory_sources',
-            return_value=SimpleNamespace(errors=(), records_imported=1, records_updated=0),
+            return_value=NativeImportReport(records_imported=1),
         ),
         patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
         patch('daecore.cli.commands.restart.cmd_restart') as restart,

@@ -213,6 +213,7 @@ PUBLIC_MODULES = {
         'daecore.memory.forget',
         'daecore.memory.index_projection',
         'daecore.memory.mirrored_documents',
+        'daecore.memory.native_folders',
         'daecore.memory.native_import',
         'daecore.memory.native_providers',
         'daecore.memory.policy',

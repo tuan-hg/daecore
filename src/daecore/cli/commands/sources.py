@@ -7,6 +7,7 @@ from pathlib import Path
 from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.cli.source_output import render_watcher
+from daecore.memory.native_folders import leaving_note
 from daecore.status.sources import (
     SOURCES_TIMES,
     SourceSelectionError,
@@ -29,6 +30,7 @@ def _state(row) -> str:
         'stale': 'catch-up needed',
         'disconnecting': 'disconnection pending',
         'unavailable': 'unavailable',
+        'missing': 'folder missing',
         'invalid': 'source identity needs attention',
         'unknown': 'state unavailable',
     }.get(row['lifecycle'], 'not connected')
@@ -93,6 +95,9 @@ def _source_rows(row, dot, *, verbose):
                        f"{term.count(row['indexed_count'], 'chunk')}")
     elif row['kind'] == 'native' and row['imported_count'] is not None:
         details.append(f"{row['imported_count']:,} imported")
+    missing = row.get('missing_folders') or ()
+    if missing and row['lifecycle'] != 'missing':
+        details.append(f"{term.count(len(missing), 'folder')} missing")
     folders = [str(Path(path)) for path in row['paths']] if verbose else []
     if row['kind'] == 'corpus':
         details.extend(folders)
@@ -102,6 +107,7 @@ def _source_rows(row, dot, *, verbose):
         folders.append(f"reference: {row['source_ref']}")
         if unknown := _unrecognized(row):
             folders.append(unknown)
+        folders.extend(leaving_note(Path(item['path']), item['leaves_at']) for item in missing)
     rows = [(_name(row, dot), f' {dot} '.join(details)), *(('', folder) for folder in folders)]
     # Files the intake check kept although it was unsure; nobody is asked to review them.
     unsure = ((row['decisions'] or {}).get('summary') or {}).get('flagged_files')

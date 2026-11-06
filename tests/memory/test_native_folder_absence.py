@@ -1,0 +1,406 @@
+"""A connected memory folder that is gone follows the workspace rule."""
+from __future__ import annotations
+
+import json
+import shutil
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.memory import native_folders
+from daecore.memory.consent import consent_state
+from daecore.memory.native_import import (
+    consented_native_memory_routes,
+    discover_native_memory_sources,
+    import_native_memory_sources,
+    refresh_consented_native_memory_sources,
+    refresh_native_memory_source,
+)
+from daecore.memory.store import MemoryStore
+from daecore.server.native_sync import NativeSync
+from daecore.sync import catchup
+from daecore.sync.consent import retire_gone_sources
+from daecore.sync.snapshot import load_source_snapshot
+from daecore.workspace.availability import MISSING_GRACE_SECONDS
+from daecore.workspace.filesystem import RootObservation
+from daecore.workspace.identity import root_key
+from tests._helpers.native_import import (
+    _config,
+    _grant_consent,
+    _select_consented_sources,
+    _wire_home,
+)
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+CODEX = 'imported:codex'
+OLD_FOLDER_FILE, NEW_FOLDER_FILE = 'MEMORY.md', 'memory_summary.md'
+
+
+def _connected(monkeypatch, tmp_path, *, only_old=False):
+    home = _wire_home(monkeypatch, tmp_path)
+    old, new = home / '.codex' / 'memories', home / '.codex' / 'memories_v2'
+    old.mkdir(parents=True)
+    (old / OLD_FOLDER_FILE).write_text('Kept in the older folder.', encoding='utf-8')
+    if not only_old:
+        new.mkdir()
+        (new / NEW_FOLDER_FILE).write_text('Kept in the newer folder.', encoding='utf-8')
+    sources = discover_native_memory_sources(home)
+    _grant_consent(*sources)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, sources)
+    return home, cfg, old, new
+
+
+def _sync(home, cfg):
+    return import_native_memory_sources(cfg, _select_consented_sources(home))
+
+
+def _probes_see(monkeypatch, state):
+    """Every folder asked about observes ``state``, without a helper process."""
+    monkeypatch.setattr(
+        'daecore.workspace.probes.probe_workspaces',
+        lambda entries, **_options: {
+            entry.workspace_id: RootObservation(state, entry.root_path) for entry in entries
+        },
+    )
+
+
+def _waited_out(folder):
+    """Move a running countdown past the wait, as a week of absence would."""
+    path = native_folders.folders_path()
+    payload = json.loads(path.read_text(encoding='utf-8'))
+    started = time.time() - MISSING_GRACE_SECONDS - 60
+    payload['folders'][root_key(folder)]['missing_since'] = started
+    path.write_text(json.dumps(payload), encoding='utf-8')
+    return started
+
+
+def _kept(cfg):
+    store = MemoryStore(cfg)
+    try:
+        return {Path(record.metadata['_daecore_source_path']).name for record in store.list_records()}
+    finally:
+        store.close()
+
+
+def _countdown(folder):
+    return native_folders.read_folder_states()[root_key(folder)].missing_since
+
+
+def test_a_vanished_folder_waits_with_its_memory_and_fails_nothing(tmp_path, monkeypatch):
+    home, cfg, old, new = _connected(monkeypatch, tmp_path)
+    shutil.rmtree(old)
+    (new / 'rollout_summaries').mkdir()
+    (new / 'rollout_summaries' / 'recap.md').write_text('A recap saved meanwhile.', encoding='utf-8')
+    before = time.time()
+
+    report = _sync(home, cfg)  # The real helper process proves the absence here.
+
+    assert report.errors == [] and report.transient_unavailable_sources == 0
+    assert report.records_withdrawn == 0 and report.gone_sources == []
+    assert list(report.waiting_folders) == [old]
+    assert report.waiting_folders[old] >= before + MISSING_GRACE_SECONDS
+    assert _kept(cfg) == {OLD_FOLDER_FILE, NEW_FOLDER_FILE, 'recap.md'}
+    # The folder that is gone does not hold back the rest of the source.
+    assert consent_state()[CODEX]['imported_count'] == 3
+
+
+def test_a_second_look_keeps_the_first_date(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    first = _sync(home, cfg).waiting_folders[old]
+
+    assert _sync(home, cfg).waiting_folders[old] == first
+
+
+def test_an_outage_neither_starts_the_countdown_nor_passes_as_absence(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'inaccessible')
+    shutil.rmtree(old)
+
+    report = _sync(home, cfg)
+
+    assert report.transient_unavailable_sources == 1 and report.waiting_folders == {}
+    assert _countdown(old) == 0.0
+    assert _kept(cfg) == {OLD_FOLDER_FILE, NEW_FOLDER_FILE}
+
+
+def test_a_probe_that_cannot_run_is_an_outage(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    shutil.rmtree(old)
+
+    def cannot_start(_entries, **_options):
+        raise OSError('no helper process')
+
+    monkeypatch.setattr('daecore.workspace.probes.probe_workspaces', cannot_start)
+    report = _sync(home, cfg)
+
+    assert report.transient_unavailable_sources == 1 and report.waiting_folders == {}
+    assert _kept(cfg) == {OLD_FOLDER_FILE, NEW_FOLDER_FILE}
+
+
+def test_a_folder_never_seen_present_stays_an_outage(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    shutil.rmtree(old)
+    native_folders.folders_path().unlink()
+
+    report = _sync(home, cfg)  # The real probe has no identity to confirm against.
+
+    assert report.transient_unavailable_sources == 1 and report.waiting_folders == {}
+
+
+def test_a_folder_back_inside_the_wait_clears_its_countdown(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    assert _sync(home, cfg).waiting_folders
+
+    old.mkdir()
+    (old / OLD_FOLDER_FILE).write_text('Kept in the older folder.', encoding='utf-8')
+    report = _sync(home, cfg)
+
+    assert report.waiting_folders == {} and report.records_withdrawn == 0
+    assert _countdown(old) == 0.0
+    assert native_folders.waiting_folders([str(old)]) == {}
+
+
+def test_expiry_needs_a_fresh_proof_and_an_outage_holds_the_date(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    started = _waited_out(old)
+    _probes_see(monkeypatch, 'inaccessible')
+
+    report = _sync(home, cfg)
+
+    assert report.transient_unavailable_sources == 1 and report.records_withdrawn == 0
+    assert _countdown(old) == started
+    assert _kept(cfg) == {OLD_FOLDER_FILE, NEW_FOLDER_FILE}
+
+
+def test_a_folder_leaves_after_the_wait_and_its_sibling_stays(tmp_path, monkeypatch):
+    home, cfg, old, new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    _waited_out(old)
+
+    report = _sync(home, cfg)
+
+    assert report.records_withdrawn == 1 and report.gone_sources == [] and report.waiting_folders == {}
+    assert _kept(cfg) == {NEW_FOLDER_FILE}
+    entry = consent_state()[CODEX]
+    assert entry['source_paths'] == [str(new)] and list(entry['source_segments']) == [str(new)]
+    assert entry['imported_count'] == 1 and entry['lifecycle'] == 'current'
+
+    # The connection no longer holds the folder, so nothing asks about it again.
+    after = _sync(home, cfg)
+    assert after.errors == [] and after.transient_unavailable_sources == 0
+    assert root_key(old) not in native_folders.read_folder_states()
+
+
+def test_the_file_watcher_alone_can_finish_a_folders_wait(tmp_path, monkeypatch):
+    home, cfg, old, new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    _waited_out(old)
+    route = next(item for item in consented_native_memory_routes() if item.path == old)
+
+    report = import_native_memory_sources(
+        cfg, [refresh_native_memory_source(route)], complete_source_set=False,
+    )
+
+    # One folder of two left, so the source stays and only that path goes.
+    assert report.gone_sources == [] and report.records_withdrawn == 1
+    assert consent_state()[CODEX]['source_paths'] == [str(new)]
+
+
+def test_the_last_folder_leaving_disconnects_its_source(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path, only_old=True)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    _waited_out(old)
+
+    report = _sync(home, cfg)
+
+    ref = consent_state()[CODEX]['source_ref']
+    assert report.gone_sources == [ref] and report.records_withdrawn == 0
+    assert retire_gone_sources(report.gone_sources) == []
+    entry = consent_state()[CODEX]
+    assert entry['enabled'] is False and entry['lifecycle'] == 'disconnected'
+    assert _kept(cfg) == set()
+
+    # A disconnection is a decision: the folder coming back reads nothing until
+    # someone connects it again.
+    old.mkdir()
+    (old / OLD_FOLDER_FILE).write_text('Back again.', encoding='utf-8')
+    assert _select_consented_sources(home) == []
+
+
+def test_a_new_folder_keeps_the_source_when_the_old_one_leaves(tmp_path, monkeypatch):
+    home, cfg, old, new = _connected(monkeypatch, tmp_path, only_old=True)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    _waited_out(old)
+    new.mkdir()
+    (new / NEW_FOLDER_FILE).write_text('Kept in the newer folder.', encoding='utf-8')
+
+    report = _sync(home, cfg)
+
+    assert report.gone_sources == [] and report.records_withdrawn == 1
+    assert _kept(cfg) == {NEW_FOLDER_FILE}
+    assert consent_state()[CODEX]['source_paths'] == [str(new)]
+
+
+@pytest.mark.parametrize('saved', [
+    b'not json',
+    b'[]',
+    b'{"schema_version": 99, "folders": {}}',
+    b'{"schema_version": 1, "folders": []}',
+    b'{"schema_version": 1, "folders": {"folder": {"identity": 3, "missing_since": 0}}}',
+    b'{"schema_version": 1, "folders": {"folder": {"identity": "", "missing_since": -1}}}',
+    b'{"schema_version": 1, "folders": {"folder": {"identity": "", "missing_since": true}}}',
+])
+def test_a_damaged_record_only_restarts_a_countdown(tmp_path, monkeypatch, saved):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    native_folders.folders_path().write_bytes(saved)
+
+    assert native_folders.read_folder_states() == {}
+
+
+def test_sources_show_the_wait_and_ask_for_nothing(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path, only_old=True)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    leaves_at = _sync(home, cfg).waiting_folders[old]
+
+    snapshot = load_source_snapshot()
+
+    record = next(item for item in snapshot.sources if item.consent == 'consented')
+    assert record.lifecycle == 'missing' and record.availability == 'unavailable'
+    assert record.repair is None and record.imported_count == 1
+    assert record.missing_folders == [{'path': str(old), 'leaves_at': leaves_at}]
+    assert 'missing' not in {item.lifecycle for item in snapshot.sources if item is not record}
+
+
+def test_a_source_with_one_folder_waiting_stays_connected(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    # Discovery looks first, so it reports the folder short before the wait is on record.
+    catchup._catch_up_native()
+
+    record = next(item for item in load_source_snapshot().sources if item.consent == 'consented')
+
+    assert record.lifecycle == 'current' and record.repair is None
+    assert [item['path'] for item in record.missing_folders] == [str(old)]
+
+
+def test_a_source_owes_no_catch_up_once_its_folder_has_left(tmp_path, monkeypatch):
+    _home, _cfg, old, new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    catchup._catch_up_native()
+    catchup._catch_up_native()  # The next look at the folders sees the wait on record.
+    _waited_out(old)
+    catchup._catch_up_native()
+
+    record = next(item for item in load_source_snapshot().sources if item.consent == 'consented')
+
+    assert consent_state()[CODEX]['source_paths'] == [str(new)]
+    assert record.lifecycle == 'current' and record.repair is None and record.missing_folders == []
+
+
+def test_sync_names_the_wait_without_failing_the_lane(tmp_path, monkeypatch):
+    _home, _cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+
+    lane, = catchup._catch_up_native()
+
+    assert lane.ok and lane.detail == 'current' and lane.repair is None
+    warning, = lane.warnings
+    assert warning.startswith(f'folder missing: {old}; its memory leaves after ')
+
+
+def test_sync_disconnects_a_source_whose_last_folder_left(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path, only_old=True)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    _waited_out(old)
+
+    lanes = catchup._catch_up_native()
+
+    assert [lane.detail for lane in lanes if lane.applicable] == [
+        'disconnected: every folder stayed missing past the wait',
+    ]
+    assert all(lane.ok for lane in lanes)
+    assert consent_state()[CODEX]['lifecycle'] == 'disconnected'
+
+
+def _daemon(cfg):
+    serving = SimpleNamespace(
+        memory_store=lambda: None,
+        config=lambda: SimpleNamespace(**vars(cfg), live_reindex=SimpleNamespace(quiet_window_ms=0)),
+    )
+    return NativeSync(serving, threading.Event())
+
+
+def test_the_daemon_stops_retrying_a_folder_that_is_gone(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    sources = _select_consented_sources(home)
+
+    assert _daemon(cfg).sync_sources(cfg, sources) is True
+
+
+def test_a_daemon_start_reads_a_gone_folder_from_consent_and_passes(tmp_path, monkeypatch):
+    _home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+
+    assert _daemon(cfg).sync_sources(cfg, refresh_consented_native_memory_sources()) is True
+    assert native_folders.waiting_folders([str(old)])
+
+
+def test_a_file_event_in_a_waiting_folder_is_not_retried(tmp_path, monkeypatch):
+    _home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'missing')
+    route = next(item for item in consented_native_memory_routes() if item.path == old)
+    shutil.rmtree(old)
+
+    assert _daemon(cfg).apply_event(old, (route,)) is True
+
+
+def test_the_daemon_keeps_retrying_an_outage(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path)
+    _probes_see(monkeypatch, 'inaccessible')
+    shutil.rmtree(old)
+    sources = _select_consented_sources(home)
+
+    assert _daemon(cfg).sync_sources(cfg, sources) is False
+
+
+def test_the_daemon_disconnects_a_source_whose_last_folder_left(tmp_path, monkeypatch):
+    home, cfg, old, _new = _connected(monkeypatch, tmp_path, only_old=True)
+    _probes_see(monkeypatch, 'missing')
+    shutil.rmtree(old)
+    _sync(home, cfg)
+    _waited_out(old)
+    sources = _select_consented_sources(home)
+
+    assert _daemon(cfg).sync_sources(cfg, sources) is True
+
+    assert consent_state()[CODEX]['lifecycle'] == 'disconnected'
+    assert _kept(cfg) == set()

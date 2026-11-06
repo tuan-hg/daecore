@@ -195,11 +195,11 @@ class RootProbePool:
             raise TimeoutError(f'filesystem probe workers did not stop: {failures}')
 
 
-def probe_workspaces(entries, *, timeout: float = 2.0) -> dict:
+def probe_workspaces(entries, *, timeout: float = 2.0, probe=inspect_root) -> dict:
     """Bound each root independently during an explicit refresh preflight."""
     remaining = {entry.workspace_id: entry for entry in entries}
     observations = {}
-    pool = RootProbePool(timeout=timeout)
+    pool = RootProbePool(timeout=timeout, probe=probe)
     deadline = time.monotonic() + pool.batch_timeout(len(remaining))
     cleanup_deadline = deadline + 2.0
     try:

@@ -129,8 +129,30 @@ class NativeSync:
                 for path in (*(item.path for item in source.files), *source.blocked_files)
             ),
         }, order)
+        retired = self._retire_gone_sources(report)
         # A size refusal is permanent until the file changes; retrying cannot help.
-        return not (report.errors or report.transient_unavailable_sources)
+        return retired and not (report.errors or report.transient_unavailable_sources)
+
+
+    def _retire_gone_sources(self, report) -> bool:
+        """Disconnect each source whose every folder outlived the wait; False means retry."""
+        if not report.gone_sources:
+            return True
+        try:
+            from daecore.daemon.quiescence import background_mutation_unit
+            from daecore.sync.consent import retire_gone_sources
+
+            with background_mutation_unit(
+                'native-memory-sync', trace_routine_lifecycle=False,
+            ) as admitted:
+                if not admitted:
+                    return False
+                errors = retire_gone_sources(report.gone_sources)
+        except Exception as exc:  # noqa: BLE001 - the next pass retires it again
+            errors = [str(exc)]
+        for error in errors:
+            stderr_note(f'daecore: native source not disconnected ({error})')
+        return not errors
 
 
     def _record_scan(self, sources) -> None:
@@ -218,7 +240,8 @@ class NativeSync:
             )
         if report.pending_removal_sources and self._on_pending_removal is not None:
             self._on_pending_removal([item for item in sources if item.path in report.pending_removal_sources])
-        synchronized = not (report.errors or report.transient_unavailable_sources)
+        retired = self._retire_gone_sources(report)
+        synchronized = retired and not (report.errors or report.transient_unavailable_sources)
         if synchronized and self._on_reconciled is not None:
             self._on_reconciled()
         return synchronized

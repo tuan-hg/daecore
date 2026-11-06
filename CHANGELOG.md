@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: a connected memory folder that is gone counts down, then leaves
+  (2026-11-05).** A folder confirmed missing from storage that is still there used to
+  fail every sync and keep the daemon retrying every five minutes. It now keeps its
+  memory for seven days and fails nothing; `daecore sync` names it, `daecore sources`
+  shows it as missing and `-v` shows when it leaves. A folder that comes back clears
+  the countdown. After the wait its memory leaves and the folder drops from the
+  connection. A source that loses its last folder is disconnected, so a folder that
+  returns later needs `daecore sync connect`. A drive that is offline never counts,
+  and leaving needs a fresh proof of absence.
 - **Fixed: the hourly name check no longer locks writers out of memory (2026-11-05).**
   The job that checks the names memories mention wrote each round in one long
   transaction while holding the store, which refused memory writes with

@@ -12,6 +12,7 @@ from daecore.sync.snapshot import load_source_snapshot
 # The instants ``sources --json`` shows in local time.
 SOURCES_TIMES = (
     ('generated_at',), ('sources', '[]', 'last_reconciled_at'),
+    ('sources', '[]', 'missing_folders', '[]', 'leaves_at'),
     ('sources', '[]', 'decisions', 'summary', 'finalized_at'),
     *(('watcher', *path) for path in LIVE_UPDATE_TIMES),
 )
