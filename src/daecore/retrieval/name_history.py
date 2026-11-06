@@ -211,6 +211,11 @@ class NameReviewError(ValueError):
         self.names = list(names)
 
 
+def _coverage_unknown() -> NameReviewError:
+    return NameReviewError('names_unavailable', 'current name coverage is unknown, so no disappearance '
+                           'can be acknowledged now; retry after the next complete scan')
+
+
 def change_name_reviews(
     store,
     index_path,
@@ -236,12 +241,13 @@ def change_name_reviews(
     from daecore.memory.support_reads import upkeep_snapshot
 
     requested = list(dict.fromkeys(names))
+    if index_path is None:
+        raise _coverage_unknown()
     with upkeep_snapshot(store, index_path, config=config) as (reader, index):
         view = read_name_support(reader, index, boot_id=boot_id)
         record = reader.get_record(record_id)
         if view is None or not view.scans or record is None:
-            raise NameReviewError('names_unavailable', 'current name coverage is unknown, so no disappearance '
-                                  'can be acknowledged now; retry after the next complete scan')
+            raise _coverage_unknown()
         flagged = {name.name: name for name in view.missing(record)}
         acknowledged = {name.name: name for name, _review in view.acknowledged.get(record.id, ())}
         unknown = [name for name in requested if name not in flagged and name not in acknowledged]

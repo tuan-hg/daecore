@@ -350,6 +350,20 @@ def _acknowledge(tools, record, store, names, *, operation='acknowledge', conten
                                              memory_revision=store.observe(record.id).memory_revision, **arguments))
 
 
+def test_acknowledging_before_any_index_exists_is_a_typed_refusal(served, monkeypatch):
+    from types import SimpleNamespace
+
+    from daecore.storage.index import profiles
+
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    monkeypatch.setattr(profiles, 'read_index_profile', lambda _path: SimpleNamespace(exists=False))
+
+    reply = _acknowledge(tools, record, store, ['OldInstaller'])
+
+    assert (reply['outcome'], reply['error']['code']) == ('refused', 'names_unavailable')
+
+
 def test_acknowledged_names_leave_every_view_until_withdrawn(served):
     tools, _, store = served
     record = remember(served, 'The installer uses `OldInstaller` and `old.py`.')
