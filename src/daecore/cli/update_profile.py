@@ -21,19 +21,6 @@ class ExecutionUpdate:
     activation_unproven: bool
 
 
-    def models_refusal(self, *, skip_models: bool) -> str | None:
-        """Explain whether the command may skip model proof for this selection."""
-        if skip_models and (
-            self.accelerator_pending or self.profile_state_pending or self.embedding_execution_change
-        ):
-            return (
-                '--skip-models cannot be used while the execution profile or its '
-                'persisted state is changing; candidate model probes are an '
-                'activation prerequisite'
-            )
-        return None
-
-
 def inspect_execution(pre_python: str, current_rt: Path | None) -> ExecutionUpdate | int:
     """Resolve and prove the requested execution profile before choosing a candidate."""
     from daecore import exit_codes

@@ -44,8 +44,8 @@ def _restart_after_model_repair(args, *, running: bool, stopped: bool, rc: int) 
     # Daecore loads models only when it starts: a running one starts again
     # to use the repair, and one this step stopped starts again even after
     # a failure or an error. A stopped one loads them when next started.
-    if (running and (stopped or rc in {exit_codes.OK, exit_codes.PARTIAL})
-            and not getattr(args, 'no_restart', False) and not update_currency.installation_fenced_for_update()):
+    if running and (stopped or rc in {exit_codes.OK, exit_codes.PARTIAL}) and (
+            not update_currency.installation_fenced_for_update()):
         current = runtime.current_target()
         daecore_exe = str(_exe(current if current is not None else update_currency.venv_root_of(), 'daecore'))
         if not restart_runtime_daemon(daecore_exe):
@@ -67,15 +67,14 @@ def repair_models(args) -> int:
     from daecore.cli.commands.models import cmd_models_prepare
     from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 
-    if getattr(args, 'source', None) or getattr(args, 'skip_models', False):
+    if getattr(args, 'source', None):
         term.step('fail', '--models repairs the installed version on its own',
-                  detail='leave out --source and --skip-models', stream=sys.stderr)
+                  detail='leave out --source', stream=sys.stderr)
         return exit_codes.USAGE
     if getattr(args, 'classifier', None) is not None:
         from daecore.daemon.classifier_setup import configure_classifier
 
-        return configure_classifier(args.classifier, assume_yes=bool(getattr(args, 'yes', False)),
-                                    no_restart=bool(getattr(args, 'no_restart', False)))
+        return configure_classifier(args.classifier, assume_yes=bool(getattr(args, 'yes', False)))
     from daecore.daemon.activation import request_daemon_stop
     from daecore.daemon.status import build_snapshot
 

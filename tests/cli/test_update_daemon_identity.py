@@ -247,7 +247,7 @@ def test_offline_transition_refuses_an_older_candidate_before_staging(
         requirement_version='1.0.0',
         runtime_root=runtime_root, requested_mode='cpu',
         requested_source='explicit',
-        skip_models=True, restart_daemon=False, predecessor_exe=None,
+        restart_daemon=False, predecessor_exe=None,
         new_update_state=update_state.update_state_payload(update_state.UpdateState(
             source_kind='published', installed_version='1.0.0',
             runtime_target=str(runtime_root / 'daecore-1.0.0'),

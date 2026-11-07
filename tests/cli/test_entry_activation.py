@@ -78,13 +78,11 @@ def test_update_exposes_one_direct_operator_surface():
         "-h",
         "--help",
         "--source",
-        "--no-restart",
         "--models",
-        "--skip-models",
         "--classifier",
         "--yes",
     }
-    for retired in ("--auto", "--check", "--json", "--full", "--project-root"):
+    for retired in ("--auto", "--check", "--json", "--full", "--project-root", "--no-restart", "--skip-models"):
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(["update", retired])
         assert exc.value.code == 2

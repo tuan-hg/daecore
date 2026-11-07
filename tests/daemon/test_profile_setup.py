@@ -98,7 +98,7 @@ def test_same_release_uses_transaction_and_reports_recovery(environment, monkeyp
     def transition(request, **kwargs):
         requests.append(request)
         assert request.candidate_version == prior.installed_version
-        assert request.skip_models is False and request.explicit_accelerator is True
+        assert request.explicit_accelerator is True
         assert request.pip_install is not None
         # The recovery kit rebuilds a lost candidate from exactly these packages.
         assert request.wheels == ('daecore-1.0-py3-none-any.whl',)

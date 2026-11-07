@@ -121,7 +121,8 @@ def test_interrupted_remove_is_durably_absent_and_startup_recovery_converges(tra
         assert not choice.installed() and choice.read_installation().cleanup_pending
         raise OSError('interrupted purge')
     monkeypatch.setattr(MemoryStore, 'purge_facet_labels', fail)
-    assert setup.configure_classifier('remove', assume_yes=True, no_restart=True) == exit_codes.FAILED
+    monkeypatch.setattr('daecore.enablement.is_disabled', lambda **_kw: True)
+    assert setup.configure_classifier('remove', assume_yes=True) == exit_codes.FAILED
     assert not choice.installed() and choice.read_installation().cleanup_pending
     monkeypatch.setattr(MemoryStore, 'purge_facet_labels', real_purge)
     removed, _ = setup.reconcile_absence(config)
@@ -149,10 +150,9 @@ def test_model_cleanup_that_fails_stays_pending_and_reports_instead_of_raising(t
     assert events == ['stop', 'restart']
 
 
-@pytest.mark.parametrize('no_restart,disabled', [(True, False), (False, True)])
-def test_install_can_defer_daemon_restart(transition, monkeypatch, no_restart, disabled):
-    monkeypatch.setattr('daecore.enablement.is_disabled', lambda **_kw: disabled)
-    assert setup.configure_classifier('install', no_restart=no_restart) == exit_codes.OK
+def test_a_disabled_install_defers_the_daemon_restart(transition, monkeypatch):
+    monkeypatch.setattr('daecore.enablement.is_disabled', lambda **_kw: True)
+    assert setup.configure_classifier('install') == exit_codes.OK
     assert transition[1] == ['stop', 'probe']
     assert choice.installed()
 

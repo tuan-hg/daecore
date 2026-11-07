@@ -216,7 +216,6 @@ def prepare_request(request, candidate: Path, *, explicit_accelerator: bool = Fa
         "requested_mode": request.requested_mode,
         "requested_source": request.requested_source,
         "explicit_accelerator": explicit_accelerator,
-        "skip_models": request.skip_models,
         "restart_daemon": request.restart_daemon,
         "new_update_state": request.new_update_state,
         # Caller origin is provenance only. Recovery runs from the stable home

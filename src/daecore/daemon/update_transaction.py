@@ -389,11 +389,7 @@ def _prepare_profile(journal: update_journal.Journal):
             runtime_target=request["candidate"],
             onnx_runtime_version=runtime_install_plan(selected.mode).runtime_version,
             selection_reason=reason,
-            verification_detail=(
-                "runtime and data verified; model preparation explicitly skipped"
-                if request["skip_models"]
-                else "verified by the candidate-owned normal update"
-            ),
+            verification_detail="verified by the candidate-owned normal update",
         )
         # Taken before this update replaces the record: a profile awaiting
         # repair must test its models again, never reuse an earlier check.
@@ -470,8 +466,6 @@ def _prepare_models(config, journal: update_journal.Journal, record, selected) -
     with measure_update_step('hardware', update_id=journal.id):
         _detected, gpu_detail = detect_gpu_hardware()
     term.step("info", "Model execution", detail=model_runtime_notice(selected.mode, gpu_detail=gpu_detail), stream=sys.stdout)
-    if journal.request["skip_models"]:
-        return
     fingerprint = model_evidence.model_fingerprint(config, record, gpu_detail)
     prepared = None
     with measure_update_step('models', update_id=journal.id):

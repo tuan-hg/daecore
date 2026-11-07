@@ -115,8 +115,6 @@ def complete_order(journal: update_journal.Journal, completion: Completion) -> N
 
 
 def _verified_detail(journal: update_journal.Journal) -> str:
-    if journal.request["skip_models"]:
-        return "runtime, stored data, and projection verified; model preparation explicitly skipped"
     if journal.state.get("models_reused"):
         return "runtime, stored data, and projection verified; models unchanged since the last verified update"
     return "runtime, models, stored data, and projection verified"

@@ -104,7 +104,7 @@ def wait_for_labels(config) -> int:
         return exit_codes.PARTIAL
 
 
-def configure_classifier(action: str, *, assume_yes: bool = False, no_restart: bool = False) -> int:
+def configure_classifier(action: str, *, assume_yes: bool = False) -> int:
     """Run under update's existing lock and operation authority."""
     from daecore import envconf
     from daecore.approval import approve_binary
@@ -166,13 +166,13 @@ def configure_classifier(action: str, *, assume_yes: bool = False, no_restart: b
         term.step('fail', 'Classifier change incomplete', detail=str(exc), stream=sys.stderr)
     finally:
         attempt.lease.release()
-        if (running or changed) and not no_restart and not is_disabled(scope='user'):
+        if (running or changed) and not is_disabled(scope='user'):
             target = current_target() or Path(sys.prefix)
             if not restart_runtime_daemon(str(runtime_executable(target, 'daecore'))):
                 term.step('fail', 'Restarting Daecore', fix='daecore restart', stream=sys.stderr)
                 rc = exit_codes.FAILED
     if action == 'install' and rc == exit_codes.OK:
-        if no_restart or is_disabled(scope='user'):
+        if is_disabled(scope='user'):
             term.step('info', 'Classifier installed', detail='labeling starts when Daecore next starts', stream=sys.stdout)
         else:
             return wait_for_labels(config)

@@ -187,7 +187,6 @@ class UpdateActivationRequest:
     runtime_root: Path
     requested_mode: str
     requested_source: str
-    skip_models: bool
     restart_daemon: bool
     predecessor_exe: str | None
     new_update_state: dict

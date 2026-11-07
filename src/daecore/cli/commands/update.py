@@ -289,7 +289,6 @@ class _PreparedUpdate:
 
 def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateResolution | int:
     """Read source, runtime, model and installation currency under the update lock."""
-    from daecore import exit_codes
     from daecore.config import load_authority, resolve_setting
     from daecore.daemon import candidate_checks, release_notices, runtime
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
@@ -312,14 +311,6 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
     execution = update_profile.inspect_execution(pre_python, current_rt)
     if isinstance(execution, int):
         return execution
-    skip_models_refusal = execution.models_refusal(skip_models=bool(getattr(args, 'skip_models', False)))
-    if skip_models_refusal is not None:
-        term.step(
-            'fail', 'Model preparation cannot be skipped',
-            detail=skip_models_refusal, stream=sys.stderr,
-        )
-        term.fix_hint('daecore update', stream=sys.stderr)
-        return exit_codes.USAGE
 
     published_target_version: str | None = None
     code_current = update_currency.code_current(source_hash, current_rt)
@@ -464,8 +455,6 @@ def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flo
             installed.reconcile_rules,
             expected_version=installed.version,
             update_lock=update_lock,
-            skip_models=bool(getattr(args, 'skip_models', False)),
-            restart_daemon=not getattr(args, 'no_restart', False),
         )
         if migration_error is not None:
             term.step(
@@ -612,11 +601,7 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
         runtime_root=runtime_root,
         requested_mode=resolved.execution.requested_mode,
         requested_source=resolved.execution.requested_source,
-        skip_models=bool(getattr(args, 'skip_models', False)),
-        restart_daemon=(
-            not getattr(args, 'no_restart', False)
-            and not remains_disabled
-        ),
+        restart_daemon=not remains_disabled,
         predecessor_exe=resolved.installed.executable,
         new_update_state=update_state.update_state_payload(candidate_update_state),
         pip_install=pip_install,
@@ -822,7 +807,6 @@ def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> in
     _publish_update_core(prepared.core, outcome)
     failure = update_receipt.render_activation_problem(
         outcome, flow=flow, remains_disabled=prepared.remains_disabled,
-        no_restart=bool(getattr(args, 'no_restart', False)),
     )
     if failure is not None:
         return failure

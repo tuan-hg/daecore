@@ -21,18 +21,6 @@ from daecore.daemon import activation, embedding_transition, runtime_switch
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 
-def test_model_preparation_cannot_be_skipped_during_profile_activation():
-    execution = up.update_profile.ExecutionUpdate(
-        accelerator_mode='cpu', requested_mode='cpu', requested_source='operator',
-        accelerator_pending=True,
-        profile_state_pending=False,
-        embedding_execution_change=False,
-        activation_unproven=False,
-    )
-    reason = execution.models_refusal(skip_models=True)
-    assert 'activation prerequisite' in reason
-
-
 class RenderedTransitionOutcomeTests:
     @pytest.fixture(autouse=True)
     def _execution_profile(self):
@@ -163,7 +151,7 @@ def _args(**kw):
 
     base = {
         'source': None, 'check': False, 'full': False,
-        'accelerator': None, 'no_restart': False, 'skip_models': False,
+        'accelerator': None,
     }
     base.update(kw)
     return Namespace(**base)

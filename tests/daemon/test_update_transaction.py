@@ -60,6 +60,13 @@ def _scans(path, directory) -> bool:
     return not isinstance(path, int) and Path(path) == directory
 
 
+def _both_models_ready(_config, **_kwargs):
+    from daecore.inference.model_preparation import PrepareResult, RolePrepareOutcome
+
+    return PrepareResult(tuple(RolePrepareOutcome(name, 'ready', name + ' proof')
+                               for name in ('embedder', 'reranker')), classifier_requested=False)
+
+
 @pytest.fixture
 def installation(tmp_path, monkeypatch):
     home = tmp_path / "home"
@@ -89,6 +96,7 @@ def installation(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "daecore.inference.accelerator.ensure_runtime_provider", lambda *a, **kw: None
     )
+    monkeypatch.setattr("daecore.inference.model_preparation.prepare_models", _both_models_ready)
     monkeypatch.setattr(runtime, "publish_relay", lambda _: None)
     selected = profile.profile_for_mode('cpu')
     with operation_scope(
@@ -111,7 +119,6 @@ def installation(tmp_path, monkeypatch):
         predecessor_exe=str(old / "Scripts" / "daecore.exe"),
         requested_mode='cpu',
         requested_source="explicit",
-        skip_models=True,
         restart_daemon=False,
         new_update_state=update_state.update_state_payload(
             update_state.UpdateState("published", "0.2.0", str(candidate), checked_at=2.0)
@@ -134,7 +141,7 @@ def installation(tmp_path, monkeypatch):
 def test_a_directml_request_is_refused(installation):
     request = SimpleNamespace(**{name: installation.payload[name] for name in (
         'candidate_version', 'predecessor_exe', 'requested_source',
-        'skip_models', 'restart_daemon', 'new_update_state',
+        'restart_daemon', 'new_update_state',
     )}, requested_mode='dml')
     update_journal.active_path().unlink()
     with pytest.raises(RuntimeError, match='accelerator mode is invalid'):
@@ -216,7 +223,7 @@ def test_read_window_measurement_requires_the_matching_successful_local_receipt(
     (item.home / 'daemon_events.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in logged), encoding='utf-8')
     request = SimpleNamespace(**{name: item.payload[name] for name in (
         'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source',
-        'skip_models', 'restart_daemon', 'new_update_state',
+        'restart_daemon', 'new_update_state',
     )})
     request.predecessor_exe = str(item.candidate / 'Scripts' / 'daecore.exe')
     journal_id = update_journal.prepare_request(request, item.candidate)
@@ -248,7 +255,7 @@ def test_the_read_window_trusts_only_the_newest_successful_receipt(installation,
 
     item = installation
     request = SimpleNamespace(**{name: item.payload[name] for name in (
-        'candidate_version', 'requested_mode', 'requested_source', 'skip_models', 'restart_daemon',
+        'candidate_version', 'requested_mode', 'requested_source', 'restart_daemon',
         'new_update_state',
     )}, predecessor_exe=str(item.candidate / 'Scripts' / 'daecore.exe'))
     write = update_protocol.write_record
@@ -336,7 +343,7 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
     orders = [json.loads((item.directory / 'result.json').read_bytes())['completed_order']]
     request = SimpleNamespace(**{name: item.payload[name] for name in (
         'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source',
-        'skip_models', 'restart_daemon', 'new_update_state',
+        'restart_daemon', 'new_update_state',
     )})
     # Deliberately move the clock backwards. Each completed publication still
     # receives a later order than the verified receipts already on disk.
@@ -784,10 +791,7 @@ def test_candidate_verification_rejects_a_later_configuration_save(installation,
     assert checked == [True]
 
 
-@pytest.mark.parametrize('skip_models,restart_daemon', [(False, True), (True, False)])
-def test_current_package_data_convergence_preserves_options_and_probes_before_handoff(
-    installation, monkeypatch, skip_models, restart_daemon,
-):
+def test_current_package_data_convergence_probes_before_handoff(installation, monkeypatch):
     from daecore.cli import update_reconcile
     from daecore.daemon.runtime_switch import ActivationOutcome, candidate_exe
 
@@ -812,12 +816,10 @@ def test_current_package_data_convergence_preserves_options_and_probes_before_ha
         candidate_exe(item.old),
         [update_reconcile.ReconcileAction('schema', ('refresh', '--all'))],
         expected_version='0.2.0', update_lock=object(),
-        skip_models=skip_models, restart_daemon=restart_daemon,
     )
     assert result == (True, None)
     assert order == ['protocol', 'request', 'dispatch']
-    assert requests[0].skip_models is skip_models
-    assert requests[0].restart_daemon is restart_daemon
+    assert requests[0].restart_daemon is True
 
 
 def test_clean_failure_restores_predecessor_and_never_reports_success(installation, monkeypatch):
@@ -850,7 +852,7 @@ def test_candidate_mutation_refuses_before_entering_maintenance(installation, mo
     assert not read_maintenance_status().active
 
 
-@pytest.mark.parametrize("invalid", ["candidate", "skip_models", "requested_mode", "new_update_state"])
+@pytest.mark.parametrize("invalid", ["candidate", "requested_mode", "new_update_state"])
 def test_invalid_request_never_publishes_a_blocking_handoff(installation, invalid):
     item = installation
     update_journal.active_path().unlink()
@@ -1208,7 +1210,6 @@ def test_only_supported_optional_model_degradation_can_commit(
     from daecore.inference.model_preparation import PrepareResult, RolePrepareOutcome
 
     item = installation
-    item.payload["skip_models"] = False
     outcomes = tuple(
         RolePrepareOutcome(name, state if name == role else "ready", name + " proof")
         for name in ("embedder", "reranker", "classifier")
@@ -1227,7 +1228,6 @@ def test_a_two_model_preparation_can_commit(installation, monkeypatch):
     from daecore.inference.model_preparation import PrepareResult, RolePrepareOutcome
 
     item = installation
-    item.payload["skip_models"] = False
     outcomes = tuple(RolePrepareOutcome(name, "ready", name + " proof") for name in ("embedder", "reranker"))
     monkeypatch.setattr(
         "daecore.inference.model_preparation.prepare_models", lambda config, **kwargs: PrepareResult(outcomes)
@@ -1267,7 +1267,6 @@ def test_a_model_download_that_cannot_fit_is_refused_before_any_byte_moves(insta
     from daecore.inference.model_preparation import PlannedTransfer, PreparePlan
 
     item = installation
-    item.payload["skip_models"] = False
     owed = PlannedTransfer("embedder", "example", ("model.onnx",), 3 * 2**30, 3 * 2**30)
     monkeypatch.setattr("daecore.inference.model_preparation.preparation_plan",
                         lambda config: PreparePlan(transfers=(owed,), free_disk_bytes=2**30))
@@ -1305,7 +1304,6 @@ def test_missing_model_roles_cannot_be_treated_as_a_ready_preparation(installati
     from daecore.inference.model_preparation import PrepareResult
 
     item = installation
-    item.payload["skip_models"] = False
     monkeypatch.setattr(
         "daecore.inference.model_preparation.prepare_models", lambda config, **_kwargs: PrepareResult(())
     )
@@ -1326,11 +1324,9 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
 
     item = installation
     transaction._execute(item.payload, item.directory)
-    # An update that skipped its models proves nothing about them.
-    assert 'model_fingerprint' not in json.loads((item.directory / 'result.json').read_bytes())
     request = SimpleNamespace(**{name: item.payload[name] for name in (
         'candidate_version', 'requested_mode', 'requested_source', 'restart_daemon', 'new_update_state',
-    )}, skip_models=False, predecessor_exe=str(item.candidate / 'Scripts' / 'daecore.exe'))
+    )}, predecessor_exe=str(item.candidate / 'Scripts' / 'daecore.exe'))
     gpu, reranker, lease_holds, prepared, leased = ['GPU 0'], ['ready'], [True], [], []
 
     def prepare(config, **kwargs):
@@ -1681,7 +1677,7 @@ def test_the_recovery_kit_keeps_where_a_wheel_install_read_its_files(installatio
     (installed / 'direct_url.json').write_text('{"url": "file:///a/temporary/folder"}', encoding='utf-8')
     request = SimpleNamespace(**{name: installation.payload[name] for name in (
         'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source',
-        'skip_models', 'restart_daemon', 'new_update_state',
+        'restart_daemon', 'new_update_state',
     )})
     journal_id = update_journal.prepare_request(request, installation.candidate)
     kept = installation.directory.parent / journal_id / 'kit' / 'daecore-1.0.0.dist-info' / 'direct_url.json'
@@ -1692,7 +1688,7 @@ def test_a_kit_that_cannot_be_written_publishes_no_update(installation, monkeypa
     update_journal.active_path().unlink()
     monkeypatch.setattr(update_journal.shutil, 'copy2', lambda *_a: (_ for _ in ()).throw(OSError('disk full')))
     request = SimpleNamespace(**{name: installation.payload[name] for name in (
-        'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source', 'skip_models',
+        'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source',
         'restart_daemon', 'new_update_state',
     )})
     with pytest.raises(OSError, match='disk full'):

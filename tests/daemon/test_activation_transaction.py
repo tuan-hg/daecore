@@ -103,7 +103,6 @@ class _Seams:
 
 def _request(
     *, version: str = "9.9.9",
-    skip_models: bool = False,
     restart: bool = True,
     predecessor_exe: str | None = None,
 ) -> activation.UpdateActivationRequest:
@@ -118,7 +117,6 @@ def _request(
 
 
 
-        skip_models=skip_models,
         restart_daemon=restart,
         predecessor_exe=predecessor_exe,
         new_update_state=_update_payload(

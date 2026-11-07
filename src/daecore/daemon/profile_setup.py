@@ -112,7 +112,7 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
         next_state = replace(prior, runtime_target=str(root / f'daecore-{name}'), checked_at=time.time())
         request = activation.UpdateActivationRequest(
             target_version=name, candidate_version=snapshot.version, requirement_version=snapshot.version,
-            runtime_root=root, requested_mode=mode, requested_source=requested_source, skip_models=False,
+            runtime_root=root, requested_mode=mode, requested_source=requested_source,
             restart_daemon=sentinel_state(scope='user') == 'enabled',
             predecessor_exe=str(runtime_executable(predecessor, 'daecore')),
             new_update_state=update_state.update_state_payload(next_state),

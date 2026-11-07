@@ -138,14 +138,12 @@ def render_restored_failure(outcome, *, service: tuple[str, str | None], flow=No
         term.step('fail', 'Update failed', detail=detail, fix=command, stream=sys.stderr)
 
 
-def _restored_service(outcome, *, remains_disabled: bool, no_restart: bool) -> tuple[str, str | None]:
+def _restored_service(outcome, *, remains_disabled: bool) -> tuple[str, str | None]:
     """How Daecore was left after a restored update, and the command that resumes it."""
     if outcome.daemon_restarted:
         return 'Daecore is running it again', None
     if remains_disabled:
         return 'Daecore stays disabled', 'daecore enable'
-    if no_restart:
-        return 'Daecore was left stopped', 'daecore restart'
     return 'Daecore did not restart', 'daecore restart'
 
 
@@ -222,7 +220,7 @@ def _render_unknown_outcome(outcome, flow) -> None:
         flow.finish('failed', detail='the updater returned an unknown result')
 
 
-def render_activation_problem(outcome: ActivationOutcome, *, flow, remains_disabled: bool, no_restart: bool) -> int | None:
+def render_activation_problem(outcome: ActivationOutcome, *, flow, remains_disabled: bool) -> int | None:
     """Report refusals, failures and committed updates whose completion failed."""
     from daecore import exit_codes
 
@@ -246,7 +244,7 @@ def render_activation_problem(outcome: ActivationOutcome, *, flow, remains_disab
         return exit_codes.FAILED
     if outcome.status == 'failed-restored':
         render_restored_failure(outcome, flow=flow, service=_restored_service(
-            outcome, remains_disabled=remains_disabled, no_restart=no_restart,
+            outcome, remains_disabled=remains_disabled,
         ))
         return exit_codes.FAILED
     if outcome.status != 'committed':

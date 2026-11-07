@@ -25,7 +25,6 @@ REQUEST_KEYS = frozenset(
         "requested_mode",
         "requested_source",
         "explicit_accelerator",
-        "skip_models",
         "restart_daemon",
         "new_update_state",
         "cwd",
@@ -101,7 +100,7 @@ def _validate_candidate(request, *, executing: bool) -> Path:
 
 
 def _validate_options(request) -> None:
-    for name in ("skip_models", "restart_daemon", "explicit_accelerator"):
+    for name in ("restart_daemon", "explicit_accelerator"):
         if type(request[name]) is not bool:
             raise RuntimeError(f"update option {name} is invalid")
     if request["requested_mode"] not in SUPPORTED_ACCELERATOR_MODES:

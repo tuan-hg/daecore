@@ -132,10 +132,9 @@ class CmdUpdateFlowTests:
         return Namespace(**base)
 
     def _run_full(self, *, remaining_rules=(), post_remaining_rules=(),
-                  runtime_mode='cpu', no_restart=False,
+                  runtime_mode='cpu',
                   runtime_mode_error=None,
                   provider_results=((True, ''), (True, '')), run_override=None,
-                  skip_models=False,
                   current_runtime_name=None, occupied_target_name=None, occupied_target_tracked=False,
                   latest_version='9.9.9', active_version='9.9.8',
                   served_compat_contract='__active__', profile_record=True,
@@ -298,10 +297,7 @@ class CmdUpdateFlowTests:
                         served_compat_contract, BaseException,
                     ) else {'return_value': served}
                     patches.enter_context(mock.patch.object(embedding_transition, 'index_embedding_identity', **effect))
-                rc = up.cmd_update(self._args(
-                    no_restart=no_restart,
-                    skip_models=skip_models,
-                ))
+                rc = up.cmd_update(self._args())
                 # What the adapter asked the transition owner to activate.
                 self._requests = list(requests)
                 self._transition_calls = transition_mock.call_count
@@ -435,15 +431,12 @@ class CmdUpdateFlowTests:
         assert rc == 0
         assert self._install_versions == ['9.9.9+vulkan' + ('' if tracked else '.r1')]
 
-    def test_restart_and_skip_model_choices_ride_the_activation_request(self):
-        # Daemon restart and model preparation are the owner's to perform;
-        # the operator's choice about each still has to reach it.
-        rc, _calls = self._run_full(no_restart=True, skip_models=True)
+    def test_the_activation_request_restarts_daecore_and_names_the_predecessor(self):
+        rc, _calls = self._run_full()
 
         assert rc == 0
         request = self._requests[0]
-        assert not request.restart_daemon
-        assert request.skip_models
+        assert request.restart_daemon
         assert str(request.predecessor_exe).endswith('daecore.exe') or str(request.predecessor_exe).endswith('daecore')
 
     def test_a_source_plan_gives_the_transition_its_wheels(self):
@@ -477,7 +470,7 @@ class CmdUpdateFlowTests:
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', return_value=0):
-                rc = up.cmd_update(self._args(source=str(src), no_restart=True))
+                rc = up.cmd_update(self._args(source=str(src)))
             assert rc == 0
             assert requests[0].pip_install is not None
             assert installed == [wheel]
@@ -592,7 +585,7 @@ class CmdUpdateFlowTests:
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', return_value=0):
-                rc = up.cmd_update(self._args(source=str(src), no_restart=True))
+                rc = up.cmd_update(self._args(source=str(src)))
         assert (rc == 0) == (status == 'committed')
         assert store.call_args_list == ([mock.call('f' * 64, wheel, binary_identity='b' * 64)] if published else [])
 
@@ -623,7 +616,7 @@ class CmdUpdateFlowTests:
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', return_value=0):
-                rc = up.cmd_update(self._args(no_restart=True))
+                rc = up.cmd_update(self._args())
             assert rc == 0
             assert requests[0].pip_install is None
 
@@ -1038,12 +1031,12 @@ class CmdUpdateFlowTests:
             rc = up.cmd_update(self._args(models=True, **args))
         return rc, calls
 
-    @pytest.mark.parametrize(('no_restart', 'running'), [(False, True), (True, True), (False, False)])
-    def test_models_repairs_without_an_update_source_then_restarts(self, no_restart, running):
-        rc, calls = self._run_models(no_restart=no_restart, running=running)
+    @pytest.mark.parametrize('running', [True, False])
+    def test_models_repairs_without_an_update_source_then_restarts(self, running):
+        rc, calls = self._run_models(running=running)
 
         # Daecore loads models only when it starts: only a running daemon restarts.
-        assert (rc, calls) == (0, ['prepare', 'restart'] if running and not no_restart else ['prepare'])
+        assert (rc, calls) == (0, ['prepare', 'restart'] if running else ['prepare'])
 
     def test_models_returns_the_model_step_code_or_a_failed_restart(self):
         from daecore import exit_codes
@@ -1053,14 +1046,14 @@ class CmdUpdateFlowTests:
         assert self._run_models(restarted=False)[0] == exit_codes.FAILED
 
     @pytest.mark.parametrize('step', [0, 1])
-    @pytest.mark.parametrize(('no_restart', 'running'), [(False, True), (True, True), (False, False)])
-    def test_models_on_a_gpu_profile_test_with_daecore_stopped(self, step, no_restart, running):
+    @pytest.mark.parametrize('running', [True, False])
+    def test_models_on_a_gpu_profile_test_with_daecore_stopped(self, step, running):
         # A running daemon holds its models in GPU memory, which could fail the
         # test. No start can bring one up during the test, a running one stops
         # first, and it starts again even when the test fails.
-        rc, calls = self._run_models(step=step, no_restart=no_restart, running=running, mode='cuda')
+        rc, calls = self._run_models(step=step, running=running, mode='cuda')
 
-        restart = ['restart'] if running and not no_restart else []
+        restart = ['restart'] if running else []
         stop = ['stop (starts refused)'] if running else []
         assert (rc, calls) == (step, stop + ['prepare (starts refused)'] + restart)
 
@@ -1105,11 +1098,10 @@ class CmdUpdateFlowTests:
         # Busy lifecycle control leaves Daecore running and untouched.
         assert (rc, calls) == (exit_codes.FAILED, [])
 
-    @pytest.mark.parametrize('other', [{'source': 'C:/src'}, {'skip_models': True}])
-    def test_models_refuses_the_update_options(self, other):
+    def test_models_refuses_a_source_tree(self):
         from daecore import exit_codes
 
-        assert self._run_models(**other) == (exit_codes.USAGE, [])
+        assert self._run_models(source='C:/src') == (exit_codes.USAGE, [])
 
     def test_current_runtime_artifact_publication_controls_the_update_verdict(self, subtests):
         from daecore import exit_codes
@@ -1212,14 +1204,12 @@ class CmdUpdateFlowTests:
                  mock.patch.object(update_reconcile, 'converge_data_migrations', return_value=(True, None)) as converge, \
                  mock.patch('daecore.daemon.activation.run_update_transition') as install, \
                  mock.patch.object(up, '_run') as child:
-                rc = up.cmd_update(self._args(no_restart=True, skip_models=True))
+                rc = up.cmd_update(self._args())
         assert rc == 0
         install.assert_not_called()
         child.assert_not_called()
         assert probe.call_count == 1
         assert converge.call_args.args[1] == [_REFRESH_ACTION]
-        assert converge.call_args.kwargs['skip_models'] is True
-        assert converge.call_args.kwargs['restart_daemon'] is False
         assert converge.call_args.kwargs['update_lock'] is not None
 
     def test_current_code_fails_when_global_data_plan_is_unreadable(self):

@@ -224,26 +224,15 @@ def _wire_versioning_verbs(sub):
     # The launcher's handover names the plan it wrote; people never type this.
     update_p.add_argument('--handover', metavar='PLAN', help=argparse.SUPPRESS)
     update_p.add_argument(
-        '--no-restart', action='store_true', dest='no_restart',
-        help='Leave Daecore stopped after a successful update; by default it '
-             'restarts so the new version serves right away. For CI and headless runs',
-    )
-    update_p.add_argument(
         '--models', action='store_true',
         help="Only repair the installed version's models: download missing or "
              'damaged files and test each model. With GPU acceleration a running '
              'Daecore stops for the repair and then starts again. Not allowed '
-             'with --source or --skip-models',
+             'with --source',
     )
     update_p.add_argument('--classifier', choices=('install', 'remove'),
                           help='Install or remove optional classifier labels and tools; requires --models')
     update_p.add_argument('--yes', action='store_true', help='Approve classifier removal without prompting')
-    update_p.add_argument(
-        '--skip-models', action='store_true', dest='skip_models',
-        help='Skip downloading and verifying models until daecore update '
-             '--models prepares them. Not allowed with an accelerator '
-             'change or profile repair',
-    )
     sub.add_parser(
         'restart',
         help='Restart Daecore so settings read at start take effect',

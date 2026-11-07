@@ -29,6 +29,9 @@ from daecore.security import key_material
 identity.installed_payload_sha256 = lambda _: 'a' * 64
 identity.runtime_fingerprint_for_install = lambda _: 'b' * 32
 accelerator.ensure_runtime_provider = lambda *a, **kw: None
+from daecore.inference import model_preparation
+model_preparation.prepare_models = lambda _config, **_kw: model_preparation.PrepareResult(tuple(
+    model_preparation.RolePrepareOutcome(role, 'ready', role + ' proof') for role in ('embedder', 'reranker')))
 runtime.publish_relay = lambda _: None
 key_material.provisioning_order = tuple
 from daecore.daemon.maintenance import identity as maintenance_identity

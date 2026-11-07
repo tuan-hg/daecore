@@ -127,8 +127,6 @@ def converge_data_migrations(
     *,
     expected_version: str | None,
     update_lock,
-    skip_models: bool,
-    restart_daemon: bool,
 ) -> tuple[bool, str | None]:
     """Use the same candidate-owned transaction for an already-current package."""
     if rules is None:
@@ -148,7 +146,7 @@ def converge_data_migrations(
     request = SimpleNamespace(
         candidate_version=expected_version, predecessor_exe=new_exe,
         requested_mode=record.requested_mode, requested_source=record.requested_source,
-        skip_models=skip_models, restart_daemon=restart_daemon,
+        restart_daemon=True,
         new_update_state=update_state.update_state_payload(receipt),
     )
     update_transaction.verify_protocol(candidate)
