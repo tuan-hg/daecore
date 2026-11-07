@@ -8,6 +8,7 @@ from installation_verifier import (
     doctor_readback,
     equivalence,
     host_wiring,
+    lifecycle,
     memory_readback,
     payload_identity,
     runner,
@@ -24,28 +25,8 @@ from installation_verifier.receipt import (
 
 
 def _baseline_key_and_host(drive: runner.Runner, accelerator: str) -> bool:
-    # Reconstruct an initialized predecessor before a profile transaction can
-    # seal a checkpoint. Resolving the test-only fallback first, then letting
-    # setup provision a real key, leaves those early checkpoints unverifiable.
-    custody = drive.probe_python(
-        "from daecore.operations.contract import Initiator\n"
-        "from daecore.operations.registry import INTERNAL_OPERATION_TYPES\n"
-        "from daecore.operations.runtime import operation_scope\n"
-        "from daecore.security.key_material import bootstrap_master, resolve_master\n"
-        "with operation_scope(INTERNAL_OPERATION_TYPES['key-material-provision'], initiator=Initiator.INTERNAL):\n"
-        "    master = bootstrap_master()\n"
-        "assert resolve_master().key == master.key\n"
-        "print(master.provider.value)\n",
-        python=drive.box.venv_python,
-    )
-    drive.step('baseline_key_custody', custody, proof='the predecessor initialized and resolved its key before checkpoints')
-    if not custody.ok:
-        return False
-    profiled = host_wiring.setup_installed(drive, '--accelerator', accelerator)
-    drive.step('baseline_execution_profile', profiled,
-               proof=f'the predecessor prepared and verified its {accelerator} runtime')
-    if not profiled.ok:
-        return False
+    # Set the predecessor up as a person does. First-run setup provisions its key
+    # and its managed runtime, so a later profile change can seal a checkpoint.
     installed = host_wiring.setup_installed(
         drive, '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor',
         timeout=2400,
@@ -59,55 +40,31 @@ def _baseline_key_and_host(drive: runner.Runner, accelerator: str) -> bool:
             "baseline setup converged models and the isolated Codex host"
         ),
     )
-    return host_ready
+    if not host_ready:
+        return False
+    lifecycle.macos_keychain_roundtrip(drive)
+    profiled = host_wiring.setup_installed(drive, '--accelerator', accelerator)
+    drive.step('baseline_execution_profile', profiled,
+               proof=f'the predecessor prepared and verified its {accelerator} runtime')
+    return profiled.ok
 
 
 def _select_managed_baseline(drive: runner.Runner, baseline_manifest: Path, accelerator: str) -> Path | None:
-    # An installed runtime is a managed one that ``runtime/current`` selects,
-    # and an update's rollback restores that selection. A locally installed
-    # wheel is only the pipx seed, and it cannot rebuild a provider overlay
-    # without source, so the predecessor updates itself from the same
-    # release's sealed archive before its workspace is added.
+    # First-run setup selected a managed runtime; it must hold the baseline's exact payload.
     expected_payload = payload_identity.manifest_payload_identity(baseline_manifest)
-    try:
-        source = equivalence.freeze_source_archive(
-            baseline_manifest.resolve(), drive.box.root / 'baseline-source',
-        )
-    except (OSError, ValueError, KeyError) as exc:
-        drive.record(
-            'baseline_managed_runtime', status=STATUS_FAILED,
-            detail=f'the baseline source could not be frozen: {type(exc).__name__}',
-        )
-        return None
-    activated = drive.run('update', '--source', str(source), timeout=3600)
-    managed = drive.active_runtime_python() if activated.ok else None
+    managed = drive.active_runtime_python()
     managed_payload = payload_identity.installed_payload_identity(managed)
-    # The seed's files, compiled core included, were compared with the
-    # installed runtime; the managed copy must hold the same ones.
-    managed_files = payload_identity.installed_package_digests(managed.parent.parent) if managed is not None else {}
-    same_files = bool(managed_files) and managed_files == payload_identity.installed_package_digests(
-        drive.box.venv_python.parent.parent,
-    )
-    selected = bool(
-        managed is not None and expected_payload is not None and managed_payload == expected_payload
-        and same_files
-    )
-    if not selected:
-        drive.retain_for_diagnosis(activated)
+    selected = bool(managed is not None and expected_payload is not None and managed_payload == expected_payload)
     runner.check(
         drive, 'baseline_managed_runtime', selected,
-        passed='the predecessor updated itself into a managed runtime holding its exact payload',
-        failed='the predecessor did not select a managed runtime holding its exact payload',
+        passed='setup selected a managed runtime holding the predecessor\'s exact payload',
+        failed='setup did not select a managed runtime holding the predecessor\'s exact payload',
         data={
-            **activated.receipt_evidence(operation='update'),
             'accelerator': accelerator,
             'managed_runtime': managed.parent.parent.name if managed is not None else None,
             'expected_payload_sha256': expected_payload,
             'managed_payload_sha256': managed_payload,
-            'files': len(managed_files),
-            'same_files_as_seed': same_files,
         },
-        duration_ms=activated.duration_ms,
     )
     return managed if selected else None
 
@@ -214,9 +171,8 @@ def _baseline_memory_reads_back(drive: runner.Runner, token: str) -> bool:
 def _baseline_daemon_ready(drive: runner.Runner, managed: Path) -> bool:
     # The update profile's isolated authority sets keep_running=true. Start and
     # read back that predecessor immediately before promotion so candidate
-    # staging, daemon replacement, and relay continuity are exercised instead
-    # of bypassed with --no-restart. The daemon must run from the managed
-    # runtime, as the operator's does.
+    # staging, daemon replacement, and relay continuity are all exercised.
+    # The daemon must run from the managed runtime, as the operator's does.
     settled = daemon_readiness.wait_for_startup_maintenance(drive)
     restarted = drive.run('restart', timeout=900)
     port_bound = daemon_readiness.port_settles(drive.box.port, expected=True)
@@ -361,8 +317,6 @@ def exercise_update(
     candidate_dependency_wheels: list[Path] | None = None,
 ) -> bool:
     """Promote one explicit supported baseline and prove state continuity."""
-    if not _baseline_supports_update(drive):
-        return False
     predecessor = _seed_update_baseline(
         drive, token="promotaris", baseline_manifest=baseline_manifest,
         accelerator=accelerator,
@@ -373,6 +327,8 @@ def exercise_update(
             status=STATUS_NOT_RUN,
             reason="the explicit baseline did not establish readable state",
         )
+        return False
+    if not _baseline_supports_update(drive):
         return False
 
     before_state = _complete_baseline_state(drive, predecessor, accelerator)
@@ -413,16 +369,6 @@ def exercise_update(
         return False
 
 
-def _interrupt_candidate_update(drive, source, crash_at: str, predecessor) -> bool:
-    crashed, crash_state, proven_crash = update_drills.interrupt_update(drive, source, crash_at)
-    drive.record(
-        'candidate_update_interrupted', status=STATUS_PASSED if proven_crash else STATUS_FAILED,
-        detail='the exact candidate process died at the selected durable boundary',
-        data={'boundary': crash_at, **crashed.receipt_evidence(), **crash_state},
-    )
-    return proven_crash
-
-
 def _promote_candidate(drive, source, candidate_manifest) -> Path | None:
     """The active runtime once it resolves to the exact candidate, else ``None``."""
     promoted = drive.run("update", "--source", str(source), timeout=3600)
@@ -431,7 +377,7 @@ def _promote_candidate(drive, source, candidate_manifest) -> Path | None:
         promoted,
         proof="the baseline promoted the exact candidate source through normal update",
     )
-    if not promoted.ok:
+    if not promoted.ok or not update_drills.real_search_ran(drive, "candidate_real_search"):
         return None
 
     active_python = drive.active_runtime_python()
@@ -616,7 +562,7 @@ def _exercise_forward_update(
     before_state, crash_at, accelerator,
 ) -> bool:
     """The forward proof runs while a predecessor process still owns its pin."""
-    if crash_at is not None and not _interrupt_candidate_update(drive, source, crash_at, predecessor):
+    if crash_at is not None and not update_drills.record_interruption(drive, crash_at, source=source):
         return False
     active_python = _promote_candidate(drive, source, candidate_manifest)
     if active_python is None:

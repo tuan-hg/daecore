@@ -2,8 +2,7 @@
 """Verify a built Daecore artifact as an installed system.
 
     python scripts/verify_installation.py --profile quick
-    python scripts/verify_installation.py --profile update --baseline-manifest PATH \\
-        --installed-runtime RUNTIME_DIR
+    python scripts/verify_installation.py --profile update --baseline-manifest PATH
     python scripts/verify_installation.py --profile release --keep-sandbox
 
 The run installs the exact wheel named by a custody manifest into an isolated
@@ -19,9 +18,7 @@ reason rather than omitted, because a receipt that is silent about a scenario
 reads exactly like one that passed it.
 
 The run never touches the operator's Daecore home, daemon, model cache, host
-configuration, or keychain; ``--installed-runtime`` only reads the named
-runtime's package files, to prove the update baseline reproduces them. The
-update profile moves the baseline into a managed runtime through its own
+configuration, or keychain. The update profile moves the baseline into a managed runtime through its own
 update, as installed, then forces a rollback at every switch boundary before
 the update's decision and requires that runtime to be selected again and to
 serve unchanged state. Its child environments are built from an allow-list
@@ -52,8 +49,8 @@ from installation_verifier import (  # noqa: E402
     lifecycle,
     measurements,
     memory_readback,
-    payload_identity,
     profiles,
+    published_update,
     removal,
     runner,
     sandbox,
@@ -258,12 +255,6 @@ def _argument_parser() -> argparse.ArgumentParser:
              'for the update profile.',
     )
     parser.add_argument(
-        '--installed-runtime',
-        type=Path,
-        help="The operator's installed runtime directory the baseline must "
-             'reproduce; read only, never started. Update profile only.',
-    )
-    parser.add_argument(
         '--candidate-source',
         type=Path,
         default=sandbox.repository_root(),
@@ -292,6 +283,10 @@ def _argument_parser() -> argparse.ArgumentParser:
         help='Interrupt the candidate at one durable boundary, then require normal update recovery in this fresh sandbox.',
     )
     parser.add_argument(
+        '--after-crash', choices=published_update.AFTER_CRASH,
+        help='After --update-crash-at, take this away before the next plain update must finish the job.',
+    )
+    parser.add_argument(
         '--accelerator', choices=runtime_modes(), default='cpu',
         help='Expected mode for release or update qualification (default: cpu).',
     )
@@ -309,6 +304,8 @@ def _argument_parser() -> argparse.ArgumentParser:
 def _refuse_incoherent_options(parser, args, profile) -> None:
     if args.update_crash_at and not profile.accepts_crash_boundary:
         parser.error(f'--update-crash-at requires --profile {profiles.choices("accepts_crash_boundary")}')
+    if args.after_crash and not (args.update_crash_at and profile.name == profiles.PUBLISHED):
+        parser.error(f'--after-crash requires --update-crash-at and --profile {profiles.PUBLISHED}')
     if args.accelerator != 'cpu' and not profile.accepts_accelerator:
         parser.error(f'--accelerator requires --profile {profiles.choices("accepts_accelerator")} '
                      'for accelerated qualification')
@@ -321,18 +318,10 @@ def _refuse_incoherent_options(parser, args, profile) -> None:
         parser.error(f'--profile {profile.name} requires --baseline-manifest')
     if not profile.requires_baseline and args.baseline_manifest is not None:
         parser.error(f'--baseline-manifest is accepted only by --profile {baseline_profiles}')
-    if not profile.requires_baseline and args.installed_runtime is not None:
-        parser.error(f'--installed-runtime is accepted only by --profile {baseline_profiles}')
     if not profile.requires_baseline and args.baseline_dependency_wheel:
         parser.error(f'--baseline-dependency-wheel is accepted only by --profile {baseline_profiles}')
     if args.baseline_dependency_wheel and not args.dependency_wheel:
         parser.error('--baseline-dependency-wheel requires --dependency-wheel for the candidate')
-    # A baseline profile proves its baseline is the installed runtime; without
-    # one it cannot pass, so it refuses now rather than after the whole run.
-    if profile.requires_baseline and args.installed_runtime is None:
-        parser.error(f'--profile {profile.name} requires --installed-runtime')
-    if args.installed_runtime is not None and not args.installed_runtime.is_dir():
-        parser.error(f'no installed runtime directory at {args.installed_runtime}')
 
 
 def _artifacts_under_test(args) -> tuple[Path, tuple[Path, Path, dict], tuple[Path, Path, dict] | None]:
@@ -373,6 +362,7 @@ def _open_receipt(args, profile, box, tooling_root: Path, operator_roots: list[s
         profile=args.profile,
         required_scenarios=profile.required_scenarios(
             crash_at=args.update_crash_at,
+            after_crash=args.after_crash,
             macos_keychain=args.macos_keychain,
             accelerator=args.accelerator,
         ),
@@ -501,32 +491,9 @@ def _install_under_test(drive, receipt, args, profile, box, tooling_root: Path, 
     return installed, install_payload, installed_role
 
 
-def _macos_keychain_roundtrip(drive) -> None:
-    # Distinguish native keychain access from later daemon/relay
-    # startup. This synthetic credential never provisions a product key.
-    probe = (
-        "import keyring, secrets\n"
-        "service = 'daecore-installation-verifier'\n"
-        "account = secrets.token_hex(16)\n"
-        "value = secrets.token_hex(32)\n"
-        "keyring.set_password(service, account, value)\n"
-        "assert keyring.get_password(service, account) == value\n"
-        "keyring.delete_password(service, account)\n"
-        "assert keyring.get_password(service, account) is None\n"
-        "print('native macOS keychain roundtrip passed')\n"
-    )
-    checked = drive.probe_python(probe, timeout=20)
-    drive.step('macos_keychain_roundtrip', checked,
-               proof='installed Python stored, read and removed an isolated native credential')
-    if not checked.ok:
-        raise RuntimeError('installed Python could not use the isolated native keychain')
-
-
 def _prove_installed(drive, args, manifest: Path, baseline, *, expected_version: str, role: str) -> None:
     drive.verify_installed_distribution(artifact_role=role, expected_version=expected_version)
     drive.prove_not_shadowed(artifact_role=role, expected_python=args.python_version)
-    if args.macos_keychain:
-        _macos_keychain_roundtrip(drive)
     # Prove the artifact this run installed came from its custody manifest.
     if baseline is None:
         drive.prove_payload_equivalence(
@@ -540,9 +507,13 @@ def _prove_installed(drive, args, manifest: Path, baseline, *, expected_version:
             artifact_role='baseline',
             compare_source=False,
         )
-        payload_identity.record_baseline_matches_installed_runtime(
-            drive, args.installed_runtime,
-        )
+
+
+def _first_party_wheels(args, candidate, baseline) -> list[Path]:
+    """What a package index would hold for this run: each release, and each core it needs."""
+    releases = (candidate[0], *((baseline[0],) if baseline is not None else ()))
+    cores = (*(args.baseline_dependency_wheel or ()), *args.dependency_wheel)
+    return list({wheel.name: wheel for wheel in (*releases, *cores)}.values())
 
 
 def _record_abort(drive, box, args, exc: BaseException) -> None:
@@ -644,6 +615,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _prove_installed(drive, args, manifest, baseline, role=installed_role,
                              expected_version=str(install_payload['package']['version']))
+            drive.open_package_index(_first_party_wheels(args, candidate, baseline))
             _EXERCISES[profile.name](
                 drive, args, exercised, manifest=manifest, payload=candidate[2], baseline=baseline,
                 tooling_root=tooling_root,
@@ -735,6 +707,7 @@ def _exercise_update(
     payload: dict,
     baseline: tuple[Path, Path, dict] | None,
     tooling_root: Path,
+    **_artifacts,
 ) -> None:
     if baseline is None:
         raise RuntimeError('update profile reached execution without its baseline')
@@ -756,6 +729,31 @@ def _exercise_update(
         result.model_blobs = _keep_model_blobs(drive.box)
     _remove_completely(drive, args, tooling_root=tooling_root, passed=result.cacheable,
                        reason='the update exercise did not pass')
+
+
+def _exercise_published(
+    drive: runner.Runner,
+    args: argparse.Namespace,
+    result: _ExerciseResult,
+    *,
+    manifest: Path,
+    baseline: tuple[Path, Path, dict] | None,
+    tooling_root: Path,
+    **_artifacts,
+) -> None:
+    if baseline is None:
+        raise RuntimeError('published-update profile reached execution without its floor release')
+    result.cacheable = published_update.exercise_published_update(
+        drive,
+        candidate_manifest=manifest,
+        crash_at=args.update_crash_at,
+        after_crash=args.after_crash,
+        accelerator=args.accelerator,
+    )
+    if result.cacheable:
+        result.model_blobs = _keep_model_blobs(drive.box)
+    _remove_completely(drive, args, tooling_root=tooling_root, passed=result.cacheable,
+                       reason='the published update did not pass')
 
 
 def _exercise_release(
@@ -780,6 +778,7 @@ def _exercise_release(
 _EXERCISES = {
     profiles.QUICK: _exercise_quick,
     profiles.UPDATE: _exercise_update,
+    profiles.PUBLISHED: _exercise_published,
     profiles.RELEASE: _exercise_release,
 }
 
@@ -789,7 +788,7 @@ def _stop_sandbox_daemon(drive, box) -> bool:
     # `install` readiness can start a daemon. Stop it through the installed
     # public lifecycle command, whose sandboxed home/control roots identify the
     # owned process. Never infer process ownership from the port and kill it.
-    if box.daecore_exe.is_file():
+    if box.daecore_exe.is_file() and drive.active_runtime_python() is not None:
         stopped = drive.run('disable', timeout=300)
         drive.step(
             'sandbox_daemon_shutdown',

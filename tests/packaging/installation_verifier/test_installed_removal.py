@@ -2,14 +2,16 @@
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from installation_verifier import daemon_readiness, profiles, removal, runner
+from installation_verifier import daemon_readiness, profiles, removal, runner, sandbox
 
 _PURGE_DEFECTS = ('failed-purge', 'home-left', 'still-wired', 'empty-mcp-entry', 'still-instructions',
-                  'lost-host-content', 'unrecorded-purge', 'record-unknown', 'daemon-running', 'process-left')
+                  'lost-host-content', 'unrecorded-purge', 'record-unknown', 'daemon-running', 'process-left',
+                  'managed-python-left', 'managed-python-never-seen', 'managed-python-set-aside')
 _PACKAGE_DEFECTS = ('failed-package-removal', 'launcher-left', 'dangling-launcher', 'environment-left')
 _RESIDUE_DEFECTS = ('setup-content-left', 'content-lost-in-package-removal', 'unlistable-host-directory',
                     'lock-file-left', 'unlistable-control-directory')
@@ -79,6 +81,9 @@ def test_full_removal_requires_purge_package_removal_and_no_setup_residue(tmp_pa
                           venv_python=venv / 'Scripts/python.exe')
     for launcher in (box.daecore_exe, box.mcp_exe, box.venv_python):
         launcher.touch()
+    managed_python = sandbox.managed_python_root(box)
+    if defect != 'managed-python-never-seen':
+        managed_python.mkdir(parents=True)
     records, claims, removals = {}, [], []
 
     def outcome(command, rc=0, payload=None):
@@ -96,7 +101,7 @@ def test_full_removal_requires_purge_package_removal_and_no_setup_residue(tmp_pa
             if 'uninstall_journal_path' in script:
                 assert python == home / 'runtime/python.exe'
                 return outcome(['probe'], 1 if defect == 'record-unknown' else 0, {'path': str(record)})
-            assert 'psutil' in script and python == box.venv_python
+            assert 'psutil' in script and python == Path(sys.executable)
             return outcome(['probe'], 0, {'quiet': defect != 'process-left',
                                           'processes': ['python.exe'] if defect == 'process-left' else []})
 
@@ -104,6 +109,10 @@ def test_full_removal_requires_purge_package_removal_and_no_setup_residue(tmp_pa
             assert args == ('uninstall', '--purge', '--yes', '--confirm-purge', 'PURGE')
             if defect != 'home-left':
                 shutil.rmtree(home)
+            if defect == 'managed-python-set-aside':
+                managed_python.rename(managed_python.with_name(f'{managed_python.name}-removing-1'))
+            elif defect not in ('managed-python-left', 'managed-python-never-seen'):
+                shutil.rmtree(managed_python)
             if defect != 'still-wired':
                 text = config.read_text(encoding='utf-8').split('[mcp_servers.daecore]')[0]
                 empty_entry = '[mcp_servers.daecore]\n' if defect == 'empty-mcp-entry' else ''

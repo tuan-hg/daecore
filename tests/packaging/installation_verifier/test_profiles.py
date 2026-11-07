@@ -27,6 +27,7 @@ from installation_verifier import (
     memory_readback,
     payload_identity,
     profiles,
+    published_update,
     removal,
     runner,
     sandbox,
@@ -59,7 +60,7 @@ def _doctor_campaign_payload(*, verdict: str = "pass") -> dict[str, object]:
 
 
 def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> None:
-    assert profiles.names() == ("quick", "update", "release")
+    assert profiles.names() == ("quick", "update", "published-update", "release")
     assert profiles.resolve("quick").use_model_blob_cache is False
     assert profiles.resolve("quick").allow_weak_encryption is True
     assert profiles.resolve("update").requires_baseline is True
@@ -84,18 +85,25 @@ def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> 
 
 
 def test_each_profile_owes_its_option_dependent_scenarios() -> None:
-    quick, update, release = (profiles.resolve(name) for name in profiles.names())
+    quick, update, release = (profiles.resolve(name) for name in (profiles.QUICK, profiles.UPDATE, profiles.RELEASE))
     keychain = ("macos_keychain_isolated", "macos_keychain_roundtrip", "macos_keychain_restored")
     metal = ("daecore_install", "metal_auto_selection", "metal_explicit_selection")
     mapping = ("qualified_relevance_mapping",)
     interrupted = ("candidate_update_interrupted",)
 
-    def required(profile, *, crash_at=None, macos_keychain=False, accelerator="cpu"):
-        return profile.required_scenarios(crash_at=crash_at, macos_keychain=macos_keychain, accelerator=accelerator)
+    def required(profile, *, crash_at=None, macos_keychain=False, accelerator="cpu", after_crash=None):
+        return profile.required_scenarios(crash_at=crash_at, macos_keychain=macos_keychain, accelerator=accelerator,
+                                          after_crash=after_crash)
 
     assert required(quick) == quick.scenarios
     assert required(quick, macos_keychain=True) == quick.scenarios + keychain
     assert required(update, crash_at=update_drills.UPDATE_CRASH_BOUNDARIES[0]) == update.scenarios + interrupted
+    assert required(update, crash_at=update_drills.UPDATE_CRASH_BOUNDARIES[0], after_crash="no-network") == (
+        update.scenarios + interrupted + ("update_damaged_after_interruption",))
+    published = profiles.resolve(profiles.PUBLISHED)
+    restarted = required(published, crash_at=update_drills.UPDATE_CRASH_BOUNDARIES[0], after_crash="python-removed")
+    assert set(profiles.RELAY_CONTINUITY_SCENARIOS) <= set(published.scenarios)
+    assert not set(profiles.RELAY_CONTINUITY_SCENARIOS) & set(restarted)
     assert required(update, accelerator="metal") == update.scenarios + mapping
     assert required(update, crash_at=update_drills.UPDATE_CRASH_BOUNDARIES[0], macos_keychain=True,
                     accelerator="metal") == update.scenarios + interrupted + keychain + mapping
@@ -106,13 +114,14 @@ def test_each_profile_owes_its_option_dependent_scenarios() -> None:
 
 
 @pytest.mark.parametrize(("arguments", "message"), [
-    (["--update-crash-at", update_drills.UPDATE_CRASH_BOUNDARIES[0]], "--update-crash-at requires --profile update"),
+    (["--update-crash-at", update_drills.UPDATE_CRASH_BOUNDARIES[0]], "--update-crash-at requires --profile update or published-update"),
+    (["--after-crash", "no-network"], "--after-crash requires --update-crash-at and --profile published-update"),
     (["--accelerator", next(mode for mode in runtime_modes() if mode != "cpu")],
      "--accelerator requires --profile update or release for accelerated qualification"),
-    (["--baseline-manifest", "baseline.json"], "--baseline-manifest is accepted only by --profile update"),
-    (["--installed-runtime", "."], "--installed-runtime is accepted only by --profile update"),
+    (["--baseline-manifest", "baseline.json"],
+     "--baseline-manifest is accepted only by --profile update or published-update"),
     (["--baseline-dependency-wheel", "predecessor.whl"],
-     "--baseline-dependency-wheel is accepted only by --profile update"),
+     "--baseline-dependency-wheel is accepted only by --profile update or published-update"),
 ])
 def test_refusals_name_the_profiles_that_accept_an_option(verify_installation, capsys, arguments, message) -> None:
     with pytest.raises(SystemExit) as caught:
@@ -162,6 +171,7 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
 ) -> None:
     """A sandbox kept for diagnosis must still hold the failed installation."""
     for module, name in ((lifecycle, "exercise_quick"), (update_exercise, "exercise_update"),
+                         (published_update, "exercise_published_update"),
                          (classifier_switch, "exercise_classifier_switch"), (removal, "exercise_removal")):
         monkeypatch.setattr(module, name, lambda *_args, **_kwargs: False)
     monkeypatch.setattr(lifecycle, "exercise_lifecycle", lambda *_args: True)
@@ -172,13 +182,13 @@ def test_a_failed_exercise_skips_the_removal_and_opens_its_claims(
     drive = SimpleNamespace(receipt=SimpleNamespace(open_claim=lambda **claim: claims.append(claim)))
     args = SimpleNamespace(
         baseline_manifest=Path("baseline.json"), candidate_source=Path("source"), update_crash_at=None,
-        accelerator="cpu", dependency_wheel=[], baseline_dependency_wheel=[],
+        after_crash=None, accelerator="cpu", dependency_wheel=[], baseline_dependency_wheel=[],
     )
 
     verify_installation._EXERCISES[profile](
         drive, args, verify_installation._ExerciseResult(), manifest=Path("candidate.json"),
         payload={"package": {"version": "1.0"}}, baseline=(Path("w.whl"), Path("s.tar.gz"), {}),
-        tooling_root=Path("tooling"),
+        tooling_root=Path("tooling"), candidate_wheel=Path("c.whl"),
     )
 
     assert [claim["name"] for claim in claims] == list(profiles.FULL_REMOVAL_SCENARIOS)
@@ -572,10 +582,9 @@ def test_update_profile_requires_an_explicit_baseline(verify_installation, capsy
 
 
 def test_only_the_baseline_manifest_is_bound_by_custody_alone(verify_installation, tmp_path, monkeypatch) -> None:
-    candidate, predecessor, runtime = tmp_path / 'candidate.json', tmp_path / 'baseline.json', tmp_path / 'runtime'
+    candidate, predecessor = tmp_path / 'candidate.json', tmp_path / 'baseline.json'
     candidate.write_text('{}', encoding='utf-8')
     predecessor.write_text('{}', encoding='utf-8')
-    runtime.mkdir()
     resolved = []
 
     def resolve(path, *, baseline=False):
@@ -588,7 +597,6 @@ def test_only_the_baseline_manifest_is_bound_by_custody_alone(verify_installatio
     with pytest.raises(SystemExit, match='both manifests resolved'):
         verify_installation.main([
             '--profile', 'update', '--manifest', str(candidate), '--baseline-manifest', str(predecessor),
-            '--installed-runtime', str(runtime),
         ])
     assert resolved == [('candidate.json', False), ('baseline.json', True)]
 
@@ -1058,6 +1066,7 @@ def test_the_sandbox_copy_of_the_probe_imports_its_transport(tmp_path, box, monk
         return runner.Outcome(command=tuple(command), returncode=0, stdout="{}", stderr="", duration_ms=1.0)
 
     monkeypatch.setattr(drive, "_launch", capture)
+    monkeypatch.setattr(drive, "active_runtime_python", lambda: None)
     drive.probe_mcp()
     staged = Path(launched[0][1])
     assert staged.is_relative_to(box.root)
@@ -1099,6 +1108,7 @@ def test_the_probe_deadline_follows_the_first_call_it_measures(
         )
 
     monkeypatch.setattr(drive, "_launch", capture)
+    monkeypatch.setattr(drive, "active_runtime_python", lambda: None)
 
     drive.probe_mcp(first_call="recall", query="seeded")
     drive.probe_mcp()
@@ -1151,7 +1161,7 @@ def test_noop_runtime_identity_changes_when_installed_bytes_change(tmp_path) -> 
     assert before != after
 
 
-def test_update_refuses_an_incapable_baseline_before_creating_state(
+def test_update_refuses_an_incapable_baseline_before_seeding_its_state(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1174,9 +1184,10 @@ def test_update_refuses_an_incapable_baseline_before_creating_state(
         def probe_python(self, *_args, **_kwargs):
             pytest.fail('handoff probe must not run without --source')
 
+    monkeypatch.setattr(update_exercise, "_seed_update_baseline", lambda *_args, **_kwargs: tmp_path / "python")
     monkeypatch.setattr(
         update_exercise,
-        "_seed_update_baseline",
+        "_complete_baseline_state",
         lambda *_args, **_kwargs: pytest.fail("baseline state must not be created"),
     )
 
@@ -1190,7 +1201,7 @@ def test_update_refuses_an_incapable_baseline_before_creating_state(
     assert calls == [("update", "--help")]
 
 
-def test_update_refuses_a_baseline_without_offline_child_handoff(
+def test_update_refuses_a_baseline_without_the_update_handoff(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1219,9 +1230,10 @@ def test_update_refuses_a_baseline_without_offline_child_handoff(
         def record(self, *_args, **_kwargs):
             return None
 
+    monkeypatch.setattr(update_exercise, '_seed_update_baseline', lambda *_args, **_kwargs: tmp_path / 'python')
     monkeypatch.setattr(
         update_exercise,
-        '_seed_update_baseline',
+        '_complete_baseline_state',
         lambda *_args, **_kwargs: pytest.fail('baseline state must not be created'),
     )
 
@@ -1235,25 +1247,10 @@ def test_update_refuses_a_baseline_without_offline_child_handoff(
     assert calls == [('update', '--help')]
 
 
-def _managed_baseline(tmp_path, monkeypatch, *, payload='d' * 64, fingerprint='f' * 32, core='c' * 64):
-    """A baseline whose own update selects a managed runtime holding ``payload``.
-
-    The pipx seed sits at ``tmp_path/pipx``; the managed copy's compiled core
-    digest is ``core``, the seed's ``'c' * 64``.
-    """
+def _managed_baseline(tmp_path, monkeypatch, *, payload='d' * 64, fingerprint='f' * 32):
+    """A baseline whose first-run setup selects a managed runtime holding ``payload``."""
     managed = tmp_path / 'home' / 'runtime' / 'daecore-0.1.0' / 'Scripts' / 'python.exe'
-    seed_root = tmp_path / 'pipx'
-    monkeypatch.setattr(
-        payload_identity, 'installed_package_digests',
-        lambda root: {
-            'daecore/__init__.py': 'a' * 64,
-            'daecore_core/_native.pyd': 'c' * 64 if root == seed_root else core,
-        },
-    )
     monkeypatch.setattr(runner, 'workspace_seed', lambda _path: None)
-    monkeypatch.setattr(
-        equivalence, 'freeze_source_archive', lambda *_args: tmp_path / 'source',
-    )
     monkeypatch.setattr(host_wiring, 'record_host_setup', lambda *_args, **_kwargs: True)
     monkeypatch.setattr(payload_identity, 'manifest_payload_identity', lambda _manifest: 'd' * 64)
     monkeypatch.setattr(
@@ -1280,10 +1277,8 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     monkeypatch,
     accelerator,
 ) -> None:
-    from daecore.cli.parser.builder import build_parser
     from daecore.setup.cli import parse_args as parse_setup
 
-    parser = build_parser()
     calls = []
     unpinned = []
     rows = []
@@ -1295,17 +1290,9 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
             venv_python=tmp_path / 'pipx' / 'Scripts' / 'python.exe',
         )
 
-        def probe_python(self, script, **kwargs):
-            assert 'bootstrap_master' in script
-            assert kwargs['python'] == self.box.venv_python
-            calls.append(('key_custody',))
-            return runner.Outcome(command=('python',), returncode=0, stdout='', stderr='', duration_ms=1.0)
-
         def run(self, *args, **kwargs):
             if args[0] == 'setup':
                 parse_setup(list(args[1:]))
-            elif args[0] == 'update':
-                parser.parse_args(list(args))
             calls.append(args)
             if not kwargs.get('pin_dependencies', True):
                 unpinned.append(args)
@@ -1350,7 +1337,7 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
             rows.append((name, fields))
 
         def active_runtime_python(self):
-            return managed if ('update', '--source', str(tmp_path / 'source')) in calls else None
+            return managed
 
         def retain_for_diagnosis(self, *_args, **_kwargs):
             pytest.fail('a complete baseline must not retain diagnosis state')
@@ -1365,21 +1352,18 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
         Drive(), token='promotaris', baseline_manifest=tmp_path / 'baseline.json',
         accelerator=accelerator,
     ) == managed
-    # The predecessor's setup takes an accelerator or hosts, not both.
-    assert calls[0] == ('key_custody',)
+    # The predecessor's setup takes hosts or an accelerator, not both, and only
+    # first-run setup can create the runtime the second one changes.
+    assert calls[0] == ('setup', '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor')
     assert calls[1] == ('setup', '--accelerator', accelerator)
-    assert calls[2] == ('setup', '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor')
     # Both forms of same-release setup can activate installed bytes; every
     # source update still resolves the dependency through the pin.
-    assert unpinned == [calls[1], calls[2]]
-    # Every baseline, not only an accelerated one, updates itself into a
-    # managed runtime before any state exists.
-    assert calls[3] == ('update', '--source', str(tmp_path / 'source'))
-    assert calls[4] == ('add', str(tmp_path), '--yes')
-    assert calls[5] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
-    assert calls[6] == ('refresh',)
-    assert calls[7] == ('status', '--json')
-    assert calls[8] == ('search', 'promotaris', '--type', 'memory', '--json')
+    assert unpinned == [calls[0], calls[1]]
+    assert calls[2] == ('add', str(tmp_path), '--yes')
+    assert calls[3] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
+    assert calls[4] == ('refresh',)
+    assert calls[5] == ('status', '--json')
+    assert calls[6] == ('search', 'promotaris', '--type', 'memory', '--json')
     assert calls[-3:] == [
         ('restart',),
         ('port_probe',),
@@ -1388,7 +1372,6 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     managed_row = next(fields for name, fields in rows if name == 'baseline_managed_runtime')
     assert managed_row['status'] == STATUS_PASSED
     assert managed_row['data']['managed_runtime'] == 'daecore-0.1.0'
-    assert managed_row['data']['same_files_as_seed'] is True
     workspace_row = next(
         fields for name, fields in rows if name == 'baseline_workspace_absorbed'
     )
@@ -1407,8 +1390,7 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
 
 
 @pytest.mark.parametrize('defect', [
-    'update_failed', 'no_selection', 'other_payload', 'other_core', 'no_files', 'no_expected_payload',
-    'seed_daemon', 'profile_failed', 'key_failed',
+    'no_selection', 'other_payload', 'no_expected_payload', 'seed_daemon', 'profile_failed',
 ])
 def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_path, monkeypatch, defect):
     """A rollback restores ``runtime/current``, so the predecessor must be selected there."""
@@ -1418,13 +1400,8 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
         tmp_path, monkeypatch,
         payload='e' * 64 if defect == 'other_payload' else 'd' * 64,
         fingerprint='a' * 32 if defect == 'seed_daemon' else 'f' * 32,
-        # Same package payload, but not the compiled core the seed was checked with.
-        core='e' * 64 if defect == 'other_core' else 'c' * 64,
     )
-    if defect == 'no_files':
-        # Two empty file sets are equal; that must not pass as the same runtime.
-        monkeypatch.setattr(payload_identity, 'installed_package_digests', lambda _root: {})
-    elif defect == 'no_expected_payload':
+    if defect == 'no_expected_payload':
         # An unreadable manifest must not match a runtime whose payload is unreadable too.
         monkeypatch.setattr(payload_identity, 'manifest_payload_identity', lambda _manifest: None)
         monkeypatch.setattr(payload_identity, 'installed_payload_identity', lambda _python: None)
@@ -1435,15 +1412,9 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
             venv_python=tmp_path / 'pipx' / 'Scripts' / 'python.exe',
         )
 
-        def probe_python(self, _script, **_kwargs):
-            calls.append(('key_custody',))
-            return runner.Outcome(command=('python',), returncode=1 if defect == 'key_failed' else 0,
-                                  stdout='', stderr='', duration_ms=1.0)
-
         def run(self, *args, **_kwargs):
             calls.append(args)
-            failed = ((defect == 'update_failed' and args[0] == 'update')
-                      or (defect == 'profile_failed' and args == ('setup', '--accelerator', 'cpu')))
+            failed = defect == 'profile_failed' and args == ('setup', '--accelerator', 'cpu')
             output = {
                 ('status', '--json'): json.dumps({
                     'schema_version': STATUS_SCHEMA_VERSION, 'ok': True,
@@ -1478,19 +1449,16 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
     ) is None
     name, fields = rows[-1]
     assert fields['status'] == STATUS_FAILED
-    if defect == 'key_failed':
-        assert name == 'baseline_key_custody'
-        assert calls == [('key_custody',)]
-    elif defect == 'seed_daemon':
+    if defect == 'seed_daemon':
         assert name == 'baseline_daemon_running_for_update'
     elif defect == 'profile_failed':
         # Nothing else runs in a predecessor that could not prepare its runtime.
         assert name == 'baseline_execution_profile'
-        assert calls == [('key_custody',), ('setup', '--accelerator', 'cpu')]
+        assert [call[0] for call in calls] == ['setup', 'setup']
     else:
         # Nothing is seeded into a predecessor that is not the managed baseline.
         assert name == 'baseline_managed_runtime'
-        assert [call[0] for call in calls] == ['key_custody', 'setup', 'setup', 'update']
+        assert [call[0] for call in calls] == ['setup', 'setup']
 
 
 @pytest.mark.parametrize(
@@ -1639,6 +1607,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         return before_state
 
     monkeypatch.setattr(update_drills, 'exercise_forced_rollbacks', rollbacks)
+    monkeypatch.setattr(update_drills, 'real_search_ran', lambda *_args: True)
     # The independent storage rehearsal tests own the real holder and probes.
     # This orchestration test proves they surround the forward update, only
     # after all rollback drills have completed.
@@ -2277,3 +2246,24 @@ def test_quick_profile_refuses_a_wrong_port_in_the_generated_host(tmp_path) -> N
     host = dict(drive.records)["host_setup"]
     assert host["status"] == STATUS_FAILED
     assert host["data"]["daemon_port_matches"] is False
+
+
+@pytest.mark.parametrize("keychain", [True, False], ids=["keychain-lane", "no-keychain"])
+def test_the_keychain_probe_waits_for_the_runtime_first_setup_makes(monkeypatch, keychain) -> None:
+    """The launcher has no keyring, so the probe runs once setup made the managed runtime."""
+    order = []
+
+    def setup(_drive, *arguments, **_options):
+        order.append(arguments[0])
+        return SimpleNamespace(ok=True)
+
+    monkeypatch.setattr(host_wiring, "setup_installed", setup)
+    drive = SimpleNamespace(
+        macos_keychain=object() if keychain else None,
+        step=lambda name, _outcome, **_options: order.append(name),
+        probe_python=lambda _script, **_options: order.append("probe") or SimpleNamespace(ok=True),
+    )
+
+    assert lifecycle.first_run_setup(drive, "cpu") is True
+    probed = ["probe", "macos_keychain_roundtrip"] if keychain else []
+    assert order == ["--yes", "daecore_install", *probed, "--accelerator", "execution_profile_setup"]

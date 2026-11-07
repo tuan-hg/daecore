@@ -782,90 +782,6 @@ def test_lock_exclusion_needs_every_shared_lock_held_by_the_predecessor(tmp_path
     assert verdict is excluded
 
 
-def _runtime(root: Path, files: dict[str, bytes]) -> Path:
-    for relative, data in files.items():
-        path = root / 'Lib' / 'site-packages' / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-    return root
-
-
-def _baseline_drive(tmp_path: Path, files: dict[str, bytes]):
-    venv = _runtime(tmp_path / 'venv', files)
-    rows = []
-    drive = SimpleNamespace(
-        box=SimpleNamespace(venv_python=venv / 'Scripts' / 'python.exe'),
-        record=lambda name, **fields: rows.append((name, fields)),
-    )
-    return drive, rows
-
-
-_BASELINE = {
-    '_daecore_entry.py': b'def main():\n    pass\n',
-    'daecore/__init__.py': b'VERSION = 1\n',
-    'daecore_core/_native.pyd': b'\x00\x01compiled\r\n',
-}
-
-
-@pytest.mark.parametrize(('installed', 'status'), [
-    ({**_BASELINE, 'daecore/__init__.py': b'VERSION = 1\r\n'}, STATUS_PASSED),
-    ({**_BASELINE, 'daecore/__init__.py': b'VERSION = 2\n'}, STATUS_FAILED),
-    # Line endings are ignored only for text; compiled bytes must match exactly.
-    ({**_BASELINE, 'daecore_core/_native.pyd': b'\x00\x01compiled\n'}, STATUS_FAILED),
-    ({**_BASELINE, 'daecore/extra.py': b''}, STATUS_FAILED),
-    ({'_daecore_entry.py': _BASELINE['_daecore_entry.py'], 'daecore/__init__.py': b'VERSION = 1\n'},
-     STATUS_FAILED),
-    # The launcher stub every console script routes through is compared too.
-    ({**_BASELINE, '_daecore_entry.py': b'def main():\n    return 1\n'}, STATUS_FAILED),
-], ids=['line-endings', 'changed', 'compiled-bytes', 'extra', 'no-core', 'launcher-stub'])
-def test_the_baseline_must_reproduce_the_installed_runtime(tmp_path, installed, status):
-    drive, rows = _baseline_drive(tmp_path, _BASELINE)
-    runtime = _runtime(tmp_path / 'installed' / 'daecore-0.2.0+src1234', installed)
-
-    matched = payload_identity.record_baseline_matches_installed_runtime(drive, runtime)
-
-    assert matched is (status == STATUS_PASSED)
-    name, fields = rows[0]
-    assert name == 'baseline_matches_installed_runtime' and fields['status'] == status
-    assert fields['data']['installed_runtime'] == 'daecore-0.2.0+src1234'
-
-
-@pytest.mark.parametrize('files', [
-    {},
-    {'_daecore_entry.py': _BASELINE['_daecore_entry.py'], 'daecore/__init__.py': b'VERSION = 1\n'},
-], ids=['nothing-installed', 'no-compiled-core'])
-def test_an_identical_but_incomplete_runtime_does_not_match(tmp_path, files):
-    # Equal on both sides, yet nothing proves the compiled core the operator loads.
-    drive, rows = _baseline_drive(tmp_path, files)
-    runtime = _runtime(tmp_path / 'installed' / 'daecore-0.2.0+src1234', files)
-
-    assert payload_identity.record_baseline_matches_installed_runtime(drive, runtime) is False
-    assert rows[0][1]['status'] == STATUS_FAILED
-
-
-def test_only_the_update_profile_takes_an_installed_runtime(verify_installation, tmp_path):
-    with pytest.raises(SystemExit) as caught:
-        verify_installation.main(['--profile', 'quick', '--installed-runtime', str(tmp_path)])
-    assert caught.value.code == 2
-
-
-@pytest.mark.parametrize(('runtime', 'message'), [
-    (None, '--profile update requires --installed-runtime'),
-    ('missing', 'no installed runtime directory at'),
-])
-def test_the_update_profile_refuses_to_start_without_an_installed_runtime(
-    verify_installation, tmp_path, capsys, runtime, message,
-):
-    # It could not pass without one, so it refuses before a nine-minute run.
-    arguments = ['--profile', 'update', '--baseline-manifest', str(tmp_path / 'baseline.json')]
-    if runtime is not None:
-        arguments += ['--installed-runtime', str(tmp_path / runtime)]
-    with pytest.raises(SystemExit) as caught:
-        verify_installation.main(arguments)
-    assert caught.value.code == 2
-    assert message in capsys.readouterr().err
-
-
 def test_a_crash_that_left_no_pending_request_proves_nothing(tmp_path):
     """Without a request naming the candidate there is no journal to judge, so nothing is probed."""
     drive = SimpleNamespace(
@@ -874,6 +790,6 @@ def test_a_crash_that_left_no_pending_request_proves_nothing(tmp_path):
         probe_python=lambda *_args, **_kwargs: pytest.fail('no candidate is known to read the journal'),
     )
 
-    _crashed, evidence, proven = update_drills.interrupt_update(drive, tmp_path, 'update-data-verified')
+    _crashed, evidence, proven = update_drills.interrupt_update(drive, 'update-data-verified', source=tmp_path)
 
     assert evidence == {} and proven is False

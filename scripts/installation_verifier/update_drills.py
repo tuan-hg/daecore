@@ -20,6 +20,7 @@ from installation_verifier import (
 )
 from installation_verifier.receipt import (
     STATUS_FAILED,
+    STATUS_PASSED,
 )
 
 _LOWER_HEX_32 = re.compile(r"[0-9a-f]{32}")
@@ -29,6 +30,7 @@ UPDATE_CRASH_BOUNDARIES = (
     'update-checkpoint-sealed', 'update-projection-converged',
     'update-runtime-selected', 'update-data-verified',
     'maintenance-selected-before-reopen', 'maintenance-reopened',
+    'update-proof-started', 'update-proof-journaled', 'update-proof-recalling', 'update-proof-finished',
 )
 
 
@@ -48,14 +50,16 @@ _CRASH_READBACK = (
 )
 
 
-def interrupt_update(drive, source: Path, boundary: str):
+def interrupt_update(drive, boundary: str, *, source: Path | None = None, pin_dependencies: bool = True):
     """Kill the candidate at one durable boundary: ``(outcome, evidence, proven)``.
 
-    A journal recovery would refuse is never a proven interruption, so the
-    readback validates it with the candidate's own readers.
+    Without ``source`` the update is a plain one, to the newest release. A journal
+    recovery would refuse is never a proven interruption, so the readback validates
+    it with the candidate's own readers.
     """
-    crashed = drive.run('update', '--source', str(source), timeout=3600, crash_at=boundary, accept=(1,))
-    candidate = _pending_candidate_python(drive)
+    command = ('update', '--source', str(source)) if source is not None else ('update',)
+    crashed = drive.run(*command, timeout=3600, crash_at=boundary, accept=(1,), pin_dependencies=pin_dependencies)
+    candidate = pending_candidate_python(drive)
     probe = drive.probe_python(_CRASH_READBACK, python=candidate) if candidate is not None else None
     try:
         crash_state = json.loads(probe.stdout) if probe is not None and probe.ok else {}
@@ -67,6 +71,17 @@ def interrupt_update(drive, source: Path, boundary: str):
         and crash_state.get('maintenance_active') is (boundary != 'maintenance-reopened')
     )
     return crashed, crash_state, proven
+
+
+def record_interruption(drive, boundary: str, *, source: Path | None = None, pin_dependencies: bool = True) -> bool:
+    """Interrupt an update at ``boundary`` and record whether that crash is proven."""
+    crashed, crash_state, proven = interrupt_update(drive, boundary, source=source, pin_dependencies=pin_dependencies)
+    drive.record(
+        'candidate_update_interrupted', status=STATUS_PASSED if proven else STATUS_FAILED,
+        detail='the exact candidate process died at the selected durable boundary',
+        data={'boundary': boundary, **crashed.receipt_evidence(), **crash_state},
+    )
+    return proven
 
 
 def _update_journal(drive, journal_id: object, name: str) -> dict | None:
@@ -81,7 +96,26 @@ def _update_journal(drive, journal_id: object, name: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def _pending_candidate_python(drive) -> Path | None:
+def real_search_ran(drive, name: str) -> bool:
+    """Check the last update's own record that its new version answered a real search."""
+    updates = drive.box.home / 'recovery' / 'updates'
+    folders = (folder for folder in updates.iterdir() if folder.is_dir())
+    newest = max(folders, key=lambda folder: folder.stat().st_mtime, default=None)
+    state = _update_journal(drive, None if newest is None else newest.name, 'state') or {}
+    return runner.check(
+        drive, name, state.get('proof') == {'searched': True},
+        passed='the new version served a real recall before the update switched to it',
+        failed='the update switched without a real recall',
+        data={'proof': state.get('proof')},
+    )
+
+
+def maintenance_manifest(drive) -> Path | None:
+    """The maintenance record an interrupted update left, wherever this sandbox keeps it."""
+    return next(iter(drive.box.profile.rglob('maintenance-operation.json')), None)
+
+
+def pending_candidate_python(drive) -> Path | None:
     """The interpreter of the candidate an interrupted update left pending, as its request names it."""
     try:
         active = json.loads((drive.box.home / 'runtime-update.json').read_text(encoding='utf-8'))
@@ -542,7 +576,7 @@ def _rollback_drill(drive, boundary: str, *, source: Path, predecessor: Path, be
                     expected_payload) -> bool:
     """One forced rollback at one boundary, as :func:`exercise_forced_rollbacks` describes."""
     name = f'candidate_rollback_restores_predecessor:{boundary}'
-    crashed, crash_state, proven = interrupt_update(drive, source, boundary)
+    crashed, crash_state, proven = interrupt_update(drive, boundary, source=source)
     interrupted = {**crashed.receipt_evidence(), **crash_state}
     # Before the decision the transaction is still undecided.
     if not (proven and crash_state.get('decided') is False):

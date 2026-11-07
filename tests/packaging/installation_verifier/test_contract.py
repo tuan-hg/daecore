@@ -1267,6 +1267,9 @@ def test_finish_stops_daemon_and_records_sandbox_disposition(
     class FakeDrive:
         receipt = FakeReceipt()
 
+        def active_runtime_python(self):
+            return Path('runtime-python')
+
         def run(self, *args, **_kwargs):
             events.append(('run', args))
             return runner.Outcome(args, 0, '', '', 1.0)
@@ -1638,6 +1641,9 @@ def test_model_cache_publication_happens_only_after_daemon_shutdown(
         receipt = FakeReceipt()
         failures = []
         attachments = []
+
+        def active_runtime_python(self):
+            return Path('runtime-python')
 
         def run(self, *args, **_kwargs):
             events.append(('run', args))

@@ -223,23 +223,34 @@ The quick profile's Codex check does not prove a live model session in every
 host. New host adapters also need fresh-session instruction and tool-use checks,
 including configuration preservation, refresh and removal. Installer switching
 requires a separate rehearsal that retains one memory home through both directions.
+#### The published update
+
+`--profile published-update --baseline-manifest PATH --manifest PATH --dependency-wheel WHEEL`
+runs the path a user takes. It installs the older release, sets it up through public
+commands, and lets plain `daecore update` find the newer release on a package index on disk,
+reached through uv's own `UV_INDEX` setting. Along the way it checks that the managed
+Python leaves nothing on `PATH` or in the registry, that a second update stops beside a
+running one, that the update ignores a project's own uv settings, and that a relay started
+before the update reaches the new daemon and starts it again after it stops.
+`scripts/build_update_pair.py` builds the two stable-numbered releases from one commit.
+`--update-crash-at` stops the update at one boundary and requires the next plain update
+to finish it. `--after-crash` first takes something away: the pending candidate, the
+managed Python, the package index, or the end of the maintenance record.
+
 #### Update from an existing installation
 
-`--profile update --baseline-manifest PATH --installed-runtime DIR` is
+`--profile update --baseline-manifest PATH` is
 required when an update, setup, schema, storage, migration, or activation
 change depends on prior installed state. The baseline is explicit; the
 verifier never guesses a tag or treats your installation as its
-predecessor. `--installed-runtime` names the installed runtime the rebuilt
-baseline must reproduce file by file (package, compiled core, and launcher
-stub); it is only read, and the profile refuses to start without it.
+predecessor.
 
 A
 supported baseline must expose local-source update and the
 candidate-owned update protocol; older baselines are refused before state is
 seeded. A release that changes models must first establish this compatible
-updater baseline. Right after install, the predecessor updates itself from
-its own sealed source archive, so it runs as a managed runtime that
-`runtime/current` selects, as installed runtimes do.
+updater baseline. First-run setup puts the predecessor in a managed runtime
+that `runtime/current` selects, as installed runtimes do.
 
 **Prepare a valid predecessor.**
 
@@ -309,8 +320,8 @@ parents intentionally have none.
 `--accelerator cpu|cuda|vulkan|metal` states the expected candidate mode (default
 CPU), which the predecessor runs too.
 A pass does not establish untested hardware. `--update-crash-at` can
-interrupt checkpoint, index synchronization, runtime selection, data verification,
-selected-identity publication or reopening. Each fresh sandbox must then
+interrupt the real search, checkpoint, index synchronization, runtime selection,
+data verification, selected-identity publication or reopening. Each fresh sandbox must then
 recover through ordinary update and pass the same pipeline and no-op checks.
 Source crash tests exercise every boundary; installed receipts identify the
 exact boundaries actually run. The receipt also binds the verifier source.
@@ -428,8 +439,7 @@ the candidate perform its ordinary full verification.
 Every product home,
 store, port, host file, and model-serving path remains per-run. Teardown happens
 before the receipt seals so its result contributes to the verdict. Every profile
-uses an isolated home and leaves your installation unchanged. The update profile
-reads the runtime supplied through `--installed-runtime`.
+uses an isolated home and leaves your installation unchanged.
 
 On Windows the disposable product roots live under `C:\daecore-sandbox`, a short
 base that keeps runtime overlays below legacy path limits. One Windows account owns

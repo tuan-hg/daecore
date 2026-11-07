@@ -12,10 +12,17 @@ from dataclasses import dataclass
 
 QUICK = "quick"
 UPDATE = "update"
+PUBLISHED = "published-update"
 RELEASE = "release"
 
 #: Owed when an update is interrupted at a durable boundary and must recover.
 INTERRUPTED_UPDATE_SCENARIO = "candidate_update_interrupted"
+#: Owed when something a real machine can lose goes missing after that interruption.
+DAMAGED_AFTER_CRASH_SCENARIO = "update_damaged_after_interruption"
+#: The damage that only a restart allows, since a running daemon or relay holds the managed Python open.
+RESTARTING_DAMAGE = "python-removed"
+#: What only a relay the host kept through the update can show; no relay outlives a restart.
+RELAY_CONTINUITY_SCENARIOS = ("old_relay_reaches_the_new_daemon", "old_relay_starts_the_new_daemon")
 #: Owed when the run uses an isolated keychain on a disposable Mac.
 MACOS_KEYCHAIN_SCENARIOS = ("macos_keychain_isolated", "macos_keychain_roundtrip", "macos_keychain_restored")
 #: Owed by a Metal run whose profile maps a recall back to the memory it seeded.
@@ -50,12 +57,15 @@ class Profile:
     metal_scenarios: tuple[str, ...] = ()
     metal_relevance_mapping: bool = False
 
-    def required_scenarios(self, *, crash_at: str | None, macos_keychain: bool, accelerator: str) -> tuple[str, ...]:
+    def required_scenarios(self, *, crash_at: str | None, macos_keychain: bool, accelerator: str,
+                           after_crash: str | None = None) -> tuple[str, ...]:
         """Every scenario a run started with these options must record."""
         metal = accelerator == "metal"
+        restarted = after_crash == RESTARTING_DAMAGE
         return (
-            self.scenarios
+            tuple(name for name in self.scenarios if not (restarted and name in RELAY_CONTINUITY_SCENARIOS))
             + ((INTERRUPTED_UPDATE_SCENARIO,) if crash_at else ())
+            + ((DAMAGED_AFTER_CRASH_SCENARIO,) if after_crash else ())
             + (MACOS_KEYCHAIN_SCENARIOS if macos_keychain else ())
             + (self.metal_scenarios if metal else ())
             + ((RELEVANCE_MAPPING_SCENARIO,) if metal and self.metal_relevance_mapping else ())
@@ -85,9 +95,7 @@ _PROFILES = {
         name=UPDATE,
         scenarios=(
             "install_exact_wheel:baseline",
-            "baseline_matches_installed_runtime",
             "baseline_update_capability",
-            "baseline_key_custody",
             "baseline_execution_profile",
             "baseline_host_setup",
             # The predecessor moves into a managed runtime, as installed.
@@ -107,6 +115,7 @@ _PROFILES = {
             "candidate_rollback_restores_predecessor:update-data-verified",
             "predecessor_memory_after_rollbacks",
             "candidate_source_update",
+            "candidate_real_search",
             "candidate_runtime_resolved",
             "candidate_pipeline_convergence",
             "candidate_relay_stable_path",
@@ -127,6 +136,38 @@ _PROFILES = {
         accepts_crash_boundary=True,
         accepts_accelerator=True,
         metal_relevance_mapping=True,
+    ),
+    PUBLISHED: Profile(
+        name=PUBLISHED,
+        scenarios=(
+            "install_exact_wheel:baseline",
+            "package_index_ready",
+            "daecore_install",
+            "execution_profile_setup",
+            "memory_write",
+            "memory_read_back_content",
+            "index_published",
+            "managed_python_left_no_trace",
+            "relay_attached_before_update",
+            "update_stops_beside_a_live_owner",
+            "published_update",
+            "published_real_search",
+            "published_runtime_resolved",
+            "published_pipeline_convergence",
+            "published_update_noop",
+            "old_relay_reaches_the_new_daemon",
+            "old_relay_starts_the_new_daemon",
+            "post_update_memory_readback",
+            *FULL_REMOVAL_SCENARIOS,
+            "no_daemon_left_listening",
+        ),
+        use_model_blob_cache=True,
+        allow_weak_encryption=True,
+        requires_baseline=True,
+        # The floor release stays resident, as it does for a person who
+        # updates in the middle of their work.
+        keeps_daemon_running=True,
+        accepts_crash_boundary=True,
     ),
     RELEASE: Profile(
         name=RELEASE,
@@ -195,6 +236,7 @@ __all__ = [
     "FULL_REMOVAL_SCENARIOS",
     "INTERRUPTED_UPDATE_SCENARIO",
     "MACOS_KEYCHAIN_SCENARIOS",
+    "PUBLISHED",
     "QUICK",
     "RELEASE",
     "RELEVANCE_MAPPING_SCENARIO",

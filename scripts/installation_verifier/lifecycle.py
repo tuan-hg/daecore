@@ -104,7 +104,33 @@ def exercise_quick(drive: runner.Runner) -> bool:
     return exact and routes_refused and memory_ok and doctor_completed
 
 
-def _first_run_setup(drive: runner.Runner, expected_mode: str) -> bool:
+def macos_keychain_roundtrip(drive: runner.Runner) -> None:
+    """On the keychain lane, prove the managed runtime reaches the native keychain before a daemon needs it.
+
+    The launcher carries no keyring, so this waits for first setup to make the runtime. The synthetic
+    credential never provisions a product key.
+    """
+    if getattr(drive, 'macos_keychain', None) is None:
+        return
+    probe = (
+        "import keyring, secrets\n"
+        "service = 'daecore-installation-verifier'\n"
+        "account = secrets.token_hex(16)\n"
+        "value = secrets.token_hex(32)\n"
+        "keyring.set_password(service, account, value)\n"
+        "assert keyring.get_password(service, account) == value\n"
+        "keyring.delete_password(service, account)\n"
+        "assert keyring.get_password(service, account) is None\n"
+        "print('native macOS keychain roundtrip passed')\n"
+    )
+    checked = drive.probe_python(probe, timeout=20)
+    drive.step('macos_keychain_roundtrip', checked,
+               proof='the managed runtime stored, read and removed an isolated native credential')
+    if not checked.ok:
+        raise RuntimeError('the managed runtime could not use the isolated native keychain')
+
+
+def first_run_setup(drive: runner.Runner, expected_mode: str) -> bool:
     # Follow normal first-run setup: it provisions the installation's key before
     # any profile transition can seal a recovery checkpoint. Mac qualification
     # first proves automatic selection, then the explicit same-release choice.
@@ -113,6 +139,8 @@ def _first_run_setup(drive: runner.Runner, expected_mode: str) -> bool:
         'daecore_install', install, required=expected_mode == 'metal',
         proof='full setup completed',
     )
+    if install.ok:
+        macos_keychain_roundtrip(drive)
     if expected_mode == 'metal' and (not install.ok or not _record_metal_selection(drive, 'auto')):
         return False
     profile = host_wiring.setup_installed(drive, '--accelerator', expected_mode)
@@ -125,7 +153,7 @@ def _first_run_setup(drive: runner.Runner, expected_mode: str) -> bool:
     return True
 
 
-def _write_first_memory(drive: runner.Runner) -> None:
+def write_first_memory(drive: runner.Runner) -> None:
     remember = drive.run(
         'remember',
         'The zarvintel handshake reconciles quorum drift between ledger replicas.',
@@ -168,7 +196,7 @@ def _open_claims_on_untrusted_bytes(drive: runner.Runner) -> None:
     )
 
 
-def _publish_index(drive: runner.Runner) -> bool:
+def publish_index(drive: runner.Runner) -> bool:
     free_mb = runner.free_memory_mb()
     drive.receipt.environment_policy(free_memory_mb_at_measurement=free_mb)
     # The product's own residency gate knows the active provider, reserves, and
@@ -246,12 +274,12 @@ def exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     drive.step(
         'version', version, proof='the installed runtime reported its version'
     )
-    if not _first_run_setup(drive, getattr(args, 'accelerator', 'cpu')):
+    if not first_run_setup(drive, getattr(args, 'accelerator', 'cpu')):
         return False
     status = drive.run('status')
     drive.step('status', status, proof='status read the sandbox home')
 
-    _write_first_memory(drive)
+    write_first_memory(drive)
     selected = getattr(args, 'profile', None)
     if selected is not None and 'platform_key_storage' in profiles.resolve(selected).scenarios:
         _exercise_platform_key_storage(drive)
@@ -270,7 +298,7 @@ def exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     if not _exercise_update_provenance(drive):
         _open_claims_on_untrusted_bytes(drive)
         return False
-    index_published = _publish_index(drive)
+    index_published = publish_index(drive)
 
     # Restore requires registered projection targets. Qualify a successful
     # restore only after ordinary intake established that supported state.

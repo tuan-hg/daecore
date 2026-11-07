@@ -32,7 +32,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
 
-from installation_verifier import equivalence, sandbox
+from installation_verifier import equivalence, local_index, sandbox
 from installation_verifier.receipt import (
     STATUS_DEGRADED,
     STATUS_FAILED,
@@ -198,6 +198,8 @@ class Runner:
         self.failure_transcript_path: Path | None = None
         self.test_admission = dict(test_admission or {})
         self._dependency_constraint: Path | None = None
+        # The ``UV_INDEX`` value every child uses once a profile opens a package index.
+        self.package_index: str | None = None
         # Every child that did not exit zero, kept whole. The receipt records
         # a failure as a digest because it is meant to be publishable, which
         # leaves an operator holding proof that something broke and no way to
@@ -208,6 +210,15 @@ class Runner:
         # They live in the sandbox, which is removed at teardown, so the
         # transcript is the only chance to keep what they said.
         self.attachments: list[tuple[str, str]] = []
+
+    def open_package_index(self, wheels: list[Path]) -> None:
+        """Serve these first-party wheels ahead of PyPI to every later child."""
+        self.package_index = local_index.write_index(self.box.root / 'package-index', wheels)
+        self.record(
+            'package_index_ready', status=STATUS_PASSED,
+            detail=f'{len(wheels)} first-party wheels on a local index ahead of PyPI',
+            data={'wheels': sorted(wheel.name for wheel in wheels)},
+        )
 
     def bind_dependency_wheels(self, wheels: list[Path], *, artifact_role: str = 'candidate') -> None:
         """Capture exact dependency bytes for one side of an installed update."""
@@ -334,6 +345,8 @@ class Runner:
             # interruption rather than the handler that runs when an exception
             # unwinds through the same code.
             env['DAECORE_CRASHPOINT'] = f'drill:{crash_at}'
+        if self.package_index is not None:
+            env['UV_INDEX'] = self.package_index
         env.update(environment or {})
         env.pop('DAECORE_TEST_LAUNCH', None)
         if self.allow_weak_encryption or crash_at is not None:
@@ -389,6 +402,7 @@ class Runner:
         crash_at: str | None = None,
         accept: tuple[int, ...] = (0,),
         pin_dependencies: bool = True,
+        environment: dict[str, str] | None = None,
     ) -> Outcome:
         """Run one installed console command in the sandbox."""
         return self._launch(
@@ -397,6 +411,7 @@ class Runner:
             cwd=self.box.workspace,
             crash_at=crash_at,
             accept=accept,
+            environment=environment,
             pin_dependencies=pin_dependencies,
         )
 
@@ -409,7 +424,7 @@ class Runner:
     ) -> Outcome:
         """Run a content-free capability probe in one installed runtime."""
         return self._launch(
-            (str(python or self.box.venv_python), '-c', script),
+            (str(python or self.active_runtime_python() or self.box.venv_python), '-c', script),
             timeout=timeout,
             cwd=self.box.workspace,
         )
@@ -451,7 +466,8 @@ class Runner:
             (package / name).write_bytes(_MCP_PROBE.with_name(name).read_bytes())
         probe = package / _MCP_PROBE.name
         command = [
-            str(self.box.venv_python),
+            # The launcher's own environment holds no MCP client.
+            str(self.active_runtime_python() or self.box.venv_python),
             str(probe),
             "--server",
             executable,
@@ -523,7 +539,7 @@ class Runner:
             '"key_present":status.available}))'
         )
         outcome = self._launch(
-            (str(self.box.venv_python), '-c', probe),
+            (str(self.active_runtime_python() or self.box.venv_python), '-c', probe),
             timeout=120.0,
             cwd=self.box.workspace,
         )

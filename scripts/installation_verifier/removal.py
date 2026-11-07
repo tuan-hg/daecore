@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 from installation_verifier import (
@@ -172,6 +173,15 @@ def _relative(root: Path, path) -> str:
     return Path(path).relative_to(root).as_posix() if path else '<unnamed>'
 
 
+def _set_aside(python_root: Path) -> list[str]:
+    """Copies of the managed Python a purge moved aside to delete and then left behind."""
+    try:
+        siblings = list(python_root.parent.iterdir())
+    except FileNotFoundError:
+        return []
+    return sorted(path.name for path in siblings if path.name.startswith(f'{python_root.name}-removing-'))
+
+
 def exercise_full_removal(drive: runner.Runner, *, installer_python: Path) -> bool:
     """Remove everything as a user does, then prove nothing setup installed remains.
 
@@ -185,10 +195,12 @@ def exercise_full_removal(drive: runner.Runner, *, installer_python: Path) -> bo
     box = drive.box
     host_wiring.plant_foreign_host_content(drive)
     record_path = _uninstall_record_path(drive)
+    python_root = sandbox.managed_python_root(box)
+    python_installed = python_root.is_dir()
     purged = drive.run('uninstall', '--purge', '--yes', '--confirm-purge', 'PURGE', timeout=600)
     record = _read_record(record_path)
-    # The product's own interpreter, which the purge leaves for the installer.
-    quiet = update_drills.await_quiet(drive, box.venv_python, seconds=_REMOVAL_QUIET_SEC)
+    # The verifier's interpreter: a purge leaves no runtime, and the launcher holds no psutil.
+    quiet = update_drills.await_quiet(drive, Path(sys.executable), seconds=_REMOVAL_QUIET_SEC)
     evidence = {
         'home_removed': not os.path.lexists(box.home),
         'mcp_unwired': host_wiring.codex_mcp_unwired(drive),
@@ -197,6 +209,7 @@ def exercise_full_removal(drive: runner.Runner, *, installer_python: Path) -> bo
         'purge_recorded': record.get('phase') == 'complete' and record.get('disposition') == 'purged',
         'daemon_stopped': not daemon_readiness.port_settles(box.port, expected=False),
         'sandbox_quiet': quiet['quiet'],
+        'managed_python_removed': python_installed and not os.path.lexists(python_root) and not _set_aside(python_root),
     }
     purge_ok = purged.ok and all(evidence.values())
     if not purge_ok:

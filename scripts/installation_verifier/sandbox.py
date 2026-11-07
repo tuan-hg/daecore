@@ -34,6 +34,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -1001,6 +1002,15 @@ def interpreter_report(
             f'installed interpreter could not import daecore: {done.stderr[-800:]}'
         )
     return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def managed_python_root(sandbox: Sandbox) -> Path:
+    """Where this sandbox's install keeps its managed Python, worked out independently of it."""
+    if os.name == 'nt':
+        return sandbox.profile / 'Local' / 'Daecore' / 'python'
+    if sys.platform == 'darwin':
+        return sandbox.profile / 'Library' / 'Application Support' / 'Daecore' / 'python'
+    return sandbox.profile / 'data' / 'daecore' / 'python'
 
 
 def repository_root() -> Path:
