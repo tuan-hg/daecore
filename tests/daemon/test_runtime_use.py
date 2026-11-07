@@ -130,9 +130,11 @@ def test_unknown_and_malformed_runtime_ownership_never_authorizes_retirement(man
     root = managed_runtime
     path = root / runtime_use.RUNTIME_USE_RECORD
     record = json.loads(path.read_text())
-    path.write_text(json.dumps({**record, 'root': [0, 0]}))
+    path.write_text(json.dumps({**record, 'id': 7}))
     with pytest.raises(OSError, match='unsupported'):
         runtime_use.RuntimeUsePin(root, exclusive=True)
+    path.write_text(json.dumps({**record, 'added_by_a_later_release': True}))
+    runtime_use.RuntimeUsePin(root, exclusive=True).close()
     path.unlink()
     with pytest.raises(OSError, match='no tracked'):
         runtime_use.RuntimeUsePin(root, exclusive=True)

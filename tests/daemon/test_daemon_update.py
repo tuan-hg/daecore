@@ -42,8 +42,10 @@ def test_default_runtime_venv_is_portable_and_carries_no_pip(tmp_path, monkeypat
     )
     assert outcome.status == 'staged', outcome.detail
     command, options = created[0]
-    assert len(created) == 1 and command[1] == 'venv'
+    assert command[1] == 'venv'
     assert '--relocatable' in command and '--no-python-downloads' in command
+    assert len(created) == 2 and created[1][0][0] == str(runtime_executable(tmp_path / 'runtime/daecore-1.0', 'python')), \
+        'after the environment, only the target interpreter runs, to say where its packages live'
     if os.name == 'nt':
         assert options['creationflags'] == subprocess.CREATE_NO_WINDOW
     root = tmp_path / 'runtime/daecore-1.0'
@@ -898,3 +900,18 @@ class InstallPrimitiveTests:
 ])
 def test_versions_outside_the_stable_grammar_order_by_their_leading_numbers(target, current, newer):
     assert release_notices.version_is_newer(target, current) is newer
+
+
+@pytest.mark.parametrize(('fields', 'command'), [
+    ({'source_kind': 'local', 'source_path': 'C:/tree', 'source_hash': 'a' * 64}, 'daecore update --source C:/tree'),
+    ({'source_kind': 'published'}, 'daecore update'),
+])
+def test_a_notice_names_the_command_that_reaches_its_target(fields, command):
+    update_state.write_update_state(update_state.UpdateState(
+        installed_version='1.0.0', runtime_target='C:/runtime', **fields,
+    ))
+    assert release_notices.notice_command() == command
+
+
+def test_a_notice_with_no_record_names_plain_update():
+    assert release_notices.notice_command() == 'daecore update'

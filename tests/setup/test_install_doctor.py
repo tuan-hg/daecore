@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
 
+from daecore.assurance.access import AssuranceAuthorityError, AuthorityState
 from daecore.setup.bootstrap import doctor
 from daecore.setup.bootstrap.types import RuntimeConfigPlan, StepResult
 from tests._helpers.doctor import doctor_result
@@ -24,6 +26,7 @@ def switched(tmp_path, monkeypatch):
     from daecore.operations.runtime import operation_scope
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    monkeypatch.setattr(doctor, 'await_health_record', lambda _config: None)
     target = tmp_path / 'active'
     selection = SimpleNamespace(require_target=lambda: target)
     monkeypatch.setattr('daecore.relay_support.runtime_selection.select_runtime', lambda _: selection)
@@ -110,3 +113,42 @@ def test_in_process_proof_revalidates_the_same_identity(switched, monkeypatch, m
     assert result.status == ('ok' if change == 'none' else 'failed')
     if change != 'none':
         assert 'changed during verification' in result.note
+
+
+def _authority_attempts(monkeypatch, states):
+    """Each open raises the next state; ``None`` opens. Returns the attempts made."""
+    remaining = iter(states)
+    made = []
+
+    @contextmanager
+    def attempt(*, config_override):
+        state = next(remaining)
+        made.append(state)
+        if state is not None:
+            raise AssuranceAuthorityError(state, 'not yet')
+        yield
+
+    monkeypatch.setattr('daecore.assurance_runtime.authority.open_assurance_authority', attempt)
+    monkeypatch.setattr(doctor.time, 'sleep', lambda _seconds: None)
+    return made
+
+
+def test_setup_waits_for_the_record_a_new_daemon_is_creating(monkeypatch):
+    states = [AuthorityState.ABSENT, AuthorityState.ABSENT, AuthorityState.UNAVAILABLE, None]
+    made = _authority_attempts(monkeypatch, states)
+    doctor.await_health_record(object())
+    assert made == states
+
+
+def test_a_locked_record_is_left_for_doctor_at_once(monkeypatch):
+    made = _authority_attempts(monkeypatch, [AuthorityState.LOCKED])
+    doctor.await_health_record(object())
+    assert made == [AuthorityState.LOCKED]
+
+
+def test_a_record_that_never_appears_is_left_for_doctor(monkeypatch):
+    made = _authority_attempts(monkeypatch, [AuthorityState.ABSENT] * 3)
+    clock = iter([0.0, 1.0, doctor.HEALTH_RECORD_WAIT_SECONDS])
+    monkeypatch.setattr(doctor.time, 'monotonic', lambda: next(clock))
+    doctor.await_health_record(object())
+    assert made == [AuthorityState.ABSENT] * 2

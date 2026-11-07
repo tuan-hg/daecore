@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from daecore.relay_support.environment import (
-    HANDOFF_ENV_VARS,
     REMOVE_HOME_EXIT,
     REMOVE_RUNTIME_EXIT,
 )
@@ -81,43 +80,6 @@ def _installed_probe(target: Path) -> None:
     shutil.copy2(SRC / 'daecore/__main__.py', site / 'daecore/__main__.py')
 
 
-@pytest.mark.ci
-@pytest.mark.parametrize('command', ['daecore', 'daecore-mcp'])
-def test_refreshed_stub_falls_through_to_a_seed_without_the_environment_module(tmp_path, command):
-    seed = tmp_path / 'seed'
-    python = _poisoned_seed(seed)
-    site = seed / (
-        'Lib/site-packages' if os.name == 'nt'
-        else f'lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
-    )
-    support = site / 'daecore/relay_support'
-    support.mkdir()
-    (support / '__init__.py').write_text('', encoding='utf-8')
-    assert not (support / 'environment.py').exists()
-    values = {name: 'legacy-' + name for name in sorted(HANDOFF_ENV_VARS)}
-    probe = (
-        'import json, os, sys\n'
-        'def main():\n'
-        f'    print(json.dumps({{"entry": __name__, "handoffs": {{name: os.environ.get(name) for name in {list(values)!r}}}}}))\n'
-        '    raise SystemExit(7)\n'
-    )
-    (site / 'daecore/cli.py').write_text(probe, encoding='utf-8')
-    (site / 'daecore/scripts/mcp_launcher.py').write_text(probe, encoding='utf-8')
-    home = tmp_path / 'fresh-home'
-    env = dict(os.environ, DAECORE_HOME=str(home), **values)
-    wrapper = f'import sys, _daecore_entry; sys.argv[0] = {command!r}; _daecore_entry.main()'
-    result = subprocess.run(
-        [str(python), '-I', '-c', wrapper], env=env, cwd=tmp_path,
-        capture_output=True, text=True, timeout=15,
-        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-    )
-    assert result.returncode == 7, result.stdout + result.stderr
-    observed = json.loads(result.stdout)
-    assert observed['entry'] == ('daecore.cli' if command == 'daecore' else 'daecore.scripts.mcp_launcher')
-    assert observed['handoffs'] == values
-    assert not (home / 'runtime').exists()
-
-
 @pytest.mark.parametrize('spelling', ['daecore', 'daecore-mcp', 'module'])
 @pytest.mark.parametrize('case', ['current', 'receipt', 'scan', 'legacy-partial', 'refuse'])
 @pytest.mark.parametrize('reexec', [False, True])
@@ -169,7 +131,7 @@ def test_poisoned_seed_is_contained(tmp_path, spelling, case, reexec):
         assert 'runtime/current' in result.stderr
         assert 'update-state.json' in result.stderr
         assert 'runtime/daecore-' in result.stderr
-        assert 'reinstall' in result.stderr
+        assert '`daecore update`' in result.stderr
     else:
         assert result.returncode == 7, result.stderr
         observed = json.loads(result.stdout)
@@ -181,6 +143,7 @@ def test_poisoned_seed_is_contained(tmp_path, spelling, case, reexec):
         ]
 
 
+@pytest.mark.ci
 @pytest.mark.parametrize('spelling', ['daecore', 'daecore-mcp'])
 @pytest.mark.parametrize('foreign', ['seed/site-packages', 'checkout/src'])
 @pytest.mark.parametrize('fallback', [False, True])
@@ -407,6 +370,27 @@ def test_a_folder_that_will_not_delete_after_the_move_is_named(tmp_path, monkeyp
     error = capsys.readouterr().err
     assert '.runtime-removing' in error and 'Delete it once nothing is using it' in error
     assert not (home / 'runtime').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')
+def test_a_purge_removes_the_home_and_the_managed_python_its_runtime_ran_on(tmp_path, monkeypatch):
+    import _daecore_entry as entry
+
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
+    python = entry.managed_python_root() / 'cpython-3.14.10' / 'python.exe'
+    python.parent.mkdir(parents=True)
+    python.touch()
+    home = tmp_path / 'home'
+    target = make_runtime_target(home, 'daecore-selected')
+    (target / 'pyvenv.cfg').write_text(f'home = {python.parent}\ninclude-system-site-packages = false\n')
+    # By now the uninstall has removed the rest of the home; the launcher removes what it ran from.
+    for left in home.iterdir():
+        if left.name != 'runtime':
+            shutil.rmtree(left)
+
+    assert entry.remove_uninstalled_runtime(home, target, purge=True) == 0
+
+    assert not home.exists() and not entry.managed_python_root().exists()
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='the Windows launcher owns this removal')

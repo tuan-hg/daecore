@@ -105,15 +105,15 @@ Windows 11 x64 is the tested platform. macOS and Linux may work, but they have
 not been fully tested. Apple Silicon can use a Metal execution profile; Intel
 Macs cannot.
 
-On macOS, Daecore needs a Python whose SQLite module can load extensions,
-because the keyword index loads the compiled core as one. uv's own Python
-builds can; the python.org installer's cannot. To have uv use its own build,
-install with `uv tool install --managed-python --python 3.14 daecore`.
-
 The encrypted stores require a verified local filesystem and usable key storage.
 A cloud-synced or network home can be refused. Changing `DAECORE_HOME` selects a
 path; it does not relocate existing state. Use the reported
 [relocation action](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
+
+Daecore supports one installation per user account. The installation keeps a
+private Python for its runtime, which `daecore uninstall --purge` removes. A
+second home on the same account would share it: purging either home removes it,
+and the other then needs `daecore update` to rebuild its runtime.
 
 A tested platform does not mean every GPU or driver is qualified. Setup
 and Doctor check the selected execution profile, and repair can require a package

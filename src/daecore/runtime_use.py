@@ -219,7 +219,7 @@ def runtime_use_record(root, *, read_bytes=None):
                 value = json.loads(stream.read(4097))
     except (ValueError, UnicodeError) as exc:
         raise OSError('runtime use record is unreadable') from exc
-    if (not isinstance(value, dict) or set(value) != {'protocol', 'id', 'control', 'state'}
+    if (not isinstance(value, dict) or not {'protocol', 'id', 'control', 'state'} <= set(value)
             or type(value['protocol']) is not int or value['protocol'] != RUNTIME_USE_PROTOCOL
             or not isinstance(value['id'], str) or len(value['id']) != 32
             or any(character not in '0123456789abcdef' for character in value['id'])

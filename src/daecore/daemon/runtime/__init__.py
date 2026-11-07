@@ -57,15 +57,15 @@ from daecore.daemon.runtime._relocation import (
     runtime_copy_exclusions,
     runtime_relocation_changes,
 )
-from daecore.daemon.runtime._use import (
-    enroll_runtime,
-    prepare_runtime_candidate,
-    record_runtime_outcome,
-)
 from daecore.filesystem_walk import logical_path
 from daecore.operation_files import replace_file, sync_parent
 from daecore.paths import home
 from daecore.relay_support import runtime_selection
+from daecore.runtime_enrollment import (
+    enroll_runtime,
+    prepare_runtime_candidate,
+    record_runtime_outcome,
+)
 
 
 class RuntimeState(Enum):

@@ -1,9 +1,14 @@
-"""Enroll new managed environments and record their verified terminal outcome."""
+"""Enroll new managed environments and record their verified terminal outcome.
+
+The handover enrolls a runtime on the launcher's Python, so this module and what it
+imports stay standard library only. A runtime's own interpreter names its site folder:
+the caller's may be a different Python, whose path the runtime would never load.
+"""
 from __future__ import annotations
 
 import json
 import os
-import sysconfig
+import subprocess
 import uuid
 from pathlib import Path
 
@@ -19,16 +24,37 @@ def _publish_record(root: Path, record: dict) -> None:
 
 
 def enroll_runtime(root: Path, *, control_pool: Path | None = None) -> None:
-    """Only a newly created venv, before any installer or application child runs."""
+    """Claim a new directory before any installer or application child runs in it."""
     root = Path(root).absolute()
     if not runtime_use.is_managed_runtime_location(root):
         raise OSError('runtime enrollment requires an immediate managed environment directory')
     runtime_use.runtime_directory_identity(root)
     pool = runtime_use.runtime_control_directory(root.parent.parent) if control_pool is None else Path(control_pool)
     runtime_use.ensure_runtime_control_pool(pool, root.parent.parent)
-    # The default venv uses this interpreter's version and layout. Keeping the
-    # hook outside the distribution means package upgrades cannot remove it.
-    site = Path(sysconfig.get_path('purelib', vars={'base': str(root), 'platbase': str(root)}))
+    _publish_record(root, {'protocol': runtime_use.RUNTIME_USE_PROTOCOL, 'id': uuid.uuid4().hex,
+                           'control': str(pool), 'state': 'staged'})
+
+
+def _site_packages(python: Path) -> Path:
+    """Where this interpreter loads ``.pth`` files, asked of it and not of the caller."""
+    done = subprocess.run(
+        [str(python), '-I', '-S', '-c', "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        capture_output=True, text=True, encoding='utf-8', check=False,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+    )
+    if done.returncode or not done.stdout.strip():
+        raise OSError(f'runtime interpreter did not name its site folder: {done.stderr.strip()}')
+    return Path(done.stdout.strip())
+
+
+def install_runtime_hook(root: Path) -> None:
+    """Make every later interpreter start pin this runtime.
+
+    Keeping the hook outside the distribution means package upgrades cannot remove it.
+    """
+    root = Path(root).absolute()
+    python = root / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    site = _site_packages(python)
     site.mkdir(parents=True, exist_ok=True)
     source = Path(runtime_use.__file__).read_bytes()
     for path, contents in (
@@ -38,8 +64,6 @@ def enroll_runtime(root: Path, *, control_pool: Path | None = None) -> None:
     ):
         with os.fdopen(open_private(path), 'wb') as stream:
             stream.write(contents)
-    _publish_record(root, {'protocol': runtime_use.RUNTIME_USE_PROTOCOL, 'id': uuid.uuid4().hex,
-                           'control': str(pool), 'state': 'staged'})
 
 
 def record_runtime_outcome(root: Path, *, verified: bool) -> None:

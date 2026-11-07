@@ -193,6 +193,7 @@ class UpdateActivationRequest:
     new_update_state: dict
     pip_install: Callable[[Path, str], None] | None = None
     explicit_accelerator: bool = False
+    wheels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -348,6 +349,7 @@ def run_update_transition(
                 return runtime_switch.ActivationOutcome('failed', staged.detail)
             journal_id = update_journal.prepare_request(
                 request, staged.target_dir, explicit_accelerator=request.explicit_accelerator,
+                wheels=request.wheels,
             )
         notify('stage', 'Starting the update', 'progress follows below')
         outcome = update_transaction.dispatch(update_lock=lock, journal_id=journal_id)

@@ -132,6 +132,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.uninstall_transaction',
         'daecore.daemon.candidate_checks',
         'daecore.daemon.embedding_transition',
+        'daecore.daemon.handover_steps',
         'daecore.daemon.release_notices',
         'daecore.daemon.runtime_install',
         'daecore.daemon.update_ownership',

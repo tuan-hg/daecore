@@ -7,12 +7,15 @@ import io
 import json
 import os
 import sys
+import time
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import asdict
 from pathlib import Path
 
 from daecore import term
 from daecore.setup.bootstrap.types import StepResult
+
+HEALTH_RECORD_WAIT_SECONDS = 30.0
 
 
 def _inspect(config):
@@ -43,6 +46,27 @@ def _inspect(config):
     return StepResult('doctor', status, int(failed), '\n'.join(notes))
 
 
+def await_health_record(config) -> None:
+    """Give a daemon started moments ago time to create its encrypted health record.
+
+    It creates the record as background work once it is listening, so readiness can
+    pass before the record exists, and Doctor reads an absent one as a failure. A
+    record that never appears stays Doctor's to report.
+    """
+    from daecore.assurance.access import AssuranceAuthorityError, AuthorityState
+    from daecore.assurance_runtime.authority import open_assurance_authority
+
+    deadline = time.monotonic() + HEALTH_RECORD_WAIT_SECONDS
+    while True:
+        try:
+            with open_assurance_authority(config_override=config):
+                return
+        except AssuranceAuthorityError as exc:
+            if exc.state is AuthorityState.LOCKED or time.monotonic() >= deadline:
+                return
+        time.sleep(0.2)
+
+
 def _authority_digest():
     from daecore.config import authority_config_path
     return hashlib.sha256(authority_config_path().read_bytes()).hexdigest()
@@ -60,6 +84,7 @@ def verify(runtime_config):
         return StepResult('doctor', 'failed', 1, f'Approved configuration changed: {stale}')
     target = select_runtime(home()).require_target()
     digest = _authority_digest()
+    await_health_record(runtime_config.config)
     with yield_operation_admission():
         if target is None or Path(sys.prefix).resolve() == target.resolve():
             result = _inspect(runtime_config.config)

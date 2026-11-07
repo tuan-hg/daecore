@@ -66,6 +66,7 @@ def installation(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("DAECORE_HOME", str(home))
     from tests._authority_fixtures import write_authority
+    from tests._helpers.runtime_targets import write_installed_package
 
     write_authority(home)
     endpoint = socket.socket()
@@ -75,6 +76,7 @@ def installation(tmp_path, monkeypatch):
     old = home / "runtime" / "daecore-0.2.0-old"
     candidate.mkdir(parents=True)
     old.mkdir()
+    write_installed_package(candidate)
     from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
 
     enroll_runtime(candidate)
@@ -1662,3 +1664,47 @@ def test_worker_failure_keeps_traceback_in_the_log_despite_retired_debug_env(ins
 
     logged = (home() / 'cli-crash.log').read_text(encoding='utf-8')
     assert 'Traceback' in logged and "KeyError: 'missing'" in logged
+
+
+def test_the_recovery_kit_holds_a_staged_release(installation):
+    kit = installation.directory / 'kit'
+    assert (kit / 'daecore' / '_handover.py').is_file()
+    assert (kit / '_daecore_entry.py').is_file()
+    assert (kit / 'daecore-1.0.0.dist-info' / 'RECORD').read_text(encoding='utf-8') == 'daecore/__init__.py,,\n'
+    assert not (kit / 'wheels').exists()
+
+
+def test_the_recovery_kit_keeps_where_a_wheel_install_read_its_files(installation):
+    """A rebuilt candidate needs this entry back, or its record never matches the journal's."""
+    update_journal.active_path().unlink()
+    installed = next(installation.candidate.rglob('daecore-1.0.0.dist-info'))
+    (installed / 'direct_url.json').write_text('{"url": "file:///a/temporary/folder"}', encoding='utf-8')
+    request = SimpleNamespace(**{name: installation.payload[name] for name in (
+        'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source',
+        'skip_models', 'restart_daemon', 'new_update_state',
+    )})
+    journal_id = update_journal.prepare_request(request, installation.candidate)
+    kept = installation.directory.parent / journal_id / 'kit' / 'daecore-1.0.0.dist-info' / 'direct_url.json'
+    assert kept.read_text(encoding='utf-8') == '{"url": "file:///a/temporary/folder"}'
+
+
+def test_a_kit_that_cannot_be_written_publishes_no_update(installation, monkeypatch):
+    update_journal.active_path().unlink()
+    monkeypatch.setattr(update_journal.shutil, 'copy2', lambda *_a: (_ for _ in ()).throw(OSError('disk full')))
+    request = SimpleNamespace(**{name: installation.payload[name] for name in (
+        'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source', 'skip_models',
+        'restart_daemon', 'new_update_state',
+    )})
+    with pytest.raises(OSError, match='disk full'):
+        update_journal.prepare_request(request, installation.candidate)
+    assert not update_journal.active_path().exists(), 'recovery can rebuild only from a finished kit'
+
+
+def test_a_finished_update_releases_its_kit(installation):
+    from daecore import paths
+    from daecore.daemon import update_artifacts
+
+    kit = installation.directory / 'kit'
+    assert kit.is_dir()
+    update_artifacts.release_preimages(paths.home(), installation.directory)
+    assert not kit.exists()

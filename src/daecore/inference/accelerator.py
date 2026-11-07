@@ -382,19 +382,16 @@ def ensure_runtime_provider(
             'to prepare a separate runtime before changing packages'
         )
 
-    def _install(requirement: str) -> int | None:
-        if install is not None:
-            return install(requirement)
-        from daecore.package_install import install_packages
-
-        install_packages(python_executable, (requirement,), timeout=900)
-        return None
-
     try:
-        for requirement in plan.install_requirements:
-            result = _install(requirement)
-            if result not in (None, 0):
-                raise RuntimeError(f"{requirement} install exited {result}")
+        if install is None:
+            from daecore.package_install import install_overlay
+
+            install_overlay(python_executable, plan.provider_mode, timeout=900)
+        else:
+            for requirement in plan.install_requirements:
+                result = install(requirement)
+                if result not in (None, 0):
+                    raise RuntimeError(f"{requirement} install exited {result}")
     except Exception as exc:
         raise RuntimeError(
             f"could not install the fixed {plan.label} runtime: {exc}; "

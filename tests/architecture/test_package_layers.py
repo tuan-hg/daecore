@@ -101,7 +101,7 @@ LAYERS = {
         ),
         'flows': (
             'daecore.daemon.activation', 'daecore.daemon.automatic_recovery',
-            'daecore.daemon.relocation', 'daecore.daemon.refresh',
+            'daecore.daemon.handover_steps', 'daecore.daemon.relocation', 'daecore.daemon.refresh',
             'daecore.daemon.profile_setup',
             'daecore.daemon.classifier_setup',
         ),

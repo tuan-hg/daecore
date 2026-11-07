@@ -1,25 +1,19 @@
-"""Shared entry stub for the ``daecore`` and ``daecore-mcp`` commands.
+"""The launcher behind the ``daecore`` and ``daecore-mcp`` commands.
 
-The pipx/uv-installed ``daecore`` console script targets this module instead
-of the real CLI package directly. ``daecore update`` installs new versions
-side by side under ``~/.daecore/runtime/daecore-<version>/`` and flips a
-pointer at ``~/.daecore/runtime/current`` to whichever one is active -- a
-real symlink on platforms that support it, and on Windows (where creating a
-symlink needs a privilege most installs do not have) a small text file
-whose body is the target path. The original tool environment location never
-changes, so without a redirect step every invocation would keep running
-the originally installed version, no matter how many updates ran
-since.
+The pipx or uv tool environment holds only this file and uv. Daecore itself runs
+from a managed runtime under ``~/.daecore/runtime/daecore-<version>/``, on a
+managed Python, and ``~/.daecore/runtime/current`` names the active one -- a real
+symlink on platforms that support it, and on Windows (where creating a symlink
+needs a privilege most installs do not have) a small text file whose body is the
+target path.
 
-This module stays free of any import from the ``daecore`` package at
-module scope, and the functions below do not touch it either until the
-very last step: the stub must decide which installed version handles the
-command using this venv's standard library alone, so its behavior can
-never depend on the package bytes it exists to route around. The real CLI
-is imported lazily, on the one path where redirection is ruled out.
-``python -m daecore`` shares this exact authority — ``daecore.__main__``
-delegates to :func:`main` — so both public spellings select the same
-runtime. ``daecore-mcp`` uses the same selector before importing its launcher.
+The launcher does three things. It routes a command, it stages a release for the
+few commands a runtime cannot serve for itself, and it hands over: to the selected
+runtime, or to a staged release's ``_handover.py``. It uses the standard library
+alone and never imports the ``daecore`` package, because whatever it does freezes
+on every machine that holds it, and a later release cannot repair code already
+running. ``python -m daecore`` shares this exact authority: ``daecore.__main__``
+delegates to :func:`main`, so both public spellings select the same runtime.
 """
 from __future__ import annotations
 
@@ -30,7 +24,9 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
 import tomllib
+from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,10 +51,10 @@ def suppress_windows_error_dialogs() -> None:
 suppress_windows_error_dialogs()
 
 # Updated independently inside the tool seed by ``daecore update``.  The seed
-# is a stable handoff point, not a second Daecore runtime; this integer lets the
-# managed runtime verify that the handoff logic understands its current
-# protocol without importing the full package from the seed.
-LAUNCHER_PROTOCOL_VERSION = 8
+# is a stable handoff point, not a second Daecore runtime; this integer lets a
+# managed runtime tell an older launcher from a current one without importing
+# anything from the seed.
+LAUNCHER_PROTOCOL_VERSION = 9
 
 # BEGIN GENERATED RUNTIME USE
 class _runtime_control_UnsafeControlPathError(RuntimeError):
@@ -258,7 +254,7 @@ def runtime_use_record(root, *, read_bytes=None):
                 value = json.loads(stream.read(4097))
     except (ValueError, UnicodeError) as exc:
         raise OSError('runtime use record is unreadable') from exc
-    if (not isinstance(value, dict) or set(value) != {'protocol', 'id', 'control', 'state'}
+    if (not isinstance(value, dict) or not {'protocol', 'id', 'control', 'state'} <= set(value)
             or type(value['protocol']) is not int or value['protocol'] != RUNTIME_USE_PROTOCOL
             or not isinstance(value['id'], str) or len(value['id']) != 32
             or any(character not in '0123456789abcdef' for character in value['id'])
@@ -892,35 +888,6 @@ def _names_runtime_entry(target: Path, runtime_root: Path) -> bool:
         return True
 
 
-def _managed_evidence_mtime(home: Path) -> int | None:
-    """Newest surviving managed evidence, or None when ordering is unprovable."""
-    root = home / "runtime"
-    timestamps: list[int] = []
-    root_present = False
-    try:
-        for path in (root, root / "current", home / "update-state.json"):
-            try:
-                stamp = path.lstat().st_mtime_ns
-            except FileNotFoundError:
-                continue
-            timestamps.append(stamp)
-            if path == root:
-                root_present = True
-        try:
-            entries = list(root.iterdir())
-        except FileNotFoundError:
-            if root_present:
-                return None  # a broken directory link or a concurrent removal
-            entries = []
-        timestamps.extend(
-            path.lstat().st_mtime_ns for path in entries
-            if path.name.startswith("daecore-")
-        )
-    except OSError:
-        return None
-    return max(timestamps, default=None)
-
-
 class DaemonRuntimeError(RuntimeError):
     """A managed installation cannot safely select its serving runtime."""
 
@@ -928,21 +895,17 @@ class DaemonRuntimeError(RuntimeError):
 class RuntimeSelection:
     """One observation: a managed target, a fresh install, or a refusal."""
 
-    def __init__(
-        self, target: Path | None, managed: bool, problems: tuple[str, ...] = (),
-        evidence_mtime: int | None = None,
-    ):
+    def __init__(self, target: Path | None, managed: bool, problems: tuple[str, ...] = ()):
         self.target = target
         self.managed = managed
         self.problems = problems
-        self.evidence_mtime = evidence_mtime
 
     def require_target(self) -> Path | None:
         """Return the serving target, or None only for an unmanaged install."""
         if self.target is None and self.managed:
             raise DaemonRuntimeError(
-                self.refusal() + ". To repair, restore access to unreadable managed state, "
-                "reinstall the Daecore launcher from a valid package source, then run `daecore update`."
+                self.refusal() + ". To repair, restore access to any unreadable managed state, "
+                "then run `daecore update`."
             )
         return self.target
 
@@ -1065,7 +1028,7 @@ class _RuntimeSelector:
         except OSError as exc:
             self.managed = True
             self.problems.append(f"runtime/daecore-*: directory unreadable ({exception_reason(exc)})")
-            return RuntimeSelection(None, self.managed, tuple(self.problems), _managed_evidence_mtime(self.home))
+            return RuntimeSelection(None, self.managed, tuple(self.problems))
         if not self.managed:
             return RuntimeSelection(None, False)
         for _mtime, _name, target in self._ordered_targets(entries):
@@ -1074,59 +1037,60 @@ class _RuntimeSelector:
                 return RuntimeSelection(target.resolve(), True)
             self.problems.append(f"runtime/{target.name}: {problem}")
         self.problems.append("runtime/daecore-*: no verified eligible candidate")
-        return RuntimeSelection(None, True, tuple(self.problems), _managed_evidence_mtime(self.home))
+        return RuntimeSelection(None, True, tuple(self.problems))
 # END GENERATED RUNTIME SELECTION
 
 
-def _seed_reinstalled_after_evidence(seed: Path, evidence_mtime: int | None) -> bool:
-    """Permit recovery only from a demonstrably reinstalled tool seed.
+def managed_python_root() -> Path:
+    """The private folder holding managed Pythons, outside any home and off PATH.
 
-    The selector includes runtime entries, the directory, current, and the
-    update state. Missing or unreadable proof cannot establish ordering.
+    A home relocation does not move it, so a host configuration naming one of its
+    interpreters stays valid, and an ordinary ``uv python uninstall`` does not look here.
     """
-    if evidence_mtime is None or _managed_seed_venv(seed) is None:
-        return False
+    if os.name == 'nt':
+        base = os.environ.get('LOCALAPPDATA')
+        return (Path(base) if base else Path.home() / 'AppData' / 'Local') / 'Daecore' / 'python'
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Application Support' / 'Daecore' / 'python'
+    base = os.environ.get('XDG_DATA_HOME')
+    return (Path(base) if base else Path.home() / '.local' / 'share') / 'daecore' / 'python'
+
+
+def remove_managed_python(ran_on: Path | None) -> str | None:
+    """After a purge, remove the managed Pythons if the runtime it removed ran on them.
+
+    They belong to the one installation a user account has, so a runtime that ran on
+    another Python, such as a source checkout's, leaves them alone. A purge calls this from
+    outside them on Windows, where a running interpreter cannot be deleted. They are moved
+    aside before they are deleted: deleted in place, a Python some program still ran would
+    keep only the files that program held, which uv neither starts nor installs over. Moved,
+    the place is empty for the next install. Returns what stayed, for the purge to report.
+    """
+    import shutil
+    import time
+
+    root = managed_python_root()
     try:
-        distributions = []
-        # POSIX venvs commonly expose the same site through lib and lib64.
-        for site in dict.fromkeys(path.resolve() for path in installed_sites(seed)):
-            try:
-                children = list(site.iterdir())
-            except FileNotFoundError:
-                continue
-            distributions.extend(
-                path for path in children if path.name.startswith("daecore-")
-                and path.name.endswith(".dist-info") and file_probe.path_is_dir(path)
-            )
-        if len(distributions) != 1 or not distributions[0].resolve().is_relative_to(seed.resolve()):
-            return False
-        installed_at = distributions[0].stat().st_mtime_ns
-        return installed_at > evidence_mtime
-    except (OSError, ValueError, RuntimeError):
-        return False
-
-
-def _reexec_target(home: Path, *, selection: RuntimeSelection | None = None) -> Path | None:
-    """Select an isolated managed handoff, allow the seed, or refuse.
-
-    Even the selected venv can import a foreign package through PYTHONPATH.
-    Enter its package directly with isolated imports, without revisiting this
-    stub. Broken managed evidence never silently runs the seed; a later package
-    reinstall is the explicit recovery exception.
-    """
-    if selection is None:
-        selection = select_runtime(home)
-    if selection.target is not None:
-        return selection.target
-    own_venv = Path(sys.prefix).resolve()
-    if not selection.managed or _seed_reinstalled_after_evidence(own_venv, selection.evidence_mtime):
+        if ran_on is None or root.resolve() not in Path(ran_on).resolve().parents:
+            return None
+    except (OSError, RuntimeError):
         return None
-    raise RuntimeError(
-        selection.refusal() + ". To repair, restore access to unreadable managed state, "
-        "reinstall the Daecore launcher "
-        "from a valid package source, then run `daecore update`. The seed's "
-        "Daecore distribution must be newer than all committed managed evidence."
-    )
+    try:
+        os.replace(root, root.with_name(f'{root.name}-removing-{time.time_ns()}'))
+    except FileNotFoundError:
+        pass  # Gone already; a copy an earlier purge moved aside may still be there.
+    except OSError as exc:
+        # Whatever blocks the move would keep files through a delete as well, so the Python stays whole.
+        return f'{root} remains: {exception_reason(exc)}'
+    if not file_probe.path_is_dir(root.parent):
+        return None
+    left = []
+    for aside in root.parent.iterdir():
+        if aside.name.startswith(f'{root.name}-removing-'):
+            shutil.rmtree(aside, ignore_errors=True)
+            if file_probe.path_exists(aside, follow_symlinks=False):
+                left.append(str(aside))
+    return f'files a program still uses remain in {", ".join(left)}' if left else None
 
 
 def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
@@ -1144,6 +1108,8 @@ def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
     import stat
     import time
 
+    # Read while the runtime is still here: a purge removes the managed Pythons only if it ran on them.
+    ran_on = venv_base_python(target) if purge else None
     root = home / "runtime"
     aside = home / f".runtime-removing-{os.getpid()}"
     text = os.path.abspath(aside)
@@ -1183,6 +1149,11 @@ def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
             if purge:
                 with contextlib.suppress(FileNotFoundError):
                     os.rmdir(home)
+                left_outside = remove_managed_python(ran_on)
+                if left_outside:
+                    # Outside the home, like leftover lock files: the purge itself has finished.
+                    print(f"daecore: uninstall finished, but {left_outside}. Delete it once nothing is using it.",
+                          file=sys.stderr)
             return 0
         except OSError as exc:
             problem = exception_reason(exc)
@@ -1194,49 +1165,277 @@ def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
         time.sleep(0.1)
 
 
-def _run_real_cli() -> int | None:
-    """Fall through to the real CLI once redirection is no longer in play.
+_HELP = frozenset({'-h', '--help'})
+_UPDATE_IN_RUNTIME = frozenset({'--models', '--classifier'})
+_SETUP_IN_RUNTIME = frozenset({'--check', '--guide', '--emit-plan', '--refresh-templates', '--accelerator'})
+_NOT_SET_UP = 'Daecore is not set up yet. Run `daecore setup`.'
+_UNINSTALL_JOURNAL = 'uninstall-transaction.json'
+#: In a handover's staging folder: the runtime a release built to finish an uninstall, for the launcher to remove.
+UNINSTALL_RUNTIME_NAME = 'uninstall-runtime'
+_HANDOVER_SCHEMA = 1
 
-    This is the only place this module ever imports the ``daecore``
-    package, and it happens lazily, right here, rather than at module
-    scope. ``daecore.cli.main`` already calls ``sys.exit`` on every path
-    through it, so this simply lets that propagate; wrapping it in
-    ``sys.exit`` again is a harmless no-op unless that contract ever
-    changes to a plain return value.
+
+def _verb(args: list[str]) -> str | None:
+    return next((arg for arg in args if not arg.startswith('-')), None)
+
+
+def _names_option(args: list[str], names: frozenset[str]) -> bool:
+    return any(arg.split('=', 1)[0] in names for arg in args)
+
+
+def _source_tree(args: list[str]) -> str | None:
+    for index, arg in enumerate(args):
+        name, separator, value = arg.partition('=')
+        if name == '--source':
+            return value if separator else next(iter(args[index + 1:]), '')
+    return None
+
+
+def own_version() -> str | None:
+    try:
+        return metadata.version('daecore')
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def uninstall_unfinished(home: Path) -> bool:
+    """Whether an uninstall began here and its journal does not say it finished."""
+    try:
+        journal = _runtime_control_lifecycle_state_dir(home) / _UNINSTALL_JOURNAL
+    except (OSError, ValueError):
+        return False
+    if not file_probe.path_exists(journal):
+        return False
+    try:
+        return json.loads(journal.read_text(encoding='utf-8')).get('phase') != 'complete'
+    except (OSError, ValueError, AttributeError):
+        # A journal that stands but cannot be read is not a finished uninstall.
+        return True
+
+
+def handover_route(command: str, args: list[str], selection: RuntimeSelection,
+                   home: Path | None = None) -> tuple[str, dict] | None:
+    """The mode and artifact a command needs staged, or ``None`` to run it in the runtime."""
+    if command != 'daecore' or _names_option(args, _HELP):
+        return None
+    verb = _verb(args)
+    if (verb == 'uninstall' and selection.target is None and home is not None
+            and uninstall_unfinished(home)):
+        # Only a runtime can finish it, so the newest release brings one and runs the uninstall again.
+        return 'repair', {'kind': 'index', 'version': None}
+    if verb == 'update' and not _names_option(args, _UPDATE_IN_RUNTIME):
+        tree = _source_tree(args)
+        if tree is not None:
+            return 'update', {'kind': 'source', 'tree': str(Path(tree).resolve())}
+        return 'update' if selection.target is not None else 'repair', {'kind': 'index', 'version': None}
+    if (verb == 'setup' and selection.target is None and not selection.managed
+            and not _names_option(args, _SETUP_IN_RUNTIME)):
+        return 'provision', {'kind': 'index', 'version': own_version()}
+    return None
+
+
+def seed_uv() -> str | None:
+    beside = Path(sys.executable).parent / ('uv.exe' if os.name == 'nt' else 'uv')
+    if file_probe.path_is_file(beside):
+        return str(beside)
+    import shutil
+
+    return shutil.which('uv')
+
+
+def stage_release(uv: str, version: str | None, staging: Path) -> str | None:
+    """Place a release's files in ``staging``; why it could not, or ``None``.
+
+    uv runs from a private empty folder, so a project's ``uv.toml`` or ``pyproject.toml``
+    in the current folder or the folders above it cannot redirect it. User-level uv
+    settings and uv's index variables still apply. Without a version this asks for the
+    newest stable release; the launcher compares no versions, because that release's
+    handover decides whether there is anything to do.
     """
-    from daecore.cli import main as _cli_main
-    sys.exit(_cli_main())
+    settings = staging / 'settings'
+    settings.mkdir()
+    (settings / 'uv.toml').write_text('', encoding='utf-8')
+    (settings / 'pyproject.toml').write_text(
+        '[project]\nname = "daecore-staging"\nversion = "0"\n[tool.uv.workspace]\nmembers = []\n',
+        encoding='utf-8',
+    )
+    done = subprocess.run(
+        [uv, 'pip', 'install', '--python', sys.executable, '--no-deps', '--only-binary', 'daecore',
+         '--resolution', 'highest', '--refresh-package', 'daecore', '--target', str(staging / 'release'),
+         *(('--prerelease', 'disallow', 'daecore') if version is None else (f'daecore=={version}',))],
+        cwd=settings, env=child_environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        encoding='utf-8', errors='replace', check=False,
+        **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}),
+    )
+    if done.returncode:
+        return done.stderr.strip() or f'uv exited {done.returncode}'
+    return None
 
 
-def _run_real_mcp() -> None:
-    """Import the MCP launcher only after selecting its runtime."""
-    from daecore.scripts.mcp_launcher import main as mcp_main
+def console_handoff_kwargs() -> dict:
+    """Keep a child on this console, or on a windowless host's pipes."""
+    if os.name != 'nt':
+        return {}
+    import ctypes
 
-    mcp_main()
+    console_window = ctypes.windll.kernel32.GetConsoleWindow
+    console_window.restype = ctypes.c_void_p
+    if console_window():
+        return {'creationflags': 0}
+    # A host without a console still owns MCP pipes. Pass its usable
+    # descriptors explicitly; missing streams must never allocate one.
+    kwargs = {'creationflags': subprocess.CREATE_NO_WINDOW}
+    for name in ('stdin', 'stdout', 'stderr'):
+        stream = getattr(sys, name, None)
+        try:
+            os.fstat(stream.fileno())
+        except (AttributeError, OSError, TypeError, ValueError):
+            stream = subprocess.DEVNULL
+        kwargs[name] = stream
+    return kwargs
+
+
+def _recover_from_kit(home: Path, request: dict, staging: Path, environment: dict) -> int | None:
+    """With no way to stage, let an interrupted update finish from its own recovery kit.
+
+    This is the only time the launcher runs recorded code. Anything unreadable here means
+    there is no kit to run, and the caller reports why staging failed.
+    """
+    try:
+        pending = json.loads((home / 'runtime-update.json').read_text(encoding='utf-8'))
+        kit = home / 'recovery' / 'updates' / str(pending['id']) / 'kit' / 'daecore' / '_handover.py'
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not file_probe.path_is_file(kit):
+        return None
+    return _run_handover(kit, {**request, 'mode': 'recover'}, staging, environment)
+
+
+def wait_for_child(command: list[str], **options) -> int:
+    """Run a command on this terminal, and return its exit code.
+
+    Ctrl+C reaches the child as well, so the child decides what an interrupt means and this
+    waits for it. ``subprocess.run`` would kill the child a moment after the first interrupt.
+    """
+    with subprocess.Popen(command, **console_handoff_kwargs(), **options) as child:
+        while True:
+            try:
+                return child.wait()
+            except KeyboardInterrupt:
+                continue
+
+
+def _run_handover(handover: Path, request: dict, staging: Path, environment: dict) -> int:
+    path = staging / 'request.json'
+    path.write_text(json.dumps(request), encoding='utf-8')
+    return wait_for_child([sys.executable, '-I', str(handover), str(path)], env=environment)
+
+
+def _remove_handed_over_runtime(home: Path, staging: Path, *, purge: bool) -> int:
+    """Remove the runtime a staged release built to finish an uninstall, once nothing runs from it."""
+    try:
+        target = Path((staging / UNINSTALL_RUNTIME_NAME).read_text(encoding='utf-8'))
+    except OSError:
+        print('daecore: the uninstall finished, but its runtime remains; run `daecore uninstall` again',
+              file=sys.stderr)
+        return 1
+    return remove_uninstalled_runtime(home, target, purge=purge)
+
+
+def _staging_problem(uv: str | None, mode: str, artifact: dict, staging: Path) -> str | None:
+    """Why no release could be staged, or ``None`` once one is."""
+    if uv is None:
+        return 'the uv Daecore installs with is missing; reinstall the Daecore command'
+    if mode == 'provision' and artifact['version'] is None:
+        return 'could not fetch Daecore: the Daecore command does not know its own version; reinstall it'
+    try:
+        problem = stage_release(uv, artifact['version'], staging)
+    except OSError as exc:
+        problem = f'uv could not start ({exception_reason(exc)})'
+    return None if problem is None else f'could not fetch Daecore: {problem}'
+
+
+def hand_over(home: Path, args: list[str], mode: str, artifact: dict) -> int:
+    """Stage what ``artifact`` names and give it control; nothing after this is the launcher's.
+
+    When nothing can be staged, a missing or broken uv included, an interrupted update still
+    finishes from its own kit, which needs neither once its candidate is there.
+    """
+    uv = seed_uv()
+    environment = child_environment()
+    if (seed := _managed_seed_venv(Path(sys.prefix).resolve())) is not None:
+        environment[_SEED_ENV_VAR] = str(seed)
+    # A release that finishes an uninstall runs it from a runtime Windows cannot delete while it
+    # runs, nor the managed Python under it, so this launcher removes both once they exit.
+    waiting = os.name == 'nt' and _verb(args) == 'uninstall'
+    if waiting:
+        environment['DAECORE_LAUNCHER_WAITING'] = '1'
+    with tempfile.TemporaryDirectory(prefix='daecore-stage-', ignore_cleanup_errors=True) as directory:
+        staging = Path(directory)
+        request = {
+            'schema': _HANDOVER_SCHEMA, 'mode': mode, 'home': str(home), 'launcher_python': sys.executable,
+            'python_root': str(managed_python_root()), 'uv': uv, 'staging': str(staging), 'argv': args,
+            'artifact': artifact,
+        }
+        if artifact['kind'] == 'source' and uv is not None:
+            handover = Path(artifact['tree']) / 'src' / 'daecore' / '_handover.py'
+            if not file_probe.path_is_file(handover):
+                print(f'daecore: {artifact["tree"]} is not a Daecore source tree', file=sys.stderr)
+                return 1
+            return _run_handover(handover, request, staging, environment)
+        problem = _staging_problem(uv, mode, artifact, staging)
+        if problem is not None:
+            recovered = _recover_from_kit(home, request, staging, environment)
+            if recovered is None:
+                print(f'daecore: {problem}', file=sys.stderr)
+            return 1 if recovered is None else recovered
+        code = _run_handover(staging / 'release' / 'daecore' / '_handover.py', request, staging, environment)
+        if waiting and code in (REMOVE_RUNTIME_EXIT, REMOVE_HOME_EXIT):
+            return _remove_handed_over_runtime(home, staging, purge=code == REMOVE_HOME_EXIT)
+        return code
+
+
+def answer_without_runtime(command: str, args: list[str], selection: RuntimeSelection) -> int:
+    """Answer the few things a launcher with no runtime can."""
+    if selection.managed:
+        print(f'{command}: {selection.refusal()}. To repair, run `daecore update`.', file=sys.stderr)
+        return 1
+    if command == 'daecore' and '--version' in args:
+        print(f'daecore {own_version() or "version unknown"}')
+        return 0
+    if command == 'daecore' and _names_option(args, _HELP):
+        print(_NOT_SET_UP)
+        return 0
+    print(f'{command}: {_NOT_SET_UP}', file=sys.stderr)
+    return 1
 
 
 def main() -> None:
     """Entry point for both public console scripts, selected by executable name.
 
-    Select before importing package code. Every managed target receives an
-    isolated handoff with the original arguments and console. The handoff
-    enters the package directly, so it does not invoke this stub again.
-    Windows waits for the child so Ctrl-C, pipes and its exit code keep
-    reaching the invoking terminal. POSIX replaces the process image.
+    Every managed target receives an isolated handoff with the original
+    arguments and console. The handoff enters the package directly, so it does
+    not invoke this stub again. Windows waits for the child so Ctrl-C, pipes
+    and its exit code keep reaching the invoking terminal. POSIX replaces the
+    process image.
     """
     command = "daecore-mcp" if Path(sys.argv[0]).stem.lower() == "daecore-mcp" else "daecore"
-    run = _run_real_mcp if command == "daecore-mcp" else _run_real_cli
+    args = sys.argv[1:]
     try:
         home = _daecore_home()
         selection = select_runtime(home)
-        target = _reexec_target(home, selection=selection)
+        route = handover_route(command, args, selection, home)
+        if route is not None:
+            sys.exit(hand_over(home, args, *route))
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"daecore: {exc}", file=sys.stderr)
         sys.exit(1)
+    except KeyboardInterrupt:
+        # Interrupted while fetching a release, before anything was handed over.
+        sys.exit(130)
+    target = selection.target
     if target is None:
-        # This stub is refreshed independently of the seed's package. Leave
-        # handoffs for that package's entry without requiring newer modules.
-        return run()
+        sys.exit(answer_without_runtime(command, args, selection))
 
     target_python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     # A retained runtime can have an older stub that trusts raw current and
@@ -1275,25 +1474,8 @@ def main() -> None:
     argv = [str(target_python), "-I", "-c", bootstrap, *sys.argv[1:]]
 
     if os.name == "nt":
-        import ctypes
-        import subprocess
-
-        kwargs = {'creationflags': 0}
-        console_window = ctypes.windll.kernel32.GetConsoleWindow
-        console_window.restype = ctypes.c_void_p
-        if not console_window():
-            # A host without a console still owns MCP pipes. Pass its usable
-            # descriptors explicitly; missing streams must never allocate one.
-            kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
-            for name in ('stdin', 'stdout', 'stderr'):
-                stream = getattr(sys, name, None)
-                try:
-                    os.fstat(stream.fileno())
-                except (AttributeError, OSError, TypeError, ValueError):
-                    stream = subprocess.DEVNULL
-                kwargs[name] = stream
         try:
-            proc = runtime_run(argv, env=env, **kwargs)
+            proc = runtime_run(argv, env=env, **console_handoff_kwargs())
             if waiting and proc.returncode in (REMOVE_RUNTIME_EXIT, REMOVE_HOME_EXIT):
                 sys.exit(remove_uninstalled_runtime(home, target, purge=proc.returncode == REMOVE_HOME_EXIT))
         except KeyboardInterrupt:

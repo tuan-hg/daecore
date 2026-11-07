@@ -1,6 +1,7 @@
 """Protect approved uninstall execution and verify committed recovery."""
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -200,8 +201,24 @@ def run_approved_uninstall(
         apply_plan, transaction_intent, home_safety=home_safety, bundle_proof=bundle_proof, on_notice=on_notice,
     )
     if apply_plan.purge and result.success:
-        remove_lock_files_after_purge(on_notice=on_notice)
+        finish_purge(runtime_left=result.runtime_left, on_notice=on_notice)
     return result
+
+
+def finish_purge(*, runtime_left: bool, on_notice=None) -> None:
+    """Remove what outlives the home: lock files, then the managed Python this process runs on.
+
+    A launcher waiting outside the runtime does the second part instead.
+    """
+    remove_lock_files_after_purge(on_notice=on_notice)
+    if not runtime_left:
+        from _daecore_entry import remove_managed_python
+
+        left = remove_managed_python(Path(sys.base_prefix))
+        if left and on_notice is not None:
+            on_notice(types.UninstallNotice(
+                'warn', 'Private Python remains', f'{left}; delete it once nothing is using it', False, True,
+            ))
 
 
 def remove_lock_files_after_purge(

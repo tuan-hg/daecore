@@ -480,7 +480,7 @@ class SpawnAndWaitBackoffTests:
         output = capsys.readouterr()
         assert output.out == ''
         assert output.err.count('No intact managed runtime') == 1
-        assert 'reinstall' in output.err
+        assert '`daecore update`' in output.err
         assert 'timed out' not in output.err
 
     @pytest.mark.parametrize('already_listening', [False, True])

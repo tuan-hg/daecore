@@ -274,6 +274,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='wire-protocol', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_update_resolution.py', rows={
+            'src/daecore/release_install.py:_PLAN_SCHEMA': 'update.handover-plan',
+        },
+    ),
+    **_group(
         kind='machine-output', compatibility='mirrored-exact', disposition='current',
         test_owner='tests/cli/test_reconcile_json_contract.py', rows={
             'src/daecore/cli/commands/drift.py:_DRIFT_JSON_SCHEMA':
@@ -661,7 +667,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     }),
     **_literal_group(disposition='cli-finalization', test_owner='tests/packaging/test_core_build_environment.py', rows={
         # Optional native-build timing diagnostics; unknown versions are ignored.
-        'src/daecore/cli/update_build.py:reader:schema=1': 1,
+        'src/daecore/source_build.py:reader:schema=1': 1,
     }),
     **_literal_group(disposition='assurance-maintenance', rows={
         "src/daecore/assurance/control_provider.py:default:provider_version='1'": 1,

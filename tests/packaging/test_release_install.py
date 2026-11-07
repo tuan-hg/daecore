@@ -1,0 +1,609 @@
+"""What a staged release does once its handover has control."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from daecore import package_build, package_install, release_install, runtime_use, source_build
+
+HANDOVER = Path(release_install.__file__).with_name('_handover.py')
+
+
+@pytest.fixture
+def handover():
+    spec = importlib.util.spec_from_file_location('daecore_handover_under_test', HANDOVER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _handover_request(tmp_path: Path) -> Path:
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    path = staging / 'request.json'
+    path.write_text(json.dumps({
+        'schema': 1, 'mode': 'update', 'home': str(tmp_path / 'home'), 'launcher_python': 'launcher-python',
+        'python_root': str(tmp_path / 'python'), 'uv': 'seed-uv', 'staging': str(staging), 'argv': ['update'],
+        'artifact': {'kind': 'index', 'version': None},
+    }), encoding='utf-8')
+    return path
+
+
+def _fake_tools(calls: list, *, fail_at: str | None = None, continuation: int = 0):
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        step = ' '.join(command[1:3])
+        if step == fail_at:
+            return SimpleNamespace(returncode=2, stdout='', stderr='no route to the index\n')
+        if step == 'python find':
+            return SimpleNamespace(returncode=0, stdout='C:/managed/python.exe\n', stderr='')
+        return SimpleNamespace(returncode=continuation if command[1] == '-I' else 0, stdout='', stderr='')
+    return run
+
+
+def _stub_tools(monkeypatch, handover, calls: list, **options) -> None:
+    """Record every command a handover runs: its captured uv steps and the stage it waits for."""
+    run = _fake_tools(calls, **options)
+    monkeypatch.setattr(handover.subprocess, 'run', run)
+    monkeypatch.setattr(handover, '_wait_for_child', lambda command, **kwargs: run(command, **kwargs).returncode)
+
+
+def test_the_handover_prepares_the_tools_and_continues_on_the_managed_python(tmp_path, monkeypatch, handover):
+    calls: list = []
+    _stub_tools(monkeypatch, handover, calls, continuation=7)
+    request = _handover_request(tmp_path)
+    assert handover.main([str(request)]) == 7
+
+    commands = [command for command, _kwargs in calls]
+    assert commands[0][0] == 'seed-uv' and 'tools.lock' in commands[0][-1], 'only the locked uv uses the seed uv'
+    locked_uv = str(request.parent / 'tools' / 'bin' / ('uv.exe' if sys.platform == 'win32' else 'uv'))
+    assert [command[:3] for command in commands[1:5]] == [
+        [locked_uv, 'python', 'install'], [locked_uv, 'python', 'find'],
+        [locked_uv, 'venv', '--no-python-downloads'], [locked_uv, 'pip', 'install'],
+    ]
+    assert commands[3][commands[3].index('--python') + 1] == 'C:/managed/python.exe'
+    assert commands[4][-1].endswith('handover.lock') and '--require-hashes' in commands[4]
+    assert all(calls[index][1]['env']['UV_PYTHON_INSTALL_DIR'] == str(tmp_path / 'python') for index in (1, 2))
+    assert calls[3][1]['env'] is None, 'only the Python steps name the private folder'
+
+    interpreter, flag, _option, _code, package_parent, continued = commands[5]
+    assert Path(interpreter).parent.parent == request.parent / 'environment' and flag == '-I'
+    assert package_parent == str(HANDOVER.parent.parent)
+    payload = json.loads(Path(continued).read_text(encoding='utf-8'))
+    assert (payload['uv'], payload['python']) == (locked_uv, 'C:/managed/python.exe')
+    assert payload['staging'] == str(request.parent) and payload['mode'] == 'update'
+
+
+@pytest.mark.parametrize('step', ['pip install', 'python install', 'python find', 'venv --no-python-downloads'])
+def test_a_failed_tool_step_prints_why_and_stops(tmp_path, monkeypatch, capsys, handover, step):
+    calls: list = []
+    _stub_tools(monkeypatch, handover, calls, fail_at=step)
+    assert handover.main([str(_handover_request(tmp_path))]) == 1
+    assert 'no route to the index' in capsys.readouterr().err
+    assert not any(command[1] == '-I' for command, _kwargs in calls)
+
+
+@pytest.mark.parametrize(('installed', 'staged', 'older'), [
+    ('0.3.0', '0.3.1', True),
+    ('0.3.1rc1', '0.3.1', False),
+    ('0.3.1', '0.3.0', False),
+    ('0.3.1rc1', '0.3.0', False),
+    ('0.10.0', '0.9.0', False),
+])
+def test_release_order_reads_the_numbers(installed, staged, older):
+    assert (release_install.release_numbers(installed) < release_install.release_numbers(staged)) is older
+
+
+class Handed:
+    """The seams around the decisions under test, each recording what reached it."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        self.calls: list = []
+        self.home = tmp_path / 'home'
+        self.built = self.home / 'runtime' / f'daecore-{release_install.__version__}'
+        self.request = {
+            'home': str(self.home), 'staging': str(tmp_path), 'argv': ['update'],
+            'artifact': {'kind': 'index', 'version': None}, 'uv': 'locked-uv', 'python': 'managed-python',
+        }
+        monkeypatch.setattr(release_install, 'published_runtime', self._build)
+        monkeypatch.setattr(release_install, 'first_activation', self._activate)
+        monkeypatch.setattr(release_install, 'enter_runtime', self._enter)
+
+    def _build(self, _request):
+        self.calls.append('build')
+        return self.built
+
+    def _activate(self, target, *source):
+        self.calls.append(('activate', target.name, *source))
+
+    def _enter(self, target, argv):
+        self.calls.append(('enter', target.name, argv[0]))
+        self.arguments = argv
+        return 0
+
+
+@pytest.fixture
+def handed(monkeypatch, tmp_path):
+    return Handed(monkeypatch, tmp_path)
+
+
+def test_first_run_builds_selects_and_continues_with_the_command(handed):
+    handed.request['argv'] = ['setup', '--yes']
+    assert release_install.provision(handed.request) == 0
+    name = handed.built.name
+    assert handed.calls == ['build', ('activate', name), ('enter', name, 'setup')]
+    assert handed.arguments == ['setup', '--yes']
+
+
+def test_the_runtime_receives_what_was_typed_and_refuses_what_it_does_not_know(handed, monkeypatch):
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-old', '0.0.1'))
+    handed.request['argv'] = ['--no-color', 'update', '--sorce', 'tree']
+    assert release_install.update(handed.request) == 0
+    assert handed.arguments[:4] == ['--no-color', 'update', '--sorce', 'tree']
+    assert handed.arguments[4] == '--handover' and Path(handed.arguments[5]).name == 'update-plan.json'
+
+
+def test_a_lost_runtime_is_built_selected_and_converged(handed, monkeypatch):
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (None, None))
+    assert release_install.update(handed.request) == 0
+    name = handed.built.name
+    assert handed.calls == ['build', ('activate', name), ('enter', name, 'update')]
+
+
+@pytest.mark.parametrize('installed', [release_install.__version__, '999.0.0'])
+def test_nothing_newer_lets_the_current_runtime_answer(handed, monkeypatch, installed):
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-now', installed))
+    assert release_install.update(handed.request) == 0
+    assert handed.calls == [('enter', 'daecore-now', 'update')], 'an update never moves to an older release'
+
+
+def test_a_newer_release_builds_and_updates_from_its_own_runtime(handed, monkeypatch):
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-old', '0.0.1'))
+    assert release_install.update(handed.request) == 0
+    assert handed.calls == ['build', ('enter', handed.built.name, 'update')], 'an activated runtime has a predecessor'
+
+
+def test_the_plan_names_what_the_runtime_needs(tmp_path):
+    request = {'staging': str(tmp_path), 'artifact': {'kind': 'source', 'tree': 'C:/tree'}}
+    path = release_install.plan_file(request, runtime_name='1.0.0+src2', extra={'wheels': ['a.whl']})
+    assert json.loads(Path(path).read_text(encoding='utf-8')) == {
+        'schema': 1, 'version': release_install.__version__, 'runtime_name': '1.0.0+src2', 'source': 'C:/tree',
+        'wheels': ['a.whl'],
+    }
+
+
+def _record(*lines: str) -> str:
+    return ''.join(f'{line}\n' for line in lines)
+
+
+@pytest.mark.parametrize('same', [True, False])
+def test_the_installed_files_must_match_what_was_staged(tmp_path, monkeypatch, same):
+    version = release_install.__version__
+    target = tmp_path / 'runtime'
+    monkeypatch.setattr(release_install, 'build_runtime', lambda *_a, **_k: target)
+    module = tmp_path / 'release' / 'daecore' / 'release_install.py'
+    module.parent.mkdir(parents=True)
+    staged = module.parent.parent / f'daecore-{version}.dist-info' / 'RECORD'
+    staged.parent.mkdir()
+    staged.write_text(_record('daecore/a.py,sha256=one,1', '../../bin/daecore,sha256=x,1'), encoding='utf-8')
+    monkeypatch.setattr(release_install, '__file__', str(module))
+    installed = _record('../Scripts/daecore.exe,sha256=y,1', f'daecore/a.py,sha256={"one" if same else "two"},1')
+    monkeypatch.setattr(release_install, 'installed_distribution_evidence', lambda _t: (None, version, installed))
+    if same:
+        assert release_install.published_runtime({}) == target
+    else:
+        with pytest.raises(release_install.InstallFailed, match='served different files'):
+            release_install.published_runtime({})
+
+
+def test_a_complete_runtime_is_reused_and_a_partial_one_is_left_alone(tmp_path, monkeypatch):
+    version = release_install.__version__
+    request = {'home': str(tmp_path), 'python': 'managed-python', 'uv': 'locked-uv'}
+    root = tmp_path / 'runtime'
+    (root / f'daecore-{version}').mkdir(parents=True)
+    created: list = []
+    monkeypatch.setattr(package_install, 'create_runtime', lambda target, **_kwargs: created.append(target))
+    monkeypatch.setattr(package_install, 'runtime_executable', lambda target, _name: target / 'python')
+
+    target = release_install.build_runtime(request, version, version, install=lambda _python: None)
+    assert target.name == f'daecore-{version}.r1' and created == [target], 'a partial runtime keeps its evidence'
+
+    monkeypatch.setattr(release_install, 'reusable', lambda *_a: True)
+    assert release_install.build_runtime(request, version, version, install=lambda _python: None).name == (
+        f'daecore-{version}'
+    )
+    assert created == [target]
+
+
+def test_a_complete_runtime_of_another_version_is_not_reused(tmp_path, monkeypatch):
+    target = tmp_path / 'runtime' / 'daecore-1.0.0'
+    monkeypatch.setattr(release_install, 'runtime_target_problem', lambda *_a: None)
+    monkeypatch.setattr(runtime_use, 'runtime_use_record', lambda _target: {'id': 'x'})
+    monkeypatch.setattr(release_install, 'installed_distribution_evidence', lambda _t: (None, '1.0.0', ''))
+    assert release_install.reusable(target, target.parent, '1.0.0') is True
+    assert release_install.reusable(target, target.parent, '2.0.0') is False
+
+
+class SourceUpdate:
+    def __init__(self, monkeypatch, handed, tmp_path):
+        self.handed = handed
+        self.tree = tmp_path / 'tree'
+        handed.request['artifact'] = {'kind': 'source', 'tree': str(self.tree)}
+        self.hashes = iter(['abc', 'abc'])
+        monkeypatch.setattr(package_build, 'source_tree_hash', lambda _tree: next(self.hashes))
+        monkeypatch.setattr(source_build, 'build_wheels', self._wheels)
+        monkeypatch.setattr(
+            release_install, 'build_runtime',
+            lambda _request, name, _version, *, install: handed.home / 'runtime' / f'daecore-{name}',
+        )
+
+    def _wheels(self, *_args, **_kwargs):
+        self.handed.calls.append('wheels')
+        return source_build.SourceWheels(('a.whl',), '1', None, None, None, ())
+
+
+@pytest.fixture
+def from_source(monkeypatch, handed, tmp_path):
+    return SourceUpdate(monkeypatch, handed, tmp_path)
+
+
+def test_the_same_tree_lets_the_current_runtime_answer(handed, from_source, monkeypatch):
+    name = f'daecore-{release_install.__version__}+srcabc'
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / name, '1'))
+    assert release_install.update_from_source(handed.request) == 0
+    assert handed.calls == [('enter', name, 'update')], 'nothing builds for a tree already installed'
+
+
+def test_a_new_tree_builds_beside_the_current_runtime(handed, from_source, monkeypatch):
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-old', '1'))
+    assert release_install.update_from_source(handed.request) == 0
+    assert handed.calls == ['wheels', ('enter', f'daecore-{release_install.__version__}+srcabc', 'update')]
+
+
+def test_a_tree_on_a_home_with_no_runtime_is_selected_first(handed, from_source, monkeypatch):
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (None, None))
+    assert release_install.update_from_source(handed.request) == 0
+    name = f'daecore-{release_install.__version__}+srcabc'
+    assert handed.calls == ['wheels', ('activate', name, str(from_source.tree), 'abc'), ('enter', name, 'update')]
+
+
+def test_a_tree_that_changes_during_its_build_is_refused(handed, from_source, monkeypatch):
+    from_source.hashes = iter(['abc', 'def'])
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (None, None))
+    with pytest.raises(release_install.InstallFailed, match='changed during the build'):
+        release_install.update_from_source(handed.request)
+    assert handed.calls == ['wheels']
+
+
+def test_an_update_of_an_installed_home_runs_without_a_first_activation(handed, monkeypatch):
+    monkeypatch.setattr(release_install, 'managed_python_root', lambda: Path(handed.request['staging']))
+    monkeypatch.setattr(release_install, 'acquire_held_lock', lambda _path: SimpleNamespace(release=lambda: None))
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-old', '0.0.1'))
+
+    assert release_install.run({**handed.request, 'mode': 'update'}) == 0
+
+    assert [call for call in handed.calls if call[0] == 'activate'] == []
+
+
+def test_one_install_runs_at_a_time(handed, monkeypatch, capsys):
+    monkeypatch.setattr(release_install, 'managed_python_root', lambda: Path(handed.request['staging']))
+    monkeypatch.setattr(release_install, 'acquire_held_lock', lambda _path: None)
+    assert release_install.run({**handed.request, 'mode': 'update'}) == 1
+    assert 'another install or update' in capsys.readouterr().err
+
+
+def test_a_failed_step_prints_why_and_releases_the_lock(handed, monkeypatch, capsys):
+    released = []
+    monkeypatch.setattr(release_install, 'managed_python_root', lambda: Path(handed.request['staging']))
+    monkeypatch.setattr(
+        release_install, 'acquire_held_lock', lambda _path: SimpleNamespace(release=lambda: released.append(True)),
+    )
+
+    def fail(_request):
+        raise release_install.InstallFailed('the new runtime could not be selected; nothing was changed')
+
+    monkeypatch.setitem(release_install.MODES, 'update', fail)
+    assert release_install.run({**handed.request, 'mode': 'update'}) == 1
+    assert 'nothing was changed' in capsys.readouterr().err
+    assert released == [True]
+
+
+def _interrupted(home: Path, candidate: Path) -> Path:
+    """An update's journal, as any release back to the floor writes it."""
+    folder = home / 'recovery' / 'updates' / 'abc'
+    folder.mkdir(parents=True)
+    (home / 'runtime-update.json').write_text(json.dumps({'id': 'abc'}), encoding='utf-8')
+    (folder / 'request.json').write_text(
+        json.dumps({'candidate': str(candidate), 'candidate_version': '1.0.0'}), encoding='utf-8',
+    )
+    return folder
+
+
+def _write_kit(folder: Path, marker: Path, exit_code: int = 0) -> None:
+    kit = folder / 'kit' / 'daecore' / '_handover.py'
+    kit.parent.mkdir(parents=True)
+    kit.write_text(
+        'import json, pathlib, sys\n'
+        "request = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))\n"
+        f'pathlib.Path({str(marker)!r}).write_text(request["mode"], encoding="utf-8")\n'
+        f'raise SystemExit({exit_code})\n',
+        encoding='utf-8',
+    )
+
+
+@pytest.fixture
+def lost_candidate(handed, tmp_path):
+    handed.request.update(launcher_python=sys.executable, python_root=str(tmp_path / 'python'))
+    return _interrupted(handed.home, handed.home / 'runtime' / 'daecore-1.0.0')
+
+
+def test_a_lost_candidate_is_rebuilt_by_the_release_that_started_the_update(handed, lost_candidate, tmp_path):
+    marker = tmp_path / 'kit-ran'
+    _write_kit(lost_candidate, marker)
+    release_install.restore_candidate(handed.request)
+    assert marker.read_text(encoding='utf-8') == 'recover'
+
+
+def test_a_kit_that_cannot_finish_stops_the_update(handed, lost_candidate, tmp_path):
+    _write_kit(lost_candidate, tmp_path / 'kit-ran', exit_code=1)
+    with pytest.raises(release_install.InstallFailed, match='could not be finished'):
+        release_install.restore_candidate(handed.request)
+
+
+def test_a_lost_candidate_with_no_kit_says_so(handed, lost_candidate):
+    with pytest.raises(release_install.InstallFailed, match='no recovery kit'):
+        release_install.restore_candidate(handed.request)
+
+
+def test_a_surviving_candidate_needs_nothing_restored(handed, lost_candidate):
+    python = package_install.runtime_executable(handed.home / 'runtime' / 'daecore-1.0.0', 'python')
+    python.parent.mkdir(parents=True)
+    python.touch()
+    release_install.restore_candidate(handed.request)
+
+
+@pytest.mark.parametrize('journal', [None, 'not json', '{}', '{"id": "missing"}'])
+def test_no_readable_journal_means_nothing_to_restore(handed, journal):
+    handed.home.mkdir(parents=True)
+    if journal is not None:
+        (handed.home / 'runtime-update.json').write_text(journal, encoding='utf-8')
+    release_install.restore_candidate(handed.request)
+
+
+class Rebuilt:
+    def __init__(self, monkeypatch, handed, folder):
+        self.created: list = []
+        self.installed: list = []
+        self.restored: list = []
+        self.ran: list = []
+        self.target = handed.home / 'runtime' / 'daecore-1.0.0'
+        self.folder = folder
+        monkeypatch.setattr(package_install, 'create_runtime', lambda target, **_kwargs: self.created.append(target))
+        monkeypatch.setattr(package_install, 'install_runtime', lambda _python, **kwargs: self.installed.append(kwargs))
+        monkeypatch.setattr(release_install, 'restore_install_record', lambda *where: self.restored.append(where))
+        monkeypatch.setattr(release_install, 'wait_for_child', self._run)
+
+    def _run(self, command, **_kwargs):
+        self.ran.append(command[2:])
+        return 0
+
+
+@pytest.fixture
+def rebuilt(monkeypatch, handed, lost_candidate):
+    return Rebuilt(monkeypatch, handed, lost_candidate)
+
+
+def test_recovery_rebuilds_the_candidate_where_its_journal_names_it(handed, rebuilt):
+    assert release_install.recover(handed.request) == 0
+    assert rebuilt.created == [rebuilt.target]
+    assert rebuilt.installed == [{'wheels': (), 'requirement': 'daecore==1.0.0', 'uv': 'locked-uv'}]
+    assert rebuilt.restored == [(rebuilt.target, rebuilt.folder / 'kit')]
+    assert rebuilt.ran == [['-m', 'daecore.daemon.handover_steps', 'finish-update']]
+
+
+@pytest.mark.parametrize(('wheels', 'takes_the_lock'), [
+    (('daecore-0.3.0-py3-none-any.whl',), True),
+    (('daecore-0.3.0-py3-none-any.whl', 'daecore_core-0.2.0-cp314-cp314-win_amd64.whl'), False),
+], ids=['tree-without-a-core', 'tree-that-built-its-core'])
+def test_only_a_core_a_tree_built_replaces_the_locked_core(monkeypatch, wheels, takes_the_lock):
+    calls = []
+    monkeypatch.setattr(package_install, 'install_packages', lambda _python, arguments, **_kw: calls.append(arguments))
+    monkeypatch.setattr(package_install, 'install_wheels', lambda *_args, **_kw: None)
+    package_install.install_runtime('python', wheels=wheels)
+    assert any(argument.endswith('core.lock') for argument in calls[0]) is takes_the_lock
+
+
+def test_recovery_uses_the_wheels_a_source_update_kept(handed, rebuilt):
+    wheels = rebuilt.folder / 'kit' / 'wheels'
+    wheels.mkdir(parents=True)
+    (wheels / 'daecore-1.0.0-py3-none-any.whl').touch()
+    assert release_install.recover(handed.request) == 0
+    assert rebuilt.installed[0]['wheels'] == (str(wheels / 'daecore-1.0.0-py3-none-any.whl'),)
+
+
+def test_a_surviving_candidate_finishes_with_nothing_rebuilt(handed, rebuilt):
+    python = package_install.runtime_executable(rebuilt.target, 'python')
+    python.parent.mkdir(parents=True)
+    python.touch()
+    assert release_install.recover(handed.request) == 0
+    assert rebuilt.created == [] and rebuilt.installed == []
+    assert len(rebuilt.ran) == 1
+
+
+def test_a_recovery_without_uv_finishes_on_the_surviving_candidate(handed, rebuilt, monkeypatch):
+    """A launcher that has lost its uv sends a null one; nothing on this path may need it."""
+    python = package_install.runtime_executable(rebuilt.target, 'python')
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(release_install, 'managed_python_root', lambda: Path(handed.request['staging']))
+    monkeypatch.setattr(release_install, 'acquire_held_lock', lambda _path: SimpleNamespace(release=lambda: None))
+    assert release_install.run({**handed.request, 'mode': 'recover', 'uv': None}) == 0
+    assert rebuilt.created == [] and rebuilt.installed == []
+    assert rebuilt.ran == [['-m', 'daecore.daemon.handover_steps', 'finish-update']]
+
+
+def test_a_partial_candidate_is_left_for_a_person_to_look_at(handed, rebuilt):
+    rebuilt.target.mkdir(parents=True)
+    with pytest.raises(release_install.InstallFailed, match='is incomplete'):
+        release_install.recover(handed.request)
+    assert rebuilt.created == []
+
+
+def test_recovery_with_no_journal_says_so(handed):
+    with pytest.raises(release_install.InstallFailed, match='no interrupted update'):
+        release_install.recover(handed.request)
+
+
+def _kit_request(tmp_path: Path, monkeypatch, handover, folder: Path) -> tuple[Path, Path]:
+    kit = folder / 'kit' / 'daecore' / '_handover.py'
+    kit.parent.mkdir(parents=True)
+    monkeypatch.setattr(handover, '__file__', str(kit))
+    request = json.loads(_handover_request(tmp_path).read_text(encoding='utf-8'))
+    path = Path(request['staging']) / 'request.json'
+    path.write_text(json.dumps({**request, 'mode': 'recover'}), encoding='utf-8')
+    return path, kit
+
+
+# A launcher that has lost its uv still runs the kit, with a null uv; any release's kit must accept that.
+@pytest.mark.parametrize('uv', ['seed-uv', None], ids=['launcher-uv', 'no-launcher-uv'])
+def test_a_kit_with_a_surviving_candidate_continues_on_it_with_nothing_fetched(
+        tmp_path, monkeypatch, handover, uv):
+    candidate = tmp_path / 'home' / 'runtime' / 'daecore-1.0.0'
+    interpreter = candidate / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python')
+    interpreter.parent.mkdir(parents=True)
+    interpreter.touch()
+    folder = _interrupted(tmp_path / 'home', candidate)
+    path, kit = _kit_request(tmp_path, monkeypatch, handover, folder)
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding='utf-8')), 'uv': uv}), encoding='utf-8')
+    calls: list = []
+    _stub_tools(monkeypatch, handover, calls)
+    assert handover.main([str(path)]) == 0
+    assert [command[0] for command, _kwargs in calls] == [str(interpreter)], 'no uv step ran'
+    assert calls[0][0][4] == str(kit.parent.parent)
+
+
+def test_a_kit_whose_candidate_is_gone_prepares_the_tools_again(tmp_path, monkeypatch, handover):
+    folder = _interrupted(tmp_path / 'home', tmp_path / 'home' / 'runtime' / 'daecore-1.0.0')
+    path, _kit = _kit_request(tmp_path, monkeypatch, handover, folder)
+    calls: list = []
+    _stub_tools(monkeypatch, handover, calls)
+    assert handover.main([str(path)]) == 0
+    assert calls[0][0][0] == 'seed-uv'
+
+
+def test_a_kit_whose_candidate_is_gone_says_when_the_launcher_has_no_uv(tmp_path, monkeypatch, capsys, handover):
+    folder = _interrupted(tmp_path / 'home', tmp_path / 'home' / 'runtime' / 'daecore-1.0.0')
+    path, _kit = _kit_request(tmp_path, monkeypatch, handover, folder)
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding='utf-8')), 'uv': None}), encoding='utf-8')
+    calls: list = []
+    _stub_tools(monkeypatch, handover, calls)
+    assert handover.main([str(path)]) == 1
+    assert 'reinstall the Daecore command' in capsys.readouterr().err
+    assert not calls
+
+
+def test_a_candidate_rebuilt_from_kept_wheels_gets_its_journaled_identity_back(tmp_path):
+    """Two installs of the same wheel files differ in one recorded entry, and the journal's identity covers it.
+
+    Real installs with uv: an update from a local tree, or one that changes the accelerator, installs
+    from wheel files and keeps them. Without the kept record the rebuilt candidate could never pass.
+    """
+    import shutil
+    import subprocess
+
+    from daecore.daemon.identity import installed_payload_sha256, runtime_fingerprint_for_install
+    from tests._helpers.wheels import minimal_wheel
+
+    uv = package_install.require_uv(sys.executable)
+    wheel = minimal_wheel(tmp_path / 'built', 'daecore', '1.0.0')
+    candidate = tmp_path / 'home' / 'runtime' / 'daecore-1.0.0'
+    kit = tmp_path / 'journal' / 'kit'
+
+    def install(wheels) -> None:
+        subprocess.run([uv, 'venv', '--python', sys.executable, str(candidate)], check=True, capture_output=True)
+        package_install.install_wheels(str(package_install.runtime_executable(candidate, 'python')), wheels, uv=uv)
+
+    install((str(wheel),))
+    journaled = runtime_fingerprint_for_install(candidate), installed_payload_sha256(candidate)
+    installed = next(candidate.rglob('daecore-1.0.0.dist-info'))
+    (kit / installed.name).mkdir(parents=True)
+    for name in ('RECORD', 'direct_url.json'):
+        shutil.copy2(installed / name, kit / installed.name)
+    shutil.rmtree(candidate)
+
+    install((str(wheel),))
+    assert runtime_fingerprint_for_install(candidate) != journaled[0], 'the rebuild alone records another folder'
+    release_install.restore_install_record(candidate, kit)
+
+    assert (runtime_fingerprint_for_install(candidate), installed_payload_sha256(candidate)) == journaled
+
+
+def test_a_rebuilt_candidate_with_other_files_keeps_its_own_record(tmp_path):
+    def placed(root: Path, body: str) -> Path:
+        site = root / ('Lib/site-packages' if sys.platform == 'win32' else 'lib/python3/site-packages')
+        info = site / 'daecore-1.0.0.dist-info'
+        info.mkdir(parents=True)
+        (site / 'daecore').mkdir()
+        (site / 'daecore' / '__init__.py').write_text(body, encoding='utf-8')
+        (info / 'METADATA').write_text('Version: 1.0.0\n', encoding='utf-8')
+        (info / 'RECORD').write_text(f'daecore/__init__.py,sha256={body},1\n', encoding='utf-8')
+        return info
+
+    kit = tmp_path / 'kit'
+    kept = kit / 'daecore-1.0.0.dist-info'
+    kept.mkdir(parents=True)
+    (kept / 'RECORD').write_text('daecore/__init__.py,sha256=original,1\n', encoding='utf-8')
+    info = placed(tmp_path / 'runtime' / 'daecore-1.0.0', 'changed')
+
+    with pytest.raises(release_install.InstallFailed, match='differs from the one the update prepared'):
+        release_install.restore_install_record(tmp_path / 'runtime' / 'daecore-1.0.0', kit)
+    assert 'changed' in (info / 'RECORD').read_text(encoding='utf-8')
+
+
+def _write_locking_kit(folder: Path, marker: Path, lock: Path) -> None:
+    """A kit that does what a real one's request runner does first: take the machine's install lock."""
+    kit = folder / 'kit' / 'daecore' / '_handover.py'
+    kit.parent.mkdir(parents=True)
+    source = Path(release_install.__file__).resolve().parents[1]
+    kit.write_text(
+        'import pathlib, sys\n'
+        f'sys.path.insert(0, {str(source)!r})\n'
+        'from daecore.held_lock import acquire_held_lock\n'
+        f'held = acquire_held_lock(pathlib.Path({str(lock)!r}))\n'
+        f'pathlib.Path({str(marker)!r}).write_text("took the lock" if held else "refused", encoding="utf-8")\n'
+        'raise SystemExit(0 if held else 1)\n',
+        encoding='utf-8',
+    )
+
+
+def test_a_lost_candidate_is_rebuilt_before_the_update_takes_the_install_lock(handed, lost_candidate, tmp_path,
+                                                                              monkeypatch):
+    """The kit's own request takes the install lock, so the update must not be holding it then."""
+    root = tmp_path / 'python'
+    root.mkdir()
+    marker = tmp_path / 'kit-ran'
+    _write_locking_kit(lost_candidate, marker, root / 'install.lock')
+    monkeypatch.setattr(release_install, 'managed_python_root', lambda: root)
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-old', '0.0.1'))
+
+    assert release_install.run({**handed.request, 'mode': 'update'}) == 0
+
+    assert marker.read_text(encoding='utf-8') == 'took the lock'
+    assert handed.calls == ['build', ('enter', handed.built.name, 'update')]
+
+
+def test_an_uninstall_that_lost_its_runtime_finishes_in_a_new_one_that_nothing_selects(handed, monkeypatch):
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (None, None))
+    handed.request['argv'] = ['--no-color', 'uninstall', '--purge', '--yes']
+
+    assert release_install.update(handed.request) == 0
+
+    assert handed.calls == ['build', ('enter', handed.built.name, '--no-color')]
+    assert handed.arguments == ['--no-color', 'uninstall', '--purge', '--yes']
+    named = Path(handed.request['staging']) / release_install.UNINSTALL_RUNTIME_NAME
+    assert named.read_text(encoding='utf-8') == str(handed.built)

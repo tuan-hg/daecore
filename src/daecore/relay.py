@@ -412,7 +412,7 @@ def runtime_use_record(root, *, read_bytes=None):
                 value = json.loads(stream.read(4097))
     except (ValueError, UnicodeError) as exc:
         raise OSError('runtime use record is unreadable') from exc
-    if (not isinstance(value, dict) or set(value) != {'protocol', 'id', 'control', 'state'}
+    if (not isinstance(value, dict) or not {'protocol', 'id', 'control', 'state'} <= set(value)
             or type(value['protocol']) is not int or value['protocol'] != RUNTIME_USE_PROTOCOL
             or not isinstance(value['id'], str) or len(value['id']) != 32
             or any(character not in '0123456789abcdef' for character in value['id'])
@@ -2042,35 +2042,6 @@ def _names_runtime_entry(target: Path, runtime_root: Path) -> bool:
         return True
 
 
-def _managed_evidence_mtime(home: Path) -> int | None:
-    """Newest surviving managed evidence, or None when ordering is unprovable."""
-    root = home / "runtime"
-    timestamps: list[int] = []
-    root_present = False
-    try:
-        for path in (root, root / "current", home / "update-state.json"):
-            try:
-                stamp = path.lstat().st_mtime_ns
-            except FileNotFoundError:
-                continue
-            timestamps.append(stamp)
-            if path == root:
-                root_present = True
-        try:
-            entries = list(root.iterdir())
-        except FileNotFoundError:
-            if root_present:
-                return None  # a broken directory link or a concurrent removal
-            entries = []
-        timestamps.extend(
-            path.lstat().st_mtime_ns for path in entries
-            if path.name.startswith("daecore-")
-        )
-    except OSError:
-        return None
-    return max(timestamps, default=None)
-
-
 class DaemonRuntimeError(RuntimeError):
     """A managed installation cannot safely select its serving runtime."""
 
@@ -2078,21 +2049,17 @@ class DaemonRuntimeError(RuntimeError):
 class RuntimeSelection:
     """One observation: a managed target, a fresh install, or a refusal."""
 
-    def __init__(
-        self, target: Path | None, managed: bool, problems: tuple[str, ...] = (),
-        evidence_mtime: int | None = None,
-    ):
+    def __init__(self, target: Path | None, managed: bool, problems: tuple[str, ...] = ()):
         self.target = target
         self.managed = managed
         self.problems = problems
-        self.evidence_mtime = evidence_mtime
 
     def require_target(self) -> Path | None:
         """Return the serving target, or None only for an unmanaged install."""
         if self.target is None and self.managed:
             raise DaemonRuntimeError(
-                self.refusal() + ". To repair, restore access to unreadable managed state, "
-                "reinstall the Daecore launcher from a valid package source, then run `daecore update`."
+                self.refusal() + ". To repair, restore access to any unreadable managed state, "
+                "then run `daecore update`."
             )
         return self.target
 
@@ -2215,7 +2182,7 @@ class _RuntimeSelector:
         except OSError as exc:
             self.managed = True
             self.problems.append(f"runtime/daecore-*: directory unreadable ({exception_reason(exc)})")
-            return RuntimeSelection(None, self.managed, tuple(self.problems), _managed_evidence_mtime(self.home))
+            return RuntimeSelection(None, self.managed, tuple(self.problems))
         if not self.managed:
             return RuntimeSelection(None, False)
         for _mtime, _name, target in self._ordered_targets(entries):
@@ -2224,7 +2191,7 @@ class _RuntimeSelector:
                 return RuntimeSelection(target.resolve(), True)
             self.problems.append(f"runtime/{target.name}: {problem}")
         self.problems.append("runtime/daecore-*: no verified eligible candidate")
-        return RuntimeSelection(None, True, tuple(self.problems), _managed_evidence_mtime(self.home))
+        return RuntimeSelection(None, True, tuple(self.problems))
 
 
 def runtime_python(selection: RuntimeSelection) -> Path | None:

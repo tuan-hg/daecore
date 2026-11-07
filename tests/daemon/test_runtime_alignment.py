@@ -111,7 +111,7 @@ def test_refused_selection_cannot_enter_serve(admitted_home, monkeypatch, capsys
         spawning.daemon_interpreter()
     assert capture_spawn_commands() == []
     assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
-    assert 'reinstall' in capsys.readouterr().err
+    assert '`daecore update`' in capsys.readouterr().err
     assert trust.serving_version() is None
 
 

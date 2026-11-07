@@ -14,7 +14,7 @@ def test_provider_install_failure_keeps_the_actionable_pip_detail(monkeypatch):
 
     def fail_install(command, **kwargs):
         assert 'install' in command
-        assert any(argument.startswith('onnxruntime') for argument in command)
+        assert any(argument.endswith('overlay-vulkan.lock') for argument in command)
         return run([
             sys.executable, '-c',
             'import sys; print("No matching distribution found for this interpreter", '

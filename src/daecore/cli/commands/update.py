@@ -1,8 +1,9 @@
 """`daecore update` — one-command version promotion, side-by-side.
 
-This module is the update command's adapter: it reads what should be installed
-(a local source tree or the newest stable release) and what is already current
-through ``daecore.cli.update_currency``, invokes the one owning transition
+This module is the update command's adapter, and it runs inside the release being
+installed. The launcher staged that release and its handover built this runtime, so
+no old code decides anything here. It reads what the handover planned and what is
+already current through ``daecore.cli.update_currency``, invokes the one owning transition
 interface — ``daecore.daemon.activation`` — with the resolved plan, and renders
 its typed outcome. Activation stages and proves the candidate; the candidate's journaled
 update transaction then owns the maintenance fence, daemon stop, the runtime
@@ -15,20 +16,9 @@ Schema and embedder changes run the normal cache-aware ``refresh --all``
 path. ``update`` never chooses ``refresh --all --cold`` because only the operator may request a
 clean-room rebuild that discards reusable work.
 
-Side-by-side, never in place: the update runs FROM the current runtime and
-provisions a fresh ``~/.daecore/runtime/daecore-<version>/`` without touching
-a single file in the running one. Because no busy executable is ever
-overwritten, there is no detached handoff and no platform split — one
-continuous process on Windows and POSIX alike. The first update from a
-tool-only install provisions the side-by-side runtime root; every later
-update installs beside the active runtime.
-
-Self-replacement discipline still holds: this process's in-memory modules are
-the OLD runtime's, so everything that must observe the candidate — model
-preparation before activation, and the post-commit convergence steps (setup,
-drift planning, migrations) — executes as a SUBPROCESS of the candidate
-runtime's executables; nothing trusts in-process imports of daecore code to
-describe the new runtime.
+Side-by-side, never in place: each runtime lives in its own
+``~/.daecore/runtime/daecore-<version>/``, so no file of the running one is
+touched and no busy executable is ever overwritten.
 """
 from __future__ import annotations
 
@@ -36,7 +26,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -44,7 +34,6 @@ from daecore import file_probe, package_build, runtime_use, term
 from daecore.cli import (
     data,
     model_repair,
-    update_build,
     update_currency,
     update_profile,
     update_receipt,
@@ -152,20 +141,17 @@ def _refresh_update_connections(exe: str) -> int:
 
 
 def _runtime_pip_install(artifacts: tuple[str, ...], *, core_identity: str | None = None):
-    """Bind both local wheels to the runtime installer.
+    """Bind both local wheels to the runtime installer, for a runtime built here.
 
-    The installer reads the wheels from a private temporary copy made by the
-    process that owns the shared work group, so no shared file is read from
-    another process and the candidate never carries the copy. uv links every
-    unchanged distribution from its cache and writes console scripts for the
-    candidate interpreter, so an update whose dependencies did not change
-    copies almost nothing; it resolves against uv's index settings.
+    The handover already built this release's runtime. This serves a second one, such
+    as an accelerator flavor beside it. uv links every unchanged distribution from its
+    cache, so an update whose dependencies did not change copies almost nothing.
     """
     def _install(venv_dir: Path, _target_version: str) -> None:
-        from daecore.package_install import install_wheels
+        from daecore.package_install import install_runtime
 
         python = str(_exe(venv_dir, 'python'))
-        install_wheels(python, artifacts)
+        install_runtime(python, wheels=artifacts)
         if core_identity is not None:
             package_build.record_core_identity(venv_dir, core_identity)
     return _install
@@ -221,11 +207,9 @@ def cmd_update(args) -> int:
         if blocked is not None:
             term.step('fail', 'Update recovery', detail=blocked, stream=sys.stderr)
             return exit_codes.FAILED
-        with ExitStack() as build_resources:
-            rc = _cmd_update(
-                args, activate_flow=_activate_flow, update_lock=update_lock,
-                build_resources=build_resources, finish_checking=preflight.close,
-            )
+        rc = _cmd_update(
+            args, activate_flow=_activate_flow, update_lock=update_lock, finish_checking=preflight.close,
+        )
         if rail is not None and not rail.finished:
             rail.finish(
                 'complete' if rc == exit_codes.OK else 'failed',
@@ -274,7 +258,6 @@ class _UpdateResolution:
     plan: update_currency.UpdatePlan
     installed: _InstalledUpdate
     source_hash: str | None
-    adopting_runtime: bool
     execution: update_profile.ExecutionUpdate
     published_version: str | None
     code_current: bool
@@ -313,21 +296,17 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
 
     pin_gpu_reserve_mb(resolve_setting(load_authority('ordinary').raw, 'resources.gpu_reserve_mb'))
     current_rt = runtime.current_target()
-    from _daecore_entry import seed_manager
-
-    adopting_runtime = current_rt is None and seed_manager(plan.venv_root) is not None
-    # The pre-update executable: the active runtime's, or (first adoption) this
-    # pipx venv's. Used only for the currency probe and the GPU-flavor carry-over.
+    # The pre-update executable. Used only for the currency probe and the
+    # GPU-flavor carry-over.
     pre_venv = current_rt if current_rt is not None else plan.venv_root
     daecore_exe_pre = str(_exe(pre_venv, 'daecore'))
 
     reconcile_cwd = str(Path.cwd())
 
     # --- Live currency and runtime checks (before any install). ---
-    # A bare explicit update always polls PyPI when it owns a published runtime;
-    # updates.check controls passive notices only. Local trees use their
-    # exact packaged bytes for install currency and committed Git revision only
-    # for passive awareness.
+    # The launcher staged the newest stable release and this is it. Local trees
+    # use their exact packaged bytes for install currency and committed Git
+    # revision only for passive awareness.
     source_hash = package_build.source_tree_hash(plan.install_spec)
     pre_python = str(_exe(pre_venv, 'python'))
     execution = update_profile.inspect_execution(pre_python, current_rt)
@@ -342,35 +321,14 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
         term.fix_hint('daecore update', stream=sys.stderr)
         return exit_codes.USAGE
 
-    published_poll = None
     published_target_version: str | None = None
     code_current = update_currency.code_current(source_hash, current_rt)
     if source_hash is None:
-        published_poll = release_notices.poll_pypi_latest()
-        if published_poll.error or published_poll.latest_version is None:
-            term.step(
-                'fail',
-                'Could not resolve the latest stable PyPI release',
-                detail=(
-                    f'{published_poll.error or "no stable version returned"}; '
-                    'the active runtime is unchanged'
-                ),
-                stream=sys.stderr,
-            )
-            return exit_codes.FAILED
         active_version = update_currency.installed_version(pre_venv) or plan.current_version
-        published_target_version = published_poll.latest_version
+        published_target_version = plan.version
         if not release_notices.version_is_newer(published_target_version, active_version):
             published_target_version = active_version
         code_current = update_currency.published_code_current(published_target_version, current_rt)
-
-    seed_drift = None
-    try:
-        seed_drift = runtime.detect_seed_drift()
-    except Exception:  # noqa: BLE001 — a seed probe must never wedge update
-        seed_drift = None
-    if seed_drift is not None:
-        code_current = False
 
     runtime_repair_detail: str | None = None
     if code_current:
@@ -420,8 +378,7 @@ def _inspect_update_currency(plan: update_currency.UpdatePlan, args) -> _UpdateR
         intent_pending=intent_pending,
     )
     return _UpdateResolution(
-        plan=plan, installed=installed, source_hash=source_hash,
-        adopting_runtime=adopting_runtime, execution=execution,
+        plan=plan, installed=installed, source_hash=source_hash, execution=execution,
         published_version=published_target_version, code_current=code_current,
         runtime_repair_detail=runtime_repair_detail,
     )
@@ -536,18 +493,40 @@ def _converge_current_update(args, installed: _InstalledUpdate, update_lock, flo
     return exit_codes.OK
 
 
-def _prepare_update(args, resolved: _UpdateResolution, build_resources: ExitStack, flow) -> _PreparedUpdate | int:
-    """Build the candidate while its source wheels remain owned by the command."""
+def _build_tree_wheels(args, plan, source_hash: str):
+    """This tree's wheels, for an installed tree whose update still needs a new runtime, or an exit code.
+
+    The handover builds nothing for a tree already installed, because a current one needs nothing.
+    A repair or an accelerator change beside it does, and only this runtime can tell.
+    """
+    from daecore import exit_codes, package_install, source_build
+    from daecore.daemon.maintenance.events import emit_maintenance_event
+
+    wheel_dir = Path(args.handover).parent / 'wheels'
+    try:
+        wheel_dir.mkdir()
+        built = source_build.build_wheels(
+            Path(plan.install_spec), wheel_dir, uv=package_install.require_uv(sys.executable), python=sys.executable,
+            say=lambda line: term.step('info', line, stream=sys.stdout),
+        )
+    except (OSError, RuntimeError) as exc:
+        term.step('fail', 'Could not build the source tree', detail=str(exc), stream=sys.stderr)
+        return exit_codes.FAILED
+    if package_build.source_tree_hash(plan.install_spec) != source_hash:
+        term.step('fail', 'Source files changed during the build', detail='retry from a stable checkout',
+                  stream=sys.stderr)
+        return exit_codes.FAILED
+    for event in built.events:
+        emit_maintenance_event(**event)
+    return replace(plan, wheels=built.wheels, core_identity=built.core_identity, core_built=built.core_built,
+                   core_binary_identity=built.core_binary_identity)
+
+
+def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate | int:
+    """Name the runtime the handover built, and describe the move to it."""
     from daecore import exit_codes
     from daecore.daemon import activation, release_notices, runtime_install, update_state
 
-    if resolved.adopting_runtime:
-        term.step(
-            'info', 'Preparing managed updates',
-            detail='creating the versioned install directory', stream=sys.stdout,
-        )
-
-    # --- Resolve the target: build the wheel (--source) or PyPI latest. ---
     t_start = time.monotonic()
     if flow is not None:
         # One work row stands for preparing, installing and verifying: it
@@ -555,28 +534,23 @@ def _prepare_update(args, resolved: _UpdateResolution, build_resources: ExitStac
         flow.stage(
             'preflight',
             'Preparing the update',
-            detail='building the local source or selecting the newest stable release',
+            detail='checking the new version before switching',
             settled='New version installed and verified',
         )
-    try:
-        built = build_resources.enter_context(update_build.source_wheels(resolved.plan.install_spec, run=_run))
-        if built is not None and package_build.source_tree_hash(resolved.plan.install_spec) != resolved.source_hash:
-            raise RuntimeError('source files changed during the build; retry from a stable checkout')
-    except RuntimeError as e:
-        term.step(
-            'fail', 'Could not build the update',
-            detail=f'{e}; the current version is unchanged', stream=sys.stderr,
-        )
-        return exit_codes.FAILED
+    plan = resolved.plan
     core: package_build.CompiledCore | None = None
-    if built is not None:
-        artifacts, base_version, core = built
-        candidate_version = base_version
-        # A same-version rebuild of a local tree (changed source, unchanged
-        # version) must still land in a fresh runtime dir rather than no-op on
-        # the version match, so disambiguate the dir by a source-content hash.
-        target_version = f'{base_version}+src{resolved.source_hash}' if resolved.source_hash else base_version
-        pip_install = _runtime_pip_install(artifacts, core_identity=core.identity if core is not None else None)
+    if resolved.source_hash is not None:
+        if not plan.wheels:
+            plan = _build_tree_wheels(args, plan, resolved.source_hash)
+            if isinstance(plan, int):
+                return plan
+        candidate_version = plan.version
+        target_version = plan.runtime_name
+        if plan.core_identity is not None:
+            core = package_build.CompiledCore(
+                plan.core_identity, Path(plan.core_built) if plan.core_built else None, plan.core_binary_identity,
+            )
+        pip_install = _runtime_pip_install(plan.wheels, core_identity=plan.core_identity)
     else:
         if resolved.published_version is None:
             term.step(
@@ -586,13 +560,13 @@ def _prepare_update(args, resolved: _UpdateResolution, build_resources: ExitStac
                 stream=sys.stderr,
             )
             return exit_codes.FAILED
-        target_version = resolved.published_version
+        target_version = plan.runtime_name
         candidate_version = resolved.published_version
         pip_install = None  # the default seam installs daecore==<version>
 
     # What the installer is asked to resolve, fixed BEFORE any flavor suffix is added.
     # The suffix names a directory, never a published distribution.
-    requirement_version = target_version
+    requirement_version = resolved.published_version or target_version
     runtime_root = runtime_install.default_runtime_root()
     if resolved.execution.accelerator_pending or resolved.runtime_repair_pending:
         # A provider switch or same-version runtime repair must land beside the
@@ -646,6 +620,7 @@ def _prepare_update(args, resolved: _UpdateResolution, build_resources: ExitStac
         predecessor_exe=resolved.installed.executable,
         new_update_state=update_state.update_state_payload(candidate_update_state),
         pip_install=pip_install,
+        wheels=plan.wheels,
         explicit_accelerator=False,
     )
     return _PreparedUpdate(
@@ -782,18 +757,8 @@ def _committed_receipt_error(expected_payload, version: str | None, current_runt
     return None
 
 
-def _cmd_update(
-    args, *, activate_flow=None, update_lock, build_resources: ExitStack,
-    finish_checking,
-) -> int:
+def _cmd_update(args, *, activate_flow=None, update_lock, finish_checking) -> int:
     """Explicitly update Daecore side-by-side, then converge host templates.
-
-    Side-by-side, never in place: the update runs FROM the current
-    runtime and provisions a fresh ``~/.daecore/runtime/daecore-<version>/``
-    without touching a single file in the running one, so there is no busy-exe
-    lock to dodge and no detached handoff on any platform. The first update
-    from a tool-only install provisions the side-by-side runtime root; every
-    later update installs beside the active runtime and flips.
 
     Package data migration is part of update completion. The freshly installed
     runtime runs the owning normal rebuild commands and must re-plan cleanly.
@@ -826,6 +791,10 @@ def _cmd_update(
         term.summary('Update request refused', ok=False, stream=sys.stderr)
         return exit_codes.USAGE
 
+    from daecore.daemon.maintenance.events import emit_maintenance_event
+
+    for event in plan.events:
+        emit_maintenance_event(**event)
     resolved = _inspect_update_currency(plan, args)
     if isinstance(resolved, int):
         return resolved
@@ -842,7 +811,7 @@ def _cmd_update(
     if not resolved.activation_required:
         return _converge_current_update(args, resolved.installed, update_lock, flow)
 
-    prepared = _prepare_update(args, resolved, build_resources, flow)
+    prepared = _prepare_update(args, resolved, flow)
     if isinstance(prepared, int):
         return prepared
     from daecore.daemon import activation

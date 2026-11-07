@@ -34,7 +34,7 @@ def _maybe_release_notice(args) -> None:
         return
     try:
         from daecore import term
-        from daecore.daemon.release_notices import claim_human_release_notice
+        from daecore.daemon.release_notices import claim_human_release_notice, notice_command
 
         message = claim_human_release_notice()
         if message:
@@ -42,7 +42,7 @@ def _maybe_release_notice(args) -> None:
                 'Daecore update available',
                 detail=message,
                 action_label='update',
-                action='daecore update',
+                action=notice_command(),
                 stream=sys.stderr,
             )
     except Exception:  # noqa: BLE001 - passive awareness never blocks a command

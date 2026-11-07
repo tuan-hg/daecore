@@ -240,11 +240,10 @@ def _validation_error(
 
 
 def _default_pip_install(venv_dir: Path, target_version: str) -> None:
-    """Install the pinned release with the runtime installer."""
-    from daecore.package_install import install_packages, runtime_executable
+    """Install the pinned release with this release's locked dependencies."""
+    from daecore.package_install import install_runtime, runtime_executable
 
-    python = runtime_executable(venv_dir, 'python')
-    install_packages(str(python), (f'daecore=={target_version}',), compile=True)
+    install_runtime(str(runtime_executable(venv_dir, 'python')), requirement=f'daecore=={target_version}')
 
 
 def remove_runtime_tree(path: Path) -> bool:

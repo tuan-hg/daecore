@@ -51,7 +51,8 @@ def release_preimages(home, directory, *, deadline=None):
     identity = _update_directory_identity(home, directory)
     deadline = time.monotonic() + 2.0 if deadline is None else deadline
     results = []
-    for name in ('preimage', '.preimage-stage'):
+    # A verified reopening also ends any need for the recovery kit.
+    for name in ('preimage', '.preimage-stage', 'kit'):
         path = directory / name
         try:
             info = path.lstat()
@@ -346,7 +347,7 @@ def _update_result_identity(home, directory, *, checkpoint_only=False):
     if not checkpoint_only:
         with os.scandir(directory) as files:
             for count, member in enumerate(files):
-                if count >= 6 or member.name not in {'request.json', 'state.json', 'result.json', 'child-exit.json', 'preimage', '.preimage-stage'}:
+                if count >= 7 or member.name not in {'request.json', 'state.json', 'result.json', 'child-exit.json', 'kit', 'preimage', '.preimage-stage'}:
                     raise _UnownedUpdateReceipt('update receipt contains unowned files; preserved for its owner')
     for name in ('request.json', 'state.json', 'result.json', 'child-exit.json'):
         try:

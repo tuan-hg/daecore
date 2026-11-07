@@ -129,24 +129,6 @@ def test_seed_selection_leaves_handoffs_for_the_package(monkeypatch, entry_value
         _daecore_entry.main()
 
 
-@pytest.mark.parametrize('command', ['daecore', 'daecore-mcp'])
-def test_seed_fallthrough_is_captured_by_the_package_entry(monkeypatch, entry_probe, command):
-    import _daecore_entry
-
-    monkeypatch.setattr(sys, 'argv', [command])
-    monkeypatch.setattr(_daecore_entry, 'select_runtime', lambda _home: _daecore_entry.RuntimeSelection(None, False))
-    if command == 'daecore':
-        from daecore.cli import dispatch
-
-        monkeypatch.setattr(dispatch, '_dispatch', entry_probe())
-    else:
-        from daecore import enablement
-
-        monkeypatch.setattr(enablement, 'sentinel_state_any', entry_probe())
-    with pytest.raises(ReachedBoundary):
-        _daecore_entry.main()
-
-
 @pytest.mark.parametrize('platform', ['nt', 'posix'])
 @pytest.mark.parametrize('command', ['daecore', 'daecore-mcp'])
 def test_seed_redirect_delivers_only_the_commands_handoffs(monkeypatch, entry_values, tmp_path, platform, command):

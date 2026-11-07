@@ -164,6 +164,7 @@ REQUIRED_RUNTIME_FILES = (
     'daecore/_release/python-version',
     'daecore/_release/runtime.lock',
     'daecore/_release/tools.lock',
+    'daecore/_release/handover.lock',
     'daecore/_release/core.lock',
     'daecore/_release/overlay-cuda.lock',
     'daecore/_release/overlay-vulkan.lock',

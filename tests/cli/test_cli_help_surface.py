@@ -22,7 +22,7 @@ def _run_cli(*args: str, env: dict[str, str] | None = None) -> subprocess.Comple
     if env:
         run_env.update(env)
     return subprocess.run(
-        [sys.executable, '-m', 'daecore', *args],
+        [sys.executable, '-m', 'daecore.cli', *args],
         cwd=ROOT,
         env=run_env,
         text=True,

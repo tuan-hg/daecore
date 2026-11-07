@@ -5,11 +5,12 @@ the import overrides that could redirect it to a source checkout removed.
 """
 from __future__ import annotations
 
+import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import file_probe, runtime_use
+from daecore import runtime_use
 from daecore.package_install import runtime_executable as _exe
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import no_window_kwargs
@@ -21,78 +22,45 @@ def venv_root_of(executable: str | Path | None = None) -> Path:
     return exe.parent.parent
 
 
-def resolve_source(source: str | None) -> str:
-    """Resolve an explicit local tree, its recorded predecessor, or PyPI.
-
-    The state record lets a local-only / pipx-installed-from-path daecore run a
-    bare `daecore update` without re-passing --source. ``--source`` is
-    intentionally local-only; published version pins and rollback belong to
-    neither this flag nor this command.
-
-    The registry is not the fallthrough. A runtime installed from an exact
-    local artifact — a custody-verified wheel, an editable checkout — has no
-    recorded source tree either, and resolving it to the published name would
-    silently replace the exact artifact under test with whatever a registry
-    serves. The published path therefore requires positive evidence that an
-    index resolved this installation; without it the update refuses and names
-    the source the operator must supply."""
-    if not source:
-        from daecore.daemon import release_notices, update_state
-        try:
-            state = update_state.read_update_state()
-        except update_state.UpdateStateError as exc:
-            raise ValueError(
-                f'{exc}; remove {update_state.update_state_path()} and rerun '
-                '`daecore update` to use PyPI, or pass '
-                '`--source <local-tree>` to record a local source'
-            ) from exc
-        if state is not None and state.source_kind == 'artifact':
-            raise ValueError('this runtime came from an exact artifact; pass --source <local-tree> to choose an update source')
-        recorded = state.source_path if state is not None and state.source_kind == 'local' else None
-        if recorded and file_probe.path_is_file(Path(recorded) / 'pyproject.toml'):
-            # `cmd_update` renders the recalled tree as a visible info line
-            # after its header — resolution itself stays silent.
-            return str(Path(recorded).resolve())
-        if recorded:
-            raise ValueError(
-                f'recorded local update source is unavailable: {recorded}; '
-                'pass --source <local-tree>'
-            )
-        origin = release_notices.direct_artifact_origin()
-        if origin is not None:
-            raise ValueError(
-                f'this runtime was installed from {origin}, not from a package '
-                'index, so an update cannot resolve a published replacement for '
-                'it; pass --source <local-tree> to update from a source tree, '
-                'or reinstall from the index first'
-            )
-        return 'daecore'
-    src = Path(source).resolve()
-    if not file_probe.path_exists(src / 'pyproject.toml'):
-        raise ValueError(
-            f'--source must name a local source tree with pyproject.toml; '
-            f'{source!r} does not'
-        )
-    return str(src)
-
-
-@dataclass
+@dataclass(frozen=True)
 class UpdatePlan:
+    """What the handover decided before this runtime took over."""
+
     venv_root: Path
     install_spec: str
     current_version: str
+    version: str
+    runtime_name: str
+    wheels: tuple[str, ...] = ()
+    core_identity: str | None = None
+    core_built: str | None = None
+    core_binary_identity: str | None = None
+    events: tuple[dict, ...] = ()
 
 
 def build_plan(args) -> UpdatePlan:
-    venv_root = venv_root_of()
-    install_spec = resolve_source(getattr(args, 'source', None))
+    """Read the plan an update's handover wrote for this runtime."""
+    path = getattr(args, 'handover', None)
+    if not path:
+        raise ValueError('an update starts from the Daecore command: run `daecore update`')
     from daecore import __version__
 
-    return UpdatePlan(
-        venv_root=venv_root,
-        install_spec=install_spec,
-        current_version=__version__,
-    )
+    try:
+        payload = json.loads(Path(path).read_text(encoding='utf-8'))
+        return UpdatePlan(
+            venv_root=venv_root_of(),
+            install_spec=payload['source'] or 'daecore',
+            current_version=__version__,
+            version=payload['version'],
+            runtime_name=payload['runtime_name'],
+            wheels=tuple(payload.get('wheels', ())),
+            core_identity=payload.get('core_identity'),
+            core_built=payload.get('core_built'),
+            core_binary_identity=payload.get('core_binary_identity'),
+            events=tuple(payload.get('events', ())),
+        )
+    except (OSError, KeyError, TypeError) as exc:
+        raise ValueError(f'the update plan could not be read: {exc}') from exc
 
 
 def installed_version(venv_root: Path) -> str | None:
@@ -194,13 +162,10 @@ def published_code_current(
     target_version: str,
     current_rt: Path | None,
 ) -> bool:
-    """True when the active managed runtime is exactly the published target.
+    """True when the active managed runtime reports the published target's version.
 
-    A matching package version in the tool seed is insufficient: the first
-    managed update must still migrate that seed into ``runtime/current``.
-    Requiring both the runtime-directory identity and its out-of-process
-    distribution version also prevents a same-base local ``+src`` runtime from
-    being mistaken for the published artifact.
+    The version comes from the runtime, out of process. A local ``+src`` runtime
+    reports its plain package version, so it counts as current at that version.
     """
     if current_rt is None:
         return False
@@ -233,7 +198,6 @@ __all__ = [
     'installed_version',
     'isolated_runtime_env',
     'published_code_current',
-    'resolve_source',
     'templates_current',
     'update_convergence_env',
     'venv_root_of',

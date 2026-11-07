@@ -7,6 +7,7 @@ the journal states what each decision must leave selected.
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -163,7 +164,34 @@ class Journal:
         )
 
 
-def prepare_request(request, candidate: Path, *, explicit_accelerator: bool = False) -> str:
+def _write_kit(directory: Path, candidate: Path, wheels) -> None:
+    """Keep this release's own files, so it can finish the update whatever else is lost.
+
+    The folder has a staged release's layout. A launcher that cannot fetch anything runs
+    ``kit/daecore/_handover.py``, and so does a later release that finds the candidate gone.
+    """
+    from _daecore_entry import installed_distribution_evidence
+
+    evidence = installed_distribution_evidence(candidate)
+    if evidence is None:
+        raise RuntimeError('the update candidate has no complete package to keep for recovery')
+    package, version, record = evidence
+    kit = directory / 'kit'
+    shutil.copytree(package, kit / 'daecore', ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copy2(package.parent / '_daecore_entry.py', kit)
+    info = kit / f'daecore-{version}.dist-info'
+    info.mkdir()
+    (info / 'RECORD').write_text(record, encoding='utf-8')
+    # An install from wheel files records where it read them, which a rebuild cannot repeat.
+    origin = package.parent / info.name / 'direct_url.json'
+    if file_probe.path_is_file(origin):
+        shutil.copy2(origin, info)
+    for wheel in wheels:
+        (kit / 'wheels').mkdir(exist_ok=True)
+        shutil.copy2(wheel, kit / 'wheels')
+
+
+def prepare_request(request, candidate: Path, *, explicit_accelerator: bool = False, wheels=()) -> str:
     """Publish one immutable handoff while the predecessor owns update.lock."""
     from daecore.daemon import runtime
     from daecore.daemon.identity import installed_payload_sha256, runtime_fingerprint_for_install
@@ -197,6 +225,7 @@ def prepare_request(request, candidate: Path, *, explicit_accelerator: bool = Fa
     }
     update_protocol.validate_request(payload)
     directory.mkdir(parents=True, exist_ok=False)
+    _write_kit(directory, candidate, wheels)
     update_protocol.write_record(directory / "request.json", payload)
     update_protocol.write_record(directory / "state.json", {"schema": PROTOCOL_VERSION, "decision": "forward"})
     update_protocol.write_record(

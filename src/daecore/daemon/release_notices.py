@@ -133,54 +133,6 @@ def poll_pypi_latest(
     return VersionPollResult(latest_version=max(candidates)[1])
 
 
-def direct_artifact_origin(dist_name: str = 'daecore') -> str | None:
-    """Name the exact artifact this distribution came from, or ``None`` when a
-    package index resolved it.
-
-    PEP 610 has the installer record ``direct_url.json`` for a distribution
-    installed from a path, archive, or direct URL and omit it for one an index
-    resolved. Its absence is therefore the only positive evidence that a
-    registry update would replace like with like — and absence has to be
-    established directly, because ``read_text`` reports a file it could not
-    open exactly as it reports one that is not there. Anything short of proven
-    absence is named as a direct artifact: an update that cannot prove index
-    provenance must not assume it.
-    """
-    from importlib.metadata import PackageNotFoundError, distribution
-
-    try:
-        dist = distribution(dist_name)
-        recorded = dist.read_text('direct_url.json')
-    except (PackageNotFoundError, OSError):
-        return 'a source with no installed distribution metadata'
-    if not recorded:
-        metadata_dir = getattr(dist, '_path', None)
-        if metadata_dir is None:
-            return 'a source whose provenance cannot be read'
-        # Absence is proven by listing the metadata directory, not by an
-        # `.exists()` probe: that probe answers False for a directory it
-        # cannot traverse, which would read a locked-down local install
-        # as an index one. A listing that fails proves nothing about
-        # absence, and refuses.
-        try:
-            recorded_names = {
-                entry.name for entry in Path(metadata_dir).iterdir()
-            }
-        except OSError:
-            return 'a source whose provenance cannot be read'
-        if 'direct_url.json' in recorded_names:
-            return 'a local artifact whose recorded origin will not open'
-        return None
-    try:
-        payload = json.loads(recorded)
-    except json.JSONDecodeError:
-        payload = None
-    # Valid JSON that is not an object parses cleanly and has no `url`;
-    # reading it as one would raise out of a refusal path.
-    url = payload.get('url') if isinstance(payload, dict) else None
-    return url if isinstance(url, str) and url else 'an unnamed local artifact'
-
-
 def committed_revision(source_path: str | Path) -> str | None:
     """Return a local source tree's committed Git revision, never dirty bytes."""
     try:
@@ -314,11 +266,26 @@ def refresh_release_notice(
         lock.release()
 
 
+def _update_command(state: update_state.UpdateState | None) -> str:
+    # Plain update takes the newest release, so a local tree has to be named.
+    if state is not None and state.source_kind == 'local':
+        return f'daecore update --source {state.source_path}'
+    return 'daecore update'
+
+
+def notice_command() -> str:
+    """The command that reaches what a notice names."""
+    try:
+        return _update_command(update_state.read_update_state())
+    except update_state.UpdateStateError:
+        return _update_command(None)
+
+
 def _notice_target(state: update_state.UpdateState) -> str | None:
     return state.latest_revision if state.source_kind == 'local' else state.latest_version
 
 
-def _release_notice_text(state: update_state.UpdateState, *, agent: bool) -> str | None:
+def _release_notice_text(state: update_state.UpdateState) -> str | None:
     target = _notice_target(state)
     if target is None:
         return None
@@ -331,12 +298,6 @@ def _release_notice_text(state: update_state.UpdateState, *, agent: bool) -> str
         summary = (
             f'Daecore {target} is available; this runtime is '
             f'{state.installed_version}.'
-        )
-    if agent:
-        return (
-            f'{summary} Inform the operator; do not install it without an '
-            f'explicit request. The update command is `daecore update`. '
-            f'Release notes: {CHANGELOG_URL}'
         )
     return f'{summary} Release notes: {CHANGELOG_URL}'
 
@@ -379,7 +340,7 @@ def claim_human_release_notice(*, now: float | None = None) -> str | None:
             and observed_at - current.human_notified_at < DEFAULT_POLL_INTERVAL_SEC
         ):
             return None
-        message = _release_notice_text(current, agent=False)
+        message = _release_notice_text(current)
         update_state.write_update_state(replace(
             current,
             human_notified_at=observed_at,
@@ -422,8 +383,8 @@ __all__ = [
     'PYPI_JSON_URL',
     'VersionPollResult',
     'claim_human_release_notice',
+    'notice_command',
     'committed_revision',
-    'direct_artifact_origin',
     'poll_pypi_latest',
     'refresh_release_notice',
     'start_release_notice_refresh',

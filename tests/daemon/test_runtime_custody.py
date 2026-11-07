@@ -510,16 +510,25 @@ class SeedLauncherTests:
         assert status.seed_venv == seed
         assert status.current is True
 
-    def test_protocol_mismatch_does_not_claim_a_newer_seed_is_older(self, tmp_path):
+    def test_a_newer_launcher_stays_current_after_a_rollback(self, tmp_path):
         seed = tmp_path / 'seed'
         _entry_module(_site(seed), 3)
         launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
 
         status = runtime.inspect_seed_launcher(launcher_executable=launcher, expected_protocol=2)
 
-        assert status.current is False
-        assert 'does not match required 2' in status.detail
+        assert status.current is True
         assert 'older' not in status.detail
+
+    def test_an_older_launcher_is_reported_for_refresh(self, tmp_path):
+        seed = tmp_path / 'seed'
+        _entry_module(_site(seed), 1)
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        status = runtime.inspect_seed_launcher(launcher_executable=launcher, expected_protocol=2)
+
+        assert status.current is False
+        assert 'older than 2' in status.detail
 
     @pytest.mark.parametrize('separator', [b'', b'\nintervening-content\n'])
     def test_distlib_parser_requires_only_line_endings_before_the_zip(self, tmp_path, separator):
@@ -626,7 +635,7 @@ class ArtifactCurrencyTests:
         current = runtime.artifact_currency(root, home=home)
 
         assert behind.stale == ('launcher',)
-        assert behind.launcher.applicable and 'does not match required 8' in behind.launcher.detail
+        assert behind.launcher.applicable and 'older than 8' in behind.launcher.detail
         assert current.stale == ()
         assert current.launcher.current is True
 

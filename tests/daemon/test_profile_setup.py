@@ -78,7 +78,8 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.setattr(profile, 'load_state_strict', lambda: None)
     monkeypatch.setattr(profile, 'resolve_requested', lambda mode: SimpleNamespace(profile=profile.FLOOR_PROFILE))
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider', lambda *a, **kw: (False, 'needs change'))
-    monkeypatch.setattr(setup, 'capture_packages', lambda *a: SimpleNamespace(version='1.0', origins={'daecore': None}, wheels=()))
+    monkeypatch.setattr(setup, 'capture_packages', lambda *a: SimpleNamespace(
+        version='1.0', origins={'daecore': None}, wheels=('daecore-1.0-py3-none-any.whl',)))
     monkeypatch.setattr(setup.runtime, 'publish_seed_launcher', lambda *a: None)
     def reconcile(*, source):
         assert source == 'setup'
@@ -99,6 +100,8 @@ def test_same_release_uses_transaction_and_reports_recovery(environment, monkeyp
         assert request.candidate_version == prior.installed_version
         assert request.skip_models is False and request.explicit_accelerator is True
         assert request.pip_install is not None
+        # The recovery kit rebuilds a lost candidate from exactly these packages.
+        assert request.wheels == ('daecore-1.0-py3-none-any.whl',)
         selected = update_state.update_state_from_payload(request.new_update_state)
         assert (selected.source_path, selected.source_hash, selected.source_revision) == (
             prior.source_path, prior.source_hash, prior.source_revision)

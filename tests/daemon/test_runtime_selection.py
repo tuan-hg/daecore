@@ -237,7 +237,7 @@ def test_selection_parity(tmp_path, monkeypatch, case):
             assert 'runtime/daecore-' in selection.refusal()
         else:
             assert selection.require_target() == expected
-        observed.append((selection.target, selection.managed, selection.problems, selection.evidence_mtime))
+        observed.append((selection.target, selection.managed, selection.problems))
     assert observed[0] == observed[1]
     if not managed:
         assert runtime.find_repair_target() is None
@@ -316,36 +316,6 @@ def test_runtime_provider_reports_missing_committed_pointer(tmp_path, monkeypatc
     assert observation.verdict is ObservationVerdict.FAIL
     assert observation.reason_code == 'runtime_pointer_broken'
     assert observation.counts['runtime_pointer'] == 0
-
-
-@pytest.mark.parametrize('installed_at,allowed', [(10, False), (20, False), (30, True)])
-@pytest.mark.parametrize('reexec', ['0', '1'])
-def test_only_a_newer_reinstalled_seed_can_recover(
-    tmp_path, monkeypatch, capsys, installed_at, allowed, reexec,
-):
-    seed = tmp_path / 'seed'
-    site = seed / ('Lib/site-packages' if os.name == 'nt' else 'lib/python3.12/site-packages')
-    dist = site / 'daecore-0.2.0.dist-info'
-    dist.mkdir(parents=True)
-    (seed / 'pipx_metadata.json').write_text(json.dumps({'main_package': {'apps': ['daecore']}}), encoding='utf-8')
-    home = tmp_path / 'home'
-    _pointer(home, home / 'runtime/daecore-broken')
-    broken = home / 'runtime/daecore-broken'
-    broken.mkdir()
-    for path in (broken, home / 'runtime', home / 'runtime/current'):
-        os.utime(path, times=(20, 20))
-    os.utime(dist, times=(installed_at, installed_at))
-    monkeypatch.setenv('DAECORE_HOME', str(home))
-    monkeypatch.setenv('DAECORE_REEXEC', reexec)
-    monkeypatch.setattr(sys, 'prefix', str(seed))
-    if allowed:
-        assert run_entry(entry) == ('run', 'cli')
-    else:
-        assert run_entry(entry) == ('refused', 1)
-        assert 'newer than all committed managed evidence' in capsys.readouterr().err
-    # Reinstall recovery belongs to the CLI, never to relay daemon spawn.
-    with pytest.raises(runtime_selection.DaemonRuntimeError, match='repair'):
-        runtime_selection.select_runtime(home).require_target()
 
 
 def test_selected_handoff_does_not_follow_the_running_interpreter_symlink(tmp_path, monkeypatch):
@@ -491,93 +461,7 @@ def test_site_aliases_do_not_duplicate_the_installed_distribution(tmp_path):
     alias = seed / 'lib64/python-alias'
     alias.parent.mkdir()
     _directory_link(alias, package.parent.parent)
-    (seed / 'pipx_metadata.json').write_text(json.dumps({'main_package': {'apps': ['daecore']}}), encoding='utf-8')
-    home = tmp_path / 'home'
-    partial = home / 'runtime/daecore-partial'
-    partial.mkdir(parents=True)
-    _pointer(home, partial)
-    for path in (partial, home / 'runtime', home / 'runtime/current'):
-        os.utime(path, (1, 1))
     for owner in (entry, runtime_selection):
         evidence = owner.installed_distribution_evidence(seed)
         assert evidence is not None
         assert evidence[0] == package
-    # Test the public entry after installed-site discovery, not its private
-    # timestamp helper. A permitted recovery reaches the seed CLI.
-    from unittest.mock import patch
-
-    with patch.object(sys, 'prefix', str(seed)), patch.dict(os.environ, DAECORE_HOME=str(home)), \
-            patch.object(sys, 'argv', ['daecore']), patch('daecore.cli.main', return_value=23):
-        with pytest.raises(SystemExit) as done:
-            entry.main()
-    assert done.value.code == 23
-
-
-@pytest.mark.parametrize('shape', ['entries', 'empty-runtime', 'receipt-only'])
-@pytest.mark.parametrize('newest', ['directory', 'current', 'receipt', 'entry'])
-@pytest.mark.parametrize('installed_at,allowed', [(15, False), (20, False), (30, True)])
-def test_seed_recovery_compares_all_surviving_evidence(
-    tmp_path, monkeypatch, capsys, shape, newest, installed_at, allowed,
-):
-    seed = tmp_path / 'seed'
-    dist = seed / 'Lib/site-packages/daecore-0.2.0.dist-info'
-    dist.mkdir(parents=True)
-    (seed / 'pipx_metadata.json').write_text(json.dumps({'main_package': {'apps': ['daecore']}}), encoding='utf-8')
-    home = tmp_path / 'home'
-    home.mkdir()
-    _receipt(home, home / 'runtime/daecore-gone')
-    evidence = {'receipt': home / 'update-state.json'}
-    if shape != 'receipt-only':
-        _pointer(home, home / 'runtime/daecore-gone')
-        evidence.update(directory=home / 'runtime', current=home / 'runtime/current')
-    if shape == 'entries':
-        partial = home / 'runtime/daecore-retired.gc-tmp'
-        partial.mkdir()
-        evidence['entry'] = partial
-    # Every present source matters, even when no runtime entries remain.
-    latest = evidence.get(newest, evidence['receipt'])
-    for path in evidence.values():
-        os.utime(path, (20, 20) if path == latest else (10, 10))
-    os.utime(dist, (installed_at, installed_at))
-    for owner in (entry, runtime_selection):
-        selection = owner.select_runtime(home)
-        assert selection.managed and selection.target is None
-        assert selection.evidence_mtime == 20_000_000_000
-        with pytest.raises(RuntimeError, match='reinstall'):
-            selection.require_target()
-    monkeypatch.setenv('DAECORE_HOME', str(home))
-    monkeypatch.setattr(sys, 'prefix', str(seed))
-    monkeypatch.setattr(sys, 'argv', ['daecore'])
-    monkeypatch.setattr('daecore.cli.main', lambda: 23)
-    with pytest.raises(SystemExit) as done:
-        entry.main()
-    assert done.value.code == (23 if allowed else 1)
-    if not allowed:
-        assert 'newer than all committed managed evidence' in capsys.readouterr().err
-
-
-def test_seed_recovery_refuses_unreadable_timestamp_evidence(tmp_path, monkeypatch):
-    seed = tmp_path / 'seed'
-    dist = seed / 'Lib/site-packages/daecore-0.2.0.dist-info'
-    dist.mkdir(parents=True)
-    (seed / 'pipx_metadata.json').write_text(json.dumps({'main_package': {'apps': ['daecore']}}), encoding='utf-8')
-    home = tmp_path / 'home'
-    _pointer(home, home / 'runtime/daecore-gone')
-    lstat = Path.lstat
-
-    def denied(path, *args, **kwargs):
-        if path == home / 'runtime/current':
-            raise PermissionError('timestamp denied')
-        return lstat(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, 'lstat', denied)
-    for owner in (entry, runtime_selection):
-        selected = owner.select_runtime(home)
-        assert selected.managed and selected.evidence_mtime is None
-    monkeypatch.setenv('DAECORE_HOME', str(home))
-    monkeypatch.setattr(sys, 'prefix', str(seed))
-    monkeypatch.setattr(sys, 'argv', ['daecore'])
-    monkeypatch.setattr('daecore.cli.main', lambda: pytest.fail('unproven seed ran'))
-    with pytest.raises(SystemExit) as refused:
-        entry.main()
-    assert refused.value.code == 1

@@ -1,5 +1,6 @@
 """Update runtime, source, reconciliation, and currency-input contracts."""
 
+import json
 from argparse import Namespace
 from pathlib import Path
 from unittest import mock
@@ -9,7 +10,7 @@ import pytest
 from daecore import package_build
 from daecore.cli import update_currency, update_reconcile
 from daecore.cli.commands import update as up
-from daecore.daemon import update_ownership, update_state
+from daecore.daemon import update_ownership
 from daecore.subprocesses import no_window_kwargs
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
@@ -21,42 +22,40 @@ class VenvDetectionTests:
         assert update_currency.venv_root_of(exe) == Path("C:/x/pipx/venvs/daecore")
 
 
-class ResolveSourceTests:
-    def test_local_tree_with_pyproject_resolves_absolute(self, tmp_path):
-        (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-        assert update_currency.resolve_source(str(tmp_path)) == str(tmp_path.resolve())
+class HandoverPlanTests:
+    def test_a_plan_says_what_the_handover_built(self, tmp_path):
+        path = tmp_path / 'plan.json'
+        path.write_text(json.dumps({
+            'schema': 1, 'version': '2.0.0', 'runtime_name': '2.0.0+src1', 'source': 'C:/tree', 'wheels': ['a.whl'],
+            'core_identity': 'f' * 64, 'events': [{'kind': 'update.core_reuse', 'disposition': 'cached'}],
+        }), encoding='utf-8')
+        plan = update_currency.build_plan(Namespace(handover=str(path)))
+        assert (plan.version, plan.runtime_name, plan.install_spec) == ('2.0.0', '2.0.0+src1', 'C:/tree')
+        assert plan.wheels == ('a.whl',) and plan.core_identity == 'f' * 64
+        assert plan.events == ({'kind': 'update.core_reuse', 'disposition': 'cached'},)
 
-    def test_published_version_pin_is_not_a_source_tree(self):
-        with pytest.raises(ValueError, match="local source tree"):
-            update_currency.resolve_source("daecore==2.0.0")
+    def test_a_published_plan_names_the_package(self, tmp_path):
+        path = tmp_path / 'plan.json'
+        path.write_text(json.dumps({'schema': 1, 'version': '2.0.0', 'runtime_name': '2.0.0', 'source': None}),
+                        encoding='utf-8')
+        assert update_currency.build_plan(Namespace(handover=str(path))).install_spec == 'daecore'
 
-    def test_local_tree_without_pyproject_rejected(self, tmp_path):
-        with pytest.raises(ValueError):
-            update_currency.resolve_source(str(tmp_path))
+    def test_a_later_field_is_ignored(self, tmp_path):
+        path = tmp_path / 'plan.json'
+        path.write_text(json.dumps({'schema': 9, 'version': '2.0.0', 'runtime_name': '2.0.0', 'source': None,
+                                    'added_later': True}), encoding='utf-8')
+        assert update_currency.build_plan(Namespace(handover=str(path))).version == '2.0.0'
 
-    def test_no_source_reuses_recorded_local_source(self, tmp_path):
-        (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-        state = update_state.UpdateState(
-            source_kind="local",
-            installed_version="1.0.0",
-            runtime_target="C:/runtime",
-            source_path=str(tmp_path),
-            source_hash="a" * 64,
-        )
-        with mock.patch.object(update_state, "read_update_state", return_value=state):
-            assert update_currency.resolve_source(None) == str(tmp_path.resolve())
+    def test_no_plan_points_at_the_command(self):
+        with pytest.raises(ValueError, match='run `daecore update`'):
+            update_currency.build_plan(Namespace(handover=None))
 
-    def test_no_source_refuses_a_missing_recorded_local_tree(self, tmp_path):
-        state = update_state.UpdateState(
-            source_kind="local",
-            installed_version="1.0.0",
-            runtime_target="C:/runtime",
-            source_path=str(tmp_path / "missing"),
-            source_hash="a" * 64,
-        )
-        with mock.patch.object(update_state, "read_update_state", return_value=state):
-            with pytest.raises(ValueError, match="recorded local update source"):
-                update_currency.resolve_source(None)
+    def test_an_unreadable_plan_is_refused(self, tmp_path):
+        with pytest.raises(ValueError, match='could not be read'):
+            update_currency.build_plan(Namespace(handover=str(tmp_path / 'missing.json')))
+        (tmp_path / 'partial.json').write_text('{}', encoding='utf-8')
+        with pytest.raises(ValueError, match='could not be read'):
+            update_currency.build_plan(Namespace(handover=str(tmp_path / 'partial.json')))
 
 
 class ReconcilePlanProbeTests:
@@ -161,18 +160,6 @@ class ReconcilePlanProbeTests:
             side_effect=up.subprocess.TimeoutExpired(cmd='x', timeout=1),
         ):
             assert update_reconcile.remaining_reconcile_rules('C:/runtime/daecore.exe', 'C:/cwd', expected_version='9.9.9') is None
-
-
-def test_update_plan_never_probes_workspace_state(tmp_path, capsys):
-    (tmp_path / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
-    with mock.patch(
-        'daecore.workspace.registry.current_process_scope',
-        side_effect=OSError('registry unreadable'),
-    ) as workspace_probe:
-        plan = update_currency.build_plan(Namespace(source=str(tmp_path)))
-    workspace_probe.assert_not_called()
-    assert plan.install_spec == str(tmp_path.resolve())
-    assert capsys.readouterr().err == ''
 
 
 class SourceHashTests:

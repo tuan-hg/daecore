@@ -184,7 +184,7 @@ def test_add_refuses_global_config_in_both_argument_positions() -> None:
 
     def run(*argv: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, '-m', 'daecore', *argv],
+            [sys.executable, '-m', 'daecore.cli', *argv],
             cwd=Path(__file__).resolve().parents[2],
             env=env,
             text=True,

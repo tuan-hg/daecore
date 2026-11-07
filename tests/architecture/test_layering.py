@@ -74,7 +74,11 @@ ALLOWED: dict[str, set[str]] = {
     # module-level caller declares the dependency below.
     "(root):corpus_pause": {"_atomic_file"},
     # The installer runs uv without a console window and reports its output.
-    "(root):package_install": {"subprocesses"},
+    "(root):package_install": {"subprocesses", "runtime_enrollment"},
+    # A handover builds a runtime through the installer, from a release or a source build.
+    "(root):release_install": {"__version__", "package_build", "package_install", "runtime_enrollment", "source_build"},
+    # A local update's wheels are built before any runtime exists for that code.
+    "(root):source_build": {"_atomic_file", "package_build", "package_install", "subprocesses"},
     # Source-wheel provenance is shared by update and the evaluation freezer.
     "(root):package_build": {"_atomic_file"},
     # The root package exposes version metadata and holds its runtime-use pin.
@@ -106,7 +110,6 @@ ALLOWED: dict[str, set[str]] = {
     # package_install: the update verb resolves runtime executables through
     # the installer's helper at module level (cli/commands/update.py).
     "cli": {
-        "_atomic_file",
         "backup",
         "config",
         "daemon",
@@ -137,6 +140,7 @@ ALLOWED: dict[str, set[str]] = {
     # is projected through assurance using observability evidence.
     "daemon": {
         "package_install",  # Runtime custody resolves portable executable layouts through the installer owner.
+        "runtime_enrollment",  # A managed runtime's process-use record has one owner the installer shares.
         "classifier",  # One managed choice owns install/remove and worker fencing.
         "(root)",  # Serving publishes the package's public version metadata.
         "_atomic_file",

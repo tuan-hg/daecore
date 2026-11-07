@@ -221,6 +221,8 @@ def _wire_versioning_verbs(sub):
         '--source', metavar='PATH',
         help='Install from a local source tree instead of the published package',
     )
+    # The launcher's handover names the plan it wrote; people never type this.
+    update_p.add_argument('--handover', metavar='PLAN', help=argparse.SUPPRESS)
     update_p.add_argument(
         '--no-restart', action='store_true', dest='no_restart',
         help='Leave Daecore stopped after a successful update; by default it '

@@ -15,13 +15,12 @@ from unittest import mock
 
 import pytest
 
-from daecore import package_build
+from daecore import package_build, source_build
 from daecore.cli import update_currency, update_reconcile
 from daecore.cli.commands import update as up
 from daecore.daemon import (
     activation,
     embedding_transition,
-    release_notices,
     runtime,
     runtime_change,
     runtime_switch,
@@ -47,6 +46,14 @@ _OUTCOME_DETAIL = {
     'refused-maintenance': 'lifecycle maintenance is active',
     'refused-state': 'the runtime pointer targets itself',
 }
+
+
+def _plan(version='9.9.9', *, current='9.9.8', source='daecore', **fields):
+    """What a handover leaves for the runtime it built."""
+    return update_currency.UpdatePlan(
+        venv_root=Path('C:/u/pipx/venvs/daecore'), install_spec=source, current_version=current,
+        version=version, runtime_name=version, **fields,
+    )
 
 
 def _outcome(status, **kw):
@@ -106,18 +113,12 @@ class CmdUpdateFlowTests:
                 return_value=(True, ''),
             ),
             mock.patch('daecore.daemon.candidate_checks.validate_runtime_candidate'),
-            mock.patch(
-                'daecore.daemon.release_notices.poll_pypi_latest',
-                return_value=release_notices.VersionPollResult(latest_version='1.0.0'),
-            ),
+            mock.patch.object(update_currency, 'build_plan', return_value=_plan('1.0.0', current='1.0.0')),
             mock.patch.object(update_currency, 'published_code_current', return_value=True),
             mock.patch(
                 'daecore.daemon.runtime.artifact_currency',
                 return_value=artifacts,
             ),
-            # A published-runtime flow is reachable only when an index resolved
-            # this runtime; the test interpreter has no daecore distribution.
-            mock.patch.object(release_notices, 'direct_artifact_origin', return_value=None),
         )
         with contextlib.ExitStack() as stack:
             for patcher in patchers:
@@ -245,11 +246,7 @@ class CmdUpdateFlowTests:
                     side_effect=lambda: promoted_target[0],
                 ))
                 patches.enter_context(mock.patch.object(
-                    up.update_build, 'source_wheels', return_value=contextlib.nullcontext(None),
-                ))
-                patches.enter_context(mock.patch(
-                    'daecore.daemon.release_notices.poll_pypi_latest',
-                    return_value=release_notices.VersionPollResult(latest_version=latest_version),
+                    update_currency, 'build_plan', return_value=_plan(latest_version, current=active_version),
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.inference.hardware.inspect_runtime_identity',
@@ -333,9 +330,9 @@ class CmdUpdateFlowTests:
             order.append('lock')
             return lock if update_lock == '__real__' else update_lock
 
-        def _poll():
+        def _currency(_version, _current):
             order.append('currency')
-            return release_notices.VersionPollResult(latest_version='1.0.0')
+            return True
 
         stderr, stdout = io.StringIO(), io.StringIO()
         with mock.patch.object(
@@ -343,9 +340,7 @@ class CmdUpdateFlowTests:
              mock.patch(
                  'daecore.daemon.update_ownership.acquire_update_lock', side_effect=_acquire,
              ) as acquire, \
-             mock.patch(
-                 'daecore.daemon.release_notices.poll_pypi_latest', side_effect=_poll,
-             ), \
+             mock.patch.object(update_currency, 'published_code_current', side_effect=_currency), \
              mock.patch.object(update_currency, 'templates_current', return_value=True), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch.object(
@@ -451,76 +446,97 @@ class CmdUpdateFlowTests:
         assert request.skip_models
         assert str(request.predecessor_exe).endswith('daecore.exe') or str(request.predecessor_exe).endswith('daecore')
 
-    @pytest.mark.parametrize('activation_fails', [False, True])
-    def test_source_wheels_live_through_activation_and_then_close(self, activation_fails):
-        # A local --source tree builds its wheel exactly once and hands the
-        # transition owner a REAL pip_install closure (not None) — the
-        # `_runtime_pip_install` seam wires up. Distinct from the published
-        # spec below, which passes pip_install=None and lets the owner's own
-        # default seam resolve `daecore==<version>`.
+    def test_a_source_plan_gives_the_transition_its_wheels(self):
+        # The handover built the wheels. The owner gets a REAL pip_install
+        # closure over them for any runtime it adds beside the built one.
+        # Distinct from the published plan below, whose pip_install is None so
+        # the owner's own default seam resolves `daecore==<version>`.
         requests: list = []
-        wheels: list[Path] = []
-        installed: list[Path] = []
+        installed: list = []
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             src = ws / 'src-tree'
-            src.mkdir()
-            (src / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
             package = src / 'src' / 'daecore'
             package.mkdir(parents=True)
+            (src / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
             (package / '__init__.py').write_text('', encoding='utf-8')
+            wheel = str(ws / 'daecore-9.9.9-py3-none-any.whl')
             promoted = [None]
 
-            @contextlib.contextmanager
-            def build_source(_install_spec, *, run):
-                with tempfile.TemporaryDirectory() as build_dir:
-                    wheel = Path(build_dir) / 'daecore-9.9.9-py3-none-any.whl'
-                    wheel.write_bytes(b'candidate wheel')
-                    wheels.append(wheel)
-                    yield (str(wheel),), '9.9.9', None
-
-            def install_wheels(_python, artifacts):
-                for artifact in artifacts:
-                    wheel = Path(artifact)
-                    assert wheel.read_bytes() == b'candidate wheel'
-                    installed.append(wheel)
-
             def activate(request, **kwargs):
-                assert request.pip_install is not None
                 request.pip_install(ws / 'candidate', request.candidate_version)
-                if activation_fails:
-                    requests.append(request)
-                    return _outcome('failed')
                 return _committed_transition(requests, promoted)(request, **kwargs)
 
-            with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
-                 mock.patch(
-                     'daecore.daemon.runtime.current_target',
-                     side_effect=lambda: promoted[0],
-                 ), \
-                 mock.patch(
-                     'daecore.daemon.activation.run_update_transition',
-                     side_effect=activate,
-                 ), \
-                 mock.patch.object(
-                     up.update_build, 'source_wheels',
-                     side_effect=build_source,
-                 ) as build_once, \
-                 mock.patch('daecore.package_install.install_wheels', side_effect=install_wheels), \
-                 mock.patch(
-                     'daecore.inference.hardware.detect_runtime_mode',
-                     return_value='cpu',
-                 ), \
+            with mock.patch.object(update_currency, 'build_plan', return_value=_plan(source=str(src), wheels=(wheel,))), \
+                 mock.patch('daecore.daemon.runtime.current_target', side_effect=lambda: promoted[0]), \
+                 mock.patch('daecore.daemon.activation.run_update_transition', side_effect=activate), \
+                 mock.patch('daecore.package_install.install_runtime',
+                            side_effect=lambda _python, *, wheels: installed.extend(wheels)), \
+                 mock.patch('daecore.inference.hardware.detect_runtime_mode', return_value='cpu'), \
                  mock.patch.object(update_currency, 'installed_version', return_value='9.9.9'), \
                  mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', return_value=0):
                 rc = up.cmd_update(self._args(source=str(src), no_restart=True))
-            assert (rc == 0) == (not activation_fails)
-            build_once.assert_called_once()
+            assert rc == 0
             assert requests[0].pip_install is not None
-            assert installed == wheels and len(wheels) == 1
-            assert not wheels[0].exists(), 'the command releases its wheels after either outcome'
+            assert installed == [wheel]
+
+    def test_an_installed_tree_builds_its_wheels_when_its_update_needs_a_new_runtime(self):
+        # The handover builds nothing for a tree already installed. A repair or an
+        # accelerator change beside it still needs the tree's wheels, so the runtime
+        # builds them into the handover's staging folder before anything installs.
+        requests: list = []
+        installed: list = []
+        builds: list = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            src = ws / 'src-tree'
+            package = src / 'src' / 'daecore'
+            package.mkdir(parents=True)
+            (src / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
+            (package / '__init__.py').write_text('', encoding='utf-8')
+            wheel = str(ws / 'wheels' / 'daecore-9.9.9-py3-none-any.whl')
+            promoted = [None]
+
+            def build(tree, wheel_dir, **_kwargs):
+                builds.append((Path(tree), wheel_dir))
+                return source_build.SourceWheels((wheel,), '9.9.9', None, None, None, ())
+
+            def activate(request, **kwargs):
+                request.pip_install(ws / 'candidate', request.candidate_version)
+                return _committed_transition(requests, promoted)(request, **kwargs)
+
+            with mock.patch.object(update_currency, 'build_plan', return_value=_plan(source=str(src))), \
+                 mock.patch('daecore.source_build.build_wheels', side_effect=build), \
+                 mock.patch('daecore.package_install.require_uv', return_value='uv'), \
+                 mock.patch('daecore.daemon.runtime.current_target', side_effect=lambda: promoted[0]), \
+                 mock.patch('daecore.daemon.activation.run_update_transition', side_effect=activate), \
+                 mock.patch('daecore.package_install.install_runtime',
+                            side_effect=lambda _python, *, wheels: installed.extend(wheels)), \
+                 mock.patch('daecore.inference.hardware.detect_runtime_mode', return_value='cpu'), \
+                 mock.patch.object(update_currency, 'installed_version', return_value='9.9.9'), \
+                 mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
+                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
+                 mock.patch.object(up, '_run', return_value=0):
+                rc = up.cmd_update(self._args(source=str(src), handover=str(ws / 'update-plan.json')))
+            assert rc == 0
+            assert builds == [(src, ws / 'wheels')]
+            assert requests[0].wheels == (wheel,)
+            assert installed == [wheel]
+
+    def test_build_events_from_the_handover_reach_the_event_log(self):
+        events = ({'kind': 'update.core_reuse', 'disposition': 'cached'},
+                  {'kind': 'update.build_component', 'component': 'openssl', 'duration_ms': 12})
+        with mock.patch('daecore.daemon.maintenance.events.emit_maintenance_event') as emit, \
+             mock.patch.object(update_currency, 'build_plan', return_value=_plan(events=events)), \
+             mock.patch('daecore.daemon.runtime.current_target', side_effect=RuntimeError('stop')), \
+             pytest.raises(RuntimeError, match='stop'):
+            up.cmd_update(self._args())
+        assert emit.call_args_list == [
+            mock.call(kind='update.core_reuse', disposition='cached'),
+            mock.call(kind='update.build_component', component='openssl', duration_ms=12),
+        ]
 
     def test_a_core_built_this_run_is_published_only_for_a_selected_runtime_that_records_it(self, subtests):
         # The cache must never serve a core no update has run: a wheel that
@@ -540,10 +556,12 @@ class CmdUpdateFlowTests:
                 self._assert_core_publication(status, recorded=recorded, reused=reused, published=published)
 
     def _assert_core_publication(self, status, *, recorded, reused, published):
-        work = Path('C:/fake/work/source-wheels-' + 'a' * 32)
-        wheel = work / 'payload' / 'daecore_core-9.9.9-cp312-cp312-win_amd64.whl'
-        core = package_build.CompiledCore('f' * 64, wheel, 'b' * 64)
-        built = ((str(work / 'payload' / 'daecore-9.9.9-py3-none-any.whl'), str(wheel)), '9.9.9', core)
+        work = Path('C:/fake/staging/wheels')
+        wheel = work / 'daecore_core-9.9.9-cp312-cp312-win_amd64.whl'
+        built = {
+            'wheels': (str(work / 'daecore-9.9.9-py3-none-any.whl'), str(wheel)), 'core_identity': 'f' * 64,
+            'core_built': str(wheel), 'core_binary_identity': 'b' * 64,
+        }
         promoted = [None]
 
         def transition(request, **_kwargs):
@@ -565,10 +583,9 @@ class CmdUpdateFlowTests:
             package = src / 'src' / 'daecore'
             package.mkdir(parents=True)
             (package / '__init__.py').write_text('', encoding='utf-8')
-            with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
+            with mock.patch.object(update_currency, 'build_plan', return_value=_plan(source=str(src), **built)), \
                  mock.patch('daecore.daemon.runtime.current_target', side_effect=lambda: promoted[0]), \
                  mock.patch('daecore.daemon.activation.run_update_transition', side_effect=transition), \
-                 mock.patch.object(up.update_build, 'source_wheels', return_value=contextlib.nullcontext(built)), \
                  mock.patch.object(package_build, 'store_core_wheel', return_value=None) as store, \
                  mock.patch('daecore.inference.hardware.detect_runtime_mode', return_value='cpu'), \
                  mock.patch.object(update_currency, 'installed_version', return_value='9.9.9'), \
@@ -580,18 +597,14 @@ class CmdUpdateFlowTests:
         assert store.call_args_list == ([mock.call('f' * 64, wheel, binary_identity='b' * 64)] if published else [])
 
     def test_published_spec_never_builds_a_wheel_and_passes_no_pip_install_override(self):
-        # No --source, no recorded source receipt -> the published `daecore`
-        # spec: `source_wheels` is still called (unconditionally) but its
-        # own `os.path.isdir` guard makes it a real no-op (no wheel built, no
-        # subprocess spawned) -- left UNMOCKED here on purpose so that guard is
-        # exercised for real. The owner must get pip_install=None so its OWN
-        # default seam installs `daecore==<version>`.
+        # A published plan names no wheels. The owner must get pip_install=None
+        # so its OWN default seam installs `daecore==<version>`.
         requests: list = []
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             promoted = [None]
 
-            with mock.patch.object(update_currency, 'venv_root_of', return_value=Path('C:/u/pipx/venvs/daecore')), \
+            with mock.patch.object(update_currency, 'build_plan', return_value=_plan()), \
                  mock.patch(
                      'daecore.daemon.runtime.current_target',
                      side_effect=lambda: promoted[0],
@@ -600,8 +613,6 @@ class CmdUpdateFlowTests:
                      'daecore.daemon.activation.run_update_transition',
                      side_effect=_committed_transition(requests, promoted),
                  ), \
-                 mock.patch('daecore.daemon.release_notices.poll_pypi_latest',
-                            return_value=release_notices.VersionPollResult(latest_version='9.9.9')), \
                  mock.patch.object(update_currency, 'published_code_current', return_value=False), \
                  mock.patch('daecore.__version__', '9.9.8'), \
                  mock.patch(
@@ -920,13 +931,9 @@ class CmdUpdateFlowTests:
         assert 'Checking the installed version' not in '\n'.join(visible)
 
     def _assert_bare_published_same_version(self, out):
-        from daecore.daemon import candidate_checks, release_notices, update_ownership
+        from daecore.daemon import candidate_checks, update_ownership
 
-        plan = update_currency.UpdatePlan(
-            venv_root=Path('C:/u/pipx/venvs/daecore'),
-            install_spec='daecore',
-            current_version='1.2.3',
-        )
+        plan = _plan('1.2.3', current='1.2.3')
         active = Path('C:/u/.daecore/runtime/daecore-1.2.3')
         # A recorded profile matching the active runtime: without one, the
         # first update legitimately adopts and records the profile — that is
@@ -944,11 +951,6 @@ class CmdUpdateFlowTests:
         )
         with mock.patch.object(update_currency, 'build_plan', return_value=plan), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=active), \
-             mock.patch.object(
-                 release_notices,
-                 'poll_pypi_latest',
-                 return_value=release_notices.VersionPollResult(latest_version='1.2.3'),
-             ) as poll, \
              mock.patch.object(update_currency, 'installed_version', return_value='1.2.3'), \
              mock.patch(
                  'daecore.inference.hardware.detect_runtime_mode',
@@ -962,7 +964,6 @@ class CmdUpdateFlowTests:
              mock.patch.object(update_currency, 'templates_current', return_value=True), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch.object(runtime_change, 'assurance_intent_pending', return_value=False), \
-             mock.patch('daecore.daemon.runtime.detect_seed_drift', return_value=None), \
              mock.patch.object(update_ownership, 'acquire_update_lock') as update_lock, \
              mock.patch(
                  'daecore.daemon.activation.run_update_transition') as transition, \
@@ -972,7 +973,6 @@ class CmdUpdateFlowTests:
         assert rc == 0
         assert 'Daecore is already up to date' in out.getvalue()
         assert 'Updated' not in out.getvalue()
-        poll.assert_called_once_with()
         update_lock.assert_called_once_with(update_ownership.update_lock_path())
         update_lock.return_value.release.assert_called_once_with()
         transition.assert_not_called()

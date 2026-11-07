@@ -134,7 +134,6 @@ def test_both_spellings_fall_through_identically_without_a_pointer(tmp_path):
 
 
 def test_broken_pointer_refuses_in_both_spellings(tmp_path):
-    # A broken committed installation cannot execute the old seed's CLI.
     home = tmp_path / "home"
     home.mkdir()
     _write_pointer(home, home / "runtime" / "daecore-gone")
@@ -144,7 +143,7 @@ def test_broken_pointer_refuses_in_both_spellings(tmp_path):
     assert console.returncode == module.returncode == 1
     assert console.stdout == module.stdout == ''
     assert console.stderr == module.stderr
-    assert 'reinstall' in console.stderr
+    assert '`daecore update`' in console.stderr
 
 
 def test_unreadable_pointer_refuses_identically(tmp_path):
@@ -159,16 +158,13 @@ def test_unreadable_pointer_refuses_identically(tmp_path):
     assert 'invalid pointer' in console.stderr
 
 
-def test_disabled_posture_is_identical_across_spellings(tmp_path):
-    from daecore import exit_codes
-
+def test_a_fresh_home_asks_for_setup_in_both_spellings(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    (home / "disabled").write_text("{}", encoding="utf-8")
 
     console, module = _run_both(["search", "anything"], home)
 
-    assert console.returncode == exit_codes.DISABLED, console.stderr
-    assert module.returncode == exit_codes.DISABLED, module.stderr
-    assert "disabled" in (console.stderr + console.stdout).lower()
-    assert console.stdout == module.stdout
+    assert console.returncode == module.returncode == 1
+    assert console.stdout == module.stdout == ''
+    assert console.stderr == module.stderr
+    assert '`daecore setup`' in console.stderr

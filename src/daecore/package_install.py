@@ -1,4 +1,8 @@
-"""Install into an explicit runtime with the uv installer every runtime ships."""
+"""Create runtimes and install into them: the one owner of how packages land.
+
+Every path that makes a runtime goes through here, in a handover's small environment as
+well as inside a runtime.
+"""
 from __future__ import annotations
 
 import os
@@ -10,11 +14,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-from daecore import file_probe, runtime_use
+from daecore import file_probe, runtime_enrollment, runtime_use
 from daecore.private_files import control_directory, create_private_directory
 from daecore.relay_support.environment import child_environment
 from daecore.relay_support.spawn_broker import find_executable
 from daecore.subprocesses import failure_output, no_window_kwargs
+
+#: The locked lists this release builds its runtime from.
+RELEASE_LISTS = Path(__file__).with_name('_release')
 
 
 def runtime_executable(venv_root: Path, name: str) -> Path:
@@ -23,11 +30,37 @@ def runtime_executable(venv_root: Path, name: str) -> Path:
     return venv_root / directory / f'{name}{suffix}'
 
 
-def install_wheels(python_executable: str, artifacts) -> None:
-    """Keep private wheel copies alive for the child installer."""
+def install_wheels(python_executable: str, artifacts, *, uv: str | None = None) -> None:
+    """Install exactly these wheels, keeping private copies alive for the child installer."""
     with TemporaryDirectory(prefix='daecore-install-', ignore_cleanup_errors=True) as staging:
         copies = tuple(str(shutil.copy2(artifact, Path(staging) / Path(artifact).name)) for artifact in artifacts)
-        install_packages(python_executable, copies, compile=True)
+        install_packages(python_executable, ('--no-deps', *copies), compile=True, uv=uv)
+
+
+def install_runtime(python_executable: str, *, requirement: str | None = None, wheels=(),
+                    lists: Path = RELEASE_LISTS, uv: str | None = None) -> None:
+    """The one locked install: every dependency by hash, then Daecore itself alone.
+
+    A published release takes the core from its lock and Daecore by ``requirement``. A
+    source build or a kept release passes its own ``wheels``, and a core among them
+    replaces the lock's. A tree with no compiled source builds none and keeps the lock's.
+    """
+    own_core = any(Path(wheel).name.startswith('daecore_core-') for wheel in wheels)
+    locked = ('-r', str(lists / 'runtime.lock'), *(() if own_core else ('-r', str(lists / 'core.lock'))))
+    install_packages(python_executable, ('--require-hashes', *locked), compile=True, uv=uv)
+    if wheels:
+        install_wheels(python_executable, wheels, uv=uv)
+    else:
+        install_packages(python_executable, ('--no-deps', requirement), compile=True, uv=uv)
+
+
+def install_overlay(python_executable: str, mode: str, *, timeout: float | None = None) -> None:
+    """Add one accelerator mode's locked packages to a runtime that holds the base list.
+
+    The base list is already what CPU mode needs.
+    """
+    name = 'runtime.lock' if mode == 'cpu' else f'overlay-{mode}.lock'
+    install_packages(python_executable, ('--require-hashes', '-r', str(RELEASE_LISTS / name)), timeout=timeout)
 
 
 def uv_executable(python_executable: str) -> str | None:
@@ -55,9 +88,10 @@ def require_uv(python_executable: str) -> str:
 
 @contextmanager
 def private_uv_project() -> Iterator[Path]:
-    """An empty project for ``UV_PROJECT``, so uv reads no ``uv.toml`` or
-    ``[tool.uv]`` from whatever folder the command runs in. The operator's
-    user, system and environment settings still apply, without changing cwd."""
+    """An empty folder to run uv from, so it reads no ``uv.toml`` or ``[tool.uv]``
+    from the operator's current folder or the folders above it. User, system and
+    environment settings still apply. Resolution stays explicit on each command,
+    because a ``UV_RESOLUTION`` of ``lowest`` would otherwise pick an older package."""
     with TemporaryDirectory(prefix='daecore-installer-') as directory:
         project = Path(directory)
         (project / 'uv.toml').write_text('', encoding='utf-8')
@@ -68,14 +102,17 @@ def private_uv_project() -> Iterator[Path]:
         yield project
 
 
-def create_runtime(target: Path, *, initialize: Callable[[Path], None] | None = None) -> None:
+def create_runtime(target: Path, *, initialize: Callable[[Path], None] | None = None,
+                   python: str | None = None, uv: str | None = None) -> None:
     """Create a private portable environment with ownership before its first child.
 
     Managed environments require their runtime owner's initializer, called
     under directory custody before uv can fail or start populating the tree.
     The child then holds the enrolled runtime's process pin through exit.
+    ``python`` is the interpreter the runtime runs on, by default this one.
     """
     target = Path(target).absolute()
+    python = python or sys.executable
     if runtime_use.is_managed_runtime_location(target) and initialize is None:
         raise ValueError('managed runtime creation requires its ownership initializer')
     with control_directory(target.parent, create=True, trusted=True):
@@ -87,44 +124,45 @@ def create_runtime(target: Path, *, initialize: Callable[[Path], None] | None = 
                 initialize(target)
             with private_uv_project() as project, TemporaryFile() as transcript:
                 command = [
-                    require_uv(sys.executable), 'venv', '--relocatable', '--allow-existing',
-                    '--no-python-downloads', '--python', sys.executable, str(target),
+                    uv or require_uv(sys.executable), 'venv', '--relocatable', '--allow-existing',
+                    '--no-python-downloads', '--python', python, str(target),
                 ]
                 result = runtime_use.runtime_run(
                     command, stdout=transcript, stderr=subprocess.STDOUT, check=False,
-                    runtime_roots=(target,),
-                    env={**child_environment(), 'UV_PROJECT': str(project), 'UV_VENV_CLEAR': 'false'},
+                    runtime_roots=(target,), cwd=project,
+                    env={**child_environment(), 'UV_VENV_CLEAR': 'false'},
                     **no_window_kwargs(),
                 )
                 if result.returncode:
                     detail = failure_output(transcript)
                     raise RuntimeError(f'runtime creation failed (exit {result.returncode})' +
                                        (f'\n{detail}' if detail else ''))
+            if initialize is not None:
+                runtime_enrollment.install_runtime_hook(target)
 
 
 def install_packages(python_executable: str, requirements: tuple[str, ...], *,
-                     timeout: float | None = None, compile: bool = False) -> None:
+                     timeout: float | None = None, compile: bool = False, uv: str | None = None) -> None:
     """Install into an explicit runtime with uv.
 
     uv links unchanged distributions from its cache, compiles bytecode when
     ``compile`` asks for it, and resolves against its own index settings
-    (``UV_INDEX_URL``, explicit and user/system ``uv.toml``). Workspace
-    discovery is anchored in a private empty project. Local wheels arrive as
-    the caller's private copies, so the installer reads no shared file.
-    Accelerator preparation uses its own shorter bound. An installer failure
-    never retries with different resolution semantics.
+    (``UV_INDEX_URL``, explicit and user/system ``uv.toml``). It runs from a
+    private empty folder and always takes the highest version it may. Local
+    wheels arrive as the caller's private copies, so the installer reads no
+    shared file. Accelerator preparation uses its own shorter bound. An
+    installer failure never retries with different resolution semantics.
     """
     command = [
-        require_uv(python_executable), 'pip', 'install', *(['--compile-bytecode'] if compile else []),
-        '--python', python_executable, *requirements,
+        uv or require_uv(python_executable), 'pip', 'install', '--resolution', 'highest',
+        *(['--compile-bytecode'] if compile else []), '--python', python_executable, *requirements,
     ]
     with private_uv_project() as project, TemporaryFile() as transcript:
-        env = {**child_environment(), 'UV_PROJECT': str(project)}
         try:
             result = runtime_use.runtime_run(
                 command, stdout=transcript, stderr=subprocess.STDOUT,
-                runtime_roots=(Path(python_executable).parent.parent,),
-                timeout=timeout, check=False, env=env, **no_window_kwargs(),
+                runtime_roots=(Path(python_executable).parent.parent,), cwd=project,
+                timeout=timeout, check=False, env=child_environment(), **no_window_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:
             detail = failure_output(transcript)

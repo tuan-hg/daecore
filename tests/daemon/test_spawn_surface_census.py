@@ -98,7 +98,12 @@ def test_process_spawn_site_census_is_exact() -> None:
     """A new process-creation site must be classified before it can ship."""
     # Every child process starts through the runtime-use owner, which holds its
     # runtime through child startup and exit.
-    assert _qualified_popen_sites() == {'src/daecore/runtime_use.py::runtime_popen'}
+    assert _qualified_popen_sites() == {
+        'src/daecore/runtime_use.py::runtime_popen',
+        # The handover runs on a launcher's Python before any runtime exists, so it cannot
+        # reach that owner; test_launcher_interrupts covers how it waits for its next stage.
+        'src/daecore/_handover.py::_wait_for_child',
+    }
     assert _qualified_named_call_sites('runtime_popen') == {
         'src/daecore/relay_support/spawn_tracking.py::tracked_daemon_popen',
         # Synchronous native probes retain admission until confirmed child

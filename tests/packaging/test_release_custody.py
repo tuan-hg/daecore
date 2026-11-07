@@ -54,6 +54,7 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/_release/python-version': b'3.14.8\n',
     'daecore/_release/runtime.lock': b'rich==1\n',
     'daecore/_release/tools.lock': b'uv==1\n',
+    'daecore/_release/handover.lock': b'psutil==1\n',
     'daecore/_release/core.lock': b'daecore-core==1\n',
     'daecore/_release/overlay-cuda.lock': b'onnxruntime-gpu==1\n',
     'daecore/_release/overlay-vulkan.lock': b'onnxruntime-ep-webgpu==1\n',

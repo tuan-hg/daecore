@@ -6,6 +6,24 @@ from pathlib import Path
 from unittest import mock
 
 
+def write_installed_package(target: Path) -> None:
+    """Lay out the files a runtime's installed release holds."""
+    site = (
+        target / "Lib" / "site-packages"
+        if sys.platform == "win32"
+        else target / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    )
+    package = site / "daecore"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "_handover.py").write_text("")
+    (site / "_daecore_entry.py").write_text("")
+    dist = site / "daecore-1.0.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: daecore\nVersion: 1.0.0\n")
+    (dist / "RECORD").write_text("daecore/__init__.py,,\n")
+
+
 def make_runtime_target(home_dir: Path, name: str = "daecore-1.0.0", *, verified: bool = True) -> Path:
     """Materialise a tracked runtime; ordinary fixtures represent verified installs."""
     target = home_dir / "runtime" / name
@@ -18,18 +36,7 @@ def make_runtime_target(home_dir: Path, name: str = "daecore-1.0.0", *, verified
     )
     for program in programs:
         (py_dir / program).write_text("")
-    site = (
-        target / "Lib" / "site-packages"
-        if sys.platform == "win32"
-        else target / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
-    )
-    package = site / "daecore"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("")
-    dist = site / "daecore-1.0.0.dist-info"
-    dist.mkdir()
-    (dist / "METADATA").write_text("Name: daecore\nVersion: 1.0.0\n")
-    (dist / "RECORD").write_text("daecore/__init__.py,,\n")
+    write_installed_package(target)
     from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
 
     enroll_runtime(target)

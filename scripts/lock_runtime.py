@@ -8,6 +8,8 @@ into hashed lists under ``src/daecore/_release``:
 - ``runtime.lock``: every third-party package, for every platform.
 - ``overlay-<mode>.lock``: what one accelerator mode adds, at the base list's versions.
 - ``tools.lock``: the uv that builds the runtime.
+- ``handover.lock``: what the rest of an install imports before a runtime exists. Its
+  entries are copied from ``runtime.lock``, so the two can never name different files.
 - ``core.lock``: the compiled core, which is on no index until release day, so it is
   written from wheels already built, with ``--core-wheels <folder>``.
 
@@ -38,8 +40,11 @@ RELEASE = ROOT / 'src' / 'daecore' / '_release'
 PYTHON_VERSION = RELEASE / 'python-version'
 RUNTIME_LOCK = RELEASE / 'runtime.lock'
 TOOLS_LOCK = RELEASE / 'tools.lock'
+HANDOVER_LOCK = RELEASE / 'handover.lock'
 CORE_LOCK = RELEASE / 'core.lock'
 CORE = 'daecore-core'
+#: Third-party packages ``release_install`` and what it imports need; pywin32 on Windows only.
+HANDOVER_PACKAGES = ('packaging', 'psutil', 'pywin32')
 #: One wheel per supported platform, by what its filename's platform tag starts with.
 CORE_PLATFORMS = ('manylinux', 'win_amd64', 'macosx')
 #: A supported platform's uv name, and the lists it installs beyond the base two.
@@ -90,6 +95,16 @@ def locked_versions(text: str) -> dict[str, str]:
     return {normalized(name): version for name, version in _REQUIREMENT.findall(text)}
 
 
+def handover_list(runtime: str) -> str:
+    """``handover.lock``: the entries for its packages, exactly as ``runtime`` has them."""
+    entries = re.split(r'\n(?=\S)', runtime.rstrip('\n'))
+    chosen = [entry for entry in entries if requirement_name(entry) in HANDOVER_PACKAGES]
+    missing = set(HANDOVER_PACKAGES) - {requirement_name(entry) for entry in chosen}
+    if missing:
+        raise LockError(f'the runtime list must carry {", ".join(sorted(missing))}')
+    return '\n'.join(chosen) + '\n'
+
+
 def _compile(inputs: list[str], *, python_version: str, constraints: Path | None = None) -> str:
     """One ``uv pip compile`` of ``inputs``, as plain text with no machine-specific header."""
     with tempfile.TemporaryDirectory(prefix='daecore-lock-') as directory:
@@ -125,6 +140,7 @@ def compiled_lists(python_version: str) -> dict[Path, str]:
     lists = {
         RUNTIME_LOCK: runtime,
         TOOLS_LOCK: _compile([f'uv=={pinned["uv"]}'], python_version=python_version),
+        HANDOVER_LOCK: handover_list(runtime),
     }
     with tempfile.TemporaryDirectory(prefix='daecore-lock-') as directory:
         for mode, requirements in overlay_requirements().items():
@@ -225,8 +241,11 @@ def main(argv: list[str] | None = None) -> int:
             _write(CORE_LOCK, core_lock_text(wheels, requirement, require_all_platforms=args.require_all_platforms))
             return 0
         if args.check:
-            problems = problems_with_lock(RUNTIME_LOCK.read_text(encoding='utf-8'), runtime_group())
+            runtime = RUNTIME_LOCK.read_text(encoding='utf-8')
+            problems = problems_with_lock(runtime, runtime_group())
             problems += core_lock_problems(CORE_LOCK.read_text(encoding='utf-8'), requirement, require_hashes=False)
+            if HANDOVER_LOCK.read_text(encoding='utf-8') != handover_list(runtime):
+                problems.append('handover.lock no longer matches runtime.lock')
             for problem in problems:
                 print(problem, file=sys.stderr)
             return 1 if problems else 0

@@ -159,7 +159,7 @@ def test_installer_resolution(tmp_path, monkeypatch, location):
     assert package_install.uv_executable(str(target)) == expected
 
 
-def test_accelerator_install_uses_target_cache_and_preserves_overlay_order(monkeypatch):
+def test_accelerator_install_adds_only_its_locked_overlay(monkeypatch):
     uv = '/tools/uv'
     calls = []
     monkeypatch.setattr(package_install, 'uv_executable', lambda _: uv)
@@ -173,8 +173,10 @@ def test_accelerator_install_uses_target_cache_and_preserves_overlay_order(monke
 
     monkeypatch.setattr(package_install.subprocess, 'run', run)
     accelerator.ensure_runtime_provider(accelerator.runtime_install_plan('cuda'), python_executable='/target/python')
-    prefix = [uv, 'pip', 'install', '--python', '/target/python']
-    assert calls == [[*prefix, requirement] for requirement in accelerator.runtime_install_plan('cuda').install_requirements]
+    assert calls == [[
+        uv, 'pip', 'install', '--resolution', 'highest', '--python', '/target/python', '--require-hashes',
+        '-r', str(package_install.RELEASE_LISTS / 'overlay-cuda.lock'),
+    ]], 'the runtime holds the base list, so the overlay lands over it'
 
 
 @pytest.mark.parametrize('failure', ['exit', 'timeout'])
@@ -205,10 +207,12 @@ def test_published_updates_use_the_shared_installer(monkeypatch, tmp_path):
         create_venv=lambda path: path.mkdir(), validate=lambda path: None,
     )
     assert result.status == "staged"
-    (python, requirements), options = calls[0]
-    assert Path(python).parent.parent == tmp_path / 'runtime' / "daecore-0.2.0"
-    assert requirements == ('daecore==0.2.0',)
-    assert options == {'compile': True}, 'published installs use the installer source installs use'
+    assert [Path(args[0]).parent.parent for args, _options in calls] == [tmp_path / 'runtime' / "daecore-0.2.0"] * 2
+    assert calls[0][0][1] == ('--require-hashes', '-r', str(package_install.RELEASE_LISTS / 'runtime.lock'),
+                              '-r', str(package_install.RELEASE_LISTS / 'core.lock'))
+    assert calls[1][0][1] == ('--no-deps', 'daecore==0.2.0')
+    assert all(options == {'compile': True, 'uv': None} for _args, options in calls), \
+        'published installs use the installer source installs use'
 
 
 @pytest.mark.parametrize('explicit', [False, True])
@@ -226,7 +230,7 @@ def test_real_uv_ignores_workspace_configuration_and_keeps_explicit_policy(tmp_p
     monkeypatch.delenv('UV_NO_CONFIG', raising=False)
     monkeypatch.delenv('UV_CONFIG_FILE', raising=False)
     if explicit:
-        monkeypatch.setenv('UV_CONFIG_FILE', 'uv.toml')
+        monkeypatch.setenv('UV_CONFIG_FILE', str(workspace / 'uv.toml'))
     real_run = subprocess.run
 
     def dry_run(command, **kwargs):
@@ -275,7 +279,7 @@ def test_real_uv_keeps_operator_configuration_while_isolating_the_workspace(tmp_
         package_install.install_packages(sys.executable, (name + '==0.0.0',))
     if level == 'environment':
         monkeypatch.setenv('UV_NO_INDEX', '1')
-        monkeypatch.setenv('UV_FIND_LINKS', 'wheels')
+        monkeypatch.setenv('UV_FIND_LINKS', str(wheels))
     else:
         policy = (user if level == 'user' else system) / 'uv/uv.toml'
         policy.parent.mkdir(parents=True)

@@ -50,7 +50,7 @@ def test_broken_managed_installation_is_a_controlled_startup_failure(tmp_path, m
     output = capsys.readouterr()
     assert 'No intact managed runtime' not in output.out
     assert output.err.count('No intact managed runtime') == 1
-    assert 'reinstall' in output.err
+    assert '`daecore update`' in output.err
     assert 'Traceback' not in output.err
     assert 'after retries' not in output.err
 

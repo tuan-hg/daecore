@@ -53,7 +53,7 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan, verify_runtime_provider
     from daecore.operation_files import WorkArea
-    from daecore.package_install import install_wheels, runtime_executable
+    from daecore.package_install import install_runtime, runtime_executable
     from daecore.paths import home
 
     blocked = update_transaction.unresolved_recovery(lock)
@@ -104,7 +104,7 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
         core_identity = package_build.installed_core_identity(predecessor)
 
         def install(candidate, _version):
-            install_wheels(str(runtime_executable(candidate, 'python')), snapshot.wheels)
+            install_runtime(str(runtime_executable(candidate, 'python')), wheels=snapshot.wheels)
             snapshot.verify_and_restore_origins(candidate)
             if core_identity is not None:
                 package_build.record_core_identity(candidate, core_identity)
@@ -116,7 +116,7 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
             restart_daemon=sentinel_state(scope='user') == 'enabled',
             predecessor_exe=str(runtime_executable(predecessor, 'daecore')),
             new_update_state=update_state.update_state_payload(next_state),
-            pip_install=install, explicit_accelerator=True,
+            pip_install=install, explicit_accelerator=True, wheels=snapshot.wheels,
         )
         flow.stage('apply', f'Preparing {resolution.profile.label}', detail=f'keeping Daecore {snapshot.version}')
 

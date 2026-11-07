@@ -237,36 +237,15 @@ def test_reexec_flag_cannot_bypass_managed_selection(tmp_path, monkeypatch):
     assert run_entry(_daecore_entry) == ("exec", entry_python(target))
 
 
-def test_main_falls_through_when_no_pointer_exists(tmp_path, monkeypatch):
-    """A fresh installation has no committed managed evidence and runs its CLI."""
-    monkeypatch.delenv("DAECORE_REEXEC", raising=False)
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    # No runtime/current written at all.
-
-    with mock.patch("daecore.cli.main", return_value=0) as fallthrough, \
-         mock.patch("subprocess.run") as run_mock, \
-         mock.patch("os.execve") as execve_mock, \
+@pytest.mark.parametrize('command', ['daecore', 'daecore-mcp'])
+def test_a_fresh_home_runs_nothing_and_asks_for_setup(tmp_path, monkeypatch, capsys, command):
+    """The launcher holds no Daecore to fall back on, so it never imports the package."""
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(sys, 'argv', [command, 'status'])
+    with mock.patch('subprocess.run') as spawn, mock.patch('os.execve') as execve, \
          pytest.raises(SystemExit) as stopped:
         _daecore_entry.main()
-
-    assert stopped.value.code == 0
-
-    fallthrough.assert_called_once()
-    run_mock.assert_not_called()
-    execve_mock.assert_not_called()
-
-
-@pytest.mark.parametrize("redirected", [False, True])
-def test_mcp_falls_through_to_its_launcher_without_importing_the_cli(
-    tmp_path, monkeypatch, redirected,
-):
-    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    monkeypatch.setenv("DAECORE_REEXEC", "1" if redirected else "0")
-    monkeypatch.setattr(sys, "argv", ["daecore-mcp.exe"])
-    with mock.patch("daecore.scripts.mcp_launcher.main") as mcp, \
-         mock.patch("daecore.cli.main") as cli, \
-         mock.patch("subprocess.run") as spawn:
-        _daecore_entry.main()
-    mcp.assert_called_once_with()
-    cli.assert_not_called()
+    assert stopped.value.code == 1
+    assert '`daecore setup`' in capsys.readouterr().err
     spawn.assert_not_called()
+    execve.assert_not_called()

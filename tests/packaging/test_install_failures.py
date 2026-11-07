@@ -21,7 +21,9 @@ def test_full_runtime_install_uses_uv_and_has_no_accelerator_deadline(monkeypatc
 
     monkeypatch.setattr(package_install.subprocess, 'run', run)
     package_install.install_packages('/target/python', ('daecore==0.2.0',))
-    assert commands == [['/available/uv', 'pip', 'install', '--python', '/target/python', 'daecore==0.2.0']]
+    assert commands == [[
+        '/available/uv', 'pip', 'install', '--resolution', 'highest', '--python', '/target/python', 'daecore==0.2.0',
+    ]]
 
 
 def test_failed_steps_keep_distinct_complete_logs(tmp_path, monkeypatch, capsys):

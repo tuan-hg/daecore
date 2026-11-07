@@ -532,15 +532,17 @@ def inspect_seed_launcher(
         )
     entry = _entry_module_path(seed, require_existing=True)
     protocol = _entry_protocol(entry) if entry is not None else None
-    current = wrapper_current and protocol == expected
+    # A newer launcher stays current across a rollback, and an older one keeps
+    # working until the next update refreshes it. Neither is ever refused.
+    current = wrapper_current and protocol is not None and protocol >= expected
     if not wrapper_current:
         detail = 'console wrapper does not target _daecore_entry'
     elif entry is None:
         detail = f'launcher entry module is missing from {seed}'
     elif protocol is None:
         detail = f'launcher protocol is unreadable at {entry}'
-    elif protocol != expected:
-        detail = f'launcher protocol {protocol} does not match required {expected}'
+    elif protocol < expected:
+        detail = f'launcher protocol {protocol} is older than {expected}; the next update refreshes it'
     else:
         detail = f'launcher protocol {protocol} is current'
     return SeedLauncherStatus(
