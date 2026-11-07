@@ -27,6 +27,7 @@ import ast
 import hashlib
 import os
 import shlex
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -550,6 +551,39 @@ def inspect_seed_launcher(
     )
 
 
+_RUN_LAUNCHER = (
+    "import importlib.util, sys; "
+    "spec = importlib.util.spec_from_file_location('_daecore_entry', sys.argv[1]); "
+    "entry = importlib.util.module_from_spec(spec); "
+    "sys.modules['_daecore_entry'] = entry; "
+    "spec.loader.exec_module(entry); "
+    "sys.argv = ['daecore', '--version']; "
+    "entry.main()"
+)
+
+
+def check_launcher(source: Path, python: Path) -> None:
+    """Compile and run a launcher on the Python it will live on, or refuse it.
+
+    A launcher stays on whichever Python it was installed with, which can be older
+    than any the release was tested on, so nothing else can vouch for it there.
+    """
+    from daecore.relay_support.environment import child_environment
+    from daecore.subprocesses import no_window_kwargs
+
+    try:
+        done = subprocess.run(
+            [str(python), '-I', '-B', '-c', _RUN_LAUNCHER, str(source)], capture_output=True, text=True,
+            errors='replace', timeout=60, env=child_environment(), **no_window_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeCustodyError(f'the new launcher could not be tried on {python}: {exc}') from exc
+    if done.returncode != 0:
+        raise RuntimeCustodyError(
+            f'the new launcher failed on {python}, so the old one stays: {done.stderr.strip()[-500:]}'
+        )
+
+
 def refresh_seed_launcher(
     target_runtime: Path,
     *,
@@ -561,7 +595,8 @@ def refresh_seed_launcher(
     optional dependencies are not a second runtime contract; only the tiny
     stdlib entry module and generated console wrapper must stay compatible.
     Inspection is read-only; ``Authority.HOST_INTEGRATION`` / ``Effect.MUTATE``
-    is required immediately before the copy.
+    is required immediately before the copy, which only follows a run of the new
+    module on the seed's own Python. A newer launcher stays where it is.
     """
     source = _entry_module_path(target_runtime, require_existing=True)
     if source is None:
@@ -582,6 +617,8 @@ def refresh_seed_launcher(
             f'{before.detail}; the stable console wrapper does not target '
             '_daecore_entry — reinstall the tool launcher once'
         )
+    if before.protocol_version is not None and before.protocol_version > expected:
+        return before
     destination = _entry_module_path(before.seed_venv, require_existing=False)
     if destination is None:
         raise RuntimeCustodyError(
@@ -589,7 +626,9 @@ def refresh_seed_launcher(
         )
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
+    from daecore.package_install import runtime_executable
 
+    check_launcher(source, runtime_executable(before.seed_venv, 'python'))
     require_operation_authority(Authority.HOST_INTEGRATION, Effect.MUTATE)
     if not atomic_copy_file(source, destination):
         raise RuntimeCustodyError(

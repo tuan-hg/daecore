@@ -42,7 +42,7 @@ def _runtime_with_relay(root: Path, relay_body: bytes, layout: str = 'nt') -> Pa
 
 def _entry_module(site: Path, protocol: int) -> Path:
     entry = site / '_daecore_entry.py'
-    entry.write_text(f'LAUNCHER_PROTOCOL_VERSION = {protocol}\n', encoding='utf-8')
+    entry.write_text(f'LAUNCHER_PROTOCOL_VERSION = {protocol}\ndef main():\n    pass\n', encoding='utf-8')
     return entry
 
 
@@ -310,6 +310,12 @@ class SelectedRelayPublicationTests:
 
 
 class SeedLauncherTests:
+    @pytest.fixture(autouse=True)
+    def launcher_runs_here(self, monkeypatch):
+        """The seeds here hold no Python of their own, so this process's stands in."""
+        python = Path(sys.executable)
+        monkeypatch.setattr('daecore.package_install.runtime_executable', lambda _venv, _name: python)
+
     @pytest.mark.parametrize("protocol", [0, -1, True])
     def test_invalid_target_protocol_never_replaces_the_seed(self, tmp_path, protocol):
         seed, target = tmp_path / 'seed', tmp_path / 'target'
@@ -322,6 +328,46 @@ class SeedLauncherTests:
             runtime.refresh_seed_launcher(target, launcher_executable=launcher)
 
         assert seed_entry.read_bytes() == original
+
+    @pytest.mark.parametrize('body', [
+        'break\n', 'def main():\n    raise SystemExit(3)\n', 'import no_such_module\n',
+    ], ids=['does-not-compile', 'fails-when-run', 'imports-what-the-launcher-lacks'])
+    def test_a_launcher_that_fails_on_its_own_python_leaves_the_old_one(self, tmp_path, body):
+        seed = tmp_path / 'seed'
+        target = tmp_path / 'runtime' / 'daecore-2'
+        seed_entry = _entry_module(_site(seed), 1)
+        original = seed_entry.read_bytes()
+        target_entry = _entry_module(_site(target), 2)
+        target_entry.write_text(target_entry.read_text(encoding='utf-8') + body, encoding='utf-8')
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        with pytest.raises(runtime.RuntimeCustodyError, match='the old one stays'):
+            runtime.refresh_seed_launcher(target, launcher_executable=launcher)
+
+        assert seed_entry.read_bytes() == original
+
+    def test_a_newer_launcher_stays_when_an_older_runtime_is_published(self, tmp_path):
+        seed = tmp_path / 'seed'
+        target = tmp_path / 'runtime' / 'daecore-2'
+        seed_entry = _entry_module(_site(seed), 3)
+        original = seed_entry.read_bytes()
+        _entry_module(_site(target), 2)
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        result = runtime.refresh_seed_launcher(target, launcher_executable=launcher)
+
+        assert result.current is True
+        assert seed_entry.read_bytes() == original
+
+    def test_an_older_launcher_is_reported_and_never_refused(self, tmp_path):
+        seed = tmp_path / 'seed'
+        _entry_module(_site(seed), 1)
+        launcher = _console_wrapper(tmp_path / 'daecore.exe', seed)
+
+        status = runtime.inspect_seed_launcher(launcher_executable=launcher, expected_protocol=2)
+
+        assert status.current is False
+        assert 'the next update refreshes it' in status.detail
 
     def test_refresh_copies_and_verifies_only_the_entry_module(self, tmp_path):
         seed = tmp_path / 'seed'
@@ -351,7 +397,7 @@ class SeedLauncherTests:
         with pytest.raises(RuntimeError, match='does not target _daecore_entry'):
             runtime.refresh_seed_launcher(target, launcher_executable=launcher)
 
-        assert seed_entry.read_text(encoding='utf-8') == 'LAUNCHER_PROTOCOL_VERSION = 1\n'
+        assert seed_entry.read_text(encoding='utf-8').startswith('LAUNCHER_PROTOCOL_VERSION = 1')
 
     def test_publish_refreshes_the_target_protocol_even_when_the_seed_is_current(
         self, tmp_path, monkeypatch,
