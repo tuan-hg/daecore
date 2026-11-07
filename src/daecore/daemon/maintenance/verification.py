@@ -19,9 +19,12 @@ class MaintenanceVerificationError(RuntimeError):
 
 def installation_identity_sha256(identity: InstallationIdentity) -> str:
     """Hash stable identity fields while excluding the observation time."""
-    fields = identity.as_dict()
-    fields.pop("captured_at")
-    return hashlib.sha256(_canonical_bytes(fields)).hexdigest()
+    return identity_fields_sha256(identity.as_dict())
+
+
+def identity_fields_sha256(identity: Mapping[str, Any]) -> str:
+    """Hash a stored identity's stable fields, whichever release added them."""
+    return hashlib.sha256(_canonical_bytes({k: v for k, v in identity.items() if k != "captured_at"})).hexdigest()
 
 
 def operation_evidence_sha256(fields: Mapping[str, Any]) -> str:
@@ -132,6 +135,7 @@ def verify_reopen_state(
 __all__ = [
     "MaintenanceVerification",
     "MaintenanceVerificationError",
+    "identity_fields_sha256",
     "installation_identity_sha256",
     "operation_evidence_sha256",
     "verify_reopen_state",

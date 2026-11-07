@@ -782,6 +782,17 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
 }
 
 
+# What a running daemon reads of a pause a later release may have started. Each release keeps writing
+# these fields with these meanings, because a daemon cannot be updated before it is paused.
+RUNNING_DAEMON_PAUSE_FIELDS: dict[str, tuple[str, ...]] = {
+    'intent': ('operation', 'correlation_id', 'intent_hash'),
+    'manifest': (
+        'operation_id', 'operation_type', 'manifest_hash', 'intent_hash', 'intent_correlation_id', 'phase',
+        'recovery_lineage', 'original_owner_pid', 'original_owner_start_identity', 'frozen_identity',
+    ),
+}
+
+
 ALLOWED_DISPOSITIONS = frozenset({
     'assurance-maintenance',
     'backup-custody',

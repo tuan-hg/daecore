@@ -93,6 +93,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.maintenance.identity',
         'daecore.daemon.maintenance.intent',
         'daecore.daemon.maintenance.manifest',
+        'daecore.daemon.maintenance.pause_fields',
         'daecore.daemon.maintenance.records',
         'daecore.daemon.maintenance.status',
         'daecore.daemon.maintenance.verification',

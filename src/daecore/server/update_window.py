@@ -14,10 +14,9 @@ import time
 from daecore import exception_text
 from daecore._exclusive_lock import LockFault
 from daecore.daemon import drain, quiescence
-from daecore.daemon.maintenance.intent import read_maintenance_intent
-from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+from daecore.daemon.maintenance.pause_fields import read_intent_fields, read_manifest_fields
 from daecore.daemon.maintenance.records import MaintenancePhase
-from daecore.daemon.maintenance.verification import installation_identity_sha256
+from daecore.daemon.maintenance.verification import identity_fields_sha256
 from daecore.lifecycle_gate import LifecycleMode, read_lifecycle_decision
 from daecore.memory.forget import unresolved_forget_requests
 from daecore.operations.frozen_read import FrozenReadCapability, FrozenReadRefused
@@ -45,13 +44,13 @@ class UpdateReadWindow:
                 self._quiesced_operation = (manifest.operation_id, intent.intent_hash, intent.correlation_id)
 
     def _owner(self, binding):
-        intent, manifest = read_maintenance_intent(), read_maintenance_manifest()
+        intent, manifest = read_intent_fields(), read_manifest_fields()
         owner = read_lifecycle_decision()
         if owner.fault is not None:
             raise owner.fault  # A lease that could not be checked proves nothing; the operator repairs it.
         if (intent is None or manifest is None
                 or manifest.operation_type != INTERNAL_OPERATION_TYPES['runtime-update']
-                or manifest.phase is not MaintenancePhase.FENCED or manifest.recovery_lineage
+                or manifest.phase != MaintenancePhase.FENCED or manifest.recovery_lineage
                 or manifest.frozen_identity is None
                 or binding != {
                     'operation_id': manifest.operation_id,
@@ -148,8 +147,8 @@ class UpdateReadWindow:
             self._capability = FrozenReadCapability.negotiate(
                 {protocol.UPDATE_WINDOW_CAPABILITY: protocol.UPDATE_WINDOW_VERSION},
                 operation_id=manifest.operation_id,
-                snapshot_sha256=installation_identity_sha256(manifest.frozen_identity),
-                frozen_at=protocol.parse_time(manifest.frozen_identity.captured_at),
+                snapshot_sha256=identity_fields_sha256(manifest.frozen_identity),
+                frozen_at=protocol.parse_time(manifest.frozen_identity['captured_at']),
                 forget_at=forget_at, retry_after_sec=payload['retry_after_sec'])
             if self._capability is None:
                 return self._answer('closed'), 200

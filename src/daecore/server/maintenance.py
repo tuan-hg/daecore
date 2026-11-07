@@ -84,14 +84,9 @@ def _quiesce_for_maintenance_unlocked(
 ) -> tuple[dict, int]:
     """Close admission and prove daemon background mutation is quiescent."""
     from daecore.daemon.drain import DrainState, get_controller
-    from daecore.daemon.maintenance.intent import (
-        MaintenanceIntentIntegrityError,
-        read_maintenance_intent,
-    )
-    from daecore.daemon.maintenance.manifest import (
-        MaintenanceManifestIntegrityError,
-        read_maintenance_manifest,
-    )
+    from daecore.daemon.maintenance.intent import MaintenanceIntentIntegrityError
+    from daecore.daemon.maintenance.manifest import MaintenanceManifestIntegrityError
+    from daecore.daemon.maintenance.pause_fields import read_intent_fields, read_manifest_fields
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.daemon.quiescence import get_quiescence_controller
 
@@ -103,7 +98,7 @@ def _quiesce_for_maintenance_unlocked(
     expected_hash = payload.get('intent_hash')
     expected_correlation = payload.get('correlation_id')
     try:
-        intent = read_maintenance_intent()
+        intent = read_intent_fields()
     except MaintenanceIntentIntegrityError as exc:
         return ({
             'quiesced': False,
@@ -116,7 +111,7 @@ def _quiesce_for_maintenance_unlocked(
             'error': 'maintenance intent is missing',
         }, 409)
     try:
-        manifest = read_maintenance_manifest()
+        manifest = read_manifest_fields()
     except MaintenanceManifestIntegrityError as exc:
         return ({
             'quiesced': False,
@@ -145,7 +140,7 @@ def _quiesce_for_maintenance_unlocked(
             'error': 'maintenance intent identity mismatch',
         }, 409)
 
-    if manifest.phase is not MaintenancePhase.ENTERING:
+    if manifest.phase != MaintenancePhase.ENTERING:
         from daecore.server.lifecycle import get_context
 
         # A negotiated window may leave a retained daemon after its updater
@@ -241,14 +236,9 @@ def _reopen_after_failed_maintenance_unlocked(
 ) -> tuple[dict, int]:
     """Cancel only the exact provisional quiescence for an entering operation."""
     from daecore.daemon.drain import get_controller
-    from daecore.daemon.maintenance.intent import (
-        MaintenanceIntentIntegrityError,
-        read_maintenance_intent,
-    )
-    from daecore.daemon.maintenance.manifest import (
-        MaintenanceManifestIntegrityError,
-        read_maintenance_manifest,
-    )
+    from daecore.daemon.maintenance.intent import MaintenanceIntentIntegrityError
+    from daecore.daemon.maintenance.manifest import MaintenanceManifestIntegrityError
+    from daecore.daemon.maintenance.pause_fields import read_intent_fields, read_manifest_fields
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.daemon.quiescence import get_quiescence_controller
 
@@ -257,8 +247,8 @@ def _reopen_after_failed_maintenance_unlocked(
     if not isinstance(payload, dict):
         payload = {}
     try:
-        intent = read_maintenance_intent()
-        manifest = read_maintenance_manifest()
+        intent = read_intent_fields()
+        manifest = read_manifest_fields()
     except (MaintenanceIntentIntegrityError, MaintenanceManifestIntegrityError) as exc:
         return ({
             'reopened': False,
