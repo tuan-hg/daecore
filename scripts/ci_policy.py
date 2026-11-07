@@ -31,8 +31,9 @@ def _name(requirement: str) -> str:
 
 
 def requirements(root: Path, *, tooling: bool = False) -> list[str]:
-    project = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['project']
-    declared = [*project['dependencies'], *project['optional-dependencies']['dev']]
+    metadata = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))
+    groups = metadata['dependency-groups']
+    declared = [*metadata['project']['dependencies'], *groups['runtime'], *groups['dev']]
     if tooling:
         selected = [raw for raw in declared if _name(raw) in PREFLIGHT_TOOLS]
         if {_name(raw) for raw in selected} != PREFLIGHT_TOOLS:
@@ -50,9 +51,8 @@ def requirements(root: Path, *, tooling: bool = False) -> list[str]:
 def _dependency_groups(document: dict) -> dict:
     from packaging.requirements import Requirement
 
-    project = document['project']
-    groups = {'dependencies': project.pop('dependencies', [])}
-    groups.update({f'extra:{name}': values for name, values in project.pop('optional-dependencies', {}).items()})
+    groups = {'dependencies': document['project'].pop('dependencies', [])}
+    groups.update({f'group:{name}': values for name, values in document.pop('dependency-groups', {}).items()})
     parsed = {}
     for group, declarations in groups.items():
         entries = {}
@@ -84,7 +84,7 @@ def version_updates(before: dict, after: dict) -> set[str] | None:
             if left.specifier != right.specifier:
                 # The lightweight resolver checks runtime/dev on Linux 3.12.
                 # Another group or a conditional requirement could be ignored.
-                if group not in ('dependencies', 'extra:dev') or right.marker is not None:
+                if group not in ('dependencies', 'group:runtime', 'group:dev') or right.marker is not None:
                     return None
                 changed.add(name)
     return changed

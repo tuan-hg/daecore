@@ -40,10 +40,9 @@ PYTEST_CLASS_PATTERNS = tomllib.loads((REPO / 'pyproject.toml').read_text(encodi
 SUPPORTED_PYTHONS = {'3.12', '3.13', '3.14'}
 # The newest Python every dependency publishes wheels for (operator ruling, 2026-11-03).
 DEFAULT_PYTHON = '3.14'
-ALL_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest', 'macos-15-intel']
-# What every push builds and tests (operator ruling, 2026-10-28); the Intel
-# macOS runner stays release-only.
-TESTED_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest']
+ALL_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest']
+# What every push builds and tests (operator ruling, 2026-10-28).
+TESTED_PLATFORMS = ALL_PLATFORMS
 PUBLISHING_ENVIRONMENTS = {'testpypi', 'pypi', 'core-testpypi', 'core-pypi'}
 
 # A 40-character hex commit SHA. A tag is mutable, so a tag-pinned action can
@@ -349,7 +348,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
     assert test_workflow['jobs']['wheel']['if'] == '${{ ' + selected + " && needs.package.result == 'success' }}"
     steps = test_workflow['jobs']['contracts']['steps']
-    install = steps[_index(steps, run=".[dev]'")]
+    install = steps[_index(steps, run='--group dev')]
     smoke = steps[_index(steps, run='-m smoke')]
     assert install['id'] == 'dependencies'
     assert smoke['if'] == "${{ !cancelled() && steps.dependencies.outcome == 'success' }}"
@@ -419,7 +418,7 @@ def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> 
     """Marker filtering happens after collection, so every test module is
     imported here, and this job installs no research packages."""
     body = _runs(test_workflow, 'contracts')
-    assert ".[dev]'" in body
+    assert '--group runtime --group dev' in body
     for absent in ('torch', 'download.pytorch.org'):
         assert absent not in body, f'the contracts job still installs {absent}'
     # The contract selection is a marker, so a test keeps its CI coverage when

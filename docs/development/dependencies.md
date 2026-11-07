@@ -59,10 +59,10 @@ development interpreter:
    uv pip install --python <interpreter> ./core
    ```
 
-2. Install the declared dependencies and the `dev` extra:
+2. Install the `runtime` and `dev` dependency groups:
 
    ```text
-   uv pip install --python <interpreter> -r pyproject.toml --extra dev
+   uv pip install --python <interpreter> --group runtime --group dev
    ```
 
 For a new Python minor, create the environment with that interpreter first,

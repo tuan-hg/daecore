@@ -13,8 +13,13 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from archive_safety import bounded_tar, bounded_zip, read_member  # noqa: E402
 
-PLATFORMS = ('manylinux', 'win_amd64', 'macosx_x86_64', 'macosx_arm64')
-PYTHONS = ('cp312', 'cp313', 'cp314')
+PLATFORMS = ('manylinux', 'win_amd64', 'macosx_arm64')
+PYTHONS = ('cp314',)
+
+
+def python_version(cargo_version: str) -> str:
+    """The version a wheel carries for a crate version: `0.3.0-rc.1` becomes `0.3.0rc1`."""
+    return re.sub(r'-rc\.?(\d+)$', r'rc\1', cargo_version)
 
 
 def check(directory: Path, version: str) -> None:
@@ -56,7 +61,7 @@ def check(directory: Path, version: str) -> None:
                 raise ValueError(f'wheel tags differ from its filename: {path.name}')
             if platform.startswith('manylinux') and platform.endswith('x86_64.whl'):
                 platform = 'manylinux'
-            elif match := re.fullmatch(r'macosx_\d+_\d+_(x86_64|arm64)\.whl', platform):
+            elif match := re.fullmatch(r'macosx_\d+_\d+_(arm64)\.whl', platform):
                 platform = 'macosx_' + match[1]
             else:
                 platform = platform.removesuffix('.whl')
@@ -136,7 +141,7 @@ def main():
         return subprocess.check_output(['git', 'rev-parse', '--verify', f'{ref}^{{commit}}'], cwd=ROOT, text=True).strip()
     if revision(args.tag) != revision('HEAD'):
         parser.error('release tag does not identify the checked-out source')
-    check(args.directory, version)
+    check(args.directory, python_version(version))
     print('All native release artifacts passed.')
 
 

@@ -59,8 +59,8 @@ def stale_crates(lock: dict, built: set[tuple[str, str]]) -> list[str]:
 
 
 def _declared() -> list[str]:
-    project = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']
-    return [*project['dependencies'], *project['optional-dependencies']['dev']]
+    groups = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['dependency-groups']
+    return [*groups['runtime'], *groups['dev']]
 
 
 def _core_bills() -> list[dict]:

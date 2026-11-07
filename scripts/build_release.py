@@ -65,6 +65,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_artifact_residue as residue  # noqa: E402  (sibling script, path set above)
+import lock_runtime  # noqa: E402  (sibling script, path set above)
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE_NAME = 'daecore'
@@ -131,12 +132,13 @@ SDIST_METADATA_PREFIXES = ('docs/',)
 # The runtime floor, in wheel coordinates: the console-script entry stub, the
 # package itself, the relay hosts launch and the source modules it is generated
 # from, the setup/launcher assets, the offline admission assets, the
-# configuration template that holds discovery's default ignore rules, and the
-# reranker's relevance calibration. Losing any of these produces an installable
-# package that cannot run its relay, set itself up, classify offline, apply its
-# default ignore rules, or calibrate relevance (a missing calibration only
-# degrades search, silently), so their absence is a build failure rather than a
-# reviewer's job to notice.
+# configuration template that holds discovery's default ignore rules, the
+# reranker's relevance calibration, and the locked lists a runtime is built from.
+# Losing any of these produces an installable package that cannot run its relay,
+# set itself up, classify offline, apply its default ignore rules, build its
+# runtime, or calibrate relevance (a missing calibration only degrades search,
+# silently), so their absence is a build failure rather than a reviewer's job to
+# notice.
 REQUIRED_RUNTIME_FILES = (
     '_daecore_entry.py',
     'daecore/__init__.py',
@@ -159,6 +161,13 @@ REQUIRED_RUNTIME_FILES = (
     'daecore/data/admission_student.provenance.json',
     'daecore/data/rerank_calibration.json',
     'daecore/templates/global-config.toml',
+    'daecore/_release/python-version',
+    'daecore/_release/runtime.lock',
+    'daecore/_release/tools.lock',
+    'daecore/_release/core.lock',
+    'daecore/_release/overlay-cuda.lock',
+    'daecore/_release/overlay-vulkan.lock',
+    'daecore/_release/overlay-metal.lock',
 )
 REQUIRED_RUNTIME_PREFIXES = ('daecore/setup/templates/',)
 
@@ -510,6 +519,11 @@ def require_production_candidate(
             'a production release candidate must be built from a clean tree; '
             'commit or stash the working-tree changes and rerun'
         )
+    problems = lock_runtime.core_lock_problems(
+        lock_runtime.CORE_LOCK.read_text(encoding='utf-8'), lock_runtime.core_requirement(), require_hashes=True,
+    )
+    if problems:
+        raise ReleaseError(f'{problems[0]}; write it with scripts/lock_runtime.py --core-wheels')
 
 
 def resolve_tag_commit(release_tag: str) -> str | None:

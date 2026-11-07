@@ -19,7 +19,7 @@ def test_runtime_requires_the_new_companion_api_version():
 
     core_version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
     metadata = tomllib.loads((ROOT.parent / 'pyproject.toml').read_text())
-    requirement = next(Requirement(value) for value in metadata['project']['dependencies']
+    requirement = next(Requirement(value) for value in metadata['dependency-groups']['runtime']
                        if value.startswith('daecore-core'))
     assert requirement.specifier.contains(core_version)
     assert not requirement.specifier.contains('0.1.0'), 'the predecessor has an incompatible native API'
@@ -30,15 +30,19 @@ def test_every_supported_python_is_declared_in_every_place_that_names_one():
 
     main = tomllib.loads((ROOT.parent / 'pyproject.toml').read_text(encoding='utf-8'))['project']
     native = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
-    supported = ('3.12', '3.13', '3.14')
-    assert main['requires-python'] == native['project']['requires-python'] == '>=3.12,<3.15'
+    launcher = ('3.12', '3.13', '3.14')
+    assert main['requires-python'] == '>=3.12'
+    assert native['project']['requires-python'] == '>=3.14,<3.15'
     classifiers = [c.rsplit(' ', 1)[1] for c in main['classifiers'] if c.startswith('Programming Language :: Python :: 3.')]
-    assert tuple(classifiers) == supported
-    assert native['tool']['cibuildwheel']['build'] == [f'cp{v.replace(".", "")}-*' for v in supported]
+    assert tuple(classifiers) == launcher
+    assert native['tool']['cibuildwheel']['build'] == ['cp314-*']
+    assert (ROOT.parent / 'src/daecore/_release/python-version').read_text(encoding='utf-8').startswith('3.14.')
     spec = importlib.util.spec_from_file_location('native_release', ROOT / 'check_release.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.PYTHONS == tuple(f'cp{v.replace(".", "")}' for v in supported)
+    assert module.PYTHONS == ('cp314',)
+    assert module.python_version('0.3.0') == '0.3.0'
+    assert module.python_version('0.3.0-rc.1') == '0.3.0rc1'
 
 
 @pytest.fixture
@@ -46,8 +50,8 @@ def release(tmp_path):
     spec = importlib.util.spec_from_file_location('native_release', ROOT / 'check_release.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    for python in ('cp312', 'cp313', 'cp314'):
-        for platform in ('manylinux_2_28_x86_64', 'win_amd64', 'macosx_10_13_x86_64', 'macosx_11_0_arm64'):
+    for python in ('cp314',):
+        for platform in ('manylinux_2_28_x86_64', 'win_amd64', 'macosx_11_0_arm64'):
             wheel = tmp_path / f'daecore_core-0.1.0-{python}-{python}-{platform}.whl'
             suffix = 'pyd' if platform == 'win_amd64' else 'so'
             with ZipFile(wheel, 'w') as archive:
@@ -76,7 +80,7 @@ def test_release_requires_every_platform_and_both_native_components(release):
     module.check(directory, '0.1.0')
     wheel = next(directory.glob('*-win_amd64.whl'))
     wheel.unlink()
-    with pytest.raises(ValueError, match='all 12 platform wheels'):
+    with pytest.raises(ValueError, match='all 3 platform wheels'):
         module.check(directory, '0.1.0')
 
 
@@ -102,12 +106,12 @@ def test_release_refuses_a_renamed_wheel_with_different_tags(release):
 
 def test_release_refuses_an_unsupported_macos_architecture(release):
     module, directory = release
-    path = next(directory.glob('*macosx_10_13_x86_64.whl'))
+    path = next(directory.glob('*macosx_11_0_arm64.whl'))
     with ZipFile(path) as archive:
         files = {name: archive.read(name) for name in archive.namelist()}
     wheel = next(name for name in files if name.endswith('/WHEEL'))
-    files[wheel] = files[wheel].replace(b'x86_64', b'universal2')
-    changed = path.with_name(path.name.replace('x86_64', 'universal2'))
+    files[wheel] = files[wheel].replace(b'arm64', b'universal2')
+    changed = path.with_name(path.name.replace('arm64', 'universal2'))
     with ZipFile(changed, 'w') as archive:
         for name, body in files.items():
             archive.writestr(name, body)
@@ -185,7 +189,7 @@ def test_core_ci_builds_the_same_wheels_consumed_by_source_ci():
     workflow = yaml.safe_load((ROOT.parent / '.github/workflows/core-build.yml').read_text())
     platforms = workflow[True]['workflow_call']['inputs']['platforms']['default']
     assert set(yaml.safe_load(platforms)) == {
-        'ubuntu-latest', 'windows-latest', 'macos-latest', 'macos-15-intel',
+        'ubuntu-latest', 'windows-latest', 'macos-latest',
     }
     for job in workflow['jobs'].values():
         assert 'environment' not in job and 'permissions' not in job

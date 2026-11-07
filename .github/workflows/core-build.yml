@@ -17,7 +17,7 @@ on:
         description: JSON list of runner labels to build on
         type: string
         required: false
-        default: '["ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel"]'
+        default: '["ubuntu-latest", "windows-latest", "macos-latest"]'
       artifact-retention-days:
         description: Days to retain handoff artifacts; zero keeps the repository default
         type: number
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.platforms || '["ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.platforms || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     env:
       # One OpenSSL cache per runner, beside the checkout. Linux builds run in
       # a container that mounts the host filesystem at /host, so the same

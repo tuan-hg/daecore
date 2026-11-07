@@ -13,7 +13,7 @@ name = "daecore"
 dynamic = ["version"]
 description = "One local-first memory shared across your AI agents"
 readme = "README.md"
-requires-python = ">=3.12,<3.15"
+requires-python = ">=3.12"
 license = "Apache-2.0"
 # NOTICE attributes bundled third-party source and model artifacts fetched at runtime.
 license-files = ["LICENSE", "NOTICE"]
@@ -39,7 +39,28 @@ classifiers = [
     "Topic :: Text Processing :: Indexing",
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
+# The wheel is a launcher, so uv is all it asks an installer for. uv fetches Python and
+# every package, and the handover installs the runtime from the locked lists under
+# src/daecore/_release, which scripts/lock_runtime.py compiles from [dependency-groups].
 dependencies = [
+    "uv>=0.5",
+]
+[project.urls]
+Homepage = "https://github.com/tuan-hg/daecore"
+Repository = "https://github.com/tuan-hg/daecore"
+Issues = "https://github.com/tuan-hg/daecore/issues"
+Documentation = "https://github.com/tuan-hg/daecore#readme"
+Changelog = "https://github.com/tuan-hg/daecore/blob/main/CHANGELOG.md"
+
+[project.scripts]
+daecore = "_daecore_entry:main"
+daecore-mcp = "_daecore_entry:main"
+
+[dependency-groups]
+# Everything the managed runtime needs. A group stays out of the wheel's metadata, so
+# it can never become a second, unlocked way to install Daecore. A change here takes a
+# fresh lock: run scripts/lock_runtime.py.
+runtime = [
     # One matching companion supplies encrypted storage and both retrieval lanes.
     "daecore-core==0.2.0",
     # Runtime/update replacement compares release and prerelease identities
@@ -144,8 +165,7 @@ dependencies = [
 #
 # Keyword search ships in daecore-core.
 
-[project.optional-dependencies]
-# Dev / test extras.
+# Dev / test tools.
 dev = [
     # Some tests use the subtests fixture built into pytest 9.
     "pytest>=9",
@@ -166,17 +186,6 @@ dev = [
     # Calendar tests pin named zones; Windows has no system zone database.
     "tzdata>=2024.1; sys_platform == 'win32'",
 ]
-
-[project.urls]
-Homepage = "https://github.com/tuan-hg/daecore"
-Repository = "https://github.com/tuan-hg/daecore"
-Issues = "https://github.com/tuan-hg/daecore/issues"
-Documentation = "https://github.com/tuan-hg/daecore#readme"
-Changelog = "https://github.com/tuan-hg/daecore/blob/main/CHANGELOG.md"
-
-[project.scripts]
-daecore = "_daecore_entry:main"
-daecore-mcp = "_daecore_entry:main"
 
 # ---------------------------------------------------------------------
 # Hatch build configuration
@@ -228,8 +237,9 @@ packages = ["src/daecore"]
 # Stage-2 readout that admits only high-confidence knowledge; its adjacent
 # provenance manifest binds the exact model bytes to passing grouped evidence.
 # `daecore/data/rerank_calibration.json` is the reranker's relevance
-# calibration, and `daecore/templates/global-config.toml` the configuration
-# template whose ignore rules discovery applies by default.
+# calibration, `daecore/templates/global-config.toml` the configuration
+# template whose ignore rules discovery applies by default, and
+# `daecore/_release/**` the locked lists a runtime is built from.
 artifacts = [
     "src/daecore/setup/templates/**",
     "src/daecore/scripts/**",
@@ -238,6 +248,7 @@ artifacts = [
     "src/daecore/data/admission_student.provenance.json",
     "src/daecore/data/rerank_calibration.json",
     "src/daecore/templates/global-config.toml",
+    "src/daecore/_release/**",
 ]
 
 [tool.hatch.build.targets.wheel.force-include]

@@ -8,7 +8,7 @@ name = "daecore-core"
 dynamic = ["version"]
 description = "Daecore's encrypted storage and native keyword search"
 readme = "README.md"
-requires-python = ">=3.12,<3.15"
+requires-python = ">=3.14,<3.15"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 
@@ -28,8 +28,8 @@ include = [
 exclude = ["**/__pycache__/**", "**/*.pyc"]
 
 [tool.cibuildwheel]
-build = ["cp312-*", "cp313-*", "cp314-*"]
-skip = ["*-musllinux_*", "*-win32", "*-manylinux_i686"]
+build = ["cp314-*"]
+skip = ["*-musllinux_*", "*-win32", "*-manylinux_i686", "*-macosx_x86_64"]
 # `{package}` is the directory cibuildwheel was pointed at; `{project}`
 # is the working directory it was called from, which is the repository
 # root and holds no smoke script.

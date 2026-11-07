@@ -21,7 +21,7 @@ def test_huggingface_hub_window_carries_xet_and_the_evaluation_toolchain() -> No
 
     dependencies = [
         Requirement(raw)
-        for raw in data['project']['dependencies']
+        for raw in data['dependency-groups']['runtime']
     ]
     hub = next(dep for dep in dependencies if dep.name == 'huggingface-hub')
     assert hub.specifier.contains('1.0.0'), 'base installs must admit hub 1.x'

@@ -33,7 +33,7 @@ def _metadata(*dependencies: str) -> dict:
     (_metadata('rich>=13; python_version < "3.12"'), _metadata('rich>=14; python_version < "3.12"'), None),
     (_metadata('rich>=13'), _metadata('rich @ https://example.invalid/rich.whl'), None),
     (_metadata('rich>=13'), {'project': {'name': 'renamed', 'dependencies': ['rich>=14']}}, None),
-    (_metadata('rich>=13'), {'project': {'name': 'example', 'optional-dependencies': {'dev': ['rich>=14']}}}, None),
+    (_metadata('rich>=13'), {'project': {'name': 'example'}, 'dependency-groups': {'dev': ['rich>=14']}}, None),
 ])
 def test_only_version_constraints_are_routine(before, after, expected) -> None:
     originals = copy.deepcopy((before, after))
@@ -42,11 +42,17 @@ def test_only_version_constraints_are_routine(before, after, expected) -> None:
 
 
 def test_dev_updates_keep_their_group_and_normalize_package_names() -> None:
-    before = {'project': {'optional-dependencies': {'dev': ['pytest_xdist>=3.8']}}}
-    after = {'project': {'optional-dependencies': {'dev': ['pytest-xdist>=3.9']}}}
+    before = {'project': {}, 'dependency-groups': {'dev': ['pytest_xdist>=3.8']}}
+    after = {'project': {}, 'dependency-groups': {'dev': ['pytest-xdist>=3.9']}}
     assert ci_policy.version_updates(before, after) == {'pytest-xdist'}
-    after['project']['optional-dependencies']['eval'] = []
+    after['dependency-groups']['eval'] = []
     assert ci_policy.version_updates(before, after) is None
+
+
+def test_runtime_updates_count_as_routine_candidates() -> None:
+    before = {'project': {}, 'dependency-groups': {'runtime': ['rich>=13']}}
+    after = {'project': {}, 'dependency-groups': {'runtime': ['rich>=14']}}
+    assert ci_policy.version_updates(before, after) == {'rich'}
 
 
 def test_ambiguous_requirements_cannot_select_lightweight_checks() -> None:
@@ -55,8 +61,8 @@ def test_ambiguous_requirements_cannot_select_lightweight_checks() -> None:
 
 
 def test_unresolved_optional_groups_cannot_select_lightweight_checks() -> None:
-    before = {'project': {'optional-dependencies': {'eval': ['rich>=13']}}}
-    after = {'project': {'optional-dependencies': {'eval': ['rich>=14']}}}
+    before = {'project': {}, 'dependency-groups': {'eval': ['rich>=13']}}
+    after = {'project': {}, 'dependency-groups': {'eval': ['rich>=14']}}
     assert ci_policy.version_updates(before, after) is None
 
 
@@ -200,8 +206,9 @@ def test_gate_cli_needs_only_the_standard_library() -> None:
 
 
 def test_preflight_and_resolution_use_the_project_requirements() -> None:
-    project = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']
-    declared = project['dependencies'] + project['optional-dependencies']['dev']
+    metadata = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    groups = metadata['dependency-groups']
+    declared = metadata['project']['dependencies'] + groups['runtime'] + groups['dev']
     tools = ci_policy.requirements(ROOT, tooling=True)
     assert {Requirement(raw).name for raw in tools} == ci_policy.PREFLIGHT_TOOLS
     assert all(raw in declared for raw in tools)
@@ -213,7 +220,7 @@ def test_preflight_and_resolution_use_the_project_requirements() -> None:
 
 def test_resolution_includes_core_metadata_but_refuses_dynamic_dependencies(tmp_path) -> None:
     (tmp_path / 'pyproject.toml').write_text(
-        '[project]\ndependencies = ["daecore-core==1"]\n[project.optional-dependencies]\ndev = []\n',
+        '[project]\ndependencies = []\n[dependency-groups]\nruntime = ["daecore-core==1"]\ndev = []\n',
         encoding='utf-8',
     )
     (tmp_path / 'core').mkdir()

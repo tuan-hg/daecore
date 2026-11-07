@@ -51,6 +51,13 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/data/admission_student.provenance.json': b'{"evidence": []}\n',
     'daecore/data/rerank_calibration.json': b'{"calibrations": []}\n',
     'daecore/templates/global-config.toml': b'[global]\n',
+    'daecore/_release/python-version': b'3.14.8\n',
+    'daecore/_release/runtime.lock': b'rich==1\n',
+    'daecore/_release/tools.lock': b'uv==1\n',
+    'daecore/_release/core.lock': b'daecore-core==1\n',
+    'daecore/_release/overlay-cuda.lock': b'onnxruntime-gpu==1\n',
+    'daecore/_release/overlay-vulkan.lock': b'onnxruntime-ep-webgpu==1\n',
+    'daecore/_release/overlay-metal.lock': b'onnxruntime-ep-webgpu==1\n',
 }
 
 SDIST_METADATA: dict[str, bytes] = {
@@ -301,6 +308,14 @@ def test_dirty_production_candidate_fails(build_release) -> None:
         )
 
 
+def test_production_candidate_needs_a_complete_core_lock(build_release) -> None:
+    """The committed list has no hashes until the core's release wheels exist."""
+    with pytest.raises(build_release.ReleaseError, match='core.lock names 0 wheels'):
+        build_release.require_production_candidate(
+            version=VERSION, release_tag=f'v{VERSION}', dirty=False,
+        )
+
+
 def test_rehearsal_may_build_from_a_dirty_tree(build_release) -> None:
     assert build_release.require_production_candidate(
         version=VERSION, release_tag=None, dirty=True,
@@ -391,6 +406,7 @@ def test_removing_a_package_data_declaration_fails_the_build(build_release) -> N
                 # admission_student.json / .provenance.json deliberately dropped
                 'src/daecore/data/rerank_calibration.json',
                 'src/daecore/templates/global-config.toml',
+                'src/daecore/_release/**',
             ],
             'force-include': {'src/_daecore_entry.py': '_daecore_entry.py'},
         }}}}},

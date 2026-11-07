@@ -23,7 +23,7 @@ def test_mcp_qualifies_one_exact_runtime_release() -> None:
 
     dependencies = [
         Requirement(raw)
-        for raw in data['project']['dependencies']
+        for raw in data['dependency-groups']['runtime']
     ]
     mcp = next(dep for dep in dependencies if dep.name == 'mcp')
     (pin,) = mcp.specifier
@@ -42,7 +42,7 @@ def test_direct_runtime_imports_are_declared_directly() -> None:
 
     declared = {
         Requirement(raw).name
-        for raw in data['project']['dependencies']
+        for raw in data['dependency-groups']['runtime']
     }
     assert {
         'anyio',
@@ -66,7 +66,7 @@ def test_cpu_onnx_runtime_matches_the_execution_profile_contract() -> None:
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
     dependencies = {
         Requirement(raw).name: Requirement(raw)
-        for raw in data['project']['dependencies']
+        for raw in data['dependency-groups']['runtime']
     }
 
     expected = Requirement(ONNX_RUNTIME_BASE_REQUIREMENT)
@@ -76,7 +76,7 @@ def test_cpu_onnx_runtime_matches_the_execution_profile_contract() -> None:
 def test_rich_is_declared_as_base_runtime_dependency() -> None:
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
-    deps = data['project']['dependencies']
+    deps = data['dependency-groups']['runtime']
     assert any(dep.startswith('rich>=') for dep in deps)
 
 
@@ -84,46 +84,33 @@ def test_compiled_core_is_one_pinned_runtime_dependency() -> None:
     """Encryption and keyword search ship together, with no alternate driver."""
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
-    deps = {Requirement(raw).name: Requirement(raw) for raw in data['project']['dependencies']}
+    deps = {Requirement(raw).name: Requirement(raw) for raw in data['dependency-groups']['runtime']}
     native = tomllib.loads((ROOT / 'core' / 'Cargo.toml').read_text(encoding='utf-8'))
     assert str(deps['daecore-core'].specifier) == f"=={native['package']['version']}"
     assert {'sqlcipher3', 'sqlcipher3-wheels', 'tantivy'}.isdisjoint(deps)
 
 
 def test_uv_is_declared_as_base_runtime_dependency() -> None:
-    """uv is a base dep so `daecore update` always has the fast hardlink
-    installer in the venv, even when the operator has no uv on PATH. The CLI
-    and all runtime package installs share that cache without operator setup.
+    """uv is the launcher's one dependency, because it fetches Python and every
+    package. A runtime carries it too, for its own locked installs.
     """
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
-    deps = data['project']['dependencies']
-    assert any(dep.startswith('uv>=') for dep in deps)
-
-
-def test_sqlcipher_extra_is_retired() -> None:
-    """The historical ``[sqlcipher]`` extra used to gate the driver
-    behind ``pip install daecore[sqlcipher]``; with the driver promoted
-    to a base dep the extra no longer exists.
-    """
-    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
-
-    extras = data['project'].get('optional-dependencies', {})
-    assert 'sqlcipher' not in extras
+    assert [Requirement(raw).name for raw in data['project']['dependencies']] == ['uv']
+    assert any(dep.startswith('uv>=') for dep in data['dependency-groups']['runtime'])
 
 
 def test_retired_optional_runtime_surfaces_are_absent() -> None:
-    """GPU runtimes install only through the verified promotion path.
+    """The wheel declares no extras, because the locked lists own the runtime.
 
-    A package extra lets pip place overlapping ONNX Runtime distributions in
-    an undefined order and cannot prove the provider before activation.
-    The retired browser UI likewise has no compatibility extra, and the
-    training toolchain, which only the evaluation scripts use, is not declared.
+    A GPU extra would let an installer place overlapping ONNX Runtime
+    distributions in an undefined order and could not prove the provider before
+    activation. The compiled core ships its own driver, the browser UI is gone,
+    and the training toolchain belongs to the evaluation scripts.
     """
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
-    extras = data['project'].get('optional-dependencies', {})
-    assert {'gpu-vulkan', 'gpu-cuda', 'ui', 'training'}.isdisjoint(extras)
+    assert 'optional-dependencies' not in data['project']
 
 
 def test_release_wheel_artifacts_cover_setup_and_launcher() -> None:

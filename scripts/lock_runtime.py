@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Compile the locked lists a release installs its runtime from.
+
+The managed runtime runs on one exact Python, named in ``_release/python-version``. Its
+dependencies are the ``runtime`` group in ``pyproject.toml``, and this script compiles them
+into hashed lists under ``src/daecore/_release``:
+
+- ``runtime.lock``: every third-party package, for every platform.
+- ``overlay-<mode>.lock``: what one accelerator mode adds, at the base list's versions.
+- ``tools.lock``: the uv that builds the runtime.
+- ``core.lock``: the compiled core, which is on no index until release day, so it is
+  written from wheels already built, with ``--core-wheels <folder>``.
+
+One list serves every platform, so a version with wheels for only some of them would
+break the others. ``--check-platforms`` asks uv to resolve each list binary-only for each
+supported platform, without installing anything.
+
+Usage:
+    python scripts/lock_runtime.py
+    python scripts/lock_runtime.py --core-wheels <folder> [--require-all-platforms]
+    python scripts/lock_runtime.py --check
+    python scripts/lock_runtime.py --check-platforms
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RELEASE = ROOT / 'src' / 'daecore' / '_release'
+PYTHON_VERSION = RELEASE / 'python-version'
+RUNTIME_LOCK = RELEASE / 'runtime.lock'
+TOOLS_LOCK = RELEASE / 'tools.lock'
+CORE_LOCK = RELEASE / 'core.lock'
+CORE = 'daecore-core'
+#: One wheel per supported platform, by what its filename's platform tag starts with.
+CORE_PLATFORMS = ('manylinux', 'win_amd64', 'macosx')
+#: A supported platform's uv name, and the lists it installs beyond the base two.
+PLATFORMS = {
+    'x86_64-pc-windows-msvc': ('overlay-cuda.lock', 'overlay-vulkan.lock'),
+    'x86_64-unknown-linux-gnu': ('overlay-cuda.lock', 'overlay-vulkan.lock'),
+    'aarch64-apple-darwin': ('overlay-metal.lock',),
+}
+#: The oldest macOS Daecore supports; uv assumes an older one that ONNX Runtime has left.
+MACOS_FLOOR = '15.0'
+#: Versions a mode's overlay must avoid, so one list stays installable on every platform.
+OVERLAY_CONSTRAINTS = {
+    # NVIDIA ships 12.9.3 for Linux only.
+    'cuda': ('nvidia-cublas-cu12<12.9.3',),
+}
+_REQUIREMENT = re.compile(r'^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)', re.MULTILINE)
+
+
+class LockError(RuntimeError):
+    """A locked list cannot be produced or does not match its inputs."""
+
+
+def normalized(name: str) -> str:
+    return re.sub(r'[-_.]+', '-', name).lower()
+
+
+def requirement_name(raw: str) -> str:
+    match = re.match(r'\s*([A-Za-z0-9][A-Za-z0-9._-]*)', raw)
+    if match is None:
+        raise LockError(f'unreadable requirement: {raw!r}')
+    return normalized(match[1])
+
+
+def runtime_group(root: Path = ROOT) -> list[str]:
+    return tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['dependency-groups']['runtime']
+
+
+def core_requirement(root: Path = ROOT) -> str:
+    """The one exact core version the runtime group pins."""
+    pins = [raw for raw in runtime_group(root) if requirement_name(raw) == CORE]
+    if len(pins) != 1 or '==' not in pins[0]:
+        raise LockError(f'the runtime group must pin {CORE} to one exact version')
+    return pins[0].strip()
+
+
+def locked_versions(text: str) -> dict[str, str]:
+    """What a locked list pins, by normalized name."""
+    return {normalized(name): version for name, version in _REQUIREMENT.findall(text)}
+
+
+def _compile(inputs: list[str], *, python_version: str, constraints: Path | None = None) -> str:
+    """One ``uv pip compile`` of ``inputs``, as plain text with no machine-specific header."""
+    with tempfile.TemporaryDirectory(prefix='daecore-lock-') as directory:
+        source = Path(directory) / 'requirements.in'
+        source.write_text('\n'.join(inputs) + '\n', encoding='utf-8')
+        command = [
+            sys.executable, '-m', 'uv', 'pip', 'compile', '--no-config', str(source), '--universal',
+            '--generate-hashes', '--python-version', python_version, '--no-header', '--no-annotate', '--quiet',
+            *(['--constraint', str(constraints)] if constraints is not None else []),
+        ]
+        done = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', cwd=directory, check=False)
+    if done.returncode:
+        raise LockError(f'uv could not compile the list: {done.stderr.strip()}')
+    return done.stdout.replace('\r\n', '\n')
+
+
+def overlay_requirements() -> dict[str, tuple[str, ...]]:
+    """Each accelerator mode's packages beyond the base list, in install order."""
+    sys.path.insert(0, str(ROOT / 'src'))
+    from daecore.runtime_contracts import runtime_install_plan, runtime_modes
+
+    plans = {mode: runtime_install_plan(mode).install_requirements[1:] for mode in runtime_modes()}
+    return {mode: requirements for mode, requirements in plans.items() if requirements}
+
+
+def compiled_lists(python_version: str) -> dict[Path, str]:
+    """Every list that follows from the inputs; ``core.lock`` follows from built wheels instead."""
+    third_party = [raw for raw in runtime_group() if requirement_name(raw) != CORE]
+    runtime = _compile(third_party, python_version=python_version)
+    pinned = locked_versions(runtime)
+    if 'uv' not in pinned:
+        raise LockError('the runtime list must carry uv')
+    lists = {
+        RUNTIME_LOCK: runtime,
+        TOOLS_LOCK: _compile([f'uv=={pinned["uv"]}'], python_version=python_version),
+    }
+    with tempfile.TemporaryDirectory(prefix='daecore-lock-') as directory:
+        for mode, requirements in overlay_requirements().items():
+            constraints = Path(directory) / f'{mode}.txt'
+            constraints.write_text(
+                ''.join(f'{name}=={version}\n' for name, version in pinned.items())
+                + ''.join(f'{line}\n' for line in OVERLAY_CONSTRAINTS.get(mode, ())),
+                encoding='utf-8',
+            )
+            lists[RELEASE / f'overlay-{mode}.lock'] = _compile(
+                list(requirements), python_version=python_version, constraints=constraints,
+            )
+    return lists
+
+
+def problems_with_lock(runtime: str, group: list[str]) -> list[str]:
+    """Why ``runtime`` no longer satisfies the runtime group; empty when it does."""
+    from packaging.requirements import Requirement
+
+    pinned = locked_versions(runtime)
+    problems = []
+    for raw in group:
+        requirement = Requirement(raw)
+        name = normalized(requirement.name)
+        if name == CORE:
+            continue
+        if name not in pinned:
+            if requirement.marker is None or requirement.marker.evaluate({'sys_platform': 'win32'}):
+                problems.append(f'{name} is missing from the lock')
+            continue
+        if not requirement.specifier.contains(pinned[name], prereleases=True):
+            problems.append(f'{name} {pinned[name]} no longer satisfies {requirement.specifier}')
+    return problems
+
+
+def core_lock_text(wheels: list[Path], requirement: str, *, require_all_platforms: bool) -> str:
+    """``core.lock`` for exactly these built wheels."""
+    version = requirement.split('==', 1)[1].strip()
+    hashes = []
+    found = set()
+    for wheel in sorted(wheels, key=lambda path: path.name):
+        pieces = wheel.name.removesuffix('.whl').split('-')
+        if len(pieces) != 5 or normalized(pieces[0]) != CORE or pieces[1] != version:
+            raise LockError(f'{wheel.name} is not the {requirement} wheel')
+        found.update(platform for platform in CORE_PLATFORMS if pieces[4].startswith(platform))
+        hashes.append(f'sha256:{hashlib.sha256(wheel.read_bytes()).hexdigest()}')
+    missing = [platform for platform in CORE_PLATFORMS if platform not in found]
+    if not hashes or (require_all_platforms and missing):
+        raise LockError(f'{CORE} wheels are missing for: {", ".join(missing) or "every platform"}')
+    lines = [f'{requirement} \\'] + [f'    --hash={value} \\' for value in hashes[:-1]] + [f'    --hash={hashes[-1]}']
+    return '\n'.join(lines) + '\n'
+
+
+def core_lock_problems(text: str, requirement: str, *, require_hashes: bool) -> list[str]:
+    """Why ``text`` is not the core lock this tree must carry; empty when it is."""
+    if locked_versions(text) != locked_versions(requirement + '\n'):
+        return [f'core.lock does not pin {requirement}']
+    count = text.count('--hash=sha256:')
+    if require_hashes and count != len(CORE_PLATFORMS):
+        return [f'core.lock names {count} wheels, not one for each of {len(CORE_PLATFORMS)} platforms']
+    return []
+
+
+def platform_problems(python_version: str) -> list[str]:
+    """Each list a platform cannot install from binary wheels alone; empty when all can."""
+    problems = []
+    with tempfile.TemporaryDirectory(prefix='daecore-lock-') as directory:
+        for platform, overlays in PLATFORMS.items():
+            for name in ('runtime.lock', 'tools.lock', *overlays):
+                done = subprocess.run(
+                    [sys.executable, '-m', 'uv', 'pip', 'install', '--no-config', '--dry-run', '--no-deps',
+                     '--python', sys.executable, '--python-platform', platform, '--python-version', python_version,
+                     '--require-hashes', '--only-binary', ':all:', '--target', directory, '-r', str(RELEASE / name)],
+                    capture_output=True, text=True, encoding='utf-8', cwd=directory, check=False,
+                    env={**os.environ, 'MACOSX_DEPLOYMENT_TARGET': MACOS_FLOOR},
+                )
+                if done.returncode:
+                    cause = next((line.strip() for line in done.stderr.splitlines() if 'cause:' in line), done.stderr[-200:])
+                    problems.append(f'{platform} {name}: {cause}')
+    return problems
+
+
+def _write(path: Path, text: str) -> None:
+    path.write_bytes(text.encode('utf-8'))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--check', action='store_true', help='Refuse a lock that no longer satisfies pyproject.toml.')
+    parser.add_argument('--check-platforms', action='store_true', help='Refuse a list some platform cannot install.')
+    parser.add_argument('--core-wheels', type=Path, help='Write core.lock from the wheels in this folder.')
+    parser.add_argument('--require-all-platforms', action='store_true', help='Refuse a core lock missing a platform.')
+    args = parser.parse_args(argv)
+    try:
+        requirement = core_requirement()
+        if args.core_wheels is not None:
+            wheels = sorted(args.core_wheels.glob('daecore_core-*.whl'))
+            _write(CORE_LOCK, core_lock_text(wheels, requirement, require_all_platforms=args.require_all_platforms))
+            return 0
+        if args.check:
+            problems = problems_with_lock(RUNTIME_LOCK.read_text(encoding='utf-8'), runtime_group())
+            problems += core_lock_problems(CORE_LOCK.read_text(encoding='utf-8'), requirement, require_hashes=False)
+            for problem in problems:
+                print(problem, file=sys.stderr)
+            return 1 if problems else 0
+        python_version = PYTHON_VERSION.read_text(encoding='utf-8').strip()
+        if args.check_platforms:
+            problems = platform_problems(python_version)
+            for problem in problems:
+                print(problem, file=sys.stderr)
+            return 1 if problems else 0
+        for path, text in compiled_lists(python_version).items():
+            _write(path, text)
+        if not CORE_LOCK.exists():
+            _write(CORE_LOCK, requirement + '\n')
+    except LockError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
