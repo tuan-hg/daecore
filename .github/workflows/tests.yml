@@ -136,9 +136,6 @@ jobs:
         # The platforms the core job builds; keep the two lists equal.
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ['3.14']
-        include:
-          - {os: ubuntu-latest, python: '3.12'}
-          - {os: ubuntu-latest, python: '3.13'}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -329,14 +326,17 @@ jobs:
           path: dist
       - name: Re-verify downloaded release bytes
         run: python scripts/build_release.py --verify-manifest dist/release-custody.json
-      - name: Install the exact wheel
+      - name: Install the exact wheel into the runtime its lock describes
         shell: bash
+        # The wheel depends only on uv. A managed runtime takes everything else
+        # from the release's lock, so this job does the same.
         run: |
           set -euo pipefail
           wheel=$(ls dist/packages/*.whl)
           python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r src/daecore/_release/runtime.lock
           python -m pip install --no-index --find-links core-wheels daecore-core
-          python -m pip install "$wheel"
+          python -m pip install --no-deps "$wheel"
       - name: Dependency resolution is complete
         run: python -m pip check
       - name: Console entry points load
@@ -368,13 +368,50 @@ jobs:
       - name: Installed document decoders preserve text and locations
         run: python scripts/check_document_formats.py
 
+  launcher:
+    name: launcher (Python ${{ matrix.python }})
+    # Only the launcher and the handover run on a person's own Python. The
+    # runtime is always the exact Python the release locks, so these versions
+    # need no source suite: the attested wheel has to install and answer.
+    needs: [lint, package]
+    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full' && needs.package.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13', '3.14']
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Download the custody bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-custody
+          path: dist
+      - name: Re-verify downloaded release bytes
+        run: python scripts/build_release.py --verify-manifest dist/release-custody.json
+      - name: Install the exact wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          wheel=$(ls dist/packages/*.whl)
+          python -m pip install --upgrade pip
+          python -m pip install "$wheel"
+      - name: Dependency resolution is complete
+        run: python -m pip check
+      - name: The launcher works with nothing set up
+        run: python scripts/check_launcher.py
+
   ci-gate:
     name: ci-gate
     # The one stable required check. `always()` so it still runs when an
     # upstream job fails. Only jobs deliberately omitted by the selected tier
     # may report skipped; every required job must succeed.
     if: always()
-    needs: [core, lint, contracts, suite, package, wheel]
+    needs: [core, lint, contracts, suite, package, wheel, launcher]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

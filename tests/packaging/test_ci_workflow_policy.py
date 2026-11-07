@@ -203,6 +203,7 @@ def test_verification_artifacts_expire_after_the_job_handoff(test_workflow, core
 def test_every_downloaded_custody_bundle_is_verified_before_use(test_workflow, publish_workflow) -> None:
     for workflow, job_name in (
         (test_workflow, 'wheel'),
+        (test_workflow, 'launcher'),
         (publish_workflow, 'wheel-smoke'),
         (publish_workflow, 'rehearse'),
         (publish_workflow, 'publish'),
@@ -235,8 +236,7 @@ def test_console_entry_points_are_loaded_rather_than_help_probed(test_workflow, 
 def test_installed_document_checks_run_after_the_attested_wheel_install(test_workflow, publish_workflow):
     for workflow, job_name in ((test_workflow, 'wheel'), (publish_workflow, 'wheel-smoke')):
         steps = workflow['jobs'][job_name]['steps']
-        install = 'pip install "$wheel"' if job_name == 'wheel' else '--only-binary=daecore-core "$wheel"'
-        assert _index(steps, run=install) < _index(steps, run='scripts/check_document_formats.py')
+        assert _index(steps, run='pip install') < _index(steps, run='scripts/check_document_formats.py')
 
 
 @pytest.mark.parametrize('installation', ['absent', 'other-root', 'editable'])
@@ -284,7 +284,7 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
     assert test_workflow['on']['schedule'] == [{'cron': '0 6 * * 1'}]
     assert not (WORKFLOWS / 'full-suite.yml').exists(), 'the whole suite runs in the per-push workflow'
     jobs = test_workflow['jobs']
-    assert set(jobs) == {'core', 'lint', 'contracts', 'suite', 'package', 'wheel', 'ci-gate'}
+    assert set(jobs) == {'core', 'lint', 'contracts', 'suite', 'package', 'wheel', 'launcher', 'ci-gate'}
     suite = jobs['suite']
     assert suite['runs-on'] == 'windows-latest'
     assert suite['strategy']['fail-fast'] is False
@@ -296,11 +296,13 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
     assert contracts['runs-on'] == '${{ matrix.os }}'
     assert contracts['strategy'] == {'fail-fast': False, 'matrix': {
         'os': TESTED_PLATFORMS, 'python': [DEFAULT_PYTHON],
-        'include': [{'os': 'ubuntu-latest', 'python': python}
-                    for python in sorted(SUPPORTED_PYTHONS - {DEFAULT_PYTHON})],
     }}
+    launcher = jobs['launcher']
+    assert launcher['runs-on'] == 'ubuntu-latest'
+    assert launcher['strategy'] == {'fail-fast': False, 'matrix': {'python': sorted(SUPPORTED_PYTHONS)}}
+    assert 'scripts/check_launcher.py' in _runs(test_workflow, 'launcher')
     for name, job in jobs.items():
-        if 'uses' in job or name in {'contracts', 'suite'}:
+        if 'uses' in job or name in {'contracts', 'suite', 'launcher'}:
             continue
         assert job['runs-on'] == 'ubuntu-latest', name
         assert 'strategy' not in job, name
@@ -309,8 +311,8 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
 def test_the_default_python_is_the_one_ci_tests_and_the_guides_install(test_workflow) -> None:
     """An installation follows the guides, so CI must prove that same Python.
 
-    Every system runs the default on each push; Linux covers the rest of the
-    range at the lowest rate, and the whole suite and the wheel check use it.
+    Every system runs the default on each push, and the whole suite and the
+    wheel check use it. The rest of the range holds only the launcher.
     """
     def installed(steps):
         return next(step['with']['python-version'] for step in steps
@@ -336,6 +338,7 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
         'contracts': {'lint', 'core'},
         'suite': {'lint', 'core'},
         'wheel': {'lint', 'package', 'core'},
+        'launcher': {'lint', 'package'},
     }
     coupled = {
         name: set([job['needs']] if isinstance(job['needs'], str) else job['needs'])
@@ -346,7 +349,8 @@ def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_w
     selected = "!cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full'"
     for name in ('core', 'package', 'contracts', 'suite'):
         assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
-    assert test_workflow['jobs']['wheel']['if'] == '${{ ' + selected + " && needs.package.result == 'success' }}"
+    for name in ('wheel', 'launcher'):
+        assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + " && needs.package.result == 'success' }}"
     steps = test_workflow['jobs']['contracts']['steps']
     install = steps[_index(steps, run='--group dev')]
     smoke = steps[_index(steps, run='-m smoke')]
@@ -654,7 +658,7 @@ def test_the_release_candidate_is_exercised_on_every_supported_platform_and_pyth
     for name in ('rehearse', 'publish'):
         assert set(publish_workflow['jobs'][name]['needs']) == {'build', 'wheel-smoke'}
     body = _runs(publish_workflow, 'wheel-smoke')
-    assert '--index-url https://pypi.org/simple --only-binary=daecore-core' in body
+    assert '--index-url https://pypi.org/simple --require-hashes -r src/daecore/_release/runtime.lock' in body
     assert 'core/smoke.py' in body
 
 

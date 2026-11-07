@@ -124,10 +124,10 @@ developer's gate above for a release, and CI runs it on every push.
 
 - **Every push to main, ordinary pull request, Monday and manual run**: the
   architecture and packaging contracts and the smoke gate on
-  Linux, Windows and macOS with Python 3.14, the default, and on Linux with 3.12
-  and 3.13 too; on Linux,
-  lint of the source and the workflow files and the attested wheel installed
-  with the compiled core and its entry points loaded. The compiled core is
+  Linux, Windows and macOS with Python 3.14, the Python the runtime uses; on
+  Linux, lint of the source and the workflow files, the attested wheel installed
+  into the runtime its lock describes with its entry points loaded, and the
+  launcher alone on Python 3.12, 3.13 and 3.14. The compiled core is
   built for those three systems; wheels are cached by their exact core build
   inputs, so only a change to those inputs costs a build. The whole suite also
   runs on Windows through `scripts/run_full_suite.py`, its main phase split by
