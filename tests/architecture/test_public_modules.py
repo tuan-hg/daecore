@@ -142,6 +142,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.update_completion',
         'daecore.daemon.update_journal',
         'daecore.daemon.update_progress',
+        'daecore.daemon.update_proof',
         'daecore.daemon.update_protocol',
         'daecore.daemon.update_transaction',
         'daecore.daemon.version_policy',

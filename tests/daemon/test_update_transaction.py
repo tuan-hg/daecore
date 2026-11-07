@@ -844,6 +844,58 @@ def test_clean_failure_restores_predecessor_and_never_reports_success(installati
     assert update_artifacts.checkpoint_retention_blockers(item.home) == ()
 
 
+def test_a_failed_real_search_restores_the_old_version_and_its_data(installation, monkeypatch):
+    from daecore.daemon import update_proof
+
+    item = installation
+
+    def fail(*_args):
+        raise update_proof.ProofFailed('the new version refused a recall')
+
+    monkeypatch.setattr(update_proof, 'prove', fail)
+    transaction._execute(item.payload, item.directory)
+    state = update_journal.read_state(item.directory)
+    assert state["rolled_back"] and state["decided"]
+    assert runtime.current_target() == item.old
+    assert update_state.read_update_state() == item.receipt
+    assert not read_maintenance_status().active
+    result = json.loads((item.directory / "result.json").read_text())
+    assert result["status"] == "failed-restored"
+    assert "the new version refused a recall" in result["detail"]
+
+
+def test_the_search_runs_before_the_runtime_switches(installation, monkeypatch):
+    from daecore.daemon import update_proof
+
+    item = installation
+    selected = []
+    monkeypatch.setattr(update_proof, 'prove', lambda *_args: selected.append(runtime.current_target()))
+    transaction._execute(item.payload, item.directory)
+    assert selected == [item.old]
+    assert runtime.current_target() == item.candidate
+
+
+def test_the_result_says_when_no_real_search_ran(installation):
+    item = installation
+    transaction._execute(item.payload, item.directory)
+    assert update_journal.read_state(item.directory)["proof"] == {
+        "searched": False, "reason": "nothing is indexed yet",
+    }
+    result = json.loads((item.directory / "result.json").read_text())
+    assert result["status"] == "committed"
+    assert "no real search (nothing is indexed yet)" in result["detail"]
+
+
+def test_the_result_says_when_a_real_search_ran(installation, monkeypatch):
+    from daecore.daemon import update_proof
+
+    item = installation
+    monkeypatch.setattr(update_proof, 'prove', lambda _config, journal: journal.record(proof={"searched": True}))
+    transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / "result.json").read_text())
+    assert "verified with a real search" in result["detail"]
+
+
 def test_candidate_mutation_refuses_before_entering_maintenance(installation, monkeypatch):
     monkeypatch.setattr("daecore.daemon.identity.installed_payload_sha256", lambda _: "c" * 64)
     with pytest.raises(RuntimeError, match="candidate bytes changed"):
@@ -1528,7 +1580,9 @@ def test_update_rebuilds_an_index_owing_new_stamps_without_losing_source_content
     monkeypatch,
     fail_after_convergence,
 ):
+    from daecore.daemon import update_proof
 
+    monkeypatch.setattr(update_proof, 'prove', lambda *_args: None)  # The candidate here is a fixture.
     from daecore.config import load_config
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
     from daecore.retrieval import embedders

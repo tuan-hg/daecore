@@ -1,0 +1,151 @@
+"""A real proof process under a real fence, driven as the updater drives it.
+
+The home has no models or index, so the process serves ``health`` where an update asks for a recall.
+Everything around that one tool is real: the pipe, the journaled identity, the private credential,
+pinned TLS, ticket authentication and the frozen route. The real recall runs in the installation
+verifier, which has models.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+
+import pytest
+
+from daecore.relay_support.processes import process_start_token
+from daecore.subprocesses import no_window_kwargs
+from tests.e2e._drill_harness import assert_crashed, drill_env, result, run_driver
+
+pytestmark = pytest.mark.e2e
+
+_JOURNAL_ID = 'proof-drill'
+
+_DRIVER = r'''
+import json, sys
+from pathlib import Path
+
+from daecore.config import load_daemon_config
+from daecore.daemon import fence, update_proof
+from daecore.operations.contract import Initiator
+from daecore.operations.runtime import operation_scope
+
+home = Path(sys.argv[1])
+home.mkdir(parents=True)
+(home / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
+directory = home / 'recovery' / 'updates' / 'proof-drill'
+directory.mkdir(parents=True)
+
+
+class Journal:
+    directory = directory
+    state = {}
+
+    def record(self, **changes):
+        self.state.update(changes)
+        (directory / 'state.json').write_text(json.dumps(self.state), encoding='utf-8')
+
+
+seen = {}
+ask = update_proof.ask
+
+
+def health_in_place_of_recall(url, credential, _tool, _arguments, *, timeout):
+    seen['credential_is_private_to_the_update'] = credential.parent == directory
+    seen['no_published_pidfile'] = not (home / 'daemon.pid').exists()
+    served = ask(url, credential, 'health', {}, timeout=timeout)
+    seen['served'] = isinstance(served.get('result'), dict) and not served['result'].get('isError')
+    refused = ask(url, credential, 'remember', {'content': 'not during an update'}, timeout=timeout)
+    seen['write_refused'] = 'updating' in refused.get('error', {}).get('message', '')
+    return {'result': {'content': [{'type': 'text', 'text': '{"returned": 0}'}]}}
+
+
+update_proof.ask = health_in_place_of_recall
+update_proof.no_search_reason = lambda _config: None
+config = load_daemon_config()
+with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTERNAL) as operation:
+    owner = fence.enter_offline_maintenance(config, operation_context=operation,
+        operation_journal_kind='runtime-update-v1', operation_journal_id='proof-drill')
+    try:
+        owner.mark_cutover()
+        try:
+            update_proof.prove(config, Journal())
+        except update_proof.ProofFailed as exc:
+            seen['failed'] = str(exc)
+        print('RESULT ' + json.dumps({**seen, 'state': Journal.state,
+                                      'left_behind': sorted(p.name for p in directory.iterdir())}))
+    finally:
+        owner.defer_to_recovery()
+'''
+
+
+def test_a_real_process_serves_under_the_fence_and_leaves_nothing(tmp_path):
+    evidence = result(run_driver(_DRIVER, tmp_path / 'home', timeout=120))
+    assert evidence == {
+        'credential_is_private_to_the_update': True,
+        'no_published_pidfile': True,
+        'served': True,
+        'write_refused': True,
+        'state': {'proof_process': None, 'proof': {'searched': True}},
+        'left_behind': ['state.json'],
+    }
+
+
+def test_a_process_that_will_not_serve_fails_the_proof(tmp_path):
+    evidence = result(run_driver(_DRIVER, tmp_path / 'home', crash_at='update-proof-serving', timeout=120))
+    assert 'stopped before serving' in evidence['failed']
+    assert 'proof' not in evidence['state']
+    assert evidence['left_behind'] == ['state.json']
+
+
+def _journaled_process(home):
+    state = json.loads((home / 'recovery' / 'updates' / _JOURNAL_ID / 'state.json').read_text(encoding='utf-8'))
+    return state['proof_process']
+
+
+@pytest.mark.parametrize('boundary', ['update-proof-journaled', 'update-proof-recalling'])
+def test_a_killed_updater_takes_the_process_with_it(tmp_path, boundary):
+    home = tmp_path / 'home'
+    assert_crashed(run_driver(_DRIVER, home, crash_at=boundary, timeout=120), boundary)
+    process = _journaled_process(home)
+    assert process['start'] is not None
+    deadline = time.monotonic() + 15
+    while process_start_token(process['pid']) == process['start']:
+        assert time.monotonic() < deadline, 'the proof process outlived its updater'
+        time.sleep(.05)
+
+
+_ENTRY = 'import sys; from daecore.server import proof_process; sys.exit(proof_process.main(sys.argv[1]))'
+
+
+def test_a_closed_pipe_before_the_go_line_opens_nothing(tmp_path):
+    directory = tmp_path / 'update'
+    directory.mkdir()
+    done = subprocess.run([sys.executable, '-c', _ENTRY, str(directory)], input=b'', capture_output=True, timeout=60,
+                          env=drill_env(tmp_path / 'home'), **no_window_kwargs())
+    assert done.returncode == 1, done.stderr
+    assert done.stdout == b''
+    assert list(directory.iterdir()) == []
+    assert not (tmp_path / 'home').exists()
+
+
+def test_the_process_serves_only_inside_its_own_update(tmp_path):
+    home = tmp_path / 'home'
+    home.mkdir()
+    (home / 'daecore.toml').write_text('schema_version = 2\n', encoding='utf-8')
+    directory = tmp_path / 'update'
+    directory.mkdir()
+    process = subprocess.Popen([sys.executable, '-c', _ENTRY, str(directory)], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, env=drill_env(home), **no_window_kwargs())
+    try:
+        # The pipe stays open: closing it is the signal to exit, not to answer.
+        process.stdin.write(b'go\n')
+        process.stdin.flush()
+        assert 'its own update' in json.loads(process.stdout.readline())['failed']
+        assert process.wait(timeout=30) == 1
+    finally:
+        process.kill()
+        process.stdin.close()
+        process.stdout.close()
+        process.wait()

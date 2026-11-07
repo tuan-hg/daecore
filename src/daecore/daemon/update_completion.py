@@ -115,9 +115,13 @@ def complete_order(journal: update_journal.Journal, completion: Completion) -> N
 
 
 def _verified_detail(journal: update_journal.Journal) -> str:
+    proof = journal.state.get("proof") or {}
+    search = "a real search" if proof.get("searched") else "saved files only, no real search"
+    reason = f" ({proof['reason']})" if proof.get("reason") else ""
     if journal.state.get("models_reused"):
-        return "runtime, stored data, and projection verified; models unchanged since the last verified update"
-    return "runtime, models, stored data, and projection verified"
+        return (f"runtime, stored data, and projection verified with {search}{reason}; "
+                "models unchanged since the last verified update")
+    return f"runtime, models, stored data, and projection verified with {search}{reason}"
 
 
 def terminal_result(journal: update_journal.Journal, completion: Completion, timings) -> dict:

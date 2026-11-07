@@ -62,13 +62,21 @@ def run_stdio() -> None:
 
     with serving_lifetime():
         server_boot.common_boot(start_lifecycle_services=False)
-        mcp = create_application(AgentFeatures(classifier_installed=installed()))
-        anyio.run(serve_stdio, mcp)
+        anyio.run(serve_stdio, agent_application())
 
 
-async def _serve_http(mcp, host: str, port: int, listener_failed: threading.Event,
-                      certificate: str, private_key: bytes) -> None:
-    """Report a lost listener to its lifetime owner without hiding the error."""
+def agent_application():
+    """The MCP application for this installation's features."""
+    return create_application(AgentFeatures(classifier_installed=installed()))
+
+
+async def serve_http(mcp, host: str, port: int, listener_failed: threading.Event,
+                     certificate: str, private_key: bytes, sockets=None) -> None:
+    """Report a lost listener to its lifetime owner without hiding the error.
+
+    ``sockets`` holds listeners already bound, which spares a caller that needs its port in advance
+    from racing for one.
+    """
     loop = asyncio.get_running_loop()
     previous = loop.get_exception_handler()
 
@@ -106,7 +114,7 @@ async def _serve_http(mcp, host: str, port: int, listener_failed: threading.Even
             mcp.streamable_http_app(host=host, transport_security=security), host=host, port=port,
             certificate=certificate, private_key=private_key, log_level=mcp.settings.log_level.lower(),
         )
-        await uvicorn.Server(config).serve()
+        await uvicorn.Server(config).serve(sockets=sockets)
     finally:
         loop.set_exception_handler(previous)
 
@@ -130,8 +138,7 @@ def run_http(
             server_boot.common_boot(start_lifecycle_services=True)
             import anyio
 
-            mcp = create_application(AgentFeatures(classifier_installed=installed()))
-            anyio.run(_serve_http, mcp, host, port, listener_failed, certificate, private_key)
+            anyio.run(serve_http, agent_application(), host, port, listener_failed, certificate, private_key)
         except BaseException as exc:
             failure = exc
             raise

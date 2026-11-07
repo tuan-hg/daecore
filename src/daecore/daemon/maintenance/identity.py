@@ -57,7 +57,7 @@ def _sha256_file(path: Path) -> str:
         ) from exc
 
 
-def _raw_family_sha256(path: Path, resource: str) -> str:
+def raw_family_sha256(path: Path, resource: str) -> str:
     """Stream the persisted filename/NUL/uint64-length/bytes framing unchanged."""
     digest = hashlib.sha256()
     for candidate in (
@@ -147,7 +147,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
                 reason="encrypted store key plane unavailable; identity is a raw byte hash",
             )
             return StoreIdentitySnapshot(
-                semantic_sha256=_raw_family_sha256(store_path, 'encrypted store'),
+                semantic_sha256=raw_family_sha256(store_path, 'encrypted store'),
                 schema_version="locked",
                 record_count=0,
                 projection_outbox_count=0,
@@ -180,7 +180,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
                 reason=f"encrypted store semantic read failed ({exception_text.type_name(exc)}); identity is a raw byte hash",
             )
             return StoreIdentitySnapshot(
-                semantic_sha256=_raw_family_sha256(store_path, 'encrypted store'),
+                semantic_sha256=raw_family_sha256(store_path, 'encrypted store'),
                 schema_version="unreadable",
                 record_count=0,
                 projection_outbox_count=0,
@@ -282,7 +282,7 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
             return IndexIdentitySnapshot(
                 generation=int(snapshot.generation),
                 pointer_sha256=pointer_sha256,
-                semantic_sha256=_raw_family_sha256(snapshot.path, 'index'),
+                semantic_sha256=raw_family_sha256(snapshot.path, 'index'),
                 schema_version=(
                     "locked"
                     if isinstance(exc, KeyMaterialUnavailableError)
@@ -398,4 +398,5 @@ __all__ = [
     "capture_held_identity",
     "capture_installation_identity",
     "frozen_read_sources",
+    "raw_family_sha256",
 ]

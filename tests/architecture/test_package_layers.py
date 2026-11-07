@@ -48,6 +48,7 @@ LAYERS = {
             'daecore.daemon.drain',
             'daecore.daemon.identity',
             'daecore.daemon.pidfile',
+            'daecore.daemon.ticket_auth',
             'daecore.daemon.tls',
             'daecore.daemon.relocation_state',
             'daecore.daemon.update_state',
@@ -96,6 +97,7 @@ LAYERS = {
             'daecore.daemon.update_completion',
             'daecore.daemon.update_journal',
             'daecore.daemon.update_progress',
+            'daecore.daemon.update_proof',
             'daecore.daemon.update_protocol',
             'daecore.daemon.update_transaction',
         ),
@@ -118,7 +120,6 @@ LAYERS = {
             'daecore.daemon.name_observation',
             'daecore.daemon.serve',
             'daecore.daemon.services',
-            'daecore.daemon.ticket_auth',
         ),
     },
     'daecore.inference': {

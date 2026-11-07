@@ -391,7 +391,12 @@ daecore update
 daecore setup --check
 ```
 
-`update` prepares and verifies a newer managed runtime before selecting it.
+`update` fetches the newest release and lets that release do the work. It
+prepares and verifies a managed runtime, then tries one real search on it, and
+selects it only if that works; otherwise the old version keeps running with its
+data unchanged. The search is skipped when Daecore is turned off, nothing is
+indexed yet, a security alert is blocking reads or a scheduled forget is due, and
+the result says so.
 Read the reported result: a failed or interrupted update may require recovery.
 Upgrading the original uv or pipx package alone does not establish which managed
 runtime your agents are using.

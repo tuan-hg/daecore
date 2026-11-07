@@ -109,6 +109,28 @@ def test_interruption_recovers_one_selected_candidate_without_replaying_committe
         assert read_installed_memory(accepted).id == accepted
 
 
+def test_recovery_stops_a_search_process_the_interrupted_update_left(installation):
+    from daecore.daemon import update_journal, update_protocol
+    from daecore.relay_support.processes import process_start_token
+    from daecore.subprocesses import no_window_kwargs
+
+    item = installation
+    crashed = run(item, "run", boundary="update-projection-converged")
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    survivor = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)"], **no_window_kwargs())
+    try:
+        state = update_journal.read_state(item.directory)
+        state["proof_process"] = {"pid": survivor.pid, "start": process_start_token(survivor.pid)}
+        update_protocol.write_record(item.directory / "state.json", state)
+        recovered = run(item, "run")
+        assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+        assert survivor.wait(timeout=10) is not None
+        assert update_journal.read_state(item.directory)["proof_process"] is None
+    finally:
+        survivor.kill()
+        survivor.wait()
+
+
 def test_interrupted_rollback_adopts_the_frozen_predecessor(installation):
     from daecore.daemon import runtime
     from daecore.daemon.maintenance.status import read_maintenance_status

@@ -115,6 +115,8 @@ def test_process_spawn_site_census_is_exact() -> None:
         # Bounded document sessions use the same process-tree cancellation
         # owner; test_document_extraction_session covers reuse and deadlines.
         'src/daecore/document_extraction/session.py::_Worker.__init__',
+        # The update's real search ends with its pipe; test_update_proof covers the survivor that recovery stops.
+        'src/daecore/daemon/update_proof.py::_start',
     }
 
 

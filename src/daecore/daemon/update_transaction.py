@@ -23,6 +23,7 @@ from daecore.daemon import (
     update_completion,
     update_journal,
     update_progress,
+    update_proof,
     update_protocol,
 )
 from daecore.daemon.maintenance.events import measure_update_phases, measure_update_step
@@ -500,6 +501,9 @@ def _converge(config, journal: update_journal.Journal, fence, *, next_phase) -> 
     with measure_update_step('data', update_id=journal.id):
         journal.state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
+    update_progress.progress_stage("Trying a real search on the new version")
+    with measure_update_step('proof', update_id=journal.id):
+        update_proof.prove(config, journal)
     update_progress.progress_stage("Activating the new version")
     with measure_update_step('activation', update_id=journal.id):
         runtime.publish_relay(journal.candidate)
@@ -649,6 +653,7 @@ class _UpdateRecoveryAdapter:
     def apply(config, plan, *, operation_context, recovery_fence):
         journal = update_journal.Journal.open(*update_journal.read_request(plan.request.journal_id, executing=True))
         recovery_fence.restart_on_reopen = False
+        update_proof.stop_survivor(journal)
         if not journal.forward:
             _rollback(config, journal, recovery_fence)
         else:

@@ -39,7 +39,7 @@ def _mock_http_server(monkeypatch, run):
     class Server:
         def __init__(self, config):
             self.config = config
-        async def serve(self):
+        async def serve(self, sockets=None):
             await run(host=self.config.host, port=self.config.port)
     monkeypatch.setattr(uvicorn, 'Server', Server)
 
