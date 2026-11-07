@@ -12,6 +12,7 @@ import pytest
 from daecore import package_build, package_install, release_install, runtime_use, source_build
 
 HANDOVER = Path(release_install.__file__).with_name('_handover.py')
+GOLDEN = Path(__file__).parents[1] / 'fixtures' / 'update_contract'
 
 
 @pytest.fixture
@@ -77,6 +78,24 @@ def test_the_handover_prepares_the_tools_and_continues_on_the_managed_python(tmp
     payload = json.loads(Path(continued).read_text(encoding='utf-8'))
     assert (payload['uv'], payload['python']) == (locked_uv, 'C:/managed/python.exe')
     assert payload['staging'] == str(request.parent) and payload['mode'] == 'update'
+
+
+@pytest.mark.parametrize('name', ['handover-request.json', 'handover-request-source.json'])
+def test_a_handover_runs_the_first_launchers_request_and_ignores_what_a_later_one_adds(
+    tmp_path, monkeypatch, handover, name,
+):
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    request = json.loads((GOLDEN / name).read_text(encoding='utf-8'))
+    request.update(staging=str(staging), home=str(tmp_path / 'home'), python_root=str(tmp_path / 'python'),
+                   added_by_a_later_launcher={'any': 'shape'})
+    path = staging / 'request.json'
+    path.write_text(json.dumps(request), encoding='utf-8')
+    calls = []
+    _stub_tools(monkeypatch, handover, calls)
+
+    assert handover.main([str(path)]) == 0
+    assert calls[-1][0][1] == '-I'
 
 
 @pytest.mark.parametrize('step', ['pip install', 'python install', 'python find', 'venv --no-python-downloads'])

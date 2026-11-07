@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore import reconcile
 from daecore.daemon import (
     model_evidence,
     runtime,
@@ -25,6 +26,7 @@ from daecore.inference import profile
 from daecore.inference.accelerator import runtime_install_plan
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
+from daecore.retrieval import rebuild
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows legacy console encoding')
@@ -842,6 +844,64 @@ def test_clean_failure_restores_predecessor_and_never_reports_success(installati
     assert result["status"] == "failed-restored"
     assert "injected projection failure" in result["detail"]
     assert update_artifacts.checkpoint_retention_blockers(item.home) == ()
+
+
+def _golden(name: str) -> dict:
+    return json.loads((Path(__file__).parents[1] / 'fixtures' / 'update_contract' / name).read_text(encoding='utf-8'))
+
+
+def test_a_journal_the_first_release_wrote_still_finishes(installation):
+    """An update can stop partway, and any newer release may be the one that finishes it."""
+    item = installation
+    request = _golden('journal-request.json')
+    assert set(request) == update_protocol.REQUEST_KEYS
+    filled = {key: item.payload[key] for key in request if isinstance(request[key], str) and request[key].startswith('<')}
+    request.update(filled, new_update_state={**request['new_update_state'],
+                                             'runtime_target': str(item.candidate)})
+    update_protocol.write_record(item.directory / 'request.json', request)
+    state = _golden('journal-state.json')
+    update_protocol.write_record(item.directory / 'state.json', state)
+    pending = _golden('runtime-update.json')
+    pending.update(id=item.payload['id'], request_sha256=update_protocol.digest(request))
+    update_protocol.write_record(update_journal.active_path(), pending)
+
+    read, directory = update_journal.read_request(item.payload['id'])
+    assert update_journal.read_state(directory) == state
+    transaction._execute(read, directory)
+    assert json.loads((directory / 'result.json').read_text())['status'] == 'committed'
+    assert runtime.current_target() == item.candidate
+
+
+def test_a_format_change_is_undone_and_the_old_version_reads_its_data(installation, monkeypatch):
+    """A later release's conversion step, in the place such steps run, then a failure after it."""
+    from tests._helpers.memory_state import read_installed_memory, seed_installed_memory
+
+    item = installation
+    record_id = seed_installed_memory('Record before the format change chose Postgres for the ledger.')
+    before = read_installed_memory(record_id).to_dict()
+    store = next((item.home / 'projects').rglob('store.enc'))
+    marker = store.with_name('later-format.txt')
+    converted = []
+    owed = [SimpleNamespace(command=('refresh', '--all'))]
+
+    def convert(_config, *, before_publish):
+        owed.clear()
+        store.write_bytes(b'a format only the new version can read')
+        marker.write_text('converted', encoding='utf-8')
+        converted.append(True)
+
+    # The data plan owes one rebuild, and the rebuild is where the conversion happens.
+    monkeypatch.setattr(reconcile, 'plan_current', lambda _config: list(owed))
+    monkeypatch.setattr(rebuild, 'rebuild_in_maintenance', convert)
+    transaction._execute(item.payload, item.directory)
+
+    assert converted
+    result = json.loads((item.directory / 'result.json').read_text())
+    assert result['status'] == 'failed-restored'
+    assert runtime.current_target() == item.old
+    assert not marker.exists()
+    assert not read_maintenance_status().active
+    assert read_installed_memory(record_id).to_dict() == before
 
 
 def test_a_failed_real_search_restores_the_old_version_and_its_data(installation, monkeypatch):

@@ -1,0 +1,16 @@
+{
+  "argv": [
+    "update"
+  ],
+  "artifact": {
+    "kind": "index",
+    "version": null
+  },
+  "home": "<home>",
+  "launcher_python": "<launcher_python>",
+  "mode": "update",
+  "python_root": "<python_root>",
+  "schema": 1,
+  "staging": "<staging>",
+  "uv": "<uv>"
+}

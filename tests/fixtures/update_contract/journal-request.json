@@ -1,0 +1,32 @@
+{
+  "candidate": "<candidate>",
+  "candidate_fingerprint": "<candidate_fingerprint>",
+  "candidate_sha256": "<candidate_sha256>",
+  "candidate_version": "0.3.0",
+  "cwd": "<cwd>",
+  "explicit_accelerator": false,
+  "home": "<home>",
+  "home_id": null,
+  "id": "<id>",
+  "new_update_state": {
+    "check_error": null,
+    "checked_at": 2.0,
+    "human_notified_at": null,
+    "human_notified_target": null,
+    "installed_version": "0.3.0",
+    "latest_revision": null,
+    "latest_version": null,
+    "runtime_target": "<candidate>",
+    "schema_version": 1,
+    "source_hash": null,
+    "source_kind": "published",
+    "source_path": null,
+    "source_revision": null
+  },
+  "old_runtime": "<old_runtime>",
+  "predecessor_exe": "<predecessor_exe>",
+  "requested_mode": "cpu",
+  "requested_source": "explicit",
+  "restart_daemon": false,
+  "schema": 1
+}

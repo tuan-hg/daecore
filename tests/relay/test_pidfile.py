@@ -10,6 +10,7 @@ import time
 import pytest
 
 from daecore.daemon import pidfile as daemon_pidfile
+from daecore.relay_support import protocol
 from tests._helpers.daemon_tls import fixture_certificate
 from tests.relay._attachment_support import TOKEN
 from tests.relay._attachment_support import (
@@ -198,3 +199,21 @@ def test_transitioned_draining_document_keeps_identity(relay, tmp_path):
     assert mirrored["state"] == daemon_pidfile.STATE_DRAINING
     assert mirrored["fields"]["host"] == LOOPBACK
     assert mirrored["fields"]["attach_token"] == TOKEN
+
+
+def test_a_later_release_adds_pidfile_fields_rather_than_raising_the_schema():
+    """A running relay reads a higher number as unsupported and could not reach the daemon at all.
+
+    Relays outlive updates, so this number stays while the first launcher release is supported.
+    """
+    assert protocol.PIDFILE_SCHEMA == 3
+
+
+def test_a_relay_reads_a_pidfile_with_fields_it_has_never_seen():
+    document = {
+        'schema': protocol.PIDFILE_SCHEMA, 'state': protocol.PIDFILE_STATE_RUNNING, 'pid': 41, 'host': '127.0.0.1',
+        'port': 7424, 'attach_token': 'token', 'tls_certificate': 'certificate', 'added_by_a_later_release': True,
+    }
+    record = protocol.parse_pidfile_document(json.dumps(document))
+    assert record['kind'] == 'current'
+    assert record['fields']['attach_token'] == 'token'

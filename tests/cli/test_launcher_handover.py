@@ -123,6 +123,44 @@ def test_a_launcher_without_uv_says_so(tmp_path, capsys, monkeypatch):
     assert 'reinstall the Daecore command' in capsys.readouterr().err
 
 
+def _golden(name: str) -> dict:
+    return json.loads((Path(__file__).parents[1] / 'fixtures' / 'update_contract' / name).read_text(encoding='utf-8'))
+
+
+@pytest.mark.parametrize(('name', 'artifact'), [
+    ('handover-request.json', {'kind': 'index', 'version': None}),
+    ('handover-request-source.json', {'kind': 'source', 'tree': 'TREE'}),
+], ids=['newest', 'source'])
+def test_the_launcher_writes_the_request_every_release_must_read(tmp_path, capfd, monkeypatch, launcher, name, artifact):
+    tree = tmp_path / 'tree'
+    _handover_file(tree / 'src/daecore/_handover.py', 0)
+    if artifact['kind'] == 'source':
+        artifact = {**artifact, 'tree': str(tree)}
+    monkeypatch.setattr(entry, 'stage_release', lambda _uv, _version, staging: _handover_file(
+        staging / 'release' / 'daecore' / '_handover.py', 0))
+
+    assert entry.hand_over(tmp_path / 'home', ['update'], 'update', artifact) == 0
+
+    request = json.loads(capfd.readouterr().out)['request']
+    golden = _golden(name)
+    assert set(request) == set(golden)
+    assert request['schema'] == golden['schema']
+    assert set(request['artifact']) == set(golden['artifact'])
+
+
+@pytest.mark.parametrize('extra', [{}, {'added_by_a_later_release': 1}], ids=['as-written', 'with-an-added-field'])
+def test_a_kit_is_found_from_the_id_alone(tmp_path, capfd, monkeypatch, launcher, extra):
+    home = tmp_path / 'home'
+    _handover_file(home / 'recovery/updates/abc/kit/daecore/_handover.py', 0)
+    (home / 'runtime-update.json').write_text(
+        json.dumps({**_golden('runtime-update.json'), 'id': 'abc', **extra}), encoding='utf-8',
+    )
+    monkeypatch.setattr(entry, 'stage_release', lambda *_args: 'the index is down')
+
+    assert entry.hand_over(home, ['update'], 'update', NEWEST) == 0
+    assert json.loads(capfd.readouterr().out)['request']['mode'] == 'recover'
+
+
 def test_a_staged_release_gets_control(tmp_path, capfd, monkeypatch, launcher):
     def stage(_uv, version, staging):
         assert version is None

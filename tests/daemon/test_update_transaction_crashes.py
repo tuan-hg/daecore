@@ -41,6 +41,10 @@ update_journal.read_request = lambda journal_id=None, **kw: original_read(journa
 request, directory = update_journal.read_request()
 if sys.argv[1] == 'fail':
     tx._converge_data = lambda *a: (_ for _ in ()).throw(RuntimeError('candidate migration failed'))
+if sys.argv[1] == 'stuck-after-reopening':
+    from daecore.daemon import update_completion
+    import os
+    update_completion.complete_service = lambda *a, **kw: os._exit(97)
 if sys.argv[1] == 'accepted-write':
     from tests._helpers.memory_state import seed_installed_memory
     record_id = seed_installed_memory('Record after reopening chose Postgres for the ledger.')
@@ -107,6 +111,36 @@ def test_interruption_recovers_one_selected_candidate_without_replaying_committe
     assert not update_journal.active_path().exists()
     if accepted:
         assert read_installed_memory(accepted).id == accepted
+
+
+@pytest.mark.parametrize(('first', 'action', 'boundary'), [
+    ('update-projection-converged', 'run', 'update-data-verified'),
+    ('maintenance-reopened', 'stuck-after-reopening', None),
+], ids=['before-reopening', 'after-reopening'])
+def test_a_later_release_finishes_what_a_stuck_recovery_left(installation, first, action, boundary):
+    """The journal outlasts the release that wrote it, and keeps its request and decision.
+
+    The second run stands for a recovery that hangs until someone kills it. The third is a later
+    release: it runs this journal with its own code, outside the candidate.
+    """
+    from daecore.daemon import runtime, update_journal, update_protocol
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    item = installation
+    assert run(item, "run", boundary=first).returncode == 97
+    stuck = run(item, action, boundary=boundary)
+    assert stuck.returncode == 97, stuck.stdout + stuck.stderr
+    request = json.loads((item.directory / "request.json").read_text())
+    assert update_journal.read_state(item.directory)["decision"] == "forward"
+
+    recovered = run(item, "run")
+
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
+    assert update_protocol.digest(json.loads((item.directory / "request.json").read_text())) == (
+        update_protocol.digest(request))
+    assert runtime.current_target() == item.candidate
+    assert not read_maintenance_status().active
 
 
 def test_recovery_stops_a_search_process_the_interrupted_update_left(installation):
