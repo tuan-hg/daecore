@@ -10,6 +10,13 @@ from http.server import BaseHTTPRequestHandler
 import pytest
 
 from daecore.daemon import pidfile as daemon_pidfile
+from daecore.relay_support.protocol import (
+    TICKET_MALFORMED,
+    TICKET_NO_ROUTE,
+    TICKET_TIMED_OUT,
+    TICKET_UNPROVEN,
+    TICKET_UNREACHABLE,
+)
 from tests.relay._attachment_support import TOKEN, TicketVerifier
 from tests.relay._attachment_support import (
     current_pidfile_document as _current_document,
@@ -151,6 +158,16 @@ class _SleepClock:
         return getattr(time, name)
 
 
+def _end_exchanges_after_the_first_answer(relay, monkeypatch, seen: list, reason: str) -> None:
+    """Keep the real exchange until the daemon has answered, then end each one with ``reason``."""
+    real = relay.credential_header_detail
+
+    def exchange(*args, **kwargs):
+        return (None, reason) if seen else real(*args, **kwargs)
+
+    monkeypatch.setattr(relay, "credential_header_detail", exchange)
+
+
 # --------------------------------------------------------------------------- #
 # (c) The authenticated readiness boundary.
 # --------------------------------------------------------------------------- #
@@ -271,6 +288,7 @@ def test_attach_ready_returns_the_last_non_terminal_phase_at_budget_expiry(
     is progressing from one that never published a boundary at all.
     """
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    monkeypatch.setattr(relay, "time", _SleepClock())
     seen: list = []
     starting = {"phase": "starting", "posture": "unknown"}
     with _stub_daemon(_readiness_daemon(seen, starting)) as (host, port):
@@ -278,7 +296,41 @@ def test_attach_ready_returns_the_last_non_terminal_phase_at_budget_expiry(
         readiness = relay._wait_daemon_ready(host, port, 3.0)
 
     assert readiness == starting
-    assert seen, "a non-terminal phase must keep polling within the budget"
+    assert len(seen) > 1, "a non-terminal phase must keep polling within the budget"
+
+
+@pytest.mark.parametrize("reason", [TICKET_TIMED_OUT, TICKET_UNREACHABLE])
+def test_a_challenge_nobody_answered_keeps_the_last_phase(relay, monkeypatch, tmp_path, reason):
+    """The last look of a wait gets moments, so missing it says nothing about the daemon."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    monkeypatch.setattr(relay, "time", _SleepClock())
+    seen: list = []
+    _end_exchanges_after_the_first_answer(relay, monkeypatch, seen, reason)
+    starting = {"phase": "starting", "posture": "unknown"}
+    with _stub_daemon(_readiness_daemon(seen, starting)) as (host, port):
+        _write_pidfile(tmp_path, _current_document(host=host, port=port))
+        assert relay._wait_daemon_ready(host, port, 3.0) == starting
+
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("reason", [TICKET_NO_ROUTE, TICKET_MALFORMED, TICKET_UNPROVEN])
+def test_a_listener_that_answers_without_the_proof_ends_the_wait(
+    relay,
+    monkeypatch,
+    tmp_path,
+    reason,
+):
+    """That answer shows this is not a daemon to wait on, whatever it said before."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    seen: list = []
+    _end_exchanges_after_the_first_answer(relay, monkeypatch, seen, reason)
+    starting = {"phase": "starting", "posture": "unknown"}
+    with _stub_daemon(_readiness_daemon(seen, starting)) as (host, port):
+        _write_pidfile(tmp_path, _current_document(host=host, port=port))
+        assert relay._wait_daemon_ready(host, port, 30.0) is None
+
+    assert len(seen) == 1
 
 
 def test_five_refused_credentials_end_the_wait(relay, monkeypatch, tmp_path):

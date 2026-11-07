@@ -149,9 +149,13 @@ class _ReadinessWait:
             # endpoint occupancy alone. A transient health miss is retried
             # within the caller's existing readiness budget.
             return min(0.2, max(0.0, remaining))
-        credential = identity.credential_header(
+        credential, reason = identity.credential_header_detail(
             target_host, target_port, token, timeout=min(2.0, max(0.1, remaining)),
         )
+        if reason in (protocol.TICKET_TIMED_OUT, protocol.TICKET_UNREACHABLE):
+            # No answer is the same question as a health miss: the daemon may
+            # be busy, and the last look of a wait gets only moments to reply.
+            return min(0.2, max(0.0, remaining))
         if credential is None:
             # Health named this pidfile's PID but the listener could not
             # prove the secret: not a daemon this relay may wait on.
