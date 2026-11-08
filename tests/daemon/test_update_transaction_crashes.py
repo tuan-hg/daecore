@@ -207,3 +207,25 @@ def test_failed_forward_recovery_selects_a_new_rollback_adjudication(installatio
     assert json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
     assert runtime.current_target() == item.old
     assert not read_maintenance_status().active
+
+
+@pytest.mark.parametrize("boundary", ["update-projection-converged", "maintenance-selected-before-reopen"])
+def test_a_torn_maintenance_record_is_read_from_its_copy_and_recovered(installation, boundary):
+    from daecore.daemon import runtime
+    from daecore.daemon.maintenance.manifest import maintenance_manifest_path
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    item = installation
+    crashed = run(item, "run", boundary=boundary)
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    record = maintenance_manifest_path()
+    record.write_bytes(record.read_bytes()[:40])
+    assert read_maintenance_status().integrity == "ok"
+
+    recovered = run(item, "run")
+
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
+    assert runtime.current_target() == item.candidate
+    assert not read_maintenance_status().active
+    assert not record.exists() and not record.with_name(record.name + ".copy").exists()

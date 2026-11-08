@@ -352,6 +352,60 @@ def test_invalid_existing_intent_is_not_overwritten(isolated_control: Path) -> N
     assert path.read_bytes() == raw
 
 
+def test_a_damaged_intent_is_read_from_its_second_copy(isolated_control: Path) -> None:
+    """Only damage falls back to the copy; a missing intent means no maintenance."""
+    lease = _maintenance_lease()
+    try:
+        record = begin_maintenance_intent(lease=lease)
+        path = maintenance_intent_path()
+        copy = path.with_name(path.name + ".copy")
+        assert copy.read_bytes() == path.read_bytes()
+
+        path.write_bytes(path.read_bytes()[:40])
+        assert read_maintenance_intent() == record
+
+        copy.write_bytes(copy.read_bytes()[:40])
+        with pytest.raises(MaintenanceIntentIntegrityError, match="not valid JSON"):
+            read_maintenance_intent()
+
+        path.unlink()
+        assert read_maintenance_intent() is None
+    finally:
+        lease.release()
+
+
+def test_recovery_puts_a_torn_intent_back_from_its_copy(isolated_control: Path) -> None:
+    from daecore.daemon.maintenance.manifest import restore_torn_records
+
+    lease = _maintenance_lease()
+    try:
+        begin_maintenance_intent(lease=lease)
+        path = maintenance_intent_path()
+        whole = path.read_bytes()
+        path.write_bytes(whole[:40])
+        restore_torn_records()
+        assert path.read_bytes() == whole
+
+        parses = b'{"schema_version": 0}'
+        path.write_bytes(parses)
+        restore_torn_records()
+        assert path.read_bytes() == parses
+    finally:
+        lease.release()
+
+
+def test_removing_an_intent_removes_its_second_copy(isolated_control: Path) -> None:
+    lease = _maintenance_lease()
+    try:
+        begin_maintenance_intent(lease=lease)
+        path = maintenance_intent_path()
+        assert clear_maintenance_intent(lease=lease) is True
+    finally:
+        lease.release()
+
+    assert not path.exists() and not path.with_name(path.name + ".copy").exists()
+
+
 def test_publication_failure_is_reported_without_claiming_success(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,

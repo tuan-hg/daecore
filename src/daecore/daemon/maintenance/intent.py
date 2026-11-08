@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,68 @@ def _read_path(path: Path) -> bytes:
     return read_control_bytes(path, max_bytes=4 * 1024 * 1024)
 
 
+def _copy_path(path: Path) -> Path:
+    """The second copy kept beside a maintenance record, for when the record itself is damaged."""
+    return path.with_name(path.name + ".copy")
+
+
+def _write_record(path: Path, data: bytes, write: Callable[[Path, bytes], bool]) -> bool:
+    """Write the second copy, then the record, so the copy is never older than the record."""
+    return write(_copy_path(path), data) and write(path, data)
+
+
+def _unlink_record(path: Path) -> None:
+    """Remove the second copy first, so no copy outlives its record."""
+    _copy_path(path).unlink(missing_ok=True)
+    _unlink_path(path)
+
+
+def _restore_from_copy(path: Path, write: Callable[[Path, bytes], bool]) -> None:
+    """Put a torn record's second copy back in its place; leave a whole or missing record alone."""
+    try:
+        raw = _read_path(path)
+    except OSError:
+        return
+    try:
+        json.loads(raw.decode("utf-8"))
+        return
+    except (ValueError, RecursionError):
+        pass
+    try:
+        copy = _read_path(_copy_path(path))
+        json.loads(copy.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return
+    with control_directory(path.parent, create=False, trusted=True):
+        if not write(path, copy):
+            raise MaintenanceIntentError(f"cannot restore {path.name} from its copy")
+
+
+def _json_or_copy(path: Path, raw: bytes, damaged: Exception) -> Any:
+    """A record's JSON, or its second copy's when the record's own bytes no longer parse.
+
+    Only torn bytes fall back. A record that parses but fails its checks stays refused, and a
+    missing record means no maintenance, whatever copy remains.
+    """
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        try:
+            return json.loads(_read_path(_copy_path(path)).decode("utf-8"))
+        except (OSError, ValueError, RecursionError):
+            raise damaged from exc
+
+
+def _parse_intent(path: Path, raw: bytes) -> MaintenanceIntent:
+    value = _json_or_copy(path, raw, MaintenanceIntentIntegrityError("maintenance intent is not valid JSON"))
+    try:
+        return _record_from_dict(value)
+    except UnicodeError as exc:
+        raise MaintenanceIntentIntegrityError(
+            "maintenance intent contains invalid Unicode"
+        ) from exc
+
+
 def read_maintenance_intent() -> MaintenanceIntent | None:
     """Read and strictly validate the durable maintenance intent."""
     path = maintenance_intent_path()
@@ -96,16 +159,7 @@ def read_maintenance_intent() -> MaintenanceIntent | None:
         raise MaintenanceIntentIntegrityError(
             f"cannot read maintenance intent: {exception_text.reason(exc)}"
         ) from exc
-    try:
-        value = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError) as exc:
-        raise MaintenanceIntentIntegrityError("maintenance intent is not valid JSON") from exc
-    try:
-        return _record_from_dict(value)
-    except UnicodeError as exc:
-        raise MaintenanceIntentIntegrityError(
-            "maintenance intent contains invalid Unicode"
-        ) from exc
+    return _parse_intent(path, raw)
 
 
 def _same_identity(
@@ -199,7 +253,7 @@ def begin_maintenance_intent(*, lease: LifecycleLease) -> MaintenanceIntent:
     path = maintenance_intent_path()
     try:
         with control_directory(path.parent, create=True, trusted=True):
-            if not atomic_write_bytes(path, canonical_json_bytes(record.as_dict()) + b"\n"):
+            if not _write_record(path, canonical_json_bytes(record.as_dict()) + b"\n", atomic_write_bytes):
                 raise MaintenanceIntentError("cannot durably publish maintenance intent")
             published = read_maintenance_intent()
     except OSError as exc:
@@ -227,7 +281,7 @@ def clear_maintenance_intent(*, lease: LifecycleLease) -> bool:
         raise MaintenanceIntentConflictError("durable maintenance intent belongs to another owner")
     path = maintenance_intent_path()
     try:
-        _unlink_path(path)
+        _unlink_record(path)
     except OSError as exc:
         raise MaintenanceIntentError(
             f"cannot remove maintenance intent: {exception_text.reason(exc)}"

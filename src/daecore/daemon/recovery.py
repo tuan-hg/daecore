@@ -25,6 +25,7 @@ from daecore.daemon.maintenance.manifest import (
     adopt_maintenance_manifest,
     clear_intent_only_recovery,
     read_maintenance_manifest,
+    restore_torn_records,
 )
 from daecore.daemon.maintenance.records import MaintenancePhase
 from daecore.daemon.maintenance_client import daemon_lock_context, request_daemon_reopen
@@ -79,6 +80,7 @@ class _RecoverySession:
             )
         self.lease = attempt.lease
         self._held.callback(self.lease.release)
+        restore_torn_records()
         return self
 
     def __exit__(self, _exc_type, exc, _tb) -> bool:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import uuid
 from dataclasses import replace
@@ -18,8 +17,12 @@ from daecore.daemon.maintenance.decisions import (
 )
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
+    _copy_path,
+    _json_or_copy,
     _read_path,
-    _unlink_path,
+    _restore_from_copy,
+    _unlink_record,
+    _write_record,
     maintenance_intent_path,
     read_maintenance_intent,
     validate_maintenance_lease,
@@ -72,10 +75,21 @@ def read_maintenance_manifest(path: Path | None = None) -> MaintenanceManifest |
         raise MaintenanceManifestIntegrityError(
             f"cannot read maintenance manifest: {exception_text.reason(exc)}"
         ) from exc
-    try:
-        value = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError) as exc:
-        raise MaintenanceManifestIntegrityError("maintenance manifest is not valid JSON") from exc
+    return _parse_manifest(path, raw)
+
+
+def restore_torn_records() -> None:
+    """Rewrite a torn intent or manifest from its second copy.
+
+    The recovery holding the maintenance lease calls this first, so the old daemon, older releases
+    and every removal see whole records again, not only the readers here that know the copy.
+    """
+    for path in (maintenance_intent_path(), maintenance_manifest_path()):
+        _restore_from_copy(path, atomic_write_bytes)
+
+
+def _parse_manifest(path: Path, raw: bytes) -> MaintenanceManifest:
+    value = _json_or_copy(path, raw, MaintenanceManifestIntegrityError("maintenance manifest is not valid JSON"))
     try:
         return manifest_from_dict(value)
     except UnicodeError as exc:
@@ -88,7 +102,7 @@ def _publish(record: MaintenanceManifest) -> None:
     path = maintenance_manifest_path()
     try:
         with control_directory(path.parent, create=True, trusted=True):
-            if not atomic_write_bytes(path, _canonical_bytes(record.as_dict()) + b"\n"):
+            if not _write_record(path, _canonical_bytes(record.as_dict()) + b"\n", atomic_write_bytes):
                 raise MaintenanceManifestError("cannot durably publish maintenance manifest")
             published = read_maintenance_manifest()
     except OSError as exc:
@@ -321,10 +335,11 @@ def _retire_verified_records(completed_path: Path | None) -> bool:
     intent_path = maintenance_intent_path()
     try:
         if completed_path is None:
-            _unlink_path(manifest_path)
+            _unlink_record(manifest_path)
         else:
             if file_probe.path_exists(completed_path, follow_symlinks=False):
                 raise MaintenanceManifestConflictError('completed maintenance record already exists')
+            _copy_path(manifest_path).unlink(missing_ok=True)
             os.rename(manifest_path, completed_path)
             sync_parent(completed_path)
         sync_parent(manifest_path)
@@ -335,7 +350,7 @@ def _retire_verified_records(completed_path: Path | None) -> bool:
     if read_maintenance_manifest() is not None:
         raise MaintenanceManifestIntegrityError("maintenance manifest remained after reopening")
     try:
-        _unlink_path(intent_path)
+        _unlink_record(intent_path)
         sync_parent(intent_path)
     except OSError as exc:
         raise MaintenanceManifestError(
@@ -400,7 +415,7 @@ def clear_intent_only_recovery(
         )
     path = maintenance_intent_path()
     try:
-        _unlink_path(path)
+        _unlink_record(path)
     except OSError as exc:
         raise MaintenanceManifestError(
             f"cannot remove maintenance intent: {exception_text.reason(exc)}"
@@ -446,7 +461,7 @@ def _remove_provisional_records(*, outcome: str) -> bool:
     manifest_path = maintenance_manifest_path()
     intent_path = maintenance_intent_path()
     try:
-        _unlink_path(manifest_path)
+        _unlink_record(manifest_path)
         sync_parent(manifest_path)
     except OSError as exc:
         raise MaintenanceManifestError(
@@ -457,7 +472,7 @@ def _remove_provisional_records(*, outcome: str) -> bool:
             f"provisional maintenance manifest remained after {outcome}"
         )
     try:
-        _unlink_path(intent_path)
+        _unlink_record(intent_path)
         sync_parent(intent_path)
     except OSError as exc:
         raise MaintenanceManifestError(
