@@ -45,6 +45,30 @@ if sys.argv[1] == 'stuck-after-reopening':
     from daecore.daemon import update_completion
     import os
     update_completion.complete_service = lambda *a, **kw: os._exit(97)
+if sys.argv[1] in ('hold-in-fence', 'recover-holding-lock'):
+    # Hold the update lock as a real updater does; one stays inside the fence, one finishes the update.
+    from daecore.daemon.update_ownership import acquire_update_lock, update_lock_path
+    lock = acquire_update_lock(update_lock_path())
+    print('held', flush=True)
+if sys.argv[1] == 'recover-as-executor':
+    # A recovery whose candidate runs while no process holds the update lock.
+    from daecore.held_lock import acquire_held_lock
+    lock = acquire_held_lock(update_journal.executor_lock_path())
+    print('held', flush=True)
+if sys.argv[1] == 'recovery-lock-briefly':
+    # A recovery that still holds the update lock after its maintenance has reopened.
+    import time
+    from daecore.daemon.update_ownership import recovery_marked, update_lock_path
+    from daecore.held_lock import acquire_held_lock
+    lock = acquire_held_lock(update_lock_path())
+    with recovery_marked():
+        print('held', flush=True)
+        time.sleep(3)
+    lock.release()
+    raise SystemExit(0)
+if sys.argv[1] == 'hold-in-fence':
+    import time
+    tx._converge_data = lambda *a: time.sleep(120)
 if sys.argv[1] == 'accepted-write':
     from tests._helpers.memory_state import seed_installed_memory
     record_id = seed_installed_memory('Record after reopening chose Postgres for the ledger.')
@@ -55,7 +79,7 @@ else:
 """
 
 
-def run(item, action, *, boundary=None):
+def _driver(action, boundary=None):
     env = dict(os.environ)
     root = Path(__file__).resolve().parents[2]
     env["PYTHONPATH"] = os.pathsep.join((str(root / "src"), str(root)))
@@ -63,14 +87,18 @@ def run(item, action, *, boundary=None):
         env["DAECORE_CRASHPOINT"] = "drill:" + boundary
     else:
         env.pop("DAECORE_CRASHPOINT", None)
-    return subprocess.run(
-        [sys.executable, "-c", DRIVER, action],
-        env=env,
-        cwd=root,
-        capture_output=True,
-        text=True,
-        timeout=90,
-    )
+    return {"args": [sys.executable, "-c", DRIVER, action], "env": env, "cwd": root, "text": True}
+
+
+def run(item, action, *, boundary=None):
+    return subprocess.run(**_driver(action, boundary), capture_output=True, timeout=90)
+
+
+def start(action):
+    """The driver in the background, once it says it holds the update lock."""
+    process = subprocess.Popen(**_driver(action), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert process.stdout.readline().strip() == "held", process.stderr.read()
+    return process
 
 
 @pytest.mark.parametrize(
@@ -209,16 +237,18 @@ def test_failed_forward_recovery_selects_a_new_rollback_adjudication(installatio
     assert not read_maintenance_status().active
 
 
+@pytest.mark.parametrize("torn", ["intent", "manifest"])
 @pytest.mark.parametrize("boundary", ["update-projection-converged", "maintenance-selected-before-reopen"])
-def test_a_torn_maintenance_record_is_read_from_its_copy_and_recovered(installation, boundary):
+def test_a_torn_maintenance_record_is_read_from_its_copy_and_recovered(installation, boundary, torn):
     from daecore.daemon import runtime
+    from daecore.daemon.maintenance.intent import maintenance_intent_path
     from daecore.daemon.maintenance.manifest import maintenance_manifest_path
     from daecore.daemon.maintenance.status import read_maintenance_status
 
     item = installation
     crashed = run(item, "run", boundary=boundary)
     assert crashed.returncode == 97, crashed.stdout + crashed.stderr
-    record = maintenance_manifest_path()
+    record = maintenance_intent_path() if torn == "intent" else maintenance_manifest_path()
     record.write_bytes(record.read_bytes()[:40])
     assert read_maintenance_status().integrity == "ok"
 
@@ -229,3 +259,130 @@ def test_a_torn_maintenance_record_is_read_from_its_copy_and_recovered(installat
     assert runtime.current_target() == item.candidate
     assert not read_maintenance_status().active
     assert not record.exists() and not record.with_name(record.name + ".copy").exists()
+
+
+@pytest.mark.parametrize("recovery", ["recover-holding-lock", "recover-as-executor"])
+def test_update_waits_while_another_process_finishes_the_interrupted_update(installation, recovery):
+    """The daemon can start recovering a dead update a moment before the person runs `update` again."""
+    from daecore.daemon.automatic_recovery import (
+        AutomaticRecoveryState,
+        attempt_automatic_maintenance_recovery,
+    )
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    item = installation
+    crashed = run(item, "run", boundary="update-checkpoint-sealed")
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    recovering = start(recovery)
+    try:
+        result = attempt_automatic_maintenance_recovery(restart_daemon=False, wait_for_update_recovery=True)
+        assert recovering.wait(timeout=10) == 0, recovering.stderr.read()
+    finally:
+        recovering.kill()
+        recovering.wait()
+
+    assert result.state is AutomaticRecoveryState.NOT_NEEDED
+    assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
+    assert not read_maintenance_status().active
+
+
+def test_update_does_not_wait_for_an_update_a_person_is_running(installation):
+    import time
+
+    from daecore.daemon.automatic_recovery import (
+        AutomaticRecoveryState,
+        attempt_automatic_maintenance_recovery,
+    )
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    running = start("hold-in-fence")
+    try:
+        deadline = time.monotonic() + 60
+        while not read_maintenance_status().active:
+            assert running.poll() is None and time.monotonic() < deadline, running.stderr.read()
+            time.sleep(0.2)
+        started = time.monotonic()
+        result = attempt_automatic_maintenance_recovery(restart_daemon=False, wait_for_update_recovery=True)
+        assert time.monotonic() - started < 10
+    finally:
+        running.kill()
+        running.wait()
+
+    assert result.state is AutomaticRecoveryState.LIVE_OWNER
+
+
+def test_a_refused_update_says_why_its_automatic_recovery_stopped(installation):
+    from daecore.operations.admission import admit_operation
+    from daecore.operations.contract import Initiator
+    from daecore.operations.errors import OperationRefusedError
+    from daecore.operations.registry import UPDATE_OPERATION_TYPE
+
+    crashed = run(installation, "run", boundary="update-checkpoint-sealed")
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    # This stand-in candidate has no interpreter, so the recovery the admission tries cannot start.
+    with pytest.raises(OperationRefusedError) as refused:
+        admit_operation(UPDATE_OPERATION_TYPE, initiator=Initiator.CLI)
+
+    assert refused.value.refusal.code == "operation.maintenance_active"
+    assert "Automatic recovery stopped: " in refused.value.refusal.recovery_action
+
+
+def test_update_waits_for_a_recovery_that_still_holds_the_update_lock_after_reopening(installation):
+    import time
+
+    from daecore.daemon.automatic_recovery import (
+        AutomaticRecoveryState,
+        attempt_automatic_maintenance_recovery,
+    )
+
+    recovering = start("recovery-lock-briefly")
+    try:
+        started = time.monotonic()
+        result = attempt_automatic_maintenance_recovery(restart_daemon=False, wait_for_update_recovery=True)
+        waited = time.monotonic() - started
+        assert recovering.wait(timeout=10) == 0, recovering.stderr.read()
+    finally:
+        recovering.kill()
+        recovering.wait()
+
+    assert result.state is AutomaticRecoveryState.NOT_NEEDED
+    assert waited > 1
+
+
+def test_a_reused_process_id_in_a_crashed_update_lock_is_not_waited_for(installation):
+    """The lock file still names the crashed updater, whose number now belongs to a live process."""
+    import os
+    import time
+
+    from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
+    from daecore.daemon.update_ownership import update_lock_path
+
+    crashed = run(installation, "run", boundary="update-checkpoint-sealed")
+    assert crashed.returncode == 97, crashed.stdout + crashed.stderr
+    update_lock_path().write_text(json.dumps({"pid": os.getpid(), "state": "active"}), encoding="utf-8")
+
+    started = time.monotonic()
+    attempt_automatic_maintenance_recovery(restart_daemon=False, wait_for_update_recovery=True)
+
+    assert time.monotonic() - started < 10
+
+
+def test_a_recovery_holds_the_update_lock_as_every_candidate_expects(installation, monkeypatch):
+    """A candidate of any release accepts its parent only through an ordinary update lock record."""
+    import os
+
+    from daecore.daemon import update_transaction
+    from daecore.daemon.update_ownership import recovery_holds_update_lock, update_owner_is_live
+    from daecore.lifecycle_gate import process_start_identity
+
+    seen = []
+
+    def dispatch(*, update_lock, restart_service):
+        seen.append((update_owner_is_live(os.getpid(), process_start_identity(os.getpid())),
+                     recovery_holds_update_lock()))
+
+    monkeypatch.setattr(update_transaction, "dispatch", dispatch)
+    update_transaction.recover_pending()
+
+    assert seen == [(True, True)]
+    assert not recovery_holds_update_lock()

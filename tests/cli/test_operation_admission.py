@@ -69,7 +69,9 @@ def test_ordinary_cli_drift_capture_still_uses_background_admission(tmp_path, mo
     events = []
     monkeypatch.setattr(
         automatic_recovery, "attempt_automatic_maintenance_recovery",
-        lambda: events.append("admission-recovery"),
+        lambda **_options: events.append("admission-recovery") or automatic_recovery.AutomaticRecoveryResult(
+            automatic_recovery.AutomaticRecoveryState.NOT_NEEDED,
+        ),
     )
     def capture(_config):
         assert current_operation_context().descriptor.operation_type == registry.BACKGROUND_ENTRYPOINT_OPERATION_TYPES[

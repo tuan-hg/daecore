@@ -185,7 +185,9 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
 
 def recover_pending(*, update_lock=None, restart_service: bool = True):
     """Route abandoned maintenance to its pinned package before fence adoption."""
-    from daecore.daemon.update_ownership import update_lock_path
+    from contextlib import nullcontext
+
+    from daecore.daemon.update_ownership import recovery_marked, update_lock_path
     from daecore.held_lock import acquire_held_lock
 
     if not file_probe.path_exists(update_journal.active_path()):
@@ -195,7 +197,8 @@ def recover_pending(*, update_lock=None, restart_service: bool = True):
     if lock is None:
         raise RuntimeError("update recovery is still owned by another updater")
     try:
-        return dispatch(update_lock=lock, restart_service=restart_service)
+        with recovery_marked() if owns_lock else nullcontext():
+            return dispatch(update_lock=lock, restart_service=restart_service)
     finally:
         if owns_lock:
             lock.release()

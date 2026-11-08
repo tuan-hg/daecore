@@ -174,9 +174,11 @@ def test_doctor_and_its_readers_cannot_lend_write_custody(isolated_control):
 
 
 def test_borrowed_children_still_recheck_maintenance_barriers(isolated_control, monkeypatch):
+    from daecore.daemon.automatic_recovery import AutomaticRecoveryResult, AutomaticRecoveryState
     from daecore.daemon.maintenance.intent import maintenance_intent_path
 
-    monkeypatch.setattr('daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery', lambda: None)
+    monkeypatch.setattr('daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery',
+                        lambda **_options: AutomaticRecoveryResult(AutomaticRecoveryState.NOT_NEEDED))
     with operation_scope('daecore.cli.absorb', initiator=Initiator.CLI):
         path = maintenance_intent_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -264,7 +266,7 @@ def test_deep_observation_never_advances_maintenance_recovery(
 ) -> None:
     monkeypatch.setattr(
         "daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery",
-        lambda: (_ for _ in ()).throw(
+        lambda **_options: (_ for _ in ()).throw(
             AssertionError("diagnosis must not advance recovery")
         ),
     )
@@ -321,7 +323,7 @@ def test_doctor_writer_priority_keeps_new_reads_open_and_releases_every_lock(iso
 @pytest.mark.parametrize('tool', ['recall', 'inspect', 'browse', 'fetch_stats', 'recent_context', 'explore_link'])
 def test_memory_reads_never_admit_automatic_recovery(isolated_control, monkeypatch, tool):
     monkeypatch.setattr('daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery',
-                        lambda: pytest.fail('a read attempted mutation recovery'))
+                        lambda **_options: pytest.fail('a read attempted mutation recovery'))
     with operation_scope(f'daecore.mcp.{tool}', initiator=Initiator.MCP):
         pass
 

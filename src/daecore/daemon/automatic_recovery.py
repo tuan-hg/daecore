@@ -50,12 +50,74 @@ def _recovery_config(config_override: Any | None = None):
     return config
 
 
+def _someone_is_updating() -> bool:
+    """Whether a live process holds the update lock, or a live candidate is executing an update."""
+    from daecore.daemon.update_journal import executor_lock_path
+    from daecore.daemon.update_ownership import lock_held_by_live_owner, update_lock_path
+
+    return any(lock_held_by_live_owner(path) for path in (update_lock_path(), executor_lock_path()))
+
+
+def _update_recovery_in_progress() -> bool:
+    """Whether another process is finishing an interrupted update right now.
+
+    The update's own process died, and a recovery has taken over its maintenance and is still
+    running, or another process is starting or executing one. While the update's own process
+    lives, it is a person's running update, and nothing ever waits for it here.
+    """
+    from daecore.daemon.maintenance.manifest import (
+        MaintenanceManifestError,
+        read_maintenance_manifest,
+    )
+
+    status = read_maintenance_status()
+    if not status.active or status.integrity != "ok":
+        return False
+    try:
+        manifest = read_maintenance_manifest()
+    except (MaintenanceManifestError, OSError):
+        return False
+    if manifest is None or manifest.operation_journal_kind != 'runtime-update-v1':
+        return False
+    if not status.recovery_required:
+        return bool(manifest.recovery_lineage)
+    return _someone_is_updating()
+
+
+def _wait_for_update_recovery() -> None:
+    """Let another process finish the interrupted update before this one looks at it.
+
+    Once a recovery is seen, the wait lasts until no process holds the update or its candidate,
+    since the recovery still finishes the update after maintenance reopens.
+    """
+    import sys
+    import time
+
+    from daecore import term
+    from daecore.daemon.update_ownership import recovery_holds_update_lock
+
+    told = False
+    while _update_recovery_in_progress() or recovery_holds_update_lock() or (told and _someone_is_updating()):
+        if not told:
+            term.step('info', 'Waiting for Daecore to finish the interrupted update',
+                      detail='press Ctrl+C to stop waiting; nothing has started yet', stream=sys.stderr)
+            told = True
+        time.sleep(0.5)
+
+
 def attempt_automatic_maintenance_recovery(
     *,
     config_override: Any | None = None,
     restart_daemon: bool = True,
+    wait_for_update_recovery: bool = False,
 ) -> AutomaticRecoveryResult:
-    """Apply one journal-proven disposition, or leave the barrier closed."""
+    """Apply one journal-proven disposition, or leave the barrier closed.
+
+    With ``wait_for_update_recovery``, which only ``update`` asks for, a recovery another
+    process is already running for an interrupted update is waited for, not refused.
+    """
+    if wait_for_update_recovery:
+        _wait_for_update_recovery()
     status = read_maintenance_status()
     if not status.active:
         return AutomaticRecoveryResult(AutomaticRecoveryState.NOT_NEEDED)

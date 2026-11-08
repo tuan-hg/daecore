@@ -13,7 +13,7 @@ from daecore.operations.context import (
 from daecore.operations.contract import Effect, Initiator, Posture
 from daecore.operations.errors import OperationRefusal, OperationRefusedError
 from daecore.operations.lease import acquire_operation_admission_lease
-from daecore.operations.registry import descriptor_for, registry_generation
+from daecore.operations.registry import UPDATE_OPERATION_TYPE, descriptor_for, registry_generation
 
 
 def _refuse(
@@ -53,6 +53,7 @@ def _maintenance_refusal(
     *,
     initiator: Initiator,
     trace: bool = True,
+    recovery_failure: str | None = None,
 ):
     # Durable fence artifacts are the only admission barrier: they are the
     # authority every surface already agrees on, and reading them costs no
@@ -93,6 +94,11 @@ def _maintenance_refusal(
         recovery_action = (
             "preserve the maintenance artifacts and use the owning command "
             "with its original input"
+        )
+    if recovery_failure:
+        # Why the automatic recovery this admission just tried stopped, not only who owns it.
+        recovery_action = (
+            f"{recovery_action.rstrip('.')}. Automatic recovery stopped: {recovery_failure.rstrip('.')}."
         )
     return _refuse(
         "operation.maintenance_active",
@@ -159,11 +165,13 @@ def _current_barrier_refusal(
     *,
     initiator: Initiator,
     trace: bool,
+    recovery_failure: str | None = None,
 ):
     refusal = _maintenance_refusal(
         operation_type,
         initiator=initiator,
         trace=trace,
+        recovery_failure=recovery_failure,
     )
     if refusal is None:
         refusal = _uninstall_transaction_refusal(
@@ -273,6 +281,7 @@ def _admit_operation_once(
     if timeout_sec is not None and timeout_sec < 0:
         raise ValueError("operation admission timeout must be non-negative")
 
+    recovery_failure = None
     if (
         initiator is not Initiator.RECOVERY
         and not descriptor.safe_during_maintenance
@@ -280,15 +289,21 @@ def _admit_operation_once(
         and descriptor.minimum_posture is not Posture.RESTRICTED_READ
     ):
         from daecore.daemon.automatic_recovery import (
+            AutomaticRecoveryState,
             attempt_automatic_maintenance_recovery,
         )
 
-        attempt_automatic_maintenance_recovery()
+        recovery = attempt_automatic_maintenance_recovery(
+            wait_for_update_recovery=operation_type == UPDATE_OPERATION_TYPE,
+        )
+        if recovery.state is AutomaticRecoveryState.BLOCKED:
+            recovery_failure = recovery.reason
 
     if not descriptor.safe_during_maintenance:
         refusal = _current_barrier_refusal(
             operation_type, initiator=initiator,
             trace=trace_expected_refusals,
+            recovery_failure=recovery_failure,
         )
         if refusal is not None:
             raise refusal

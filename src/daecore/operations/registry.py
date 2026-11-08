@@ -42,6 +42,8 @@ def _op(prefix: str, name: str) -> str:
 # only through the residency rewrite at the dispatch seam.
 REFRESH_OPERATION_TYPE = "daecore.cli.refresh"
 REFRESH_OFFLINE_OPERATION_TYPE = f"{REFRESH_OPERATION_TYPE}.offline"
+# `update` alone waits for a recovery another process runs for an interrupted update.
+UPDATE_OPERATION_TYPE = "daecore.cli.update"
 # Spellings may change; these identities are retained by journals and recovery.
 _CLI_OPERATION_BASES: Mapping[str, str] = {
     "memory send": "daecore.cli.store.export",
@@ -58,7 +60,7 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "setup": "daecore.cli.setup",
     "uninstall": "daecore.cli.uninstall",
     "disable": "daecore.cli.disable",
-    "update": "daecore.cli.update",
+    "update": UPDATE_OPERATION_TYPE,
     "restart": "daecore.cli.restart",
     "enable": "daecore.cli.enable",
     "status": "daecore.cli.status",

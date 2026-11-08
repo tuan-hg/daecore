@@ -4,6 +4,7 @@ The lock file is never removed, and a child inherits the right to converge only 
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,59 @@ def acquire_update_lock(lock_path: Path, *, notice_only: bool = False) -> HeldFi
         lock_path,
         purpose=protocol.RELEASE_NOTICE_LOCK_PURPOSE if notice_only else None,
     )
+
+
+def lock_held_by_live_owner(path: Path) -> bool:
+    """Whether a live process holds this lock now.
+
+    The recorded owner must be alive and the OS lock taken; a crashed holder's recorded process
+    ID alone proves nothing once the system gives that number to another process.
+    """
+    from daecore.held_lock import lock_is_held
+    from daecore.relay_support import identity, processes
+
+    state = identity.read_lock_state(path)
+    if state is None or state.get('state') != 'active' or state.get('purpose') == protocol.RELEASE_NOTICE_LOCK_PURPOSE:
+        return False
+    pid = state.get('pid')
+    if not isinstance(pid, int) or isinstance(pid, bool) or not processes.pid_is_alive(pid):
+        return False
+    try:
+        return lock_is_held(path)
+    except OSError:
+        return False
+
+
+def recovery_marker_path() -> Path:
+    """Beside the update lock while a recovery holds it, naming that recovery's process."""
+    return update_lock_path().with_name('update-recovery.json')
+
+
+@contextlib.contextmanager
+def recovery_marked():
+    """Say, while this process holds the update lock to recover, that the holder is a recovery.
+
+    The mark sits beside the lock, because every release's candidate accepts its parent's lock
+    only when the lock's own record looks like an ordinary update's.
+    """
+    path = recovery_marker_path()
+    path.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def recovery_holds_update_lock() -> bool:
+    """Whether a live recovery holds the update lock, as it does after reopening while it finishes."""
+    from daecore.relay_support.identity import read_lock_state
+
+    try:
+        marked = json.loads(recovery_marker_path().read_text(encoding='utf-8')).get('pid')
+    except (OSError, ValueError, AttributeError):
+        return False
+    state = read_lock_state(update_lock_path()) or {}
+    return marked is not None and state.get('pid') == marked and lock_held_by_live_owner(update_lock_path())
 
 
 def update_in_progress() -> bool:
