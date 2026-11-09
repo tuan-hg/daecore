@@ -253,6 +253,11 @@ def test_wide_merge_relationships_are_exact_and_pageable_without_bodies(store):
         assert first['events'][0]['correction_id'] == second['events'][0]['correction_id'] == merged['correction_id']
         assert set(first['events'][0]['replaces'] + second['events'][0]['replaces']) == {r.id for r in targets}
         assert 'Prior conclusion' not in str(first) + str(second)
+        # The direct replacement is a fact about this memory, independent
+        # of where its participation falls in the merge's displayed page.
+        for target in targets:
+            own = read.facts(reader.observe_record(target.id))['correction']
+            assert own['replaced_by'] == own['current_id'] == winner.id
 
 
 def test_erased_intermediate_keeps_the_surviving_route_separate_from_the_old_decision(store):
@@ -289,6 +294,25 @@ def test_legacy_link_survives_without_an_invented_correction_reason(store):
         lineage = read.lineage(reader.get_record(current.id))
         assert lineage['complete'] and lineage['relationships_total'] == 1
         assert lineage['links_without_history'] == summary['links_without_history']
+
+
+def test_a_legacy_missing_winner_does_not_hide_its_surviving_route(store):
+    from daecore.memory.correction import new_correction_id
+    from daecore.memory.read_facts import replacement_link
+    from tests._helpers.records import make_created_event, make_record, make_superseded_event
+
+    current = make_record('The surviving legacy route.', created_at=NOW)
+    prior = make_record('The retained legacy predecessor.', successor=current, created_at=NOW, invalid_at=NOW)
+    missing = make_record('The unavailable original winner.')
+    events = [make_created_event(record.id, at=NOW) for record in (prior, current)]
+    events.append(make_superseded_event(prior.id, winner_id=missing.id, at=NOW,
+                                       correction_id=new_correction_id(), authored=False))
+    store.database.commit_record_events([prior, current], events)
+    with store.database.query_snapshot() as reader:
+        link = replacement_link(reader.replacement_relationship(prior.id))
+        assert link == (prior.id, current.id, {'route': True})
+        summary = MemoryRead(reader).summary(reader.get_record(prior.id))
+        assert summary['replaced_by'] == summary['current_id'] == current.id
 
 
 def test_a_chain_of_stored_links_reads_whole_from_either_end(store):

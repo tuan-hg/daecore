@@ -634,22 +634,20 @@ def test_source_abbreviations_match_only_the_readers_eligible_documents(tool, re
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_a_walk_resolves_short_ids_and_explains_retired_or_ambiguous_roots(tool):
+def test_a_walk_resolves_short_and_retired_ids_and_explains_ambiguous_roots(tool):
     from daecore.memory.correction import supersede_record
 
     (memory,) = _citing(tool, 1)
     for root in (memory[:20], memory[:12]):
         packet = _packet(tool, root=root)
         assert packet['ok'] and packet['root'] == shown(memory), packet
-    # A retired memory still resolves, so the refusal names the real remedy.
+    # Retirement keeps a visible root; no history opt-in is needed.
     retired = tool.store.remember('A claim that was later retired.').record
     supersede_record(tool.store, retired.id, CorrectionRequest(
         reason='Retired for the test.', expected_revisions=reviewed_revisions(tool.store, retired.id),
     ),
     )
-    refused = _packet(tool, root=retired.id[:20])
-    assert (refused['code'], refused['action']) == ('retired', 'call explore_link again with history=true')
-    historical = _packet(tool, root=retired.id[:20], history=True)
+    historical = _packet(tool, root=retired.id[:20])
     assert historical['ok'] and historical['root'] == shown(retired.id)
     assert historical['items'][0]['retired'] is True
     # These two bodies share the first eight characters of their ids.
@@ -782,9 +780,8 @@ def test_an_internal_failure_is_not_reported_as_the_callers_request(tool, monkey
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_link_inspection_refuses_ids_as_the_evidence_view_does_and_routes_a_retired_root_to_history(tool):
-    """A wrong-kind id is invalid in both views, and a retired memory is named as retired,
-    with the history route, rather than as an id nothing matches."""
+def test_link_inspection_refuses_wrong_kind_ids_and_reads_retired_roots(tool):
+    """Wrong-kind IDs refuse; retirement retains readable text and links."""
     from daecore.memory.correction import supersede_record
 
     wrong_kind = _links(tool, 'corr_' + '0' * 16)
@@ -796,8 +793,11 @@ def test_link_inspection_refuses_ids_as_the_evidence_view_does_and_routes_a_reti
 
     retired = _links(tool, memory)
 
-    assert (retired['ok'], retired['code']) == (False, 'retired')
-    assert retired['action'] == 'call inspect again with links=true and history=true'
+    assert retired['ok']
+    assert retired['inspection']['links']['of']['id'] == shown(memory)
+    assert 'citations_revision' not in retired['inspection']['links']['of']
+    assert any(row['type'] == 'cites' and row['direction'] == 'out'
+               for row in retired['inspection']['links']['items'])
     assert _links(tool, memory, history=True)['ok']
 
 

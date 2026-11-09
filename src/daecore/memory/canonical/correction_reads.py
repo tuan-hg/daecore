@@ -98,8 +98,11 @@ def _relations_sql(*, component: bool) -> str:
             FROM scoped_corrections selected_correction CROSS JOIN events e INDEXED BY idx_events_correction
             JOIN visible p ON p.id=e.record_id
             LEFT JOIN visible w ON w.id=json_extract(e.payload,'$.metadata.winner_id')
-                AND (json_extract(e.payload,'$.metadata.winner_incarnation_id') IS NULL
-                     OR w.incarnation_id=json_extract(e.payload,'$.metadata.winner_incarnation_id'))
+                AND w.incarnation_id=COALESCE(json_extract(e.payload,'$.metadata.winner_incarnation_id'),
+                    CASE WHEN (p.closed_by=json_extract(e.payload,'$.metadata.correction_id')
+                               OR p.closed_by IS NULL AND p.invalid_at=json_extract(e.payload,'$.created_at'))
+                              AND p.superseded_by=w.id THEN p.successor_incarnation_id END,
+                    w.incarnation_id)
             LEFT JOIN visible route ON p.superseded_by=route.id AND p.successor_incarnation_id=route.incarnation_id
                 AND p.closed_by=json_extract(e.payload,'$.metadata.correction_id')
                 AND p.invalid_at=json_extract(e.payload,'$.created_at')
@@ -167,6 +170,18 @@ def replaced_memories(conn, reference: str) -> tuple[str, ...]:
                         'WHERE replacement=:root OR current_replacement=:root ORDER BY predecessor',
                         {'root': reference}).fetchall()
     return tuple(str(row[0]) for row in rows)
+
+
+def replacement_relationship(conn, reference: str):
+    """The root's closing relationship, independent of a summary page limit."""
+    row = conn.execute(_relations_sql(component=False) + """
+        SELECT selected.* FROM selected JOIN record_queries root ON root.id=:root
+        WHERE predecessor=:root AND (replacement IS NOT NULL OR current_replacement IS NOT NULL)
+              AND (correction_id=root.closed_by OR correction_id IS NULL
+              OR root.closed_by IS NULL AND at=root.invalid_at)
+        ORDER BY position DESC LIMIT 1
+    """, {'root': reference}).fetchone()
+    return dict(row) if row is not None else None
 
 
 def correction_chain(conn, reference: str) -> tuple[str, ...]:

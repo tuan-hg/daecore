@@ -1,8 +1,7 @@
 """What one walk page may see: memories, documents and headings, and where a walk starts.
 
-A memory is visible while its source's consent admits it; the walk reaches it
-while it is current, or with history any revision a committed correction left
-behind. A document is a visible file, one of its headings, or a passage.
+A memory is visible while its source's consent admits it; current and
+retired records remain reachable, while held and pending records do not. A document is a visible file, one of its headings, or a passage.
 """
 
 from __future__ import annotations
@@ -77,8 +76,11 @@ class WalkItems:
         self.consent = dict(consent)
         self.scopes = tuple(scopes)
         imports = [scope for scope in self.scopes if scope not in request.workspaces]
+        from daecore.memory.policy import indexed_memory_selection
+
         self.view = IndexLinkView(
             conn, request.workspaces, roots=roots, imports=imports, memory_selection=memory_selection,
+            memory_targets=indexed_memory_selection(self.consent, current=False) if memory_available else memory_selection,
         )
         self.citations = IndexCitationView(conn, self.scopes, roots=roots, documents=self.view)
         from daecore.memory.read_facts import MemoryRead
@@ -106,11 +108,10 @@ class WalkItems:
         return record if record is not None and self._admit(record) else None
 
     def _walkable(self, record: MemoryRecord) -> bool:
-        """A visible memory the walk may reach: current, or with history any
-        revision a committed correction left behind."""
+        """A visible current or retired memory, never an uncommitted winner."""
         if not self._admit(record):
             return False
-        return record.is_current or (self.request.history and record.pending_winner_for is None)
+        return record.pending_winner_for is None
 
     def memory(self, memory_id: str) -> MemoryRecord | None:
         record = self.record(memory_id)
@@ -203,8 +204,6 @@ class WalkItems:
             record = self.visible(spec)
             if record is None or record.pending_winner_for is not None:
                 raise WalkRootError('not_available', 'root is not available here')
-            if not self._walkable(record):
-                raise WalkRootError('retired', 'root is retired; walk with history to start from it')
             return spec, 'memory'
         if spec.startswith('doc_'):
             if self.document(spec) is None:
@@ -216,8 +215,7 @@ class WalkItems:
 
     def _exact_root(self, spec: str) -> str:
         """The one id a shown or prefix id names among what this reader may
-        see. A retired memory still resolves, so the refusal can say to walk
-        with history rather than that nothing is there."""
+        see, including retired memory."""
         from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
 
         try:
@@ -229,14 +227,13 @@ class WalkItems:
 
     def resolve_reference(self, reference: str, *, memory_available: bool, current: bool | None = None) -> str:
         """Expand an inspection abbreviation only within this reader's evidence.
-        Memory is matched among current records unless the walk reaches
-        history, or ``current`` says otherwise."""
+        Memory includes retired records unless ``current`` explicitly restricts it."""
         from daecore.evidence_identity import EvidenceKind
         from daecore.memory.policy import canonical_selection_sql
         from daecore.memory.reference import resolve_evidence_reference
 
         if current is None:
-            current = not self.request.history
+            current = False
         eligible, parameters = canonical_selection_sql(self.consent, current=current)
         documents, document_params = self.view.document_selection()
         memory = f'SELECT r.id FROM record_queries r WHERE {eligible}', parameters

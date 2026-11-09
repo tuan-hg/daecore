@@ -35,6 +35,8 @@ _MESSAGES = {
         'every other count is exact.'
     ),
     'reports_omitted': 'Optional reports were omitted to fit the reply. Request those reports separately.',
+    'names_unchecked': ('Some paths lack a completed file scan. They remain unresolved until a scan can '
+                        'distinguish outside files from missing targets.'),
     'delivered_queries_unavailable': 'Delivery history could not be read; it is unknown here, not empty.',
     'labels_unavailable': 'Classifier labels could not be read; each role is unknown here, not absent.',
     'source_context_unavailable': SOURCE_CONTEXT_UNAVAILABLE,

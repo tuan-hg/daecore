@@ -272,7 +272,7 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
             conn, memory_ids=current,
             files=files, selected=selection.workspace_ids, imports=consented_source_ids(consent),
             roots=snapshot.link_roots(),
-            consent=consent,
+            consent=consent, degradations=snapshot.degradations,
             deadline=deadline, clock=clock,
         ),
         'unit': ('citations the current memories of the population make in their bodies and standing reasons, by status '

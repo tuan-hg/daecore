@@ -280,15 +280,15 @@ def test_a_wiki_name_matches_a_declared_name_then_a_file_name_in_its_own_folder(
     ('`specs/storage.md`', ('ws-a', 'specs/storage.md', None, 'exact')),
     ('`x.md`', ('ws-a', 'docs/x.md', None, 'exact')),
     ('`twin.txt`', ('ws-a', 'docs/twin.txt', None, 'exact')),
-    ('`nothing/here.md`', (False, None)),
-    ('`src/daecore/module.py`', (False, None)),
+    ('`nothing/here.md`', (True, 'not available here')),
+    ('`src/daecore/module.py`', (True, 'not available here')),
 ])
-def test_a_path_mention_counts_only_when_it_names_a_visible_document(index, written, expected):
+def test_a_path_mention_distinguishes_held_targets_from_unresolved_references(index, written, expected):
     assert _where(_resolve(index, written, GUIDE)) == expected
 
 
 @pytest.mark.parametrize(('source', 'written', 'expected'), [
-    (LinkSource('ws-a', '.claude/README.md'), '`README.md`', (False, None)),
+    (LinkSource('ws-a', '.claude/README.md'), '`README.md`', (True, 'not available here')),
     (GUIDE, '`README.MD`', ('ws-a', 'docs/README.md', None, 'exact')),
     (MEMORY, '`README.md`', (False, None)),
     (MEMORY, '`README.md#foo/bar.md`', (False, None)),
@@ -361,7 +361,7 @@ def test_web_addresses_stay_external(index, written):
     ('[r](README.md)', ('ws-a', 'ws-b'), (True, 'ambiguous')),
     ('[r](README.md)', ('ws-b',), ('ws-b', 'README.md', None, 'exact')),
     ('[f](#frag)', ('ws-a',), (True, 'not available here')),
-    ('`docs/guide.md`', ('ws-b',), (False, None)),
+    ('`docs/guide.md`', ('ws-b',), (True, 'not available here')),
 ])
 def test_memory_text_paths_resolve_only_when_unique_among_visible_workspaces(index, written, selected, expected):
     assert _where(_resolve(index, written, MEMORY, view=_view(index, selected))) == expected

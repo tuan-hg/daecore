@@ -239,6 +239,8 @@ ExploreLink = TypedDict('ExploreLink', {
     'path_case_fallback': NotRequired[bool],
     'shared': NotRequired[str],
     'correction': NotRequired[str],
+    'correction_id': NotRequired[str],
+    'route': NotRequired[bool],
 })
 
 

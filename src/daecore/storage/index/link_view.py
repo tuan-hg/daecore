@@ -83,6 +83,9 @@ class IndexLinkView:
             workspace_id: self._compared(root) for workspace_id, root in self._roots.items()
         }
         self._documents: dict[tuple[str, str], VisibleDocument | None] = {}
+        self._file_scans: dict[str, str | None] = {}
+        self._file_presence: dict[tuple[str, str], bool | None] = {}
+        self.names_pending = False
         self._case_documents: dict[tuple[str, str], tuple[VisibleDocument, ...]] = {}
         self._named_documents: dict[tuple[str, str, str, tuple[str, ...], bool], tuple[VisibleDocument, ...]] = {}
         self._admissions: dict[str, DocumentVisibility] = {}
@@ -102,10 +105,28 @@ class IndexLinkView:
     def selected(self) -> Sequence[str]:
         return self._selected
 
-    def resolve(self, link: WrittenLink, source: LinkSource) -> Resolution:
+    def resolve(self, link: WrittenLink, source: LinkSource, *, classify_unheld: bool = True) -> Resolution:
         """Resolve under this reader's stop; the resolution rules remain pure."""
         check_read_budget()
-        return resolve_link(link, source, self)
+        resolution = resolve_link(link, source, self, classify_unheld=classify_unheld)
+        self.names_pending |= resolution.names_pending
+        return resolution
+
+    def file_exists(self, workspace_id: str, path: str) -> bool | None:
+        """Seek only the requested path in a completed scan, without reading disk."""
+        from daecore.storage.index.name_inventory import completed_file_scan, scanned_file_exists
+
+        owned = self._owner(workspace_id, path)
+        if owned is None:
+            return False
+        if owned not in self._file_presence:
+            workspace, relative = owned
+            if workspace not in self._file_scans:
+                self._file_scans[workspace] = completed_file_scan(self._conn, workspace)
+            scan = self._file_scans[workspace]
+            self._file_presence[owned] = (None if scan is None else
+                                         scanned_file_exists(self._conn, workspace, scan, relative))
+        return self._file_presence[owned]
 
     def _owner(self, workspace_id: str, path: str) -> tuple[str, str] | None:
         """The selected workspace owning a workspace-relative path, and the path
@@ -450,7 +471,7 @@ class IndexLinkView:
         if stored is None:
             return None
         link = link_from_row(stored)
-        resolution = self.resolve(link, source)
+        resolution = self.resolve(link, source, classify_unheld=False)
         matches = (resolution.target == document if isinstance(document, str) else
                    resolution.document is not None and resolution.document.id == document.id)
         if not resolution.resolved or not matches:

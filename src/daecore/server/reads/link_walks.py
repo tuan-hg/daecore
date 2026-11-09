@@ -351,6 +351,7 @@ class WalkPage:
     cursor: str | None
     links_changed: bool
     page: int
+    names_pending: bool = False
 
 
 def read_instant() -> str:
@@ -464,6 +465,7 @@ class _Page:
         self.limits, self.ceilings = limits, ceilings
         self.items: list[Reached] = []
         self.skipped: Counter[str] = Counter()
+        self.names_pending = False
         self.links = self.visited = self.examined = 0
         self.item_bytes = 2  # The serialized items array's brackets.
         self.checked: set[str] = set()
@@ -492,7 +494,7 @@ class _Page:
             status = 'partial'
         return WalkPage(
             root=walk.root, items=tuple(self.items), skipped=dict(self.skipped), status=status,
-            cursor=None, links_changed=walk.links_changed, page=walk.page,
+            cursor=None, links_changed=walk.links_changed, page=walk.page, names_pending=self.names_pending,
         )
 
     def _bound(self) -> Status | None:
@@ -573,6 +575,7 @@ class _Page:
         for step in steps:
             if current_read_budget().remaining() <= 0:
                 return False
+            self.names_pending |= any(link.detail.get('names_pending', False) for link in step.links)
             if step.skipped is not None:
                 self.skipped[step.skipped] += 1
             elif step.links:

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.request_deadline import ReadBudgetExceeded, read_budget
+from daecore.server.notices import tool_notice
 from daecore.server.reads.link_graph import IndexGraph, restore_position
 from daecore.server.reads.link_walks import (
     ContinuationCache,
@@ -35,7 +36,7 @@ INSPECTION_CURSOR = 'inspect_links'
 # What the inspection view lists around an item: its own links both ways. The
 # co-citation shortcut, structure and correction history are walks' business.
 _LISTED = ('cites_out', 'reasons_out', 'links_out', 'passage_links_out', 'cites_in', 'links_in')
-_ROW_DETAIL = ('owner', 'status', 'moved_to', 'path', 'form', 'written', 'match', 'path_case_fallback', 'reason')
+_ROW_DETAIL = ('owner', 'status', 'moved_to', 'path', 'form', 'written', 'match', 'path_case_fallback', 'reason', 'outside', 'names_pending')
 
 
 class LinkReadError(RuntimeError):
@@ -180,9 +181,6 @@ class _NoMemory:
     def reason_citation_candidates(self, holder_id: str, **_page):
         return []
 
-    def predecessor_ids(self, record_id: str, **_page):
-        return []
-
     def links_revision(self, scopes):
         return 0
 
@@ -217,7 +215,7 @@ def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAcc
     return IndexGraph(
         conn=conn, store=snapshot, request=request, roots=access.roots, scopes=access.scopes, consent=access.consent,
         memory_selection=(('SELECT NULL AS id WHERE 0', ()) if isinstance(snapshot, _NoMemory) else
-                          indexed_memory_selection(dict(access.consent), current=not request.history)),
+                          indexed_memory_selection(dict(access.consent), current=True)),
         memory_available=not isinstance(snapshot, _NoMemory),
     )
 
@@ -276,7 +274,7 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
             with link_snapshot(searcher, store, access) as (conn, snapshot):
                 request = WalkRequest(reference, workspaces=access.workspaces, history=history)
                 graph = _graph(conn, snapshot, request, access)
-                # Retired memory resolves too, so its root check can say history shows it.
+                # Retired memory is a visible root as well.
                 exact = graph.resolve_reference(reference, memory_available=store is not None, current=False)
                 request_key = digest(['inspect_links', exact, list(access.workspaces), history])
                 if page is not None and page['request'] != request_key:
@@ -300,7 +298,8 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
             request_key, state, [str(after[0]), json.dumps(after[1])], kind=INSPECTION_CURSOR,
             now=page['now'] if page is not None else read_instant(),
         )
-    return {'of': shown, 'items': rows, 'continuation': continuation}
+    return {'of': shown, 'items': rows, 'continuation': continuation,
+            **({'notices': [tool_notice('names_unchecked')]} if any(row.get('names_pending') for row in rows) else {})}
 
 
 def _link_rows(graph: IndexGraph, item: str, kind: str, index: int, resume: Any):
@@ -509,7 +508,7 @@ def _passages_linking(conn, passages: Sequence[str], view) -> set[str]:
     for identity, source in sources.items():
         batch = prefixes.pop(identity)
         while batch:
-            if any(view.resolve(link, source).resolved for link in batch):
+            if any(view.resolve(link, source, classify_unheld=False).resolved for link in batch):
                 linking.add(identity)
                 break
             if len(batch) < size:
@@ -543,7 +542,7 @@ def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], 
     roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
     with served.read_snapshot(workspace_ids=[workspace_id], include_vectors=False):
         view = IndexLinkView(served.conn, [workspace_id], roots=roots)
-        return any(view.resolve(link, LinkSource()).resolved for link in links)
+        return any(view.resolve(link, LinkSource(), classify_unheld=False).resolved for link in links)
 
 
 __all__ = [

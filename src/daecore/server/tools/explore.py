@@ -16,6 +16,7 @@ from pydantic import Field
 from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
+from daecore.server.notices import tool_notice
 from daecore.server.packets import ExplorePacket, PendingToolResult, explore_packet
 from daecore.server.reads.link_walks import Direction
 from daecore.server.rendering import reply_view
@@ -27,7 +28,6 @@ logger = logging.getLogger(__name__)
 _RESTART = 'call explore_link again without a cursor'
 # What a caller can do about a starting item that cannot be walked.
 _ROOT_ACTIONS = {
-    'retired': 'call explore_link again with history=true',
     'ambiguous_root': 'name the file through one workspace, or give a longer id',
     'root_too_large': 'start from a narrower heading, or explore without structure',
 }
@@ -103,8 +103,8 @@ def explore_link(
     path, optionally `path#heading`. `direction` (default `both`): `outgoing`,
     `incoming` or `both`. `depth` (default 1): hops from the root, 1 to 3.
     `mentions` (default false): also follow file paths written in inline code
-    and section references. `history` (default false): also reach retired
-    memories and follow replacement links (`replaced_by`). `structure` (default false): also follow child headings,
+    and section references. `history` (default false): follow replacement links (`replaced_by`), including retained decisions
+    whose successor routes are unavailable. Retired roots and targets are ordinary items. `structure` (default false): also follow child headings,
     the enclosing heading or file, and adjacent headings; from a passage, only
     the enclosing heading or file. `workspaces`
     (default `current`): whose documents count: `current`, `all` or a list of
@@ -123,15 +123,15 @@ def explore_link(
     `status` (`current`, `modified` or `stale`) and `moved_to` when its file
     probably moved. Stale citations,
     mentions, links that do not resolve or await the index, and items too
-    large for a page (`oversized`) are counted in `skipped`, not followed; what
-    you may not see is neither followed nor counted. A page holds at most 20
+    large for a page (`oversized`) are counted in `skipped`, not followed; outside files and web addresses are counted as `outside`. Unknown paths
+    remain unresolved, with a notice when a completed file scan is unavailable.
+    Incoming links come from current memories; retired targets remain reachable. A page holds at most 20
     items; `status` is `partial` with a `cursor`, `complete`, or
     `limit_reached` when the walk's allowance ran out. `links_changed` means
     links changed during the walk. A link is what an agent or a document
     wrote, never proof.
 
-    Refusals: a retired root: repeat with history=true. An
-    ambiguous root (`ambiguous_root`): name the file through one workspace or
+    Refusals: an ambiguous root (`ambiguous_root`): name the file through one workspace or
     give a longer id. A root too large (`root_too_large`): start from a
     narrower heading, or explore without structure. An unknown root: start
     from an id a read tool returned or an indexed file path. A cursor that no
@@ -174,7 +174,8 @@ def explore_link(
             'root': page.root, 'items': [dict(item.presentation) for item in page.items],
             'skipped': page.skipped, 'status': page.status, 'cursor': page.cursor,
             'links_changed': page.links_changed,
-        }, duration_ms=(time.perf_counter() - started) * 1000, notices=notices, first_page=cursor is None, view=view)
+        }, duration_ms=(time.perf_counter() - started) * 1000, notices=[*notices, *([tool_notice('names_unchecked')] if page.names_pending else [])],
+           first_page=cursor is None, view=view)
         if not packet['ok']:
             raise PacketRefused
 

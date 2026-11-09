@@ -285,12 +285,12 @@ def test_stats_count_citations_by_status_and_written_links_by_resolution(served,
     assert links['citations'] == {
         'current': 3, 'modified': 0, 'stale': 2, 'unresolved': 0, 'pending': 0, 'moved': 1,
     }
-    assert links['written'] == {'resolved': 1, 'not available here': 0, 'ambiguous': 0, 'web address': 1}
+    assert links['written'] == {'resolved': 1, 'not available here': 0, 'ambiguous': 0, 'outside': 1}
     narrowed = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces=['test'], include=['citations', 'links'])['links']
     assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 2
     everything = _call(served.stats, workspaces=['test'], include=['citations', 'links'])['links']
     # The guide's link to the notes, which are gone, beside the memories' links.
-    assert everything['written'] == {'resolved': 1, 'not available here': 1, 'ambiguous': 0, 'web address': 1}
+    assert everything['written'] == {'resolved': 1, 'not available here': 1, 'ambiguous': 0, 'outside': 1}
 
 
 def test_citation_counts_batch_distinct_target_reads(served):

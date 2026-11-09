@@ -181,9 +181,12 @@ def test_readoption_respects_the_surviving_route_after_erasure(store, ending):
         after = store.get(c.id)
         assert not after.is_current and after.superseded_by == a.id
         assert (after.invalid_at, after.closed_by) == (before.invalid_at, before.closed_by)
-        assert store.database.replacement_details(c.id, a.id, after.closed_by) == {
-            'adoption_event_id': result.adoption_event_id,
-        }
+        from daecore.memory.read_facts import MemoryRead, replacement_link
+
+        rows = store.database.correction_relationships(c.id).rows
+        assert (c.id, a.id, {'route': True}) in [replacement_link(row) for row in rows]
+        facts = MemoryRead(store.database).facts(store.observe(a.id))
+        assert facts['adoption']['event_id'] == result.adoption_event_id
     _consistent(store)
 
 

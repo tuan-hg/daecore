@@ -94,3 +94,45 @@ def test_a_body_hint_does_not_read_the_winners_correction_history(served, monkey
                                       get_store=lambda: served.store, access=access)
         assert flags == {} and hints == {winner: {'cites': 'out'}}
     assert costs[1] <= costs[0] + 200, costs
+
+
+@pytest.mark.parametrize('classify_unheld', [False, True])
+def test_link_resolution_does_not_scan_unrelated_inventory_paths(served, classify_unheld):
+    from daecore.documents.links import written_links
+    from daecore.documents.resolution import LinkSource
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.storage.index.link_view import IndexLinkView
+    from daecore.storage.index.name_inventory import InventoryFile, InventoryWriter, encode_tokens
+
+    access, _ = reader_access('all', cwd=None)
+    named = 'src/target.py' if classify_unheld else 'src/missing.py'
+    link, = written_links(f'[implementation]({named})', markdown_text=True)
+    costs = []
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL), closing(connections.open_db(served.base)) as conn:
+        for count in (32, 2048):
+            writer = InventoryWriter(conn, WS, started_at=0, boot_id='cost-fixture',
+                                     policy_hash='policy', root_identity='root')
+            for path in ['src/target.py', *(f'src/file-{number}.py' for number in range(count))]:
+                writer.put(InventoryFile(path, 'observed', 'not_code', None, encode_tokens(())))
+            assert writer.finish(finished_at=1, coverage_hash='coverage', error=None, files_read=0).complete
+            conn.execute('BEGIN')
+            view = IndexLinkView(conn, (WS,), roots=access.roots)
+            steps = 0
+
+            def tick():
+                nonlocal steps
+                steps += 1
+
+            conn.set_progress_handler(tick, 1)
+            try:
+                resolution = view.resolve(link, LinkSource(), classify_unheld=classify_unheld)
+            finally:
+                conn.set_progress_handler(None, 0)
+                conn.rollback()
+            assert not resolution.resolved
+            assert resolution.outside is classify_unheld
+            costs.append(steps)
+    # Target-only readers never need the inventory; a full read of an exact
+    # outside path uses its index. Neither cost follows unrelated file count.
+    assert costs[1] <= costs[0] + 200, costs

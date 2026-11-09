@@ -33,7 +33,7 @@ def outgoing_links(record, conn, snapshot, access):
             yield {'type': 'cites', 'target_id': entry['target_id'], 'owner': owner, 'edge_id': entry['edge_id']}
         for owner, _, links in memory_link_owners(record):
             for link in links:
-                resolved = view.resolve(link, LinkSource())
+                resolved = view.resolve(link, LinkSource(), classify_unheld=False)
                 if resolved.resolved:
                     yield {'type': 'links_to', 'target_id': resolved.target, 'owner': owner, 'form': link.form}
 

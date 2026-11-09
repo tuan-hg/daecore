@@ -670,8 +670,8 @@ characters after the underscore), or an indexed workspace-relative file
 path, optionally `path#heading`. `direction` (default `both`): `outgoing`,
 `incoming` or `both`. `depth` (default 1): hops from the root, 1 to 3.
 `mentions` (default false): also follow file paths written in inline code
-and section references. `history` (default false): also reach retired
-memories and follow replacement links (`replaced_by`). `structure` (default false): also follow child headings,
+and section references. `history` (default false): follow replacement links (`replaced_by`), including retained decisions
+whose successor routes are unavailable. Retired roots and targets are ordinary items. `structure` (default false): also follow child headings,
 the enclosing heading or file, and adjacent headings; from a passage, only
 the enclosing heading or file. `workspaces`
 (default `current`): whose documents count: `current`, `all` or a list of
@@ -690,15 +690,15 @@ a `hint`; no `annotations` means no notes. A citation carries its
 `status` (`current`, `modified` or `stale`) and `moved_to` when its file
 probably moved. Stale citations,
 mentions, links that do not resolve or await the index, and items too
-large for a page (`oversized`) are counted in `skipped`, not followed; what
-you may not see is neither followed nor counted. A page holds at most 20
+large for a page (`oversized`) are counted in `skipped`, not followed; outside files and web addresses are counted as `outside`. Unknown paths
+remain unresolved, with a notice when a completed file scan is unavailable.
+Incoming links come from current memories; retired targets remain reachable. A page holds at most 20
 items; `status` is `partial` with a `cursor`, `complete`, or
 `limit_reached` when the walk's allowance ran out. `links_changed` means
 links changed during the walk. A link is what an agent or a document
 wrote, never proof.
 
-Refusals: a retired root: repeat with history=true. An
-ambiguous root (`ambiguous_root`): name the file through one workspace or
+Refusals: an ambiguous root (`ambiguous_root`): name the file through one workspace or
 give a longer id. A root too large (`root_too_large`): start from a
 narrower heading, or explore without structure. An unknown root: start
 from an id a read tool returned or an indexed file path. A cursor that no
@@ -1195,7 +1195,7 @@ none for a `doc_` or with links=true. `cursor` (default none): the
 previous reply's cursor (`links.cursor` with links=true), with `id` and
 `include` unchanged. `links` (default false): list connections instead of
 evidence, up to 32 per page with each citation's status. `history`
-(default false): with links only, include retired memories. `workspaces` (default `current`): with links only: `current`,
+(default false): with links only, include historical correction-reason citations. Retired roots and targets are ordinary items. `workspaces` (default `current`): with links only: `current`,
 `all` or workspace names.
 
 Reading the reply: a retained memory returns its whole body even when
@@ -1224,7 +1224,7 @@ and its workspaces against the reply that returned it; if that reply is
 old, recall again. Nothing current has it (`stale_id`):
 the memory may have been erased or its source changed, so recall again for
 a current id. An ambiguous prefix (`ambiguous_id`): give more characters.
-A retired link-view root (`retired`): call again with history=true. A repeated section or one from the other lane
+A repeated section or one from the other lane
 (`invalid_request`): fix `include`. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
 start again without it. A records file (`document_text_unavailable`):
 inspect its passages instead. Similar content is never substituted.
@@ -1247,7 +1247,7 @@ lifecycle credit.
     },
     "history": {
       "default": false,
-      "description": "With links only: include retired memories. Keep unchanged when continuing.",
+      "description": "With links only: include historical correction-reason citations. Keep unchanged when continuing.",
       "type": "boolean"
     },
     "id": {

@@ -79,6 +79,10 @@ def test_a_walk_reaches_the_event_only_chain_from_either_end(served, event_chain
     packet = read(served, 'explore_link', root=event_chain[root_index], direction=direction,
                   depth=3, history=True, workspaces='all')
     assert {item['id'] for item in packet['items']} == {shown(record_id) for record_id in event_chain}
+    inspected = read(served, 'inspect', id=event_chain[0])
+    assert inspected['correction']['replaced_by'] == shown(event_chain[1])
+    assert 'current_id' not in inspected['correction']
+    assert served.store.get(event_chain[0]).superseded_by is None
 
 
 def test_the_replacement_filter_finds_event_only_relationships(served, event_chain):

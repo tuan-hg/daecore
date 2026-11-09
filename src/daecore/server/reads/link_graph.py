@@ -17,8 +17,8 @@ that does not resolve and the links of a memory the index has not caught up
 with are counted and never followed; each such step still carries what it
 names, for the inspection view that lists them. What the reader may not see is
 neither followed nor counted, so hidden evidence changes nothing a page shows.
-With history, retired memories are reachable too, and a memory is also expanded by its correction history: what replaced it and what
-it replaced.
+Retired targets remain reachable. With history, retained correction events
+and surviving routes show what replaced a memory and what it replaced.
 """
 
 from __future__ import annotations
@@ -31,7 +31,8 @@ from daecore.documents.locators import passage_span
 from daecore.documents.resolution import LinkSource
 from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
 from daecore.memory.citation_upkeep import read_citation
-from daecore.memory.index_projection import current_memory_link_page, link_revisions
+from daecore.memory.index_projection import link_revisions, memory_link_page
+from daecore.memory.read_facts import replacement_link
 from daecore.memory.records.citations import cites_document, record_citations
 from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.records.schema import MemoryRecord
@@ -71,8 +72,7 @@ class IndexGraph:
     ``scopes`` are the workspaces and import sources whose documents the reader
     may see, and ``consent`` the snapshot the visibility of imported memory
     follows; held and erased memories never come back from the store. The walk
-    reaches a visible memory while it is current, or with history any committed
-    revision. Use one graph inside one index read snapshot and one store read
+    reaches visible current and retired records. Use one graph inside one index read snapshot and one store read
     snapshot.
     """
 
@@ -181,7 +181,7 @@ class IndexGraph:
         return Step(position, (Link('cites', memory_id, landed, detail),), landed)
 
     def _memory_links(self, record: MemoryRecord, start: Any, examine: int) -> Expanded:
-        found, resume = current_memory_link_page(self._conn, record, after=start, limit=examine)
+        found, resume = memory_link_page(self._conn, record, after=start, limit=examine)
         steps = tuple(
             _unfollowed('pending', Link('links_to', record.id, '', {'owner': owner}), position)
             if link is None else self._linked(record.id, LinkSource(), link, position, owner=owner)
@@ -235,7 +235,11 @@ class IndexGraph:
         if not resolution.resolved:
             if not resolution.counted:
                 return Step(position)
-            return _unfollowed('unresolved', Link('links_to', item, '', {**detail, 'reason': resolution.reason}), position)
+            return _unfollowed('outside' if resolution.outside else 'unresolved', Link('links_to', item, '', {
+                **detail, 'reason': resolution.reason,
+                **({'outside': True} if resolution.outside else {}),
+                **({'names_pending': True} if resolution.names_pending else {}),
+            }), position)
         link_to = Link('links_to', item, resolution.target, {
             **detail, 'match': resolution.match,
             **({'path_case_fallback': True} if resolution.path_case_fallback else {}),
@@ -244,33 +248,32 @@ class IndexGraph:
             return _unfollowed('mention', link_to, position)
         return Step(position, (link_to,), resolution.target)
 
-    def _replaced_out(self, record: MemoryRecord, resume: int | None, examine: int) -> Expanded:
-        """The memory that replaced this one, when a correction did."""
-        winners = [record.superseded_by] if record.superseded_by else []
-        return self._slice(winners, resume or 0, examine, lambda winner, position: self._replaced(
-            record.id, winner, winner, position,
-        ))
+    def _replacements(self, record, resume, examine, *, outgoing):
+        page = self._store.database.correction_relationships(record.id, after=resume or 0, limit=min(examine, 64))
+        steps = []
+        for row in page.rows:
+            link = replacement_link(row)
+            position = row['position']
+            if link is None:
+                steps.append(Step(position))
+                continue
+            predecessor, winner, detail = link
+            if (predecessor if outgoing else winner) != record.id:
+                steps.append(Step(position))
+                continue
+            reached = winner if outgoing else predecessor
+            if self._items.memory(reached) is None:
+                steps.append(Step(position))
+                continue
+            steps.append(Step(position, (Link('replaced_by', predecessor, winner, detail),), reached))
+        after = page.rows[-1]['position'] if len(page.rows) == min(examine, 64) else None
+        return Expanded(tuple(steps), len(page.rows), after)
 
-    def _replaced_in(self, record: MemoryRecord, resume: str | None, examine: int) -> Expanded:
-        """The memories this one replaced, in id order."""
-        replaced = self._store.database.predecessor_ids(record.id, after=resume or '', limit=examine + 1, consent=self._consent)
-        steps = tuple(self._replaced(predecessor, record.id, predecessor, predecessor) for predecessor in replaced[:examine])
-        return Expanded(steps, len(steps), replaced[examine - 1] if len(replaced) > examine else None)
+    def _replaced_out(self, record, resume, examine):
+        return self._replacements(record, resume, examine, outgoing=True)
 
-    def _replaced(self, retired: str, winner: str, reaches: str, position: int) -> Step:
-        """``retired`` replaced by ``winner``, labeled a merge when the
-        correction combined several memories; hidden ends are left out."""
-        if self._items.memory(reaches) is None:
-            return Step(position)
-        from daecore.memory.records.succession import successor_matches
-
-        subject = self._items.record(retired)
-        if not successor_matches(subject, self._items.record(winner)):
-            return Step(position)
-        detail = self._store.database.replacement_details(
-            retired, winner, subject.closed_by,
-        )
-        return Step(position, (Link('replaced_by', retired, winner, detail),), reaches)
+    def _replaced_in(self, record, resume, examine):
+        return self._replacements(record, resume, examine, outgoing=False)
 
     def _contains(self, document: WalkDocument, resume: int | None, examine: int) -> Expanded:
         parent = document.entry.ordinal if document.entry is not None else 0
@@ -370,7 +373,7 @@ class IndexGraph:
     def _cites_in(self, target: str, document: WalkDocument | None, resume: Any, examine: int) -> Expanded:
         found, after, examined = incoming_citations(
             self._store, self._conn, target, visible_scopes=self._scopes, consent=self._consent,
-            history=self._request.history, after=resume, limit=examine, examine=examine,
+            history=False, after=resume, limit=examine, examine=examine,
             documents=self._view,
         )
         return Expanded(tuple(self._citing(citation, document) for citation in found), max(1, examined), after)
@@ -412,7 +415,7 @@ class IndexGraph:
                 return Expanded(tuple(steps), spent, state)
             found, after, examined = incoming_citations(
                 self._store, self._conn, state.reading.document_id, visible_scopes=self._scopes, consent=self._consent,
-                history=self._request.history, after=state.after,
+                history=False, after=state.after,
                 limit=examine - spent, examine=examine - spent,
                 documents=self._view,
             )

@@ -128,6 +128,20 @@ def _unattributed(rows):
             for row in rows if row['correction_id'] is None]
 
 
+def replacement_link(row):
+    """One visible predecessor/winner link from retained history or its route.
+
+    A surviving route is used only when the original winner is unavailable;
+    it never acquires the missing correction's meaning or changes current_id.
+    """
+    winner = row['replacement'] or row['current_replacement']
+    if winner is None:
+        return None
+    detail = ({'correction': row['operation'], 'correction_id': row['correction_id']}
+              if row['replacement'] is not None else {'route': True})
+    return row['predecessor'], winner, detail
+
+
 class MemoryRead:
     """One snapshot's cached records and their shared public read facts."""
 
@@ -269,12 +283,11 @@ class MemoryRead:
                 }]
                 if retained.get('forgotten'):
                     summary['events'][0]['replaced_forgotten'] = retained['forgotten']
-        if record.superseded_by:
-            from daecore.memory.records.succession import successor_matches
-
-            replacement = self.record(record.superseded_by)
-            if replacement is not None and successor_matches(record, replacement):
-                summary['replaced_by'] = record.superseded_by
+        if not record.is_current:
+            row = self.reader.replacement_relationship(record.id)
+            link = replacement_link(row) if row is not None else None
+            if link is not None:
+                summary['replaced_by'] = link[1]
         if resolution.state == 'current' and resolution.last_available.id != record.id:
             summary['current_id'] = resolution.last_available.id
         return summary
@@ -297,5 +310,5 @@ class MemoryRead:
                 **({'after': rows[-1]['position']} if more else {}), 'membership': page.membership}
 
 
-__all__ = ['MemoryRead', 'MemoryDecisionFacts', 'MemoryReadFacts', 'CorrectionSummary', 'CorrectionGroup',
+__all__ = ['replacement_link', 'MemoryRead', 'MemoryDecisionFacts', 'MemoryReadFacts', 'CorrectionSummary', 'CorrectionGroup',
            'CORRECTION_TIME_PATHS', 'note_facts', 'show_note_times']

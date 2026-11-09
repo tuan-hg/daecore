@@ -194,6 +194,27 @@ def current_memory_link_page(conn, record: MemoryRecord, *, after: tuple[int, in
     return tuple(found[:limit]), found[limit - 1][0] if len(found) > limit else None
 
 
+def memory_link_page(conn, record: MemoryRecord, *, after=None, limit=64):
+    """Read current projected links or a retired record's retained text.
+
+    Retired records intentionally have no projection. Their body and notes
+    use the same parser, owner order and positions as projected current text.
+    """
+    if record.is_current:
+        return current_memory_link_page(conn, record, after=after, limit=limit)
+    if limit < 1:
+        raise ValueError('a memory link page needs a positive limit')
+    found = []
+    for position, (owner, _revision, links) in enumerate(memory_link_owners(record)):
+        for link in links:
+            key = (position, link.ordinal)
+            if after is None or key > after:
+                found.append((key, owner, link))
+                if len(found) > limit:
+                    return tuple(found[:limit]), found[limit - 1][0]
+    return tuple(found), None
+
+
 def citing_scope(record: MemoryRecord) -> str | None:
     """The import source an imported memory belongs to, None for owned memory:
     only readers who may see that source walk its links and citations."""

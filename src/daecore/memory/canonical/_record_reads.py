@@ -19,7 +19,6 @@ from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical._revisions import require_write_time
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS, MemoryStoreIntegrityError
-from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.canonical.record_holds import decode_or_hold
 from daecore.memory.records.revisions import ObservedMemory
 from daecore.memory.records.schema import MemoryRecord, ProjectionObligation
@@ -426,18 +425,6 @@ class RecordReads:
     def has_held_records(self) -> bool:
         """Whether unreadable retained rows prevent a complete reference proof."""
         return self._connection().execute('SELECT 1 FROM record_holds LIMIT 1').fetchone() is not None
-
-    def predecessor_ids(self, record_id: str, *, after: str, limit: int, consent: dict) -> list[str]:
-        """One visible page of a replacement's predecessors, before hydration."""
-        from daecore.memory.policy import canonical_selection_sql
-
-        eligible, parameters = canonical_selection_sql(consent, alias='p')
-        rows = self._connection().execute(
-            f'SELECT p.id FROM record_queries p JOIN record_queries w ON {succession_join_sql("p", "w")} '
-            f'WHERE w.id=? AND p.id>? AND {eligible} ORDER BY p.id LIMIT ?',
-            (record_id, after, *parameters, limit),
-        ).fetchall()
-        return [str(row[0]) for row in rows]
 
     def transfer_population_is_empty(self) -> bool:
         """Whether every canonical family that a transfer publishes is empty."""

@@ -140,30 +140,22 @@ class LinkFilterRead:
 
     def _written(self, record, *, out, into):
         from daecore.documents.resolution import LinkSource
-        from daecore.memory.index_projection import (
-            current_memory_link_page,
-            link_revisions,
-            memory_link_owners,
-        )
+        from daecore.memory.index_projection import link_revisions, memory_link_page
 
         if out:
-            if record.is_current:
-                after = None
-                prefix = self._written_prefixes.pop(record.id, None)
-                while True:
-                    if prefix is not None:
-                        rows, after = prefix, prefix[-1][0] if len(prefix) == self.PREFIX_LINKS else None
-                        prefix = None
-                    else:
-                        rows, after = current_memory_link_page(self.conn, record, after=after, limit=64)
-                    if any(link is not None and self.documents.resolve(link, LinkSource()).resolved
-                           for _position, _owner, link in rows):
-                        return True
-                    if after is None:
-                        break
-            elif any(self.documents.resolve(link, LinkSource()).resolved
-                     for _owner, _revision, links in memory_link_owners(record) for link in links):
-                return True
+            after = None
+            prefix = self._written_prefixes.pop(record.id, None) if record.is_current else None
+            while True:
+                if prefix is not None:
+                    rows, after = prefix, prefix[-1][0] if len(prefix) == self.PREFIX_LINKS else None
+                    prefix = None
+                else:
+                    rows, after = memory_link_page(self.conn, record, after=after, limit=64)
+                if any(link is not None and self.documents.resolve(link, LinkSource(), classify_unheld=False).resolved
+                       for _position, _owner, link in rows):
+                    return True
+                if after is None:
+                    break
         if into:
             after = None
             while True:
@@ -177,13 +169,14 @@ class LinkFilterRead:
         return False
 
     def _replaces(self, record, *, out, into):
+        from daecore.memory.read_facts import replacement_link
+
         after = 0
         while True:
             page = self.database.correction_relationships(record.id, after=after, limit=64)
             for row in page.rows:
-                winner = row['replacement'] or row['current_replacement']
-                if winner is not None and ((out and row['predecessor'] == record.id)
-                                           or (into and winner == record.id)):
+                link = replacement_link(row)
+                if link is not None and ((out and link[0] == record.id) or (into and link[1] == record.id)):
                     return True
             if not page.rows or len(page.rows) < 64:
                 return False
@@ -274,7 +267,7 @@ def citation_counts(
 def written_link_counts(
     index_conn, *, memory_ids: Sequence[str], files: Sequence[tuple[str, str]], selected: Sequence[str],
     imports: Sequence[str], roots: Mapping[str, str], deadline: float, clock=time.monotonic,
-    consent: Mapping | None = None,
+    consent: Mapping | None = None, degradations: list[str] | None = None,
 ) -> dict[str, int]:
     """The written links of visible ``memory_ids`` and of ``files`` (workspace,
     path) by what each resolves to for this reader: ``resolved``, or the
@@ -289,7 +282,7 @@ def written_link_counts(
     view = IndexLinkView(index_conn, selected, roots=roots, imports=imports,
                          memory_selection=indexed_memory_selection(dict(consent or {}), current=True),
                          memory_targets=indexed_memory_selection(dict(consent or {}), current=False))
-    counts: dict[str, int] = {'resolved': 0, 'not available here': 0, 'ambiguous': 0, 'web address': 0}
+    counts: dict[str, int] = {'resolved': 0, 'not available here': 0, 'ambiguous': 0, 'outside': 0}
     sources = {document_id(workspace, path): LinkSource(workspace, path) for workspace, path in files}
 
     def written():
@@ -319,9 +312,11 @@ def written_link_counts(
                 raise LinkCountDeadline
             resolution = view.resolve(link, source)
             if resolution.counted:
-                counts['resolved' if resolution.resolved else str(resolution.reason)] += 1
+                counts['resolved' if resolution.resolved else 'outside' if resolution.outside else str(resolution.reason)] += 1
     if clock() >= deadline:
         raise LinkCountDeadline
+    if view.names_pending and degradations is not None:
+        degradations.append('names_unchecked')
     return counts
 
 

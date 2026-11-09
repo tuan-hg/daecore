@@ -126,6 +126,38 @@ def inventory_files(conn, scan: NameScan):
         yield InventoryFile(*row)
 
 
+def completed_file_scan(conn, workspace_id: str) -> str | None:
+    """The finished inventory identity in this read snapshot, if available."""
+    row = conn.execute('SELECT scan_id FROM name_scans WHERE workspace_id=? AND complete=1',
+                       (workspace_id,)).fetchone()
+    return str(row[0]) if row is not None else None
+
+
+def scanned_file_exists(conn, workspace_id: str, scan_id: str, path: str) -> bool:
+    """Seek the requested path; stream a budgeted case fallback only on a miss.
+
+    No code tokens or workspace-sized Python collection are loaded. The
+    caller obtained scan_id through completed_file_scan in the same snapshot.
+    """
+    from contextlib import closing
+
+    from daecore.documents.resolution import fold_path
+    from daecore.request_deadline import check_read_budget
+
+    exact = conn.execute('SELECT 1 FROM name_files WHERE workspace_id=? AND path=? AND scan_id=?',
+                         (workspace_id, path, scan_id)).fetchone()
+    if exact is not None:
+        return True
+    wanted = fold_path(path)
+    with closing(conn.execute('SELECT path FROM name_files WHERE workspace_id=? AND scan_id=? ORDER BY path',
+                               (workspace_id, scan_id))) as rows:
+        for row in rows:
+            check_read_budget()
+            if fold_path(str(row[0])) == wanted:
+                return True
+    return False
+
+
 class InventoryWriter:
     """One background scan; disk work happens between bounded cache commits."""
 
@@ -205,4 +237,5 @@ class InventoryWriter:
 
 
 __all__ = ['init_name_inventory', 'name_inventory_faults', 'encode_tokens', 'decode_tokens',
-           'InventoryFile', 'NameScan', 'read_scan', 'inventory_files', 'InventoryWriter', 'remove_workspace_inventory']
+           'InventoryFile', 'NameScan', 'read_scan', 'inventory_files', 'InventoryWriter', 'remove_workspace_inventory',
+           'completed_file_scan', 'scanned_file_exists']

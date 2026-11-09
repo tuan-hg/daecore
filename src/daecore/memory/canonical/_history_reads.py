@@ -150,6 +150,12 @@ class HistoryReads:
 
         return replaced_memories(self._connection(), record_id)
 
+    def replacement_relationship(self, record_id: str):
+        """The closing relationship, without a presentation page's truncation."""
+        from daecore.memory.canonical.correction_reads import replacement_relationship
+
+        return replacement_relationship(self._connection(), record_id)
+
     def correction_chain(self, record_id: str) -> tuple[str, ...]:
         """The other memories in this one's correction history, earlier or later."""
         from daecore.memory.canonical.correction_reads import correction_chain
@@ -242,39 +248,6 @@ class HistoryReads:
         except (KeyError, TypeError, ValueError, RecursionError) as exc:
             raise MemoryStoreIntegrityError(f'citation event {event_id!r} is unreadable') from exc
 
-    def replacement_details(self, retired_id: str, winner_id: str, correction_id: str | None) -> dict:
-        """Distinguish correction, later adoption and erasure-preserved routing."""
-        from daecore.memory.records.correction_occurrences import correction_mode
-        from daecore.memory.records.succession import erasure_succession
-
-        adoption = self._connection().execute(
-            "SELECT e.event_id FROM events e JOIN record_queries p ON p.id=? "
-            "WHERE e.event_type='readopted' AND e.record_id=? AND p.superseded_by=e.record_id "
-            "AND p.closed_by IS ? "
-            "AND json_extract(e.payload,'$.metadata.path[#-1].id')=p.id "
-            "AND json_extract(e.payload,'$.metadata.path[#-1].incarnation_id')=p.incarnation_id "
-            "AND json_extract(e.payload,'$.metadata.path[#-1].closed_by') IS p.closed_by "
-            "AND json_extract(e.payload,'$.metadata.path[#-1].invalid_at')=p.invalid_at "
-            'ORDER BY e.rowid DESC LIMIT 1', (retired_id, winner_id, correction_id),
-        ).fetchone()
-        if adoption is not None:
-            return {'adoption_event_id': str(adoption[0])}
-        row = self._connection().execute(
-            "SELECT json_extract(payload, '$.metadata') FROM events "
-            "WHERE record_id=? AND event_type='superseded' "
-            "AND json_extract(payload, '$.metadata.correction_id')=? "
-            'LIMIT 1',
-            (retired_id, correction_id),
-        ).fetchone()
-        if row is None:
-            raise MemoryStoreIntegrityError('the standing replacement has no matching correction event')
-        metadata = json.loads(row[0])
-        route = erasure_succession(metadata)
-        if route is not None and route.target_id == winner_id:
-            return {'erasure': True}
-        if metadata.get('winner_id') != winner_id:
-            raise MemoryStoreIntegrityError('the standing replacement disagrees with its history')
-        return {'correction': correction_mode(metadata)}
 
 
 __all__ = ['HistoryReads']

@@ -39,9 +39,10 @@ whose title starts with that number.
 Outcomes: a resolved link names a ``doc_`` file or heading and how it matched.
 Otherwise it carries one reason: ``not available here`` (no such visible
 document or heading, whatever the cause), ``ambiguous``, or ``web address``.
-An explicit link always counts; a path or section mention counts only when it
-names a visible document, since a path that names nothing is only text. Prose paths count only once qualified
-(``links.PROSE_PATHS_QUALIFIED``).
+Explicit links and qualified paths count even when unresolved. A completed
+file inventory can establish an outside path, without turning it into a graph
+item. Before completion an unknown path remains unresolved. Bare filenames
+without a source folder and unqualified prose remain ordinary text.
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ from daecore.documents.links import (
 from daecore.documents.outline import OutlineEntry
 from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH, parse_lookup
 
-Reason = Literal['not available here', 'ambiguous', 'web address']
+Reason = Literal['not available here', 'ambiguous', 'web address', 'outside Daecore']
 Match = Literal['exact', 'fallback']
 
 # A folder's page: README before index, Markdown before other text.
@@ -98,6 +99,9 @@ class LinkView(Protocol):
 
     def document(self, workspace_id: str, path: str) -> VisibleDocument | None:
         """The visible document at a workspace-relative path."""
+
+    def file_exists(self, workspace_id: str, path: str) -> bool | None:
+        """Whether a completed scan found this path; None without a readable scan."""
 
     def case_matches(self, workspace_id: str, path: str) -> Sequence[VisibleDocument]:
         """Visible documents matching the path apart from letter case."""
@@ -144,6 +148,8 @@ class Resolution:
     match: Match | None = None
     reason: Reason | None = None
     path_case_fallback: bool = False
+    outside: bool = False
+    names_pending: bool = False
 
     @property
     def resolved(self) -> bool:
@@ -153,7 +159,28 @@ class Resolution:
 _UNCOUNTED = Resolution(counted=False)
 _UNAVAILABLE = Resolution(counted=True, reason='not available here')
 _AMBIGUOUS = Resolution(counted=True, reason='ambiguous')
-_WEB_ADDRESS = Resolution(counted=True, reason='web address')
+_WEB_ADDRESS = Resolution(counted=True, reason='web address', outside=True)
+_OUTSIDE = Resolution(counted=True, reason='outside Daecore', outside=True)
+
+
+def _unheld(link: WrittenLink, source: LinkSource, view: LinkView) -> Resolution:
+    """Classify a non-held path using the same bases as document resolution."""
+    if link.target_kind == 'absolute':
+        located = view.locate(None, link.target)
+        candidates = (located,) if located is not None else ()
+    elif link.target_kind in ('path', 'rooted'):
+        workspaces = (source.workspace_id,) if source.workspace_id is not None and source.path is not None else view.selected()
+        candidates = tuple((workspace, path) for workspace in workspaces for path in _path_candidates(link, source))
+    else:
+        return _UNAVAILABLE if link.form == 'explicit' else _UNCOUNTED
+    # A bare inline-code name without a source folder has never formed a
+    # graph reference; completed name observations answer that separate read.
+    if not candidates:
+        return _UNAVAILABLE if link.form == 'explicit' else _UNCOUNTED
+    present = tuple(view.file_exists(workspace, path) for workspace, path in candidates)
+    if any(item is True for item in present):
+        return _OUTSIDE
+    return replace(_UNAVAILABLE, names_pending=any(item is None for item in present))
 
 
 def _folder_page(
@@ -307,6 +334,7 @@ def resolve_link(
     view: LinkView,
     *,
     prose_paths: bool = PROSE_PATHS_QUALIFIED,
+    classify_unheld: bool = True,
 ) -> Resolution:
     """Resolve one written link for one reader."""
     if link.kind == 'prose' and not prose_paths:
@@ -320,11 +348,10 @@ def resolve_link(
     if not documents:
         documents = _documents(link, source, view, case_insensitive=True)
         path_case_fallback = bool(documents)
-    counts = link.form == 'explicit'
     if len(documents) > 1:
         return _AMBIGUOUS
     if not documents:
-        return _UNAVAILABLE if counts else _UNCOUNTED
+        return _unheld(link, source, view) if classify_unheld else _UNAVAILABLE
     landed = _within(documents[0], link, view)
     if landed is not None:
         return replace(landed, path_case_fallback=True) if landed.resolved and path_case_fallback else landed

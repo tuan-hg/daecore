@@ -136,7 +136,7 @@ def _walk(conn, store, root, *, consent=None, workspaces=(WS,), limits=PAGE_LIMI
         with index_memory_snapshot(conn, store) as (index, snapshot):
             yield IndexGraph(
                 conn=index, store=snapshot, request=request, roots=ROOTS, scopes=scopes, consent=consent,
-                memory_selection=indexed_memory_selection(consent, current=not request.history),
+                memory_selection=indexed_memory_selection(consent, current=True),
             )
 
     cache, cursor, pages = ContinuationCache(), None, []
@@ -285,7 +285,7 @@ def test_history_walk_preserves_an_erased_intermediates_route_without_inventing_
         items = _items(_walk(conn, store, root, direction=direction, history=True))
         assert set(items) == {a.id, c.id}
         link = items[reached].links[0]
-        assert (link.source, link.target, link.detail) == (a.id, c.id, {'erasure': True})
+        assert (link.source, link.target, link.detail) == (a.id, c.id, {'route': True})
 
 
 def test_an_unavailable_successor_hint_never_links_a_later_save_with_identical_wording(world, store):
@@ -298,7 +298,7 @@ def test_an_unavailable_successor_hint_never_links_a_later_save_with_identical_w
     a = make_record('A retained historical route.', successor=old)
     a.succession = SuccessionEndpoint('unavailable', old.id, old.incarnation_id)
     commit_test_records(store.database, [a])
-    assert store.database.predecessor_ids(now.id, after='', limit=1, consent={}) == []
+    assert store.database.replaced_memories(now.id) == ()
     for root, direction in ((a.id, 'outgoing'), (now.id, 'incoming')):
         assert set(_items(_walk(conn, store, root, direction=direction, history=True))) == {root}
 
@@ -316,13 +316,13 @@ def test_a_readoption_link_is_distinct_from_the_original_retirement(world, store
         reason='Neither policy applies now.', expected_revisions=reviewed_revisions(store, b.id),
     ))
     review = review_retirement(store.database, a.id)
-    result = store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The original policy applies again.'))
+    store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The original policy applies again.'))
     for root, direction, reached in ((b.id, 'outgoing', a.id), (a.id, 'incoming', b.id)):
         items = _items(_walk(conn, store, root, direction=direction, history=True))
         assert set(items) == {a.id, b.id}
         link = items[reached].links[0]
         assert (link.source, link.target, link.detail) == (
-            b.id, a.id, {'adoption_event_id': result.adoption_event_id},
+            b.id, a.id, {'route': True},
         )
 
 
@@ -885,6 +885,14 @@ def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_pat
         else:
             with store._locked():
                 store.database.commit_erasure({withdrawn.id: withdrawn.incarnation_id})
+        if withdrawal == 'retire':
+            # Retirement retains visible text. A live continuation may finish
+            # what it reached before retirement and reports changed links.
+            continued = walk_page(request, cursor=first.cursor, open_graph=open_graph,
+                                  epoch='e', generation='g', cache=cache)
+            assert [item.item for item in continued.items] == [leaf.id]
+            assert continued.links_changed and continued.status == 'complete'
+            return
         with pytest.raises(WalkRestart) as restart:
             walk_page(request, cursor=first.cursor, open_graph=open_graph, epoch='e', generation='g', cache=cache)
         assert restart.value.code == 'path_changed'
