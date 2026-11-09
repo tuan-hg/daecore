@@ -32,6 +32,9 @@ class Graph:
         self.revision = revision
         self.expansions = []
 
+    def reading(self):
+        return nullcontext()
+
     def root(self, spec):
         if spec not in self.edges and not any(spec in targets for targets in self.edges.values()):
             raise WalkRootError('not_available', 'root is not available here')
@@ -444,23 +447,23 @@ def test_a_page_ends_when_its_time_runs_out(slow):
         def root(self, spec):
             self.roots_read += 1
             if (slow == 'root' and self.roots_read == 1) or (slow == 'availability' and self.roots_read > 1):
-                now[0] += 3.0
+                now[0] += 28.0
             return super().root(spec)
 
         def expand(self, *args, **kwargs):
             if slow == 'expansion':
-                now[0] += 3.0
+                now[0] += 28.0
             return super().expand(*args, **kwargs)
 
         def present(self, reached):
             if slow == 'presentation':
-                now[0] += 1.0
+                now[0] += 10.0
             return super().present(reached)
 
     graph, request, cache = Slow(_star(10)), WalkRequest('root'), ContinuationCache()
     first = _page(graph, request, cache=cache, clock=lambda: now[0])
     assert first.status == 'partial' and first.cursor
-    assert len(first.items) == (2 if slow == 'presentation' else 1)
+    assert len(first.items) == (0 if slow == 'root' else 2 if slow == 'presentation' else 1)
     # Stopping mid-batch must leave the remaining results available.
     items, cursor = list(first.items), first.cursor
     while cursor is not None:

@@ -173,6 +173,9 @@ class NameSupportRead:
 
     def assess(self, record) -> tuple[tuple[MissingName, ...], bool]:
         """Return verified missing names and whether any name is unresolved."""
+        from daecore.request_deadline import check_read_budget
+
+        check_read_budget()
         if record is None or not record.is_current or record.pending_winner_for:
             return (), False
         if not self.scans:
@@ -183,6 +186,7 @@ class NameSupportRead:
         result, unknown, acknowledged = [], False, []
         # No stored row means no names or none scanned yet; only extraction can tell.
         for target in self.targets.get((record.id, basis.identity)) or current_targets(record, events):
+            check_read_budget()
             rows = self.histories.get((record.id, basis.identity, target.key), {})
             if any(key in rows and self._matches(rows[key], scan) and rows[key].state == 'present'
                    and rows[key].checked_start > basis.recheck_after for key, scan in self.scans.items()):

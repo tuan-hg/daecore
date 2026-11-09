@@ -1,12 +1,13 @@
 """Bounded exact-read lane scans and common-frontier page assembly."""
 from __future__ import annotations
 
-import time
 from dataclasses import fields
 
 from daecore.memory.filtering import plain_filter, requires_labels
+from daecore.request_deadline import ReadBudgetExceeded, check_read_budget, current_read_budget
 from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.pagination import PageError, decode_cursor, digest
+from daecore.storage.database import sql_read_budget
 from daecore.storage.index.text_match import TextMatcher
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
@@ -63,6 +64,7 @@ class _MemorySource:
             if self.link_read is not None:
                 self.link_read.prefetch([str(row['id']) for row in batch])
             for row in batch:
+                check_read_budget()
                 yield row, memory_match(
                     row, reader=snapshot.reader, creators=creators, contract=snapshot.contract,
                     labels_readable=snapshot.labels_readable, now_text=self.now_text,
@@ -95,6 +97,7 @@ class _CorpusSource:
         # little past its last position.
         for start in range(0, len(rows), self.positions):
             for row in hydrate_text_rows(snapshot.searcher.conn, rows[start:start + self.positions]):
+                check_read_budget()
                 yield row, corpus_match(
                     row, contract=snapshot.contract, labels_readable=snapshot.labels_readable,
                     matcher=self.matcher, query=self.request.population.query,
@@ -133,6 +136,7 @@ class _Lane:
     def scan(self, allowance):
         examined = 0
         while not self.exhausted and len(self.entries) < self.position_limit and examined < allowance:
+            check_read_budget()
             size = min(self.batch, allowance - examined)
             rows = self.source.fetch(self.after, size)
             consumed = self._consume(rows)
@@ -170,6 +174,7 @@ class _PageRead:
         self.after = Position(*self.decoded['after']) if self.decoded else None
         self.query = request.population.query
         self.confirming = request.population.needs_confirmation
+        self.deadline_exhausted = False
         self.remaining = limits.identifier_confirmations if self.query and self.query.has_identifiers else limits.ordinary_confirmations
         # One position past the page shows whether another page follows.
         self.positions = limits.max_positions + 1
@@ -187,7 +192,9 @@ class _PageRead:
             self.confirmations[lane.source.name] += used
 
     def may_retry(self):
-        return not self.confirming or self.remaining >= max(1, len(self.lanes))
+        return current_read_budget().remaining() > 0 and (
+            not self.confirming or self.remaining >= max(1, len(self.lanes))
+        )
 
     def scan(self, snapshot, stack):
         if self.decoded and self.decoded['state'] != snapshot.state:
@@ -195,12 +202,17 @@ class _PageRead:
         self.now_text = self.decoded['now'] if self.decoded else read_instant()
         matcher = stack.enter_context(TextMatcher()) if self.query else None
         self._open_lanes(snapshot, matcher)
-        for index, lane in enumerate(self.lanes):
-            allowance = self.remaining // (len(self.lanes) - index) if self.confirming else self.positions
-            self._scan_lane(lane, allowance)
-        if self.confirming:
-            for lane in self.lanes:
-                self._scan_lane(lane, self.remaining)
+        try:
+            with sql_read_budget((snapshot.reader._connection() if snapshot.reader else None,
+                                  snapshot.searcher.conn if snapshot.searcher else None)):
+                for index, lane in enumerate(self.lanes):
+                    allowance = self.remaining // (len(self.lanes) - index) if self.confirming else self.positions
+                    self._scan_lane(lane, allowance)
+                if self.confirming:
+                    for lane in self.lanes:
+                        self._scan_lane(lane, self.remaining)
+        except ReadBudgetExceeded:
+            self.deadline_exhausted = True
 
     def _open_lanes(self, snapshot, matcher):
         filters = self.request.population
@@ -220,7 +232,11 @@ class _PageRead:
 
     def finish(self, snapshot, totals):
         order = self.request.order
-        unfinished = [lane.after for lane in self.lanes if not lane.exhausted]
+        # If a deadline stops a lane before its first row, no other lane can
+        # establish the shared frontier yet. A bound cursor resumes from the
+        # beginning without dropping rows or pretending the scan finished.
+        beginning = Position('\uffff', '\uffff') if order == 'newest_first' else Position('', '')
+        unfinished = [lane.after or self.after or beginning for lane in self.lanes if not lane.exhausted]
         frontier = ((max(unfinished) if order == 'newest_first' else min(unfinished))
                     if unfinished else None)
         entries = sorted((entry for lane in self.lanes for entry in lane.entries
@@ -229,7 +245,7 @@ class _PageRead:
         shown = entries[:self.limits.max_positions]
         resume = shown[-1].position if len(entries) > self.limits.max_positions else frontier
         work = ScanWork(self.confirmations['memory'], self.confirmations['corpus'],
-                        bool(self.confirming and self.remaining == 0 and unfinished))
+                        bool(unfinished and (self.deadline_exhausted or self.confirming and self.remaining == 0)))
         return ExactPage(
             self.request, tuple(self.selection.workspace_ids),
             tuple(entry for entry in shown if isinstance(entry, ExactMatch)),
@@ -257,18 +273,13 @@ def read_exact_page(request: ExactRequest, *, sources: Sources,
     filters = request.population
     needs = Needs(memory=filters.wants_memory, corpus=filters.wants_corpus, links=filters.links is not None,
                   labels=requires_labels(filters), support=True)
-    totals_deadline = None
-
     def scan(snapshot, stack):
-        nonlocal totals_deadline
         read.scan(snapshot, stack)
         totals = None
         if count_totals:
-            if totals_deadline is None:
-                totals_deadline = time.monotonic() + statistics.DEFAULT_STATS_LIMITS.seconds
             counted = statistics.count_population(
                 snapshot, filters, sources.selection, now_text=read.now_text,
-                deadline=totals_deadline,
+                deadline=current_read_budget().stop, clock=current_read_budget().clock,
             )
             totals = counted.totals if counted.complete else {'complete': False, 'reason': counted.reason}
         return snapshot, totals
@@ -280,3 +291,5 @@ def read_exact_page(request: ExactRequest, *, sources: Sources,
         raise PageError('cursor_stale', 'data changed during the read; restart without a cursor') from exc
     except ReadPoolRetired as exc:
         raise PageError('retrieval_changed', str(exc)) from exc
+    except ReadBudgetExceeded as exc:
+        raise PageError('read_incomplete', 'the read deadline was reached before a page could start; retry') from exc

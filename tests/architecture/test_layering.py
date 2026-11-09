@@ -163,12 +163,12 @@ ALLOWED: dict[str, set[str]] = {
     "memory": {
         "assurance", "chunking", "classifier", "evidence_dates",
         "observability",  # The store lease records how long each operation held it.
-        "operations", "storage", "workspace",
+        "operations", "storage", "workspace", "request_deadline",  # Passive reads share the request's stop.
     },
     # Event continuity publishes its own bounded assurance provider.
     "observability": {"assurance"},
     # Read models compose persisted source state; observers never own syncing.
-    "status": {"sync", "observability"},
+    "status": {"sync", "observability", "request_deadline"},  # One stop covers every memory-health section.
     # Structural atom emission: parsers hand structural units to the chunking
     # geometry that projects them into passages.
     "parsers": {"chunking"},

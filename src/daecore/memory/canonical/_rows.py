@@ -133,10 +133,12 @@ def upsert_record(
     try:
         old_payload = json.loads(previous[0]) if previous is not None else None
         query_changed = query_state(old_payload) != query_state(payload)
+        withdrawn = withdraws_evidence(old_payload, payload)
         links_moved = links_state(old_payload) != links_state(payload)
         state_changed = old_payload is None or semantic_state(old_payload) != new_semantic_state
     except (ValueError, TypeError, AttributeError):
         query_changed = links_moved = state_changed = True
+        withdrawn = previous is not None
     state_revision = next_revision(previous[1] if previous is not None else None, changed=state_changed)
     if query_changed or links_moved:
         advance_links_revision(conn, (record.id,))
@@ -156,7 +158,7 @@ def upsert_record(
         owner_id=record.id,
         references=indexed_reference_rows(payload),
     )
-    advance_record_revision(conn, query_changed=query_changed)
+    advance_record_revision(conn, query_changed=query_changed, withdrawn=withdrawn)
     # Callers may request a fresh publication, but cannot suppress an
     # obligation for changed text or eligibility. A revision counter alone
     # cannot repair an already stale projection when the next query begins.
@@ -198,7 +200,27 @@ def links_state(payload):
     return payload.get('citations'), (payload.get('metadata') or {}).get(ANNOTATIONS_KEY)
 
 
-def advance_record_revision(conn: Any, *, query_changed: bool = True) -> None:
+def withdraws_evidence(before, after) -> bool:
+    """Whether replacing a row removes evidence a current reader could use."""
+    if before is None:
+        return False
+    from daecore.memory.records.schema import revision_is_current
+
+    def current(payload):
+        return revision_is_current(invalid_at=payload.get('invalid_at'),
+                                   superseded_by=payload.get('superseded_by'),
+                                   pending_winner_for=payload.get('pending_winner_for'))
+
+    def source(payload):
+        metadata = payload.get('metadata') or {}
+        return payload.get('origin'), metadata.get('_daecore_source_consent_key'), metadata.get('_daecore_source_id')
+
+    return source(before) != source(after) or current(before) and (
+        not current(after) or before.get('content') != after.get('content')
+    )
+
+
+def advance_record_revision(conn: Any, *, query_changed: bool = True, withdrawn: bool = False) -> None:
     """Advance record and, when relevant, query revisions in one transaction."""
     keys = (_RECORD_REVISION_KEY, _QUERY_REVISION_KEY) if query_changed else (_RECORD_REVISION_KEY,)
     conn.executemany(
@@ -206,6 +228,15 @@ def advance_record_revision(conn: Any, *, query_changed: bool = True) -> None:
         'ON CONFLICT(key) DO UPDATE SET value = CAST(runtime_state.value AS INTEGER) + 1',
         [(key, '1') for key in keys],
     )
+    if withdrawn:
+        advanced = conn.execute(
+            'INSERT INTO runtime_state(key,value) VALUES (?,?) '
+            'ON CONFLICT(key) DO UPDATE SET value=CAST(runtime_state.value AS INTEGER)+1 '
+            "WHERE value<>'' AND value NOT GLOB '*[^0-9]*' "
+            'AND CAST(value AS INTEGER)<9223372036854775807', (_WITHDRAWAL_REVISION_KEY, '1'),
+        )
+        if advanced.rowcount != 1:
+            raise MemoryStoreIntegrityError('the canonical withdrawal revision cannot advance')
 
 
 def advance_links_revision(conn: Any, record_ids) -> None:
@@ -301,6 +332,8 @@ _RECORD_REVISION_KEY = 'record_revision'
 
 
 _QUERY_REVISION_KEY = 'query_revision'
+
+_WITHDRAWAL_REVISION_KEY = 'withdrawal_revision'
 
 
 _ACTIVITY_REVISION_KEY = 'activity_event_revision'

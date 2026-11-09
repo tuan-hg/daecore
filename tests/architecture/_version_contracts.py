@@ -557,6 +557,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/memory/canonical/_rows.py:_RECORD_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_ACTIVITY_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_QUERY_REVISION_KEY': 'field name',
+    'src/daecore/memory/canonical/_rows.py:_WITHDRAWAL_REVISION_KEY': 'field name for the count-snapshot withdrawal counter',
     'src/daecore/memory/canonical/store_schema.py:_CONTRACT_CHECK': 'SQL check expression',
     'src/daecore/memory/records/contracts.py:REVISION_TOKEN_WIDTH': 'token width',
     'src/daecore/storage/index/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',

@@ -188,9 +188,18 @@ def read_assertions(conn, references, *, selection, database: str = ''):
             yield str(reference), str(owner), json.loads(entry)
 
 
-def assertion_count_sql(reference: str, *, database: str = '') -> str:
+def assertion_count_sql(reference: str, *, payload: str, database: str = '') -> str:
     """Count the same assertions for an already admitted canonical record."""
-    return '(SELECT COUNT(*) FROM (' + _assertions_sql(f'r.id={reference}', database) + '))'
+    prefix = database + '.' if database else ''
+    # Fix both leading index columns before deduplicating a merge's edges.
+    # This streams edge identities in index order; ordinary browse pages do
+    # not sort or materialize correction histories merely to count them.
+    return (
+        f"(COALESCE(json_array_length({payload}, '$.citations'),0) + (SELECT COUNT(*) FROM ("
+        f'SELECT DISTINCT c.edge_id FROM {prefix}canonical_citations c '
+        f'JOIN {prefix}record_queries subject ON subject.id=c.subject_id '
+        f"WHERE c.holder_id={reference} AND c.owner_kind='event' AND {_current_owner_sql(database)})))"
+    )
 
 
 def _page(conn, clause, parameters, *, after, limit, selection) -> list[CitationCandidate]:

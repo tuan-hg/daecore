@@ -158,7 +158,7 @@ def remove(conn, record_ids):
             f'WHERE target_id IN ({placeholders})',
             batch,
         )
-    _rows.advance_record_revision(conn)
+    _rows.advance_record_revision(conn, withdrawn=True)
     for record_id in ordered:
         _rows.enqueue_projection(conn, record_id, 'delete')
     return len(ordered)

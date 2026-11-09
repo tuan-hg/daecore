@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,9 +26,14 @@ from daecore.memory.filtering import (
     requires_labels,
 )
 from daecore.memory.records.schema import workspace_origins
+from daecore.request_deadline import ReadBudgetExceeded, current_read_budget
 from daecore.server.reads.pagination import (
     PageError,
+    decode_cursor,
+    digest,
+    group_cursor,
 )
+from daecore.storage.database import sql_read_budget
 from daecore.storage.index.text_match import (
     TextMatcher,
 )
@@ -57,9 +62,6 @@ from ._exact_types import (
 )
 
 DEFAULT_STATS_LIMITS = StatsLimits()
-
-STATS_PROGRESS_OPS = 1_000
-
 
 class _MemoryFactProjection:
     """Decode only the fields the requested memory reports will use."""
@@ -102,15 +104,13 @@ class _MemoryFactProjection:
 
 
 def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float,
-                  include: frozenset[str], dimensions: tuple[str, ...], link_read=None, limits=None, clock=time.monotonic,
+                  include: frozenset[str], dimensions: tuple[str, ...], link_read=None, clock=time.monotonic,
                   contract: str | None = None):
     """Confirm the memory population and gather facts, or explain why it is incomplete."""
     facts: list[dict[str, Any]] = []
     projection = _MemoryFactProjection(include, dimensions, now_text)
-    # One row past the cap proves the population exceeds it; a text predicate
-    # may need more candidates before that many confirmed records are found.
     with closing(memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
-                              after=None, limit=None if filters.needs_confirmation else limits.memory_records + 1,
+                              after=None, limit=None,
                               include_body=filters.query is not None, include_citations='citations' in include,
                               include_payload=filters.links is not None,
                               link_read=link_read, contract=contract)) as cursor, (
@@ -143,8 +143,6 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                 if fact is None:
                     return facts, False, 'a memory record could not be read'
                 facts.append(fact)
-                if len(facts) > limits.memory_records:
-                    return facts, False, f'the population exceeds {limits.memory_records} records'
             if clock() >= budget_deadline:
                 return facts, False, 'the aggregate exceeded its time budget'
     return facts, True, None
@@ -198,7 +196,7 @@ def _contributions(reader, record_ids: set[str], *, budget_deadline: float, incl
 
 
 def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, ...], *,
-                  include: frozenset[str], confirmed_ids=None, max_groups=100, contract: str | None = None) -> dict[str, Any]:
+                  include: frozenset[str], confirmed_ids=None, contract: str | None = None) -> dict[str, Any]:
     conn = searcher.conn
     clauses, params = corpus_predicate(filters, selection, contract=contract)
     if confirmed_ids is not None:
@@ -207,7 +205,7 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
     where = ' AND '.join(clauses)
     relation, relation_params = corpus_relation(contract)
     total = int(conn.execute(f'SELECT COUNT(*) FROM {relation} WHERE {where}', (*relation_params, *params)).fetchone()[0])
-    groups = _corpus_group_counts(conn, where, params, dimensions, max_groups=max_groups, contract=contract) if dimensions else []
+    groups = _corpus_group_counts(conn, where, params, dimensions, contract=contract) if dimensions else []
     if 'labels' not in include:
         return {'total': total, 'groups': groups}
     by_facet = {
@@ -308,10 +306,10 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
                 row[1] == 'canonical_memory' for row in conn.execute('PRAGMA database_list')
             ):
                 snapshot.reader.attach_query_snapshot(conn, include_metadata=True)
-            with _sql_budget((store, conn), deadline, clock=clock):
+            with sql_read_budget((store, conn)):
                 report = _link_report(snapshot, conn, filters, selection, facts, deadline=deadline,
                                       confirmed_ids=confirmed_ids, clock=clock)
-    except (LinkCountDeadline, _StatsBudgetExceeded):
+    except (LinkCountDeadline, ReadBudgetExceeded):
         return None, 'links_incomplete'
     except (MemoryQueryChanged, ReadPoolRetired, RetrievalStateChanged, OSError, *DB_ERRORS):
         logging.getLogger(__name__).warning('link counts could not be read', exc_info=True)
@@ -319,7 +317,7 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
     return report, None
 
 
-def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, ...], *, max_groups, contract: str | None = None) -> list[dict[str, Any]]:
+def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, ...], *, contract: str | None = None) -> list[dict[str, Any]]:
     """Count requested joint values on occurrences, under the existing SQL budget.
 
     Multi-label dimensions expand per occurrence before aggregation. Distinct
@@ -345,16 +343,11 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
     columns = ', '.join(str(index + 1) for index in range(len(dimensions)))
     rows = conn.execute(
         f"SELECT {', '.join(selected)}, COUNT(DISTINCT c.id) FROM {relation} "
-        f"{' '.join(joins)} WHERE {where} GROUP BY {columns} LIMIT ?",
-        (*relation_params, *join_params, *params, max_groups + 1),
+        f"{' '.join(joins)} WHERE {where} GROUP BY {columns}",
+        (*relation_params, *join_params, *params),
     ).fetchall()
-    reports.check_group_count(rows, max_groups)
     return [{'key': dict(zip(dimensions, tuple(row)[:-1], strict=True)), 'records': int(row[-1])}
             for row in rows]
-
-
-class _StatsBudgetExceeded(Exception):
-    """SQLite stopped this aggregate at its deadline."""
 
 
 @dataclass
@@ -377,11 +370,11 @@ class _Count:
 class _PopulationCounter:
     """Own completeness and the shared SQL deadline across all requested counts."""
 
-    def __init__(self, snapshot, filters, selection, *, now_text, deadline, group_by, include, limits, clock):
+    def __init__(self, snapshot, filters, selection, *, now_text, deadline, group_by, include, clock):
         self.snapshot, self.filters, self.selection = snapshot, filters, selection
         self.now_text, self.deadline = now_text, deadline
         self.group_by, self.include = group_by, include
-        self.limits, self.clock = limits, clock
+        self.clock = clock
         self.count = _Count([], {}, None, None, True, None)
 
     def _availability(self):
@@ -406,7 +399,7 @@ class _PopulationCounter:
         count.facts, count.complete, count.reason = _record_facts(
             snapshot.reader, self.filters, consent=snapshot.policy['consent'], now_text=self.now_text,
             budget_deadline=self.deadline, include=self.include, dimensions=self.group_by,
-            link_read=snapshot.link_read(self.filters, self.selection), limits=self.limits, clock=self.clock,
+            link_read=snapshot.link_read(self.filters, self.selection), clock=self.clock,
             contract=snapshot.label_contract,
         )
 
@@ -433,19 +426,19 @@ class _PopulationCounter:
             )
         count.corpus = _corpus_facts(
             snapshot.searcher, self.selection, self.filters, self.group_by, include=self.include,
-            confirmed_ids=count.confirmed_ids, max_groups=self.limits.groups, contract=snapshot.label_contract,
+            confirmed_ids=count.confirmed_ids, contract=snapshot.label_contract,
         )
 
     def read(self):
         snapshot, count = self.snapshot, self.count
         self._availability()
         try:
-            with _sql_budget((snapshot.reader._connection() if snapshot.reader else None,
-                              snapshot.searcher.conn if snapshot.searcher else None), self.deadline, clock=self.clock):
+            with sql_read_budget((snapshot.reader._connection() if snapshot.reader else None,
+                                  snapshot.searcher.conn if snapshot.searcher else None)):
                 self._memory()
                 self._attribution()
                 self._corpus()
-        except _StatsBudgetExceeded:
+        except ReadBudgetExceeded:
             count.complete, count.reason = False, 'the aggregate exceeded its time budget'
         else:
             # SQL handlers stop statements only; work after them can still exceed the deadline.
@@ -456,11 +449,11 @@ class _PopulationCounter:
 
 def count_population(snapshot, filters: Filters, selection, *, now_text: str, deadline: float,
                      group_by: tuple[str, ...] = (), include: frozenset[str] = frozenset(),
-                     limits: StatsLimits = DEFAULT_STATS_LIMITS, clock: Callable[[], float] = time.monotonic) -> _Count:
+                     clock: Callable[[], float] = time.monotonic) -> _Count:
     """Gather facts before the deadline. An unavailable lane is never counted as empty."""
     return _PopulationCounter(
         snapshot, filters, selection, now_text=now_text, deadline=deadline,
-        group_by=group_by, include=include, limits=limits, clock=clock,
+        group_by=group_by, include=include, clock=clock,
     ).read()
 
 
@@ -474,12 +467,12 @@ def _confirmed_corpus(searcher, selection, filters, *, deadline, clock, contract
     with TextMatcher() as matcher:
         while True:
             if clock() >= deadline:
-                raise _StatsBudgetExceeded
+                raise ReadBudgetExceeded
             rows = corpus_rows(searcher, selection, filters, order='oldest_first', after=after,
                                 limit=100, membership=membership, contract=contract)
             for row in hydrate_text_rows(searcher.conn, rows):
                 if clock() >= deadline:
-                    raise _StatsBudgetExceeded
+                    raise ReadBudgetExceeded
                 if matcher.matches(filters.query, passage_body(row)):
                     confirmed.append(str(row['id']))
                 after = str(row['recorded_key']), str(row['id'])
@@ -487,36 +480,7 @@ def _confirmed_corpus(searcher, selection, filters, *, deadline, clock, contract
                 return confirmed
 
 
-@contextmanager
-def _sql_budget(leased, deadline: float, *, clock=time.monotonic):
-    """Bound SQL work on the ``leased`` connections (None skipped) until
-    ``deadline``; never retain a handler."""
-    from daecore.storage.database import DB_OPERATIONAL_ERRORS
-
-    expired = False
-    connections = []
-
-    def stop() -> bool:
-        nonlocal expired
-        expired = clock() >= deadline
-        return expired
-
-    try:
-        for conn in leased:
-            if conn is not None:
-                conn.set_progress_handler(stop, STATS_PROGRESS_OPS)
-                connections.append(conn)
-        yield
-    except DB_OPERATIONAL_ERRORS as exc:
-        if expired:
-            raise _StatsBudgetExceeded from exc
-        raise
-    finally:
-        for conn in connections:
-            conn.set_progress_handler(None, 0)
-
-
-def _stats_result(snapshot, filters, selection, count, *, group_by, include, links, spent, limits, clock):
+def _stats_result(snapshot, filters, selection, count, *, group_by, include, deadline, clock):
     result: dict[str, Any] = {
         'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
                        'workspaces': list(selection.workspace_ids), 'filters': plain_filter(filters.public)},
@@ -530,18 +494,21 @@ def _stats_result(snapshot, filters, selection, count, *, group_by, include, lin
         # aggregate stopped, and nothing it did not finish.
         result['reason'] = count.reason
         return result
-    aggregated = clock()
-    measures = reports.measurements(count, include=include, group_by=group_by, links=links, max_groups=limits.groups)
-    # The counts answer to the budget; optional links spent only what it left.
-    if spent + (clock() - aggregated) >= limits.seconds:
+    try:
+        measures = reports.measurements(count, include=include, group_by=group_by, links=None)
+    except ReadBudgetExceeded:
         result.update(complete=False, reason='the aggregate exceeded its time budget')
     else:
-        result.update(measures)
+        if clock() >= deadline:
+            result.update(complete=False, reason='the aggregate exceeded its time budget')
+        else:
+            result.update(measures)
     return result
 
 
 def fetch_stats(filters: Filters, *, sources: Sources,
                 group_by: tuple[str, ...] | None = (), include: frozenset[str] = frozenset(),
+                cursor: str | None = None,
                 limits: StatsLimits = DEFAULT_STATS_LIMITS,
                 clock: Callable[[], float] = time.monotonic) -> CompleteStatsRead | IncompleteStatsRead:
     """Exact counts over the eligible population, plus optional breakdowns."""
@@ -551,35 +518,65 @@ def fetch_stats(filters: Filters, *, sources: Sources,
 
     selection = sources.selection
     group_by = group_by or ()
-    started = clock()
+    decoded = decode_cursor(cursor, kind='stats_groups', frozen_time=True)
+    request = digest([plain_filter(filters.public), list(group_by), sorted(include), list(selection.workspace_ids)])
+    offset = 0
+    if decoded is not None:
+        if not group_by or decoded['request'] != request:
+            raise PageError('invalid_cursor', 'the cursor belongs to different filters, reports or grouping')
+        position = decoded['after']
+        if position[1] != 'groups' or not position[0].isascii() or not position[0].isdecimal():
+            raise PageError('invalid_cursor', 'invalid group continuation')
+        offset = int(position[0])
+        if offset < 1 or offset.bit_length() > 63:
+            raise PageError('invalid_cursor', 'invalid group continuation')
+    now_text = decoded['now'] if decoded else read_instant()
     needs = Needs(corpus=filters.wants_corpus, memory=filters.wants_memory, links=filters.links is not None,
                   labels=requires_labels(filters) or bool(set(include) & {'classification', 'labels'})
-                         or bool(set(group_by) & {'label', 'strict_label'}))
-    deadline = started + limits.seconds
+                         or bool(set(group_by) & {'label', 'strict_label'}),
+                  support='links' in include, withdrawals_only=True)
+    budget = current_read_budget()
+    deadline = budget.stop
 
     def count_snapshot(snapshot, _stack):
-        count = count_population(snapshot, filters, selection, now_text=read_instant(), deadline=deadline,
-                                 group_by=group_by, include=include, limits=limits, clock=clock)
-        spent = clock() - started
+        if decoded is not None and decoded['state'] != snapshot.state:
+            raise PageError('cursor_stale', 'data or access changed; restart the groups without a cursor')
+        count = count_population(snapshot, filters, selection, now_text=now_text, deadline=deadline,
+                                 group_by=group_by, include=include, clock=clock)
+        result = _stats_result(snapshot, filters, selection, count, group_by=group_by, include=include,
+                               deadline=deadline, clock=clock)
         # Links can read the declared index even for a memory-only population.
         # Exhausting the remaining time omits only this optional report.
-        links = None
-        if count.complete and 'links' in include:
+        if result['complete'] and 'links' in include:
             links, missing = _link_counts(
                 sources.searcher, snapshot, filters, selection, count.facts, deadline=deadline,
                 confirmed_ids=count.confirmed_ids, clock=clock,
             )
             if missing is not None:
                 snapshot.degradations.append(missing)
-        return snapshot, count, links, spent
+            else:
+                result['links'] = links
+        if result['complete'] and 'groups' in result:
+            groups = result['groups']
+            total = len(groups['buckets'])
+            if offset > total:
+                raise PageError('cursor_stale', 'the group population changed; restart without a cursor')
+            result['_group_page'] = {'request': request, 'state': snapshot.state, 'now': now_text,
+                                     'offset': offset, 'total': total}
+            groups['buckets'] = groups['buckets'][offset:offset + limits.groups]
+            if continuation := group_cursor(result['_group_page'], len(groups['buckets'])):
+                result['cursor'] = continuation
+        return result
 
     try:
-        snapshot, count, links, spent = read_snapshot(sources, needs, count_snapshot,
-                                                    may_retry=lambda: clock() < deadline)
-        return _stats_result(
-            snapshot, filters, selection, count, group_by=group_by, include=include,
-            links=links, spent=spent, limits=limits, clock=clock,
-        )
+        return read_snapshot(sources, needs, count_snapshot, may_retry=lambda: clock() < deadline)
+    except ReadBudgetExceeded:
+        return {
+            'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
+                           'workspaces': list(selection.workspace_ids), 'filters': plain_filter(filters.public)},
+            'unit': 'records', 'snapshot': {'memory_store_revision': None, 'index_revision': None},
+            'complete': False, 'reason': 'the aggregate exceeded its time budget', 'degradations': [],
+        }
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise PageError('snapshot_changed', 'metadata changed during the aggregate; retry') from exc
     except ReadPoolRetired as exc:

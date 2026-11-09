@@ -34,6 +34,12 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Literal, Protocol
 
 from daecore import read_posture
+from daecore.request_deadline import (
+    ReadBudgetExceeded,
+    check_read_budget,
+    current_read_budget,
+    read_budget,
+)
 from daecore.server.reads.pagination import PageError, decode_cursor, digest, encode_cursor
 
 DEPTH_MAX = 3
@@ -52,7 +58,6 @@ class PageLimits:
     item_bytes: int = 24_000
     visited: int = 128
     examined: int = 512
-    seconds: float = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +157,9 @@ class WalkGraph(Protocol):
     Resume positions are shared with saved walk state; graph readers must
     return new positions rather than mutate an existing one.
     """
+
+    def reading(self) -> AbstractContextManager:
+        """Translate storage stops before the page handles them as a partial read."""
 
     def root(self, spec: str) -> tuple[str, str]:
         """The item a root names and its kind; raises WalkRootError when the
@@ -375,39 +383,42 @@ def walk_page(
     character limit, so an item that does not fit waits whole for the next
     page.
     """
-    started = clock()
-    walk = _resume(request, cursor, cache=cache, epoch=epoch, generation=generation)
-    for attempt in range(2):
-        state = walk.copy() if walk is not None else None
-        try:
-            with open_graph() as graph:
-                if state is None:
-                    state = _begin(request, graph, epoch=epoch, generation=generation)
-                page = _Page(request, state, graph, limits, ceilings, clock).read(started)
-            break
-        except SnapshotRetired:
-            if attempt:
-                raise WalkRestart('retrieval_changed', 'the index kept changing while the page was read; retry') from None
-        except WalkRestart:
-            if walk is not None:
-                cache.discard(walk.id, page=walk.page)
-            raise
-    # Count once outside the cache lock; publication only sums saved sizes.
-    retained_bytes = state.size() if page.status == 'partial' else 0
-    if retained_bytes and not cache.can_retain(retained_bytes):
-        page = replace(page, status='limit_reached')
-        retained_bytes = 0
-    if page.status == 'partial':
-        page = replace(page, cursor=encode_cursor(
-            request.digest, digest([epoch, generation]), [state.id, str(state.page)],
-            kind=CURSOR_KIND, now=state.started,
-        ))
-    # A reader must be able to serve the complete response before consuming
-    # its old cursor. Rejection leaves the cached page available for retry.
-    if validate_page is not None:
-        validate_page(page)
-    cache.publish(state, previous_page=walk.page if walk is not None else None, retained_bytes=retained_bytes)
-    return page
+    with read_budget(clock=clock):
+        walk = _resume(request, cursor, cache=cache, epoch=epoch, generation=generation)
+        for attempt in range(2):
+            state = walk.copy() if walk is not None else None
+            try:
+                with open_graph() as graph:
+                    if state is None:
+                        with graph.reading():
+                            state = _begin(request, graph, epoch=epoch, generation=generation)
+                    page = _Page(request, state, graph, limits, ceilings).read()
+                break
+            except SnapshotRetired:
+                if attempt:
+                    raise WalkRestart('retrieval_changed', 'the index kept changing while the page was read; retry') from None
+            except ReadBudgetExceeded:
+                raise WalkRestart('read_incomplete', 'the read deadline was reached before a page could start; retry') from None
+            except WalkRestart:
+                if walk is not None:
+                    cache.discard(walk.id, page=walk.page)
+                raise
+        # Count once outside the cache lock; publication only sums saved sizes.
+        retained_bytes = state.size() if page.status == 'partial' else 0
+        if retained_bytes and not cache.can_retain(retained_bytes):
+            page = replace(page, status='limit_reached')
+            retained_bytes = 0
+        if page.status == 'partial':
+            page = replace(page, cursor=encode_cursor(
+                request.digest, digest([epoch, generation]), [state.id, str(state.page)],
+                kind=CURSOR_KIND, now=state.started,
+            ))
+        # A reader must be able to serve the complete response before consuming
+        # its old cursor. Rejection leaves the cached page available for retry.
+        if validate_page is not None:
+            validate_page(page)
+        cache.publish(state, previous_page=walk.page if walk is not None else None, retained_bytes=retained_bytes)
+        return page
 
 
 def _resume(request: WalkRequest, cursor: str | None, *, cache, epoch: str, generation: str) -> _Walk | None:
@@ -448,45 +459,49 @@ def _begin(request: WalkRequest, graph: WalkGraph, *, epoch: str, generation: st
 class _Page:
     """One page's reading: what it reached and what it spent."""
 
-    def __init__(self, request, walk, graph, limits, ceilings, clock) -> None:
+    def __init__(self, request, walk, graph, limits, ceilings) -> None:
         self.request, self.walk, self.graph = request, walk, graph
-        self.limits, self.ceilings, self.clock = limits, ceilings, clock
+        self.limits, self.ceilings = limits, ceilings
         self.items: list[Reached] = []
         self.skipped: Counter[str] = Counter()
         self.links = self.visited = self.examined = 0
         self.item_bytes = 2  # The serialized items array's brackets.
         self.checked: set[str] = set()
 
-    def read(self, started: float) -> WalkPage:
+    def read(self) -> WalkPage:
         walk = self.walk
         walk.page += 1
-        if self.graph.links_revision() != walk.first_links:
-            walk.links_changed = True
-        if walk.page > 1:
-            self._available((walk.root,))
-        if walk.page == 1:
-            (expansion,) = walk.frontier
-            root, size = self._presented(Reached(expansion.item, expansion.kind, 0, (), expansion.path))
-            self.item_bytes += size
-            self.items.append(root)
-            self._visit(expansion.item)
-            if self.item_bytes > self.limits.item_bytes:
-                raise WalkRootError(
-                    'root_too_large', 'the starting item and its outline do not fit one page',
-                )
-        status = self._walk(started)
+        try:
+            with self.graph.reading():
+                if self.graph.links_revision() != walk.first_links:
+                    walk.links_changed = True
+                if walk.page > 1:
+                    self._available((walk.root,))
+                if walk.root not in walk.visited:
+                    (expansion,) = walk.frontier
+                    root, size = self._presented(Reached(expansion.item, expansion.kind, 0, (), expansion.path))
+                    self.item_bytes += size
+                    self.items.append(root)
+                    self._visit(expansion.item)
+                    if self.item_bytes > self.limits.item_bytes:
+                        raise WalkRootError(
+                            'root_too_large', 'the starting item and its outline do not fit one page',
+                        )
+                status = self._walk()
+        except ReadBudgetExceeded:
+            status = 'partial'
         return WalkPage(
             root=walk.root, items=tuple(self.items), skipped=dict(self.skipped), status=status,
             cursor=None, links_changed=walk.links_changed, page=walk.page,
         )
 
-    def _bound(self, started: float) -> Status | None:
+    def _bound(self) -> Status | None:
         walk, limits = self.walk, self.limits
         if len(walk.visited) >= self.ceilings.visited or walk.examined >= self.ceilings.examined:
             return 'limit_reached'
         if (
             len(self.items) >= limits.items or self.links >= limits.links or self.visited >= limits.visited
-            or self.examined >= limits.examined or self.clock() - started >= limits.seconds
+            or self.examined >= limits.examined or current_read_budget().remaining() <= 0
         ):
             return 'partial'
         return None
@@ -507,7 +522,7 @@ class _Page:
                 raise WalkRestart('path_changed', 'evidence used by this walk is no longer available; restart without a cursor') from None
             self.checked.add(item)
 
-    def _walk(self, started: float) -> Status:
+    def _walk(self) -> Status:
         walk = self.walk
         while True:
             if len(walk.visited) >= self.ceilings.visited or walk.examined >= self.ceilings.examined:
@@ -523,11 +538,11 @@ class _Page:
             if not expansion.phases:
                 walk.frontier.pop(0)
                 continue
-            bound = self._bound(started)
+            bound = self._bound()
             if bound is not None:
                 return bound
             self._available((*expansion.path, *expansion.witnesses))
-            if self.clock() - started >= self.limits.seconds:
+            if current_read_budget().remaining() <= 0:
                 return 'partial'
             # Examine no more than the page can still take: every link it
             # follows takes a place, so the rest would only be read again.
@@ -546,17 +561,17 @@ class _Page:
                 raise RuntimeError(f'the walk graph made no progress expanding {expansion.item}')
             self.examined += expanded.examined
             walk.examined += expanded.examined
-            if not self._consume(expansion, expanded.steps, started):
-                return self._bound(started) or 'partial'
+            if not self._consume(expansion, expanded.steps):
+                return self._bound() or 'partial'
             expansion.resume = expanded.resume
             if expanded.resume is None:
                 expansion.phases.pop(0)
 
-    def _consume(self, expansion: _Expansion, steps, started: float) -> bool:
+    def _consume(self, expansion: _Expansion, steps) -> bool:
         """Take each step in order; False when the page fills first, leaving
         the expansion to resume after the last step taken."""
         for step in steps:
-            if self.clock() - started >= self.limits.seconds:
+            if current_read_budget().remaining() <= 0:
                 return False
             if step.skipped is not None:
                 self.skipped[step.skipped] += 1
@@ -568,8 +583,11 @@ class _Page:
         return True
 
     def _presented(self, reached: Reached) -> tuple[Reached, int]:
+        check_read_budget()
         presentation = self.graph.present(reached)
-        return replace(reached, presentation=presentation), len(json.dumps(presentation, ensure_ascii=False).encode('utf-8'))
+        size = len(json.dumps(presentation, ensure_ascii=False).encode('utf-8'))
+        check_read_budget()
+        return replace(reached, presentation=presentation), size
 
     def _reach(self, expansion: _Expansion, target: str, links: tuple[Link, ...]) -> bool:
         if target not in self.walk.visited and (

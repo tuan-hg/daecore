@@ -12,6 +12,7 @@ from contextlib import closing, nullcontext
 from datetime import timedelta
 
 from daecore import exception_text
+from daecore.request_deadline import ReadBudgetExceeded, check_read_budget, read_budget
 
 # Ages of saved memories in days since saving; each bucket ends where the next
 # begins, and the last one holds everything older.
@@ -25,6 +26,7 @@ OPENING_CHARS = 40
 _COMPLETE_STATES = frozenset({'available', 'not_applicable'})
 
 
+@read_budget()
 def build_memory_health(*, store=None) -> dict:
     """One report over one store; an unprovisioned store reads as empty memory.
 
@@ -65,9 +67,14 @@ def report_complete(report: dict) -> bool:
 
 def _section(read) -> dict:
     try:
-        return {'state': 'available', **read()}
+        check_read_budget()
+        result = read()
+        check_read_budget()
+        return {'state': 'available', **result}
     except _NotApplicable as exc:
         return {'state': 'not_applicable', 'reason': str(exc)}
+    except ReadBudgetExceeded:
+        return {'state': 'unavailable', 'error': 'the report reached its read deadline'}
     except Exception as exc:  # noqa: BLE001 - one unreadable section never hides the others
         return {'state': 'unavailable', 'error': exception_text.reason(exc)}
 
@@ -203,14 +210,25 @@ def _stats(store, raw_filters, *, group_by=(), include=()) -> dict:
     def no_workspace(name):
         raise ValueError(f'memory health names no workspace: {name}')
 
-    result = fetch_stats(
-        compile_filters(raw_filters, resolve_workspace=no_workspace, calendar=calendar()),
-        searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
-        policy_snapshot=policy_snapshot, group_by=compile_group_by(list(group_by)) if group_by else (),
-        include=frozenset(include),
-    )
-    if not result['complete']:
-        raise RuntimeError(result.get('reason') or 'the count did not finish')
+    filters = compile_filters(raw_filters, resolve_workspace=no_workspace, calendar=calendar())
+    options = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
+                   policy_snapshot=policy_snapshot, group_by=compile_group_by(list(group_by)) if group_by else (),
+                   include=frozenset(include))
+    result, cursor = None, None
+    while True:
+        check_read_budget()
+        page = fetch_stats(filters, **options, cursor=cursor)
+        if not page['complete']:
+            raise RuntimeError(page.get('reason') or 'the count did not finish')
+        if result is None:
+            result = page
+        else:
+            result['groups']['buckets'].extend(page['groups']['buckets'])
+        cursor = page.get('cursor')
+        if cursor is None:
+            break
+    result.pop('cursor', None)
+    result.pop('_group_page', None)
     return result
 
 

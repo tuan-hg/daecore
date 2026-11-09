@@ -9,6 +9,7 @@ from daecore.storage.database.encrypted import (
     format_key_pragma,
     is_database_interruption,
     open_encrypted_db,
+    sql_read_budget,
     store_home_for_db,
     verify_page_integrity,
 )
@@ -55,6 +56,7 @@ __all__ = [
     'invalidate_path',
     'is_database_interruption',
     'open_encrypted_db',
+    'sql_read_budget',
     'probe_path_safety',
     'read_virtualization_ack',
     'store_home_for_db',

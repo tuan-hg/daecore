@@ -14,6 +14,7 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 from daecore import read_posture
+from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import (
@@ -37,7 +38,7 @@ from daecore.server.tools._arguments import (
 )
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
-_RETRYABLE_CODES = frozenset({'retrieval_changed', 'snapshot_changed', 'cursor_stale', 'links_unavailable'})
+_RETRYABLE_CODES = frozenset({'retrieval_changed', 'snapshot_changed', 'cursor_stale', 'links_unavailable', 'read_incomplete'})
 logger = logging.getLogger(__name__)
 
 
@@ -131,6 +132,7 @@ def _lanes(filters, *, links: bool, support: bool = False):
 
 
 @mcp_tool_guard('browse', breach_check=True)
+@read_budget()
 def browse(
     filters: Annotated[Filters | None, Field(description=(
         'Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. '
@@ -260,6 +262,8 @@ def browse(
         )
     except (PageError, FilterError) as exc:
         return failed(exc.code, str(exc))
+    except ReadBudgetExceeded:
+        return failed('read_incomplete', 'the read deadline was reached before a page could start; retry')
     except (SchemaMismatchError, EmbedderMismatchError):
         raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
@@ -273,12 +277,14 @@ def browse(
 
 
 @mcp_tool_guard('fetch_stats', breach_check=True)
+@read_budget()
 def fetch_stats(
     filters: Annotated[Filters | None, Field(description=(
         "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired "
         'revisions count only under `retired` or `all`.'
     ))] = None,
     workspaces: Workspaces = 'current',
+    cursor: Annotated[str | None, Field(description='Continue the previous group page with every other argument unchanged.')] = None,
     group_by: Annotated[list[GroupDimension] | None, Field(description=(
         'At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, '
         'contributor_action, source_provider, lifecycle, '
@@ -335,16 +341,19 @@ def fetch_stats(
     `complete: false` with its `reason`, never an estimate. Unknown counts and
     null buckets stay distinct from zero; `inapplicable` means that kind of
     record cannot carry the value. Overlapping contributions need not
-    sum to the totals. `more` names the reports not requested.
+    sum to the totals. Groups are largest first, at most 100 per page;
+    `cursor` continues them with every other argument unchanged. A change
+    between pages retires the cursor. `more` names reports not included;
+    an oversized optional report is omitted with a notice.
 
     Refusals: an unknown dimension or report fails argument validation
     (`invalid_arguments`), which names the accepted values. A repeated
     dimension (`invalid_group`) or more than two (`group_cardinality`): fix
-    `group_by`; more buckets than a reply holds
-    (`group_cardinality`): narrow the filters; a repeated report
+    `group_by`; a repeated report
     (`invalid_request`) or a broken filter rule (`invalid_filter`): fix what
-    the message names. Data conflicts retry within the original deadline and
-    aggregate time budget; if `snapshot_changed` or `retrieval_changed` remains,
+    the message names. Reads share the request deadline and reserve time for
+    the reply; there is no separate count timer or record cap. Data conflicts
+    retry within that deadline; if `snapshot_changed` or `retrieval_changed` remains,
     retry. Read-only: no
     lifecycle credit.
     """
@@ -374,9 +383,12 @@ def fetch_stats(
         result = _fetch_stats(
             compiled, searcher=searcher, memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, group_by=dimensions, include=sections,
+            cursor=cursor,
         )
     except (PageError, FilterError) as exc:
         return failed(exc.code, str(exc))
+    except ReadBudgetExceeded:
+        return failed('read_incomplete', 'the read deadline was reached before counting could start; retry')
     except (SchemaMismatchError, EmbedderMismatchError):
         raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis

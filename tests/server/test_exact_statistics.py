@@ -1,13 +1,15 @@
 """Aggregates count the same confirmed bodies as complete exact-search walks."""
 import json
-from contextlib import contextmanager
+import time
+from contextlib import contextmanager, nullcontext
 
 import pytest
 
 from daecore.memory.filtering import compile_filters
 from daecore.memory.records.contracts import correction_revision_identity
+from daecore.request_deadline import RequestDeadline, bind_deadline, read_budget
 from daecore.server.reads.browse import browse_request
-from daecore.server.reads.exact import StatsLimits, fetch_stats, read_exact_page
+from daecore.server.reads.exact import fetch_stats, read_exact_page
 from tests._helpers.labels import label, put_label
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.server.test_exact_search import add_passage
@@ -119,15 +121,28 @@ def test_browse_totals_finishing_after_their_deadline_are_incomplete(exact_popul
     """The SQL budget interrupts statements only, and the source-passage count
     checks no clock of its own, so the counting core must check its deadline
     once it has finished."""
-    import daecore.server.reads._exact_statistics as statistics
-
     searcher, _database, deps = exact_population
     add_passage(searcher, 'a.md', 'one passage', '2026-10-17')
-    # A deadline that has passed as the count starts, and a progress handler that never fires.
-    monkeypatch.setattr(statistics, 'DEFAULT_STATS_LIMITS', StatsLimits(seconds=0))
-    monkeypatch.setattr(statistics, 'STATS_PROGRESS_OPS', 10**9)
+    now = [0.0]
+    original = searcher.read_snapshot
+
+    @contextmanager
+    def observed(**kwargs):
+        with original(**kwargs) as revision:
+            def expire_count(sql):
+                if 'COUNT(*)' in sql and 'search_occurrences' in sql:
+                    now[0] = 28.0
+
+            searcher.conn.set_trace_callback(expire_count)
+            try:
+                yield revision
+            finally:
+                searcher.conn.set_trace_callback(None)
+
+    monkeypatch.setattr(searcher, 'read_snapshot', observed)
     filters = compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value)
-    page = read_exact_page(browse_request(filters), **deps, count_totals=True)
+    with read_budget(clock=lambda: now[0]):
+        page = read_exact_page(browse_request(filters), **deps, count_totals=True)
     assert page.totals == {'complete': False, 'reason': 'the aggregate exceeded its time budget'}
 
 
@@ -183,7 +198,7 @@ def test_every_report_counts_confirmed_occurrences(exact_population, mode):
     assert report['attribution']['creator_model']['unknown'] == 1
 
 
-@pytest.mark.parametrize('cause', ['deadline', 'cap', 'unreadable', 'rewritten', 'rewritten_with_revision'])
+@pytest.mark.parametrize('cause', ['deadline', 'unreadable', 'rewritten', 'rewritten_with_revision'])
 def test_incomplete_statistics_never_publish_partial_counts(exact_population, cause):
     _, database, deps = exact_population
     records = [make_record(f'as_of item {index}') for index in range(2)]
@@ -209,8 +224,8 @@ def test_incomplete_statistics_never_publish_partial_counts(exact_population, ca
         database._connection().commit()
         page = read_exact_page(browse_request(filters), **deps)
         assert [omission.code for omission in page.omissions] == ['memory_record_unreadable']
-    limits = StatsLimits(seconds=0) if cause == 'deadline' else StatsLimits(memory_records=1) if cause == 'cap' else StatsLimits()
-    result = fetch_stats(filters, **deps, limits=limits)
+    with bind_deadline(RequestDeadline(time.perf_counter(), 3)) if cause == 'deadline' else nullcontext():
+        result = fetch_stats(filters, **deps)
     assert result['complete'] is False and result['reason']
     assert set(result) == {'complete', 'reason', 'population', 'snapshot', 'unit', 'degradations'}
 
@@ -277,7 +292,7 @@ def test_link_files_are_selected_from_confirmed_passages(exact_population, monke
 def test_injected_deadline_applies_during_confirmation_and_closes_snapshots(exact_population):
     _, database, deps = exact_population
     commit_test_records(database, [make_record(f'as of candidate {i}') for i in range(30)])
-    instants = iter([0.0] * 5 + [6.0] * 100)
+    instants = iter([0.0] * 5 + [28.0] * 100)
     filters = compile_filters({'contains': 'as_of'}, resolve_workspace=lambda value: value)
     result = fetch_stats(filters, **deps, clock=lambda: next(instants))
     assert not result['complete'] and 'totals' not in result

@@ -54,6 +54,13 @@ def encode_cursor(request, state, after, *, kind: str, now: str | None = None) -
     return base64.urlsafe_b64encode(hmac.digest(_KEY, body, 'sha256') + body).decode().rstrip('=')
 
 
+def group_cursor(page: dict, delivered: int) -> str | None:
+    """Resume sorted groups after the prefix that actually fits the reply."""
+    after = page['offset'] + delivered
+    return encode_cursor(page['request'], page['state'], [str(after), 'groups'],
+                         kind='stats_groups', now=page['now']) if after < page['total'] else None
+
+
 def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False,
                   undated: bool = False, opaque_position: bool = False) -> dict | None:
     """Validate one tool's cursor, including its position and optional read instant.

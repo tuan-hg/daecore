@@ -6,7 +6,7 @@ from collections import Counter
 from typing import Any
 
 from daecore.memory.records.authoring import model_key
-from daecore.server.reads.pagination import PageError
+from daecore.request_deadline import check_read_budget
 
 from ._exact_types import _CONTRIBUTOR_DIMENSIONS, _INAPPLICABLE
 
@@ -26,6 +26,7 @@ def _label_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) ->
     strict: dict[str, int] = {}
     unscored = 0
     for fact in facts:
+        check_read_budget()
         for label in dict.fromkeys(fact['facets']):
             loose[label] = loose.get(label, 0) + 1
         if fact['strict_facets'] is None:
@@ -83,6 +84,7 @@ def _spelled_models(contributions: dict[str, list[dict[str, Any]]]) -> dict[str,
     """
     spellings: dict[str, Counter] = {}
     for items in contributions.values():
+        check_read_budget()
         for item in items:
             if isinstance(item.get('model'), str):
                 spellings.setdefault(model_key(item['model']), Counter())[item['model']] += 1
@@ -93,13 +95,14 @@ def _spelled_models(contributions: dict[str, list[dict[str, Any]]]) -> dict[str,
 
 
 def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, Any]]],
-           dimensions: tuple[str, ...], corpus: dict[str, Any] | None, *, max_groups=100) -> dict[str, Any]:
+           dimensions: tuple[str, ...], corpus: dict[str, Any] | None) -> dict[str, Any]:
     if {'creator_model', 'contributor_model'} & set(dimensions):
         contributions = _spelled_models(contributions)
     contributor_dims = [dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS]
     plain_dims = [dimension for dimension in dimensions if dimension not in _CONTRIBUTOR_DIMENSIONS]
-    buckets: dict[tuple, set[str]] = {}
+    buckets: Counter[tuple] = Counter()
     for fact in facts:
+        check_read_budget()
         items = contributions.get(fact['id'], [])
         plain_values = [_bucket_keys(dimension, fact, items) for dimension in plain_dims]
         if contributor_dims:
@@ -108,31 +111,26 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
             } or {tuple(None for _ in contributor_dims)}
         else:
             contributor_values = {()}
-        for contributor_value in sorted(contributor_values, key=str):
-            _combine(buckets, plain_values, contributor_value, plain_dims, contributor_dims, dimensions, fact['id'],
-                     max_groups=max_groups)
+        keys = set()
+        for contributor_value in contributor_values:
+            _combine(keys, plain_values, contributor_value, plain_dims, contributor_dims, dimensions)
+        buckets.update(keys)
     overlapping = bool(contributor_dims) or bool({'label', 'strict_label', 'origin_workspace'} & set(dimensions))
     merged: dict[str, dict[str, Any]] = {}
     for bucket in [
-        {'key': dict(zip(dimensions, key, strict=True)), 'records': len(ids)}
-        for key, ids in buckets.items()
+        {'key': dict(zip(dimensions, key, strict=True)), 'records': count}
+        for key, count in buckets.items()
     ] + (corpus['groups'] if corpus is not None else []):
         # Both lanes can carry one key; one bucket per key counts them together.
         slot = merged.setdefault(json.dumps(bucket['key'], sort_keys=True, default=str), {**bucket, 'records': 0})
         slot['records'] += bucket['records']
-        check_group_count(merged, max_groups)
+        check_read_budget()
     rendered = list(merged.values())
     rendered.sort(key=lambda bucket: (-bucket['records'], json.dumps(bucket['key'], sort_keys=True, default=str)))
     return {'dimensions': list(dimensions), 'buckets': rendered, 'overlapping': overlapping}
 
 
-def check_group_count(buckets, max_groups) -> None:
-    if len(buckets) > max_groups:
-        raise PageError('group_cardinality', f'the population exceeds {max_groups} groups; narrow the filters')
-
-
-def _combine(buckets, plain_values, contributor_value, plain_dims, contributor_dims, dimensions, record_id, *,
-             max_groups):
+def _combine(keys, plain_values, contributor_value, plain_dims, contributor_dims, dimensions):
     """Cross the plain dimension values (each possibly several) with one contributor tuple."""
     def expand(index: int, chosen: dict[str, Any]) -> None:
         if index == len(plain_dims):
@@ -141,8 +139,7 @@ def _combine(buckets, plain_values, contributor_value, plain_dims, contributor_d
                 else contributor_value[contributor_dims.index(dimension)]
                 for dimension in dimensions
             )
-            buckets.setdefault(key, set()).add(record_id)
-            check_group_count(buckets, max_groups)
+            keys.add(key)
             return
         for value in plain_values[index]:
             expand(index + 1, {**chosen, plain_dims[index]: value})
@@ -184,7 +181,7 @@ def _citations(facts):
     }
 
 
-def measurements(count, *, include, group_by, links, max_groups):
+def measurements(count, *, include, group_by, links):
     """Build only requested reports, after the population has been fully counted."""
     result = {'totals': count.totals}
     if 'attribution' in include:
@@ -198,5 +195,5 @@ def measurements(count, *, include, group_by, links, max_groups):
     if links is not None:
         result['links'] = links
     if group_by:
-        result['groups'] = _group(count.facts, count.contributions, group_by, count.corpus, max_groups=max_groups)
+        result['groups'] = _group(count.facts, count.contributions, group_by, count.corpus)
     return result

@@ -47,6 +47,13 @@ and is disclosed through its state or notice. In particular, a missing support
 warning does not certify evidence as current when some citation checks failed.
 Source passages are indexed snapshots, not live file reads.
 
+`fetch_stats` keeps exact totals while paging its groups. Follow `cursor` with
+the same filters, grouping, workspace selection and requested reports; a data
+change between pages retires the cursor. A page holds at most 100 groups and
+as many as fit the reply. An unfinished count reports `complete: false` and
+its reason instead of partial totals. If an optional report cannot fit, a
+notice names it so you can request it separately.
+
 Each evidence item keeps `recorded_at` and `time_basis`, even when a reply is
 full. Owned memory uses its save date; an imported section uses its source-written
 date, or a labelled local recording date when that is unavailable. A passage uses

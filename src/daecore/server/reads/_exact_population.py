@@ -230,7 +230,7 @@ def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order
     if include_citations:
         from daecore.memory.citation_lookup import assertion_count_sql
 
-        citations = ', ' + assertion_count_sql('rec.id', database=database) + ' AS citation_count'
+        citations = ', ' + assertion_count_sql('rec.id', payload='rec.payload', database=database) + ' AS citation_count'
     label_join, label_params = _label_join('rec.classifier_input_digest', contract, database=database)
     params.extend(label_params)
     if limit is not None:

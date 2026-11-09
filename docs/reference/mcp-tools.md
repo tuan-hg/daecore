@@ -824,16 +824,19 @@ exact for the read snapshot: an aggregate that could not finish reports
 `complete: false` with its `reason`, never an estimate. Unknown counts and
 null buckets stay distinct from zero; `inapplicable` means that kind of
 record cannot carry the value. Overlapping contributions need not
-sum to the totals. `more` names the reports not requested.
+sum to the totals. Groups are largest first, at most 100 per page;
+`cursor` continues them with every other argument unchanged. A change
+between pages retires the cursor. `more` names reports not included;
+an oversized optional report is omitted with a notice.
 
 Refusals: an unknown dimension or report fails argument validation
 (`invalid_arguments`), which names the accepted values. A repeated
 dimension (`invalid_group`) or more than two (`group_cardinality`): fix
-`group_by`; more buckets than a reply holds
-(`group_cardinality`): narrow the filters; a repeated report
+`group_by`; a repeated report
 (`invalid_request`) or a broken filter rule (`invalid_filter`): fix what
-the message names. Data conflicts retry within the original deadline and
-aggregate time budget; if `snapshot_changed` or `retrieval_changed` remains,
+the message names. Reads share the request deadline and reserve time for
+the reply; there is no separate count timer or record cap. Data conflicts
+retry within that deadline; if `snapshot_changed` or `retrieval_changed` remains,
 retry. Read-only: no
 lifecycle credit.
 ```
@@ -845,6 +848,10 @@ lifecycle credit.
 {
   "additionalProperties": false,
   "properties": {
+    "cursor": {
+      "description": "Continue the previous group page with every other argument unchanged.",
+      "type": "string"
+    },
     "filters": {
       "additionalProperties": false,
       "description": "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired revisions count only under `retired` or `all`.",

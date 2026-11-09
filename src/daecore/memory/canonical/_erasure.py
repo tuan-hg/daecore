@@ -408,7 +408,7 @@ def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureComm
     if erasure_generation is not None:
         advance_generation(conn, erasure_generation)
     if erased:
-        _rows.advance_record_revision(conn)
+        _rows.advance_record_revision(conn, withdrawn=True)
     return counts
 
 

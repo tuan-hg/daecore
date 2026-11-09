@@ -139,7 +139,7 @@ class LinkFilterRead:
         return False
 
     def _written(self, record, *, out, into):
-        from daecore.documents.resolution import LinkSource, resolve_link
+        from daecore.documents.resolution import LinkSource
         from daecore.memory.index_projection import (
             current_memory_link_page,
             link_revisions,
@@ -156,12 +156,12 @@ class LinkFilterRead:
                         prefix = None
                     else:
                         rows, after = current_memory_link_page(self.conn, record, after=after, limit=64)
-                    if any(link is not None and resolve_link(link, LinkSource(), self.documents).resolved
+                    if any(link is not None and self.documents.resolve(link, LinkSource()).resolved
                            for _position, _owner, link in rows):
                         return True
                     if after is None:
                         break
-            elif any(resolve_link(link, LinkSource(), self.documents).resolved
+            elif any(self.documents.resolve(link, LinkSource()).resolved
                      for _owner, _revision, links in memory_link_owners(record) for link in links):
                 return True
         if into:
@@ -281,7 +281,7 @@ def written_link_counts(
     reason it does not. Forms that are not links, such as unqualified prose paths, are not
     counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
     from daecore.documents.identity import document_id
-    from daecore.documents.resolution import LinkSource, resolve_link
+    from daecore.documents.resolution import LinkSource
     from daecore.memory.policy import indexed_memory_selection
     from daecore.storage.index.document_reads import document_links_of
     from daecore.storage.index.link_view import IndexLinkView
@@ -317,7 +317,7 @@ def written_link_counts(
         for seen, (source, link) in enumerate(links, 1):
             if seen % _DEADLINE_EVERY == 0 and clock() >= deadline:
                 raise LinkCountDeadline
-            resolution = resolve_link(link, source, view)
+            resolution = view.resolve(link, source)
             if resolution.counted:
                 counts['resolved' if resolution.resolved else str(resolution.reason)] += 1
     if clock() >= deadline:

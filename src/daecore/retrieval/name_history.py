@@ -15,6 +15,7 @@ from daecore.memory.name_state import NameObservation
 from daecore.memory.name_support import NamesHealth
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.name_presence import NameMatcher
+from daecore.request_deadline import check_read_budget, read_budget
 from daecore.retrieval.corpus_date import GitState
 from daecore.retrieval.name_moves import NameMoves
 from daecore.storage.database import DB_ERRORS
@@ -171,6 +172,7 @@ def current_name_support(reader, index):
     return read_name_support(reader, index, boot_id=current_observation_epoch())
 
 
+@read_budget()
 def read_names_upkeep(store, index_path, *, config, boot_id, flagged: list | None = None) -> NamesHealth:
     """Count current, visible flagged memories with the ordinary read predicate.
 
@@ -181,16 +183,18 @@ def read_names_upkeep(store, index_path, *, config, boot_id, flagged: list | Non
     from daecore.memory.support_reads import upkeep_snapshot
 
     consent = consent_state()
-    with upkeep_snapshot(store, index_path, config=config) as (reader, index):
+    with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, index):
         view = read_name_support(reader, index, boot_id=boot_id)
         count, unknown = None, None
         if view is not None and (view.scans or not view.entries):
             count, unknown = 0, 0
             for batch in reader.iter_record_batches(batch_size=128):
+                check_read_budget()
                 found, unresolved = view.counts((record for record in batch if record.is_current
                     and not record.pending_winner_for and record_is_consented(record, consent)), flagged=flagged)
                 count += found
                 unknown += unresolved
+    check_read_budget()
     if consent_state() != consent:
         raise RuntimeError('memory source access changed during the names count; retry')
     return {'flagged_memories': count, 'unknown_memories': unknown}

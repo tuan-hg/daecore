@@ -3,9 +3,10 @@ from contextlib import closing, contextmanager
 
 
 @contextmanager
-def upkeep_snapshot(store, index_path, *, config):
+def upkeep_snapshot(store, index_path, *, config, withdrawals_only=False):
     """One passive support read, refused while erasure is owed or advances."""
     from daecore.memory.forget import erasure_convergence_required
+    from daecore.storage.database import sql_read_budget
     from daecore.storage.index import connections
 
     def applied():
@@ -14,11 +15,12 @@ def upkeep_snapshot(store, index_path, *, config):
         return store.database.erasure_generation_floor()
 
     before = applied()
-    with store.database.query_snapshot() as reader, closing(connections.open_db_readonly(
+    with store.database.query_snapshot(withdrawals_only=withdrawals_only) as reader, closing(connections.open_db_readonly(
             index_path, allow_wal=True, require_current_schema=True, metadata_only=True)) as index:
         index.execute('BEGIN')
         try:
-            yield reader, index
+            with sql_read_budget((reader._connection(), index)):
+                yield reader, index
         finally:
             index.rollback()
     if applied() != before:

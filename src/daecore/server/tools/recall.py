@@ -14,6 +14,7 @@ from daecore.classifier.labels import DEFAULT_FOCUS, FOCUS_VALUES
 
 # mcp is bound before tools is imported
 from daecore.memory.filtering import ID_PREFIXES
+from daecore.request_deadline import ReadBudgetExceeded
 from daecore.server.attribution import extract_agent_attribution
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
@@ -101,7 +102,7 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
 
         flags, connections = retry_read(read_support, retryable=lambda exc:
             isinstance(exc, SnapshotRetired) and isinstance(exc.__cause__, (MemoryQueryChanged, RetrievalDataChanged)))
-    except Exception:  # noqa: BLE001 - the served evidence stands; the notice says what is missing
+    except (ReadBudgetExceeded, Exception):  # noqa: BLE001 - the served evidence stands; the notice says what is missing
         if not read_posture.active():
             logging.getLogger(__name__).exception('recall support flags could not be read')
         return [tool_notice('link_support_unavailable')]

@@ -243,10 +243,10 @@ def test_name_only_and_combined_support_keep_citation_repair_requirements(observ
     assert validate_result(combined, MemorySupport, label='support') == combined
     legacy = memory_support(store.observe(source.id), None, store.get, admitted)
     assert 'names' not in legacy and validate_result(legacy, MemorySupport, label='support') == legacy
-    unavailable = memory_support(store.observe(source.id), None, store.get, lambda record: False,
+    unresolved = memory_support(store.observe(source.id), None, store.get, lambda record: False,
                                  missing_names=names(observed, source.id))
-    assert unavailable['status'] == 'unavailable' and unavailable['names']['total'] == 1
-    assert validate_result(unavailable, MemorySupport, label='support') == unavailable
+    assert unresolved['status'] == 'unresolved' and unresolved['names']['total'] == 1
+    assert validate_result(unresolved, MemorySupport, label='support') == unresolved
     for field in ('edge_id', 'memory_revision', 'citations_revision', 'target_id', 'tool'):
         malformed = {key: value for key, value in combined.items() if key != field}
         with pytest.raises(ValueError):

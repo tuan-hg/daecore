@@ -15,6 +15,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from daecore.server.reads.link_graph import IndexGraph, restore_position
 from daecore.server.reads.link_walks import (
     ContinuationCache,
@@ -194,15 +195,18 @@ def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, _S
     raises :class:`SnapshotRetired` once both are closed."""
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.storage.database import sql_read_budget
 
     try:
         with searcher.read_snapshot(workspace_ids=access.workspaces or None, include_vectors=False):
             if store is None:
-                yield searcher.conn, _NoMemory()
+                with sql_read_budget((searcher.conn,)):
+                    yield searcher.conn, _NoMemory()
             else:
                 with store.database.query_snapshot() as reader:
-                    reader.attach_query_snapshot(searcher.conn, link_scopes=access.scopes)
-                    yield searcher.conn, _SnapshotStore(reader)
+                    with sql_read_budget((searcher.conn, reader._connection())):
+                        reader.attach_query_snapshot(searcher.conn, link_scopes=access.scopes)
+                        yield searcher.conn, _SnapshotStore(reader)
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise SnapshotRetired(str(exc)) from exc
 
@@ -241,6 +245,7 @@ def explore_page(
 # -- inspect: the links around one item ---------------------------------------
 
 
+@read_budget()
 def inspect_links(reference: str, *, cursor: str | None, searcher, store, access: LinkAccess,
                   history: bool = False) -> dict[str, Any]:
     """One page of every link around one item, followed by a walk or not.
@@ -287,6 +292,8 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
                 raise LinkReadError(
                     'retrieval_changed', 'the index kept changing while the links were read; retry', retryable=True,
                 ) from None
+        except ReadBudgetExceeded:
+            raise LinkReadError('read_incomplete', 'the read deadline was reached; retry this page', retryable=True) from None
     continuation = None
     if after is not None:
         continuation = encode_cursor(
@@ -376,6 +383,7 @@ def _row(item: str, link: Link, skipped: str | None) -> dict[str, Any]:
 # -- recall: support flags and the links hint ---------------------------------
 
 
+@read_budget()
 def recall_support(
     references: Sequence[str], *, searcher, get_store: Callable[[], Any], access: LinkAccess,
     expected_revisions: Mapping[str, str] | None = None,
@@ -481,7 +489,7 @@ def recall_support(
 def _passages_linking(conn, passages: Sequence[str], view) -> set[str]:
     """Resolve each returned file's links once, under the same visibility."""
     from daecore.documents.identity import document_id
-    from daecore.documents.resolution import LinkSource, resolve_link
+    from daecore.documents.resolution import LinkSource
     from daecore.storage.index.document_reads import (
         read_document_link_prefixes,
         read_document_links,
@@ -501,7 +509,7 @@ def _passages_linking(conn, passages: Sequence[str], view) -> set[str]:
     for identity, source in sources.items():
         batch = prefixes.pop(identity)
         while batch:
-            if any(resolve_link(link, source, view).resolved for link in batch):
+            if any(view.resolve(link, source).resolved for link in batch):
                 linking.add(identity)
                 break
             if len(batch) < size:
@@ -519,7 +527,7 @@ def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], 
     link or path in its body that resolves to an indexed file or heading
     there. The index is read, through ``searcher`` (None while no index can
     be read), only for a body that writes links."""
-    from daecore.documents.resolution import LinkSource, resolve_link
+    from daecore.documents.resolution import LinkSource
     from daecore.memory.index_projection import memory_link_owners
     from daecore.server.scoping import load_registry_or_none
     from daecore.storage.index.link_view import IndexLinkView
@@ -535,7 +543,7 @@ def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], 
     roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
     with served.read_snapshot(workspace_ids=[workspace_id], include_vectors=False):
         view = IndexLinkView(served.conn, [workspace_id], roots=roots)
-        return any(resolve_link(link, LinkSource(), view).resolved for link in links)
+        return any(view.resolve(link, LinkSource()).resolved for link in links)
 
 
 __all__ = [

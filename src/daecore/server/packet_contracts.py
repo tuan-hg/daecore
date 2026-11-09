@@ -189,6 +189,7 @@ class BrowsePacket(ToolPacket):
 
 
 class StatsPacket(ToolPacket):
+    cursor: NotRequired[str]
     population: NotRequired[dict[str, Any]]
     unit: NotRequired[str]
     snapshot: NotRequired[dict[str, Any]]

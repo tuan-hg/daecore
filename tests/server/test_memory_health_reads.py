@@ -40,6 +40,51 @@ def _with_index(config):
     create_index(config.index_path)
 
 
+def test_creator_health_consumes_all_group_pages_including_late_unknowns(served):
+    from daecore.memory.records.authorship import MemoryAuthor
+
+    for index in range(101):
+        served.store.remember(f'A fact from writer number {index}.', author=MemoryAuthor(model=f'Model-{index:03}'))
+    served.store.remember('A fact with no recorded model.')
+    report = build_memory_health(store=served.store)
+    assert report['models']['state'] == 'available'
+    assert {item['name']: item['count'] for item in report['models']['counts']} == {
+        f'Model-{index:03}': 1 for index in range(101)
+    }
+    assert report['models']['unknown'] == 1
+
+
+def test_names_upkeep_stops_after_a_record_batch_and_remains_readable(served, monkeypatch):
+    from dataclasses import replace
+
+    from daecore.memory.name_support import NameSupportRead
+    from daecore.request_deadline import ReadBudgetExceeded, read_budget
+    from daecore.retrieval.name_history import read_names_upkeep
+    from daecore.workspace.registry import load_registry, save_registry
+
+    _with_index(served.config)
+    registry = load_registry()
+    save_registry(replace(registry, workspaces=tuple(replace(entry, disabled=True) for entry in registry.workspaces)))
+    for index in range(129):
+        served.store.remember(f'Fact {index} names docs/guide.md.')
+    counts, batches, now = NameSupportRead.counts, [], [0.0]
+
+    def expire_after_batch(view, records, **kwargs):
+        records = tuple(records)
+        result = counts(view, records, **kwargs)
+        batches.append(len(records))
+        if len(batches) == 1:
+            now[0] = 28.0
+        return result
+
+    monkeypatch.setattr(NameSupportRead, 'counts', expire_after_batch)
+    with read_budget(clock=lambda: now[0]), pytest.raises(ReadBudgetExceeded):
+        read_names_upkeep(served.store, served.config.index_path, config=served.config, boot_id='budget-fixture')
+    assert batches == [128]
+    recovered = read_names_upkeep(served.store, served.config.index_path, config=served.config, boot_id='budget-fixture')
+    assert recovered == {'flagged_memories': 0, 'unknown_memories': 129}
+
+
 def test_counts_match_what_fetch_stats_gives_agents(served):
     remember = served.tools['remember']
     _call(remember, content='the pool size is ten', model='claude-test', ctx=_ctx('Codex'))

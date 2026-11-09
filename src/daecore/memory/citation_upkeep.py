@@ -19,6 +19,7 @@ from daecore.memory.records.annotations import (
     note_preview_block,
 )
 from daecore.memory.records.citations import citations_revision_for, cites_document
+from daecore.request_deadline import check_read_budget, read_budget
 
 if TYPE_CHECKING:
     from daecore.storage.index.citation_reading import CitationReading
@@ -99,6 +100,7 @@ def read_citation(entry, view, record_for, admit, *, fresh: bool = False,
     navigation, including moves and heading changes. Ordinary condition
     counts keep their cached judgment and need no extra lookup.
     """
+    check_read_budget()
     target = str(entry['target_id'])
     cited = None
     if target.startswith(('mem_', 'imp_')):
@@ -271,6 +273,7 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
     return counts
 
 
+@read_budget()
 def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemory] | None = None) -> CitationBacklog:
     """The visible citation backlog in one canonical snapshot and one index read.
 
@@ -294,7 +297,7 @@ def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemo
                         *(entry.workspace_id for entry in registry.workspaces if not entry.disabled)))
     roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
     found: list[FlaggedMemory] = []
-    with upkeep_snapshot(store, index_path, config=config) as (reader, conn):
+    with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, conn):
         counts = citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
                                   consent=consent, flagged=found, observe=reader.observe_record)
     if flagged is not None:

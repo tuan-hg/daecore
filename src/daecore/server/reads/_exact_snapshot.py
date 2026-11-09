@@ -37,6 +37,7 @@ class Needs:
     links: bool = False
     labels: bool = False
     support: bool = False
+    withdrawals_only: bool = False
 
 
 def read_snapshot(sources: Sources, needs: Needs, read, *, retry=True, may_retry=None):
@@ -152,7 +153,9 @@ class Snapshot:
         self.reader = None
         try:
             if present:
-                self.reader = stack.enter_context(self.sources.memory_database.query_snapshot())
+                self.reader = stack.enter_context(self.sources.memory_database.query_snapshot(
+                    withdrawals_only=needs.withdrawals_only,
+                ))
             self._attach_labels()
         except MemoryQueryChanged:
             raise

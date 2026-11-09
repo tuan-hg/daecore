@@ -106,7 +106,6 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     memory = _remember(served, 'A note whose support changes during the read.')
     reports = ['links', 'citations', 'labels', 'attribution']
-    baseline = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=reports)
     attach = CanonicalDatabase.attach_query_snapshot
     changed = False
 
@@ -133,23 +132,17 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
         filters['links'] = {'type': 'cites'}
     packet = _call(tool, filters=filters, workspaces='all', include=reports if surface != 'browse' else None)
     assert changed
-    if surface == 'stats':
-        assert packet['ok'] and packet['complete'] is True and 'links' not in packet
-        assert [notice['code'] for notice in packet['notices']] == ['links_unavailable']
-        for field in ('totals', 'citations', 'labels', 'attribution'):
-            assert packet[field] == baseline[field]
+    # The paired snapshot is admitted before counting, even for an optional
+    # link report. Its initial agreement check retries the conflicting join.
+    stable = _call(tool, filters=filters, workspaces='all', include=reports if surface != 'browse' else None)
+    assert packet['ok'] and stable['ok']
+    if surface == 'browse':
+        assert [item['id'] for item in packet['items']] == [shown(memory)]
+        assert packet['items'] == stable['items']
     else:
-        # The whole timed read restarts; it must agree with a later stable
-        # read, not mix the new citation predicate with the old metadata.
-        stable = _call(tool, filters=filters, workspaces='all', include=reports if surface != 'browse' else None)
-        assert packet['ok'] and stable['ok']
-        if surface == 'browse':
-            assert [item['id'] for item in packet['items']] == [shown(memory)]
-            assert packet['items'] == stable['items']
-        else:
-            assert packet['complete'] is True and packet['totals']['records'] == 1
-            for field in ('totals', 'citations', 'labels', 'attribution', 'links'):
-                assert packet[field] == stable[field]
+        assert packet['complete'] is True and packet['totals']['records'] == 1
+        for field in ('totals', 'citations', 'labels', 'attribution', 'links'):
+            assert packet[field] == stable[field]
     fresh = _call(tool, filters=filters, workspaces='all')
     assert fresh['ok'], fresh
     if surface == 'browse':
@@ -423,11 +416,13 @@ def test_a_busy_index_leaves_memory_counts_exact(served, graph, monkeypatch):
     assert packet['totals'] == exact['totals']
 
 
-def test_optional_link_counts_do_not_hide_a_population_change(served, graph, monkeypatch):
+def test_an_addition_preserves_counts_when_an_optional_link_attachment_conflicts(served, graph, monkeypatch):
     from daecore.memory.canonical.database import CanonicalDatabase
 
     attach = CanonicalDatabase.attach_query_snapshot
     attempted = []
+    filters = {'id_prefix': ['mem_', 'imp_']}
+    baseline = _call(served.stats, filters=filters, workspaces='all')
 
     def changed(reader, conn, **kwargs):
         served.store.remember(f'A newly eligible memory changes the population being counted: {len(attempted)}.')
@@ -435,13 +430,10 @@ def test_optional_link_counts_do_not_hide_a_population_change(served, graph, mon
         return attach(reader, conn, **kwargs)
 
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', changed)
-    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['links'])
-    # Repeated changes still refuse rather than publish mixed or partial counts.
-    assert len(attempted) > 1
-    assert 'totals' not in packet
-    if packet['ok']:
-        # The final snapshot can remain stable while its shared count budget
-        # expires; that is an explicit incomplete report, never a guessed count.
-        assert packet['complete'] is False and 'time budget' in packet['reason']
-    else:
-        assert packet['code'] == 'snapshot_changed' and packet['retryable'] is True
+    packet = _call(served.stats, filters=filters, workspaces='all', include=['links'])
+    assert len(attempted) == 1
+    assert packet['ok'] and packet['complete'] and packet['totals'] == baseline['totals']
+    assert 'links' not in packet and [notice['code'] for notice in packet['notices']] == ['links_unavailable']
+    monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
+    after = _call(served.stats, filters=filters, workspaces='all')
+    assert after['totals']['records'] == baseline['totals']['records'] + 1

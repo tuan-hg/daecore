@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 
 from daecore.memory.filtering import Filters
+from daecore.request_deadline import read_budget
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
 from . import _exact_paging, _exact_snapshot, _exact_statistics
@@ -36,21 +37,24 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_database, selecti
                     cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS,
                     count_totals: bool = False, calendar: Calendar = UTC_CALENDAR) -> ExactPage:
     """One detached page at the common confirmed frontier of all active lanes."""
-    return _exact_paging.read_exact_page(
-        request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot),
-        cursor=cursor, limits=limits, count_totals=count_totals, calendar=calendar,
-    )
+    with read_budget():
+        return _exact_paging.read_exact_page(
+            request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot),
+            cursor=cursor, limits=limits, count_totals=count_totals, calendar=calendar,
+        )
 
 
 def fetch_stats(filters: Filters, *, searcher, memory_database, selection, policy_snapshot,
                 group_by: tuple[str, ...] | None = (), include: frozenset[str] = frozenset(),
+                cursor: str | None = None,
                 limits: StatsLimits = DEFAULT_STATS_LIMITS,
                 clock: Callable[[], float] = time.monotonic) -> CompleteStatsRead | IncompleteStatsRead:
     """Exact counts over the eligible population, plus optional breakdowns."""
-    return _exact_statistics.fetch_stats(
-        filters, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot),
-        group_by=group_by, include=include, limits=limits, clock=clock,
-    )
+    with read_budget(clock=clock) as budget:
+        return _exact_statistics.fetch_stats(
+            filters, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot),
+            group_by=group_by, include=include, cursor=cursor, limits=limits, clock=budget.clock,
+        )
 
 
 __all__ = [

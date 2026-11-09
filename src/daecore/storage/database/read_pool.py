@@ -4,7 +4,7 @@ from threading import Condition
 
 from daecore import exception_text
 from daecore.observability.timings import stage
-from daecore.request_deadline import current_deadline, wait_condition
+from daecore.request_deadline import check_read_budget, current_deadline, wait_condition
 
 READ_POOL_CAPACITY = 8
 READ_PAGE_CACHE_KIB = 2 * 1024
@@ -36,6 +36,7 @@ class ReadPool:
             if self._closed:
                 raise ReadPoolRetired('the reader generation retired; retry the request')
             deadline = current_deadline()
+            check_read_budget()
             if deadline is not None:
                 deadline.check()
             self._active += 1
@@ -50,6 +51,7 @@ class ReadPool:
                     raise ReadPoolRetired('the reader owner retired while opening the handle')
             if deadline is not None:
                 deadline.check()
+            check_read_budget()
             yield reader
             healthy = True
         except BaseException as exc:

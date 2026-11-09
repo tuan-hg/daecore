@@ -3,7 +3,8 @@ from collections.abc import Callable
 
 from daecore.documents.excerpts import bounded_prefix
 from daecore.memory.read_facts import show_note_times
-from daecore.server.notices import tool_notices
+from daecore.server.notices import tool_notice, tool_notices
+from daecore.server.reads.pagination import group_cursor
 from daecore.server.rendering import ReplyView
 from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
 
@@ -121,12 +122,49 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
         outcome = 'served'
     packet: StatsPacket = envelope('fetch_stats', outcome=outcome, ok=code is None, code=code, error=error,
                                    retryable=retryable, duration_ms=duration_ms)
-    for key in ('population', 'unit', 'snapshot', 'complete', 'reason', 'totals', 'attribution',
+    for key in ('population', 'unit', 'snapshot', 'complete', 'reason', 'totals', 'cursor', 'attribution',
                 'classification', 'citations', 'labels', 'links', 'groups'):
         if key in result:
             packet[key] = result[key]
     if result.get('degradations'):
         packet['notices'] = tool_notices(result['degradations'])
+    omitted = []
+    optional = ('attribution', 'classification', 'citations', 'labels', 'links', 'snapshot')
+    while not _metadata_packet_fits(packet, 16_000, view):
+        if result.get('_group_page') and 'groups' in packet:
+            groups = packet['groups']
+            buckets = groups['buckets']
+
+            def prefix(size, *, base=packet, grouped=groups, entries=buckets):
+                candidate = {**base, 'groups': {**grouped, 'buckets': entries[:size]}}
+                if cursor := group_cursor(result['_group_page'], size):
+                    candidate['cursor'] = cursor
+                else:
+                    candidate.pop('cursor', None)
+                return candidate
+
+            low, high = 0, len(buckets)
+            while low < high:
+                size = (low + high + 1) // 2
+                if _metadata_packet_fits(prefix(size), 16_000, view):
+                    low = size
+                else:
+                    high = size - 1
+            if low:
+                packet = prefix(low)
+                break
+        before = serialized_size(packet, view, automatic=False)
+        savings = [(before - serialized_size({key: value for key, value in packet.items() if key != name},
+                                             view, automatic=False), name)
+                   for name in optional if name in packet]
+        saving, name = max(savings, default=(0, ''))
+        if saving <= 0:
+            break
+        del packet[name]
+        omitted.append(name)
+        notice = tool_notice('reports_omitted', reason=', '.join(omitted))
+        packet['notices'] = [item for item in packet.get('notices', []) if item['code'] != 'reports_omitted'] + [notice]
+        packet['outcome'] = 'degraded'
     if not _metadata_packet_fits(packet, 16_000, view):
         return {
             **envelope('fetch_stats', outcome='refused', ok=False, code='response_limit',

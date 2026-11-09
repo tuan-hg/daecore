@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from daecore.documents.locators import passage_span
-from daecore.documents.resolution import LinkSource, resolve_link
+from daecore.documents.resolution import LinkSource
 from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
 from daecore.memory.citation_upkeep import read_citation
 from daecore.memory.index_projection import current_memory_link_page, link_revisions
@@ -98,6 +98,13 @@ class IndexGraph:
         self._view, self._citations = self._items.view, self._items.citations
 
     # -- the walk's questions ------------------------------------------------
+
+    def reading(self):
+        """Stop SQL inside the page, keeping the paired snapshots' close checks."""
+        from daecore.storage.database import sql_read_budget
+
+        canonical = self._store.database._connection() if self._items._memory_available else None
+        return sql_read_budget((self._conn, canonical))
 
     def kind(self, item: str) -> str:
         return 'memory' if item.startswith(('mem_', 'imp_')) else 'document'
@@ -223,7 +230,7 @@ class IndexGraph:
         return Expanded(steps, len(steps), steps[-1].position if len(links) > examine else None)
 
     def _linked(self, item: str, source: LinkSource, link, position: Any, *, owner: str | None = None) -> Step:
-        resolution = resolve_link(link, source, self._view)
+        resolution = self._view.resolve(link, source)
         detail = {'form': link.form, 'written': link.written, **({'owner': owner} if owner is not None else {})}
         if not resolution.resolved:
             if not resolution.counted:

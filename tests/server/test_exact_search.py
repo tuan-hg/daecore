@@ -8,6 +8,7 @@ import pytest
 
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.filtering import FilterError, compile_filters
+from daecore.request_deadline import read_budget
 from daecore.server.reads.browse import browse_projection, browse_request
 from daecore.server.reads.exact import PageLimits, continuation_for, fetch_stats, read_exact_page
 from daecore.server.reads.pagination import PageError
@@ -89,6 +90,48 @@ def test_sparse_confirmed_links_keep_every_match_across_short_pages(exact_popula
     assert counted['complete'] and counted['totals']['records'] == len(expected)
 
 
+@pytest.mark.parametrize('order', ['oldest_first', 'newest_first'])
+def test_a_deadline_before_the_shared_frontier_can_resume_without_losing_rows(exact_population, monkeypatch, order):
+    searcher, database, deps = exact_population
+    records = [make_record(f'anchor memory {index}') for index in range(5)]
+    commit_test_records(database, records)
+    passages = [add_passage(searcher, f'{index}.md', f'anchor passage {index}', '2026-10-17') for index in range(5)]
+    now, expired = [0.0], []
+    original = database.query_snapshot
+
+    @contextmanager
+    def observed(**kwargs):
+        with original(**kwargs) as reader:
+            def expire_first_query(sql):
+                if not expired and sql.startswith('WITH page AS MATERIALIZED'):
+                    expired.append(True)
+                    now[0] = 28.0
+
+            conn = reader._connection()
+            conn.set_trace_callback(expire_first_query)
+            try:
+                yield reader
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(database, 'query_snapshot', observed)
+    request = browse_request(words({'contains': 'anchor'}), order=order)
+    with read_budget(clock=lambda: now[0]):
+        first = read_exact_page(request, **deps, limits=PageLimits(3))
+    cursor = continuation_for(first.prefix())
+    assert expired and first.work.budget_exhausted and cursor and not first.matches
+    seen = []
+    for _ in range(10):
+        page = read_exact_page(request, **deps, limits=PageLimits(3), cursor=cursor)
+        seen.extend(match.id for match in page.matches)
+        cursor = continuation_for(page.prefix())
+        if cursor is None:
+            break
+    else:
+        pytest.fail('a deadline continuation did not finish')
+    assert len(seen) == len(set(seen)) and set(seen) == {*(record.id for record in records), *passages}
+
+
 @pytest.mark.parametrize('direction', ['oldest_first', 'newest_first'])
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
 def test_tiny_shared_budgets_and_fitted_prefixes_never_skip_across_lanes(exact_population, direction, mode):
@@ -144,8 +187,8 @@ def test_growing_batches_resume_after_the_last_delivered_position(exact_populati
     original = database.query_snapshot
 
     @contextmanager
-    def traced():
-        with original() as reader:
+    def traced(**kwargs):
+        with original(**kwargs) as reader:
             connection = reader._connection()
             connection.set_trace_callback(statements.append)
             try:

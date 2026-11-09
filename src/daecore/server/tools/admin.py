@@ -36,6 +36,7 @@ def _citation_backlog(resolved_index_path) -> dict | None:
     """Current visible citation support needing attention, and the first memories
     holding it, worst first; unavailable is unknown."""
     from daecore.memory.citation_upkeep import read_citation_upkeep
+    from daecore.request_deadline import ReadBudgetExceeded
 
     flagged = []
     try:
@@ -44,7 +45,7 @@ def _citation_backlog(resolved_index_path) -> dict | None:
             if store is None:
                 return None
             report = dict(read_citation_upkeep(store, resolved_index_path, config=context.config(), flagged=flagged))
-    except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
+    except (ReadBudgetExceeded, Exception):  # noqa: BLE001 - one passive count never hides the rest of health
         if not read_posture.active():
             logger.warning('citation upkeep could not be read', exc_info=True)
         return None
@@ -85,6 +86,7 @@ def _returnable_passages(resolved_index_path) -> int | None:
 def _names_backlog(resolved_index_path) -> dict | None:
     """Flagged and unresolved memory counts, and the first flagged memories to review."""
     from daecore.memory.name_support import NAMES_PREVIEW_LIMIT
+    from daecore.request_deadline import ReadBudgetExceeded
     from daecore.retrieval.name_history import current_observation_epoch, read_names_upkeep
 
     flagged = []
@@ -95,7 +97,7 @@ def _names_backlog(resolved_index_path) -> dict | None:
                 return {'flagged_memories': 0, 'unknown_memories': 0}
             report = dict(read_names_upkeep(store, resolved_index_path, config=context.config(),
                                             boot_id=current_observation_epoch(), flagged=flagged))
-    except Exception:  # noqa: BLE001 - passive upkeep never hides the rest of health
+    except (ReadBudgetExceeded, Exception):  # noqa: BLE001 - passive upkeep never hides the rest of health
         if not read_posture.active():
             logger.warning('names upkeep could not be read', exc_info=True)
         return None

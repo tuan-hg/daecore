@@ -9,7 +9,6 @@ from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, b
 from daecore.server.reads.browse import browse_request
 from daecore.server.reads.exact import (
     PageLimits,
-    StatsLimits,
     continuation_for,
     fetch_stats,
     read_exact_page,
@@ -25,7 +24,7 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 @pytest.mark.parametrize('surface', ['page', 'stats'])
 @pytest.mark.parametrize('boundary', ['attachment', 'close'])
-def test_a_write_restarts_the_whole_read_on_a_fresh_snapshot(exact_population, monkeypatch, surface, boundary):
+def test_additions_preserve_counts_but_not_pages_or_mixed_attachments(exact_population, monkeypatch, surface, boundary):
     searcher, database, deps = exact_population
     first, added = make_record('first anchor'), make_record('new anchor')
     commit_test_records(database, [first])
@@ -62,7 +61,10 @@ def test_a_write_restarts_the_whole_read_on_a_fresh_snapshot(exact_population, m
             assert result.totals == {'records': 3, 'mem_': 2, 'imp_': 0, 'corp_': 1}
         else:
             result = fetch_stats(words(None), **deps)
-            assert result['complete'] and result['totals'] == {'records': 3, 'mem_': 2, 'imp_': 0, 'corp_': 1}
+            memories = 1 if boundary == 'close' else 2
+            assert result['complete'] and result['totals'] == {
+                'records': memories + 1, 'mem_': memories, 'imp_': 0, 'corp_': 1,
+            }
     assert writes == [added.id]
 
 
@@ -179,9 +181,9 @@ def test_stats_retries_share_the_aggregate_time_budget(exact_population, monkeyp
 
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
-        fetch_stats(words(None), **deps, limits=StatsLimits(seconds=1), clock=lambda: now[0])
+        fetch_stats(words(None), **deps, clock=lambda: now[0])
     assert error.value.code == 'snapshot_changed'
-    assert len(writes) == 3
+    assert len(writes) == 5
 
 
 def test_invalidated_pages_do_not_replenish_confirmation_work(exact_population, monkeypatch):
@@ -242,7 +244,7 @@ def test_data_withdrawal_retries_but_retired_searchers_refuse(exact_population, 
             result = fetch_stats(words(None), **deps)
             assert result['complete'] and result['totals']['records'] == 1
 
-    with bind_deadline(RequestDeadline(time.perf_counter(), 1)):
+    with bind_deadline(RequestDeadline(time.perf_counter(), 5)):
         if change == 'close':
             with pytest.raises(PageError) as error:
                 read()

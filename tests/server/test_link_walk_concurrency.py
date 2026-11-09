@@ -66,6 +66,7 @@ def _pages(path, *, between, generation=lambda: 'g'):
             yield IndexGraph(
                 conn=index, store=snapshot, request=REQUEST, roots=ROOTS, scopes=(WS,), consent={},
                 memory_selection=('SELECT NULL AS id WHERE 0', ()),
+                memory_available=False,
             )
 
     cache, cursor, pages, restarts = ContinuationCache(), None, [], []

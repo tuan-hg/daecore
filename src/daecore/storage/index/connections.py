@@ -6,10 +6,12 @@ Generational resolution happens at this boundary: a logical index base
 resolves through the active pointer before any file is opened.
 """
 import sqlite3
-from contextlib import ExitStack, closing
+import time
+from contextlib import ExitStack, closing, nullcontext
 from pathlib import Path
 
 from daecore import file_probe
+from daecore.request_deadline import current_read_budget
 
 
 def _check_vector_storage(conn) -> None:
@@ -117,6 +119,12 @@ def open_db_readonly(
     from daecore.storage.index.key import key_for_open
     from daecore.storage.index.pointer import logical_index_base, resolve_index_path
 
+    budget = current_read_budget()
+    key_deadline = deadline
+    if budget is not None:
+        budget.check()
+        stop = time.monotonic() + budget.remaining()
+        key_deadline = stop if deadline is None else min(deadline, stop)
     requested_path = Path(db_path)
     logical_base = logical_index_base(requested_path)
     resolved = (
@@ -133,24 +141,28 @@ def open_db_readonly(
         encryption_key = key_for_open(
             logical_base=logical_base,
             resolved_path=resolved,
+            deadline=key_deadline,
         )
-    from daecore.storage.database import open_encrypted_db
+    from daecore.storage.database import open_encrypted_db, sql_read_budget
     from daecore.storage.index.lexical import connection_factory
 
     conn = open_encrypted_db(resolved, encryption_key, mode='recovery-ro',
                              connection_factory_builder=connection_factory, deadline=deadline)
     try:
-        if deadline is None:
+        if deadline is None and budget is None:
             conn.execute('PRAGMA busy_timeout=5000')
-        if require_current_schema:
-            from daecore.storage.index.errors import SchemaMismatchError
-            from daecore.storage.index.schema import schema_version_fault
+        # Explicit observer deadlines stay installed on the returned handle;
+        # ordinary pooled readers use the current request while admitting it.
+        with sql_read_budget((conn,)) if deadline is None else nullcontext():
+            if require_current_schema:
+                from daecore.storage.index.errors import SchemaMismatchError
+                from daecore.storage.index.schema import schema_version_fault
 
-            fault = schema_version_fault(conn)
-            if fault is not None:
-                raise SchemaMismatchError(fault)
-        if not metadata_only:
-            conn.bind_payloads(resolved, encryption_key, readonly=True)
+                fault = schema_version_fault(conn)
+                if fault is not None:
+                    raise SchemaMismatchError(fault)
+            if not metadata_only:
+                conn.bind_payloads(resolved, encryption_key, readonly=True)
     except BaseException:
         conn.close()
         raise

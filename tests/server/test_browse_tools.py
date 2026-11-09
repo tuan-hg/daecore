@@ -13,6 +13,7 @@ from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.reads.exact import DEFAULT_PAGE_LIMITS
+from tests._helpers.deadlines import use_read_clock
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label, put_label, remember_labeled
 from tests._helpers.memory_revisions import correction_arguments, tool_revision_arguments
@@ -122,10 +123,17 @@ def test_totals_count_the_listed_population_as_fetch_stats_does(population, filt
 
 def test_totals_out_of_time_say_why_and_give_no_number(population, monkeypatch):
     import daecore.server.reads._exact_statistics as statistics
-    from daecore.server.reads import exact
     from tests._helpers.replies import rendered
 
-    monkeypatch.setattr(statistics, 'DEFAULT_STATS_LIMITS', exact.StatsLimits(seconds=0))
+    now = [0.0]
+    use_read_clock(monkeypatch, lambda: now[0])
+    count = statistics.count_population
+
+    def expired(*args, **kwargs):
+        now[0] = 28.0
+        return count(*args, **kwargs)
+
+    monkeypatch.setattr(statistics, 'count_population', expired)
     reply = rendered(population.tools['browse'](filters=MEMORY_ONLY, workspaces='all', include=['totals']))
     assert reply['totals'] == {'complete': False, 'reason': 'the aggregate exceeded its time budget'}
     assert reply['items']
@@ -428,12 +436,17 @@ def test_stats_and_browse_agree_on_current_contract_membership(population):
 
 @pytest.mark.parametrize('extra_filters', [{}, {'recorded_from': '2999-01-01'}])
 def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeypatch, extra_filters):
-    import daecore.server.reads._exact_statistics as statistics
     from daecore.server.reads import exact
 
     fetch = exact.fetch_stats
-    monkeypatch.setattr(statistics, 'STATS_PROGRESS_OPS', 1)
-    monkeypatch.setattr(exact, 'fetch_stats', partial(fetch, limits=exact.StatsLimits(seconds=0.0)))
+    now = [0.0]
+    use_read_clock(monkeypatch, lambda: now[0])
+
+    def expired(*args, **kwargs):
+        now[0] = 28.0
+        return fetch(*args, **kwargs)
+
+    monkeypatch.setattr(exact, 'fetch_stats', expired)
     packet = _call(population.tools['fetch_stats'], filters={**MEMORY_ONLY, **extra_filters}, workspaces='all', include=['snapshot'])
     assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False
     assert packet['reason'] == 'the aggregate exceeded its time budget'
@@ -444,13 +457,13 @@ def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeyp
     assert next_call['ok'] and next_call['complete'] and next_call['totals']['records'] == 4
 
 
-@pytest.mark.parametrize('stop', ['record_cap', 'time_budget', 'contribution_budget'])
+@pytest.mark.parametrize('stop', ['time_budget', 'contribution_budget'])
 def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, monkeypatch, stop):
-    from daecore.server.reads import exact
     from daecore.storage.database import DB_ERRORS
 
     retained = []
     clock = [0.0]
+    use_read_clock(monkeypatch, lambda: clock[0])
     original = population.store.database.query_snapshot
 
     class Connection:
@@ -469,7 +482,7 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
                 # hiding a missing close on an early exit.
                 retained.append(cursor)
             if (records and stop == 'time_budget') or (contributions and stop == 'contribution_budget'):
-                clock[0] = 10.0
+                clock[0] = 28.0
             return cursor
 
     class Reader:
@@ -484,13 +497,11 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
             return self.connection
 
     @contextmanager
-    def snapshot():
-        with original() as reader:
+    def snapshot(**kwargs):
+        with original(**kwargs) as reader:
             yield Reader(reader)
 
     monkeypatch.setattr(population.store.database, 'query_snapshot', snapshot)
-    limits = exact.StatsLimits(memory_records=2) if stop == 'record_cap' else exact.DEFAULT_STATS_LIMITS
-    monkeypatch.setattr(exact, 'fetch_stats', partial(exact.fetch_stats, limits=limits, clock=lambda: clock[0]))
     packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all',
                    include=['attribution'] if stop == 'contribution_budget' else [])
     assert packet['ok'] and not packet['complete'] and 'totals' not in packet
@@ -500,20 +511,90 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
             cursor.fetchone()
 
 
-def test_stats_refuse_excessive_group_counts_without_partial_numbers(population, monkeypatch):
+def test_stats_page_every_group_without_truncating_counts(population, monkeypatch):
     from daecore.server.reads import exact
 
+    tool = population.tools['fetch_stats']
+    whole = _call(tool, filters=MEMORY_ONLY, workspaces='all', group_by=['creator_model'])
     monkeypatch.setattr(exact, 'fetch_stats', partial(exact.fetch_stats, limits=exact.StatsLimits(groups=2)))
-    packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all',
-                   group_by=['creator_model'])
-    assert not packet['ok'] and packet['code'] == 'group_cardinality'
-    assert 'narrow the filters' in packet['error']
-    assert not {'totals', 'groups'} & packet.keys()
+    cursor, buckets = None, []
+    for _ in range(10):
+        packet = _call(tool, filters=MEMORY_ONLY, workspaces='all', group_by=['creator_model'], cursor=cursor)
+        assert packet['ok'] and packet['complete'] and packet['totals'] == whole['totals']
+        assert len(packet['groups']['buckets']) <= 2
+        buckets.extend(packet['groups']['buckets'])
+        cursor = packet.get('cursor')
+        if cursor is None:
+            break
+    else:
+        pytest.fail('group pages did not finish')
+    assert buckets == whole['groups']['buckets']
     narrowed = _call(population.tools['fetch_stats'],
                      filters={**MEMORY_ONLY, 'created_by': {'model': 'gpt-test'}},
                      workspaces='all', group_by=['creator_model'])
     assert narrowed['ok'] and narrowed['groups']['buckets'] == [
         {'key': {'creator_model': 'gpt-test'}, 'records': 1}]
+
+
+@pytest.mark.parametrize('change', ['filters', 'write'])
+def test_group_cursors_bind_the_request_and_the_observed_population(population, monkeypatch, change):
+    from daecore.server.reads import exact
+
+    monkeypatch.setattr(exact, 'fetch_stats', partial(exact.fetch_stats, limits=exact.StatsLimits(groups=1)))
+    tool = population.tools['fetch_stats']
+    first = _call(tool, filters=MEMORY_ONLY, workspaces='all', group_by=['creator_model'])
+    assert first.get('cursor')
+    filters = MEMORY_ONLY
+    if change == 'write':
+        population.store.remember('A new fact changes the grouped population.')
+    else:
+        filters = {**MEMORY_ONLY, 'state': 'all'}
+    next_page = _call(tool, filters=filters, workspaces='all', group_by=['creator_model'], cursor=first['cursor'])
+    assert not next_page['ok'] and next_page['code'] == ('cursor_stale' if change == 'write' else 'invalid_cursor')
+
+
+def test_rendered_group_pages_fit_multibyte_names_without_losing_buckets(population):
+    from tests._helpers.replies import rendered
+
+    tool = population.tools['fetch_stats']
+    initial = _call(tool, filters=MEMORY_ONLY, workspaces='all', group_by=['creator_model'])
+    expected = {json.dumps(bucket['key'], sort_keys=True): bucket['records'] for bucket in initial['groups']['buckets']}
+    for index in range(60):
+        model = '字' * 85 + str(index)
+        population.store.remember(f'A separate grouped fact number {index}.', author=MemoryAuthor(model=model))
+        expected[json.dumps({'creator_model': model}, sort_keys=True)] = 1
+    cursor, found, pages = None, {}, 0
+    for _ in range(10):
+        reply = tool(filters=MEMORY_ONLY, workspaces='all', group_by=['creator_model'],
+                     include=['attribution', 'snapshot'], cursor=cursor)
+        packet = rendered(reply)
+        assert not reply.is_error and packet.get('complete') is not False
+        assert len(reply.content[0].text.encode('utf-8')) <= 16_000
+        assert packet['totals']['records'] == initial['totals']['records'] + 60
+        assert 'attribution' in packet and 'snapshot' in packet and '_group_page' not in packet
+        for bucket in packet['groups']['buckets']:
+            key = json.dumps(bucket['key'], sort_keys=True)
+            assert key not in found
+            found[key] = bucket['records']
+        pages += 1
+        cursor = packet.get('cursor')
+        if cursor is None:
+            break
+    else:
+        pytest.fail('the fitted group cursor stopped making progress')
+    assert pages > 1 and found == expected
+
+
+def test_an_oversized_optional_report_is_omitted_without_losing_totals():
+    from daecore.server.packets import stats_packet
+    from daecore.server.rendering import ReplyView
+
+    packet = stats_packet({'complete': True, 'totals': {'records': 42},
+                           'links': {'counts': {'a' * 20_000: 42}}, 'attribution': {'known': 42}},
+                          duration_ms=0, view=ReplyView(include=frozenset({'links', 'attribution'})))
+    assert packet['ok'] and packet['totals'] == {'records': 42}
+    assert 'links' not in packet and packet['attribution'] == {'known': 42}
+    assert any(notice['code'] == 'reports_omitted' and notice['reason'] == 'links' for notice in packet['notices'])
 
 
 @pytest.mark.parametrize('tool_name,budget', [('browse', 24_000), ('fetch_stats', 16_000)])

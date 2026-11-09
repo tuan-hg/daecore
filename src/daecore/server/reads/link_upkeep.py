@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import logging
 
-from daecore.documents.resolution import LinkSource, resolve_link
+from daecore.documents.resolution import LinkSource
 from daecore.memory.citation_lookup import incoming_citations
 from daecore.memory.citation_upkeep import read_citation
 from daecore.memory.index_projection import link_revisions, memory_link_owners
 from daecore.memory.policy import canonical_selection_sql, indexed_memory_selection
 from daecore.memory.records.citations import record_citations
+from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from daecore.storage.index.citation_reading import IndexCitationView
 from daecore.storage.index.link_view import IndexLinkView
 
@@ -32,7 +33,7 @@ def outgoing_links(record, conn, snapshot, access):
             yield {'type': 'cites', 'target_id': entry['target_id'], 'owner': owner, 'edge_id': entry['edge_id']}
         for owner, _, links in memory_link_owners(record):
             for link in links:
-                resolved = resolve_link(link, LinkSource(), view)
+                resolved = view.resolve(link, LinkSource())
                 if resolved.resolved:
                     yield {'type': 'links_to', 'target_id': resolved.target, 'owner': owner, 'form': link.form}
 
@@ -101,6 +102,7 @@ def current_referrers(targets, conn, snapshot, access):
             'hint': 'inspect each retired id with links=true and history=true; mentions are not citations.'}
 
 
+@read_budget()
 def add_mutation_link_summary(packet, *, store, context, cwd) -> None:
     """An unavailable advisory read must never recast a committed write as failed.
 
@@ -134,7 +136,7 @@ def add_mutation_link_summary(packet, *, store, context, cwd) -> None:
                     packet['outgoing'] = outgoing_links(record, conn, snapshot, access)
             else:
                 packet['referrers'] = current_referrers(targets, conn, snapshot, access)
-    except Exception:  # noqa: BLE001 - the authoritative mutation is already committed
+    except (ReadBudgetExceeded, Exception):  # noqa: BLE001 - the authoritative mutation is already committed
         logging.getLogger(__name__).warning('post-write link summary could not be read', exc_info=True)
         packet.setdefault('notices', []).append({
             'code': 'link_upkeep_unavailable',

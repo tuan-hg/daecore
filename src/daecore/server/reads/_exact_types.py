@@ -170,13 +170,11 @@ class ExactPage:
 
 @dataclass(frozen=True)
 class StatsLimits:
-    seconds: float = 5.0
-    memory_records: int = 50_000
     groups: int = 100
 
     def __post_init__(self):
-        if self.seconds < 0 or self.memory_records < 1 or self.groups < 1:
-            raise ValueError('statistics limits must be nonnegative time and positive counts')
+        if type(self.groups) is not int or not 1 <= self.groups <= 100:
+            raise ValueError('a statistics page holds between 1 and 100 groups')
 
 
 class _StatsRead(TypedDict):
@@ -195,6 +193,9 @@ class CompleteStatsRead(_StatsRead):
     labels: NotRequired[dict]
     links: NotRequired[dict]
     groups: NotRequired[dict]
+    cursor: NotRequired[str]
+    # Internal binding for fitting a group page; never copied into the reply.
+    _group_page: NotRequired[dict]
 
 
 class IncompleteStatsRead(_StatsRead):

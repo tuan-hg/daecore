@@ -141,8 +141,11 @@ class StoreConnections(RecordReads, HistoryReads):
             before_write=admit_existing if self._mode == 'active' else None,
         )
         try:
-            self._finish_admission(conn, identity, provision=provision)
-            self._settle_open(conn, store_existed)
+            from daecore.storage.database import sql_read_budget
+
+            with sql_read_budget((conn,)):
+                self._finish_admission(conn, identity, provision=provision)
+                self._settle_open(conn, store_existed)
         except BaseException:
             conn.close()
             raise
@@ -303,7 +306,8 @@ class StoreConnections(RecordReads, HistoryReads):
         return type(self)(self.memory_dir, self._key, mode=self._mode)
 
     @contextmanager
-    def query_snapshot(self, *, include_activity: bool = False, frozen: bool = False):
+    def query_snapshot(self, *, include_activity: bool = False, frozen: bool = False,
+                       withdrawals_only: bool = False):
         """Read committed canonical records on an independent query connection.
 
         The query revision tracks content, eligibility and historical identity.
@@ -316,10 +320,13 @@ class StoreConnections(RecordReads, HistoryReads):
         from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreReadError
         from daecore.storage.database import DB_ERRORS
 
+        if include_activity and withdrawals_only:
+            raise ValueError('an activity snapshot cannot ignore activity changes')
         changed = None
         with self._query_readers.acquire() as reader:
             connection = reader._connection()
-            revision = reader.activity_revision if include_activity else reader.query_revision
+            revision = (reader.withdrawal_revision if withdrawals_only else
+                        reader.activity_revision if include_activity else reader.query_revision)
 
             def observe_revision():
                 try:
@@ -464,11 +471,14 @@ class StoreConnections(RecordReads, HistoryReads):
         deadline = time.monotonic() + timeout_seconds
         conn = open_encrypted_db(self.store_path, self._key, mode='recovery-ro', deadline=deadline)
         try:
-            conn.execute('BEGIN')
-            self._admission.verify(conn, identity, deadline=deadline)
-            yield conn
-            if file_identity(self.store_path) != identity:
-                raise MemoryStoreIntegrityError('memory store changed during observation')
+            from daecore.storage.database import sql_read_budget
+
+            with sql_read_budget((conn,), until=deadline):
+                conn.execute('BEGIN')
+                self._admission.verify(conn, identity, deadline=deadline)
+                yield conn
+                if file_identity(self.store_path) != identity:
+                    raise MemoryStoreIntegrityError('memory store changed during observation')
         finally:
             conn.close()
 

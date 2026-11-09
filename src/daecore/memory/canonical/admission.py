@@ -4,6 +4,7 @@ from threading import Lock
 from time import monotonic
 
 from daecore.memory.canonical import store_schema
+from daecore.request_deadline import current_read_budget
 from daecore.sqlite_identity import read_snapshot
 
 
@@ -26,8 +27,15 @@ class CanonicalAdmission:
 
     def verify(self, connection, identity: tuple[int, int], *, deadline: float | None = None) -> None:
         """Honor an observer's SQL budget while waiting for shared admission too."""
+        budget = current_read_budget()
+        if budget is not None:
+            budget.check()
+            stop = monotonic() + budget.remaining()
+            deadline = stop if deadline is None else min(deadline, stop)
         remaining = -1 if deadline is None else max(0.0, deadline - monotonic())
         if not self._lock.acquire(timeout=remaining):
+            if budget is not None:
+                budget.check()
             raise TimeoutError('canonical admission deadline expired')
         try:
             if deadline is not None and monotonic() >= deadline:

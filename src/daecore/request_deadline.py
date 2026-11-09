@@ -7,6 +7,8 @@ from concurrent.futures import wait
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from daecore.relay_support.protocol import TOOL_TIMEOUT_SEC as DIRECT_REQUEST_SECONDS
+
 
 class RequestDeadlineExceeded(BaseException):
     """End the request without being converted into an ordinary fallback result.
@@ -64,6 +66,60 @@ class RequestDeadline:
 
 _CURRENT: ContextVar[RequestDeadline | None] = ContextVar('request_deadline', default=None)
 
+# Leave time to detach results, validate them and encode the reply before the
+# tool's hard deadline. Direct read callers receive the same total allowance.
+READ_REPLY_RESERVE = 3.0
+
+
+class ReadBudgetExceeded(BaseException):
+    """Stop optional read work without disguising it as an unavailable source."""
+
+
+class ReadBudget:
+    """One cooperative stop shared by SQL, Python and reader-pool admission."""
+
+    def __init__(self, *, clock=time.monotonic):
+        self.clock = clock
+        self.request = current_deadline()
+        remaining = self.request.remaining() if self.request is not None else DIRECT_REQUEST_SECONDS
+        self.stop = clock() + max(0.0, remaining - READ_REPLY_RESERVE)
+
+    def remaining(self) -> float:
+        return max(0.0, self.stop - self.clock())
+
+    def check(self) -> None:
+        if self.remaining() <= 0:
+            raise ReadBudgetExceeded('the read reached its deadline')
+        if self.request is not None:
+            self.request.check()
+
+
+_READ_BUDGET: ContextVar[ReadBudget | None] = ContextVar('read_budget', default=None)
+
+
+@contextmanager
+def read_budget(*, clock=time.monotonic):
+    """Reuse the enclosing read's stop, including across retries and sections."""
+    existing = _READ_BUDGET.get()
+    if existing is not None:
+        yield existing
+        return
+    budget = ReadBudget(clock=clock)
+    token = _READ_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _READ_BUDGET.reset(token)
+
+
+def current_read_budget() -> ReadBudget | None:
+    return _READ_BUDGET.get()
+
+
+def check_read_budget() -> None:
+    if (budget := current_read_budget()) is not None:
+        budget.check()
+
 
 @contextmanager
 def bind_deadline(deadline: RequestDeadline | None):
@@ -81,7 +137,12 @@ def current_deadline() -> RequestDeadline | None:
 def wait_condition(condition) -> None:
     """Wait under the caller's deadline, with shutdown observed between slices."""
     deadline = current_deadline()
-    condition.wait(None if deadline is None else deadline.wait_seconds())
+    budget = current_read_budget()
+    if budget is not None:
+        budget.check()
+    maximum = min(.1, budget.remaining()) if budget is not None else .1
+    condition.wait(deadline.wait_seconds(maximum) if deadline is not None else
+                   maximum if budget is not None else None)
 
 
 def wait_future(future):

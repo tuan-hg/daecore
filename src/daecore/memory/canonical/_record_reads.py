@@ -234,6 +234,16 @@ class RecordReads:
         """Canonical graph changes visible to these scopes, independent of indexing."""
         return _rows.links_revision(self._connection(), scopes)
 
+    def withdrawal_revision(self) -> int:
+        """Changes that remove current/visible evidence or rewrite current text."""
+        row = self._connection().execute(
+            'SELECT value FROM runtime_state WHERE key=?', (_rows._WITHDRAWAL_REVISION_KEY,),
+        ).fetchone()
+        value = str(row[0]) if row is not None else '0'
+        if not value.isascii() or not value.isdecimal() or int(value) > 9223372036854775807:
+            raise MemoryStoreIntegrityError('the canonical withdrawal revision is invalid')
+        return int(value)
+
     def activity_revision(self) -> tuple[int, int]:
         """Eligibility and committed activity changes, without scanning event history.
 

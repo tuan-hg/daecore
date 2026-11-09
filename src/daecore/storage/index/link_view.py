@@ -30,6 +30,7 @@ from daecore.evidence_identity import (
     parse_lookup,
     resolve,
 )
+from daecore.request_deadline import check_read_budget
 from daecore.storage.index.document_reads import LINK_COLUMNS, entry_from_row, link_from_row
 from daecore.storage.index.document_visibility import DocumentVisibility
 
@@ -100,6 +101,11 @@ class IndexLinkView:
 
     def selected(self) -> Sequence[str]:
         return self._selected
+
+    def resolve(self, link: WrittenLink, source: LinkSource) -> Resolution:
+        """Resolve under this reader's stop; the resolution rules remain pure."""
+        check_read_budget()
+        return resolve_link(link, source, self)
 
     def _owner(self, workspace_id: str, path: str) -> tuple[str, str] | None:
         """The selected workspace owning a workspace-relative path, and the path
@@ -444,7 +450,7 @@ class IndexLinkView:
         if stored is None:
             return None
         link = link_from_row(stored)
-        resolution = resolve_link(link, source, self)
+        resolution = self.resolve(link, source)
         matches = (resolution.target == document if isinstance(document, str) else
                    resolution.document is not None and resolution.document.id == document.id)
         if not resolution.resolved or not matches:

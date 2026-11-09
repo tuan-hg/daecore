@@ -307,7 +307,7 @@ def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mappin
 
     if not packet['ok']:
         return deepcopy(packet)
-    view = {key: packet[key] for key in ('totals', 'groups') if key in packet}
+    view = {key: packet[key] for key in ('totals', 'groups', 'cursor') if key in packet}
     groups = view.get('groups')
     if groups and 'origin_workspace' in groups['dimensions']:
         # A bucket keyed by workspace names it as every reply does.

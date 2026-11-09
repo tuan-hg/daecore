@@ -135,7 +135,7 @@ def create_hold(
         ),
     )
     advance_record(conn, record_id)
-    _rows.advance_record_revision(conn)
+    _rows.advance_record_revision(conn, withdrawn=True)
     return True
 
 

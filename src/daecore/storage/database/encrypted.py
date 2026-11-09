@@ -21,13 +21,16 @@ store-key derivation, keystore selection, or WAL-checkpoint cadence.
 """
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from daecore import exception_text, file_probe
+from daecore.request_deadline import current_read_budget
 
 try:
     from daecore_core import sqlcipher as _sqlcipher
@@ -57,6 +60,61 @@ DB_DATABASE_ERRORS: tuple[type[BaseException], ...] = (
     if _sqlcipher is not None
     else (sqlite3.DatabaseError,)
 )
+
+_READ_BUSY_WAIT_SEC = .1
+
+
+@contextmanager
+def sql_read_budget(connections, *, until: float | None = None):
+    """Interrupt leased statements at the enclosing read's cooperative stop."""
+    budget = current_read_budget()
+    if budget is None:
+        yield
+        return
+    leased = tuple(dict.fromkeys(conn for conn in connections if conn is not None))
+    waits = []
+    stopped = None
+
+    def check():
+        budget.check()
+        if until is not None and time.monotonic() >= until:
+            raise TimeoutError('the database observation deadline expired')
+
+    def progress():
+        nonlocal stopped
+        try:
+            check()
+        except BaseException as exc:  # noqa: BLE001 -- SQLite must interrupt before the original stop can escape
+            stopped = exc
+            return 1
+        return 0
+
+    try:
+        check()
+        for conn in leased:
+            previous = int(conn.execute('PRAGMA busy_timeout').fetchone()[0])
+            remaining = budget.remaining()
+            if until is not None:
+                remaining = min(remaining, max(0.0, until - time.monotonic()))
+            # SQLite's busy handler does not call the progress hook. Keep
+            # even a reused handle's native wait short after other work has
+            # spent part of this scope's remaining time.
+            wait = min(previous, int(_READ_BUSY_WAIT_SEC * 1000), max(1, math.ceil(remaining * 1000)))
+            conn.execute(f'PRAGMA busy_timeout={wait}')
+            waits.append((conn, previous))
+            conn.set_progress_handler(progress, 1_000)
+        yield
+    except BaseException as exc:  # noqa: BLE001 -- preserve the stop even if a database adapter wrapped interruption
+        if stopped is not None:
+            raise stopped from exc
+        if is_database_interruption(exc):
+            check()
+        raise
+    finally:
+        for conn in leased:
+            conn.set_progress_handler(None, 0)
+        for conn, previous in waits:
+            conn.execute(f'PRAGMA busy_timeout={previous}')
 
 
 class EncryptedDbUnavailable(RuntimeError):
@@ -246,6 +304,13 @@ def open_encrypted_db(
         )
 
     writable = mode == 'active'
+    inherited_deadline = False
+    budget = current_read_budget() if not writable else None
+    if budget is not None:
+        budget.check()
+        stop = time.monotonic() + budget.remaining()
+        inherited_deadline = deadline is None
+        deadline = stop if deadline is None else min(deadline, stop)
     if before_write is not None and not writable:
         raise ValueError('before_write requires an active database opener')
     if writable and before_write is not None and file_probe.path_exists(path):
@@ -280,8 +345,10 @@ def open_encrypted_db(
     if deadline is not None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if budget is not None:
+                budget.check()
             raise TimeoutError('encrypted database deadline expired')
-        connect_kwargs['timeout'] = 0 if writable else min(.1, remaining)
+        connect_kwargs['timeout'] = 0 if writable else min(_READ_BUSY_WAIT_SEC, remaining)
     try:
         conn = _sqlcipher.connect(connect_target, **connect_kwargs)
     except _sqlcipher.OperationalError as exc:
@@ -304,7 +371,13 @@ def open_encrypted_db(
             raise TimeoutError('encrypted database deadline expired')
     except BaseException:
         conn.close()
+        if budget is not None:
+            budget.check()
         raise
+    if inherited_deadline:
+        # The opener's temporary clock must not remain on a pooled handle.
+        # Its next admitted reader installs its own cooperative SQL stop.
+        conn.set_progress_handler(None, 0)
     return conn
 
 

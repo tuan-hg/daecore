@@ -13,6 +13,7 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
+from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import ExplorePacket, PendingToolResult, explore_packet
@@ -49,6 +50,7 @@ def _lanes():
 
 
 @mcp_tool_guard('explore_link', breach_check=True)
+@read_budget()
 def explore_link(
     root: Annotated[str, Field(description=(
         'Exactly one starting item: an id a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`; the short '
@@ -190,12 +192,14 @@ def explore_link(
             exc.code, 'start from an id a read tool returned, or an indexed workspace file path',
         ))
     except WalkRestart as exc:
-        busy = exc.code == 'retrieval_changed'
+        busy = exc.code in ('retrieval_changed', 'read_incomplete')
         return failed(exc.code, str(exc), retryable=busy, action='retry shortly' if busy else _RESTART)
     except LinkReadError as exc:
         return failed(exc.code, str(exc), retryable=exc.retryable)
     except ReadPoolRetired as exc:
         return failed('retrieval_changed', str(exc), retryable=True)
+    except ReadBudgetExceeded:
+        return failed('read_incomplete', 'the read deadline was reached before a page could start; retry', retryable=True)
     except (SchemaMismatchError, EmbedderMismatchError):
         raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
