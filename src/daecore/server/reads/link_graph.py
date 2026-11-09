@@ -1,24 +1,9 @@
-"""The link graph one walk page reads: indexed documents and canonical memory together.
+"""Selected relationships over indexed documents and canonical memory.
 
-Items are memories -- owned ``mem_`` and imported ``imp_`` records -- and
-documents: files and their headings, named by ``doc_`` ids. A memory is
-expanded by what it cites, what cites it and the links written in its text and
-notes, and, when the walk goes both ways, by the other memories citing the same
-section: a shortcut through two citations, whose second one the walk pays for
-too. A document is expanded by what cites it and the explicit links it writes
-and receives; the structure option adds direct children, the enclosing heading
-or file, and adjacent headings in file order. Documents reached through memories continue under the
-same depth limit as every other item. The shared-evidence shortcut stays within
-the same passage or section. Starting from a heading includes what
-lands anywhere under it.
-
-Mentions are counted and followed only when asked. A stale citation, a link
-that does not resolve and the links of a memory the index has not caught up
-with are counted and never followed; each such step still carries what it
-names, for the inspection view that lists them. What the reader may not see is
-neither followed nor counted, so hidden evidence changes nothing a page shows.
-Retired targets remain reachable. With history, retained correction events
-and surviving routes show what replaced a memory and what it replaced.
+Every relationship keeps its writer-to-target direction. Expansion chooses
+which side to follow; a document scope includes its contained text. Retired
+roots expand normally, while other retired items expand replacements only.
+Hidden and absent targets are indistinguishable to the reader.
 """
 
 from __future__ import annotations
@@ -29,11 +14,12 @@ from typing import Any
 
 from daecore.documents.locators import passage_span
 from daecore.documents.resolution import LinkSource
+from daecore.link_contract import LinkSide
 from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
 from daecore.memory.citation_upkeep import read_citation, support_state
 from daecore.memory.index_projection import link_revisions, memory_link_page
 from daecore.memory.read_facts import replacement_link
-from daecore.memory.records.citations import cites_document, record_citations
+from daecore.memory.records.citations import citations_revision_for, record_citations
 from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.records.schema import MemoryRecord
 from daecore.server.reads.link_items import WalkDocument, WalkItems
@@ -48,21 +34,6 @@ from daecore.server.reads.link_walks import (
 from daecore.storage.index.citation_reading import CitationReading
 from daecore.storage.index.document_reads import read_document_links
 from daecore.storage.index.link_view import IncomingLink
-
-
-@dataclass(frozen=True, slots=True)
-class _CoCitation:
-    """One shortcut's first reading, reusable only while both snapshots agree.
-
-    Keeping this small position lets a one-citation page read the two sides
-    on successive pages. A changed revision requires a new first reading.
-    """
-
-    index: int = 0
-    after: Any = None
-    revision: int | None = None
-    reading: CitationReading | None = None
-    section: str | None = None
 
 
 class IndexGraph:
@@ -87,6 +58,7 @@ class IndexGraph:
         consent: Mapping[str, Any],
         memory_selection: tuple[str, tuple],
         memory_available: bool = True,
+        reason_history: bool = True,
     ) -> None:
         self._items = WalkItems(
             conn=conn, store=store, request=request, roots=roots, scopes=scopes, consent=consent,
@@ -96,6 +68,9 @@ class IndexGraph:
         self._conn, self._store, self._request = conn, store, request
         self._consent, self._scopes = self._items.consent, self._items.scopes
         self._view, self._citations = self._items.view, self._items.citations
+        self._reason_history = reason_history
+        self._root_id: str | None = None
+        self._written_revisions: dict[str, dict[str, str]] = {}
 
     # -- the walk's questions ------------------------------------------------
 
@@ -113,7 +88,10 @@ class IndexGraph:
         return self._items.links_revision()
 
     def root(self, spec: str) -> tuple[str, str]:
-        return self._items.root(spec)
+        root = self._items.root(spec)
+        if self._root_id is None:
+            self._root_id = root[0]
+        return root
 
     def resolve_reference(self, reference: str, *, memory_available: bool, current: bool | None = None) -> str:
         return self._items.resolve_reference(reference, memory_available=memory_available, current=current)
@@ -127,14 +105,35 @@ class IndexGraph:
     def repair_for(self, link: Link) -> dict | None:
         return self._shown.repair_for(link)
 
+    def present_link(self, link: Link) -> tuple:
+        return self._shown.link(link)
+
+    def attention(self, link: Link) -> dict | None:
+        return self._shown.attention(link)
+
     def phases(self, item: str, kind: str) -> tuple[str, ...]:
-        return tuple(edge.name for edge in _EDGES[kind].values() if edge.applies(self._request, item))
+        selected = set(self._request.kinds)
+        if kind == 'memory' and item != (self._root_id or self._request.root):
+            record = self._items.memory(item)
+            if record is not None and not record.is_current:
+                selected &= {'replaces'}
+        return tuple(edge.name for edge in _EDGES[kind].values()
+                     if selected.intersection(edge.kinds) and edge.applies(self._request, item))
 
     def expand(self, item: str, kind: str, phase: str, resume: Any, *, examine: int) -> Expanded:
         subject = self._items.memory(item) if kind == 'memory' else self._items.document(item)
         if subject is None:
             return Expanded((), 0)
-        return _EDGES[kind][phase].expand(self, subject, resume, examine)
+        if (kind == 'memory' and item != (self._root_id or self._request.root)
+                and not subject.is_current and phase not in ('replaced_in', 'replaced_out')):
+            # A continuation may have scheduled these phases before retirement.
+            return Expanded((), 0)
+        edge = _EDGES[kind][phase]
+        expanded = edge.expand(self, subject, resume, examine)
+        return replace(expanded, steps=tuple(
+            replace(step, direction=edge.direction or step.side_from(item)) if step.link is not None else step
+            for step in expanded.steps
+        ))
 
     # -- expansions ----------------------------------------------------------
 
@@ -155,7 +154,7 @@ class IndexGraph:
 
     def _reasons_out(self, record: MemoryRecord, start: str | None, examine: int) -> Expanded:
         found, after, examined = reason_citation_page(
-            self._store, record.id, consent=self._consent, history=self._request.history, after=start, examine=examine,
+            self._store, record.id, consent=self._consent, history=self._reason_history, after=start, examine=examine,
         )
         steps = tuple(self._cited(record.id, citation.owner, citation.entry, citation.entry['edge_id'])
                       for citation in found)
@@ -164,26 +163,25 @@ class IndexGraph:
     def _cited(self, memory_id: str, owner: str, entry: Mapping[str, Any], position: Any,
                *, reading: CitationReading | None = None) -> Step:
         target = str(entry['target_id'])
-        detail = {'edge': entry['edge_id'], 'owner': owner}
+        detail = {'edge': entry['edge_id'], 'owner': owner, 'quote': entry['target_quote']}
         judgment = read_citation(entry, self._citations, self._items.visible, lambda _record: True,
                                   fresh=True, reading=reading)
         reading = judgment.reading
         status = judgment.status
-        if judgment.status in ('gone', 'unresolved', 'unavailable', 'pending'):
-            named = {**detail, 'path': entry['target_binding'].get('path'), 'status': status}
-            if reading is not None:
-                named = _read(named, reading)
-            return _unfollowed(status or 'unresolved', Link('cites', memory_id, target, named), position)
-        landed = self._items.section(reading) if reading is not None and not target.startswith('imp_') else target
-        if landed is None:
-            return _unfollowed('unresolved', Link('cites', memory_id, target, {**detail, 'status': None}), position)
+        landed = (self._items.section(reading) if reading is not None and not target.startswith('imp_') else
+                  target if judgment.target_held else None)
         detail = _read(detail, reading) if reading is not None else {**detail, 'status': status}
-        return Step(position, (Link('cites', memory_id, landed, detail),), landed)
+        revision = (citations_revision_for(self._items.record(memory_id)) if owner == 'body' else entry['edge_id'])
+        link = Link('cites', memory_id, landed or target, detail, (owner, revision, entry['edge_id']))
+        if landed is None or status in ('unresolved', 'unavailable', 'pending'):
+            return _unfollowed(status or 'unresolved', link, position)
+        return Step(position, link, landed)
 
     def _memory_links(self, record: MemoryRecord, start: Any, examine: int) -> Expanded:
         found, resume = memory_link_page(self._conn, record, after=start, limit=examine)
         steps = tuple(
-            _unfollowed('pending', Link('points_to', record.id, '', {'owner': owner}), position)
+            _unfollowed('pending', Link('points_to', record.id, '', {'owner': owner},
+                                       (owner, self._written_revision(record.id, owner), 'pending')), position)
             if link is None else self._linked(record.id, LinkSource(), link, position, owner=owner)
             for position, owner, link in found
         )
@@ -196,7 +194,7 @@ class IndexGraph:
         if placed is None:
             return Expanded((), 0)
         document, (first, last) = placed
-        return self._file_links(record.id, document, first, last, start, examine)
+        return self._file_links(document, first, last, start, examine)
 
     def _placed(self, record: MemoryRecord) -> tuple[WalkDocument, tuple[int, int]] | None:
         """The visible mirrored file an imported memory belongs to, and the
@@ -219,34 +217,44 @@ class IndexGraph:
             return Expanded((), 0)
         first, last = (document.span if document.span is not None else
                        (document.entry.start, document.entry.subtree_end) if document.entry is not None else (0, None))
-        return self._file_links(document.item, document, first, last, start, examine)
+        return self._file_links(document, first, last, start, examine)
 
-    def _file_links(self, item, document, first, last, start, examine) -> Expanded:
+    def _file_links(self, document, first, last, start, examine) -> Expanded:
         links = read_document_links(
             self._conn, document.visible.id, first=first, last=last, after=start, limit=examine + 1,
         )
         source = LinkSource(document.visible.workspace_id, document.visible.path)
-        steps = tuple(self._linked(item, source, link, (link.start, link.ordinal)) for link in links[:examine])
+        steps = tuple(self._linked(document.visible.id, source, link, (link.start, link.ordinal),
+                                   revision=document.revision) for link in links[:examine])
         return Expanded(steps, len(steps), steps[-1].position if len(links) > examine else None)
 
-    def _linked(self, item: str, source: LinkSource, link, position: Any, *, owner: str | None = None) -> Step:
-        resolution = self._view.resolve(link, source)
+    def _written_revision(self, item: str, owner: str):
+        if item not in self._written_revisions:
+            self._written_revisions[item] = link_revisions(self._items.memory(item))
+        return self._written_revisions[item].get(owner)
+
+    def _linked(self, item: str, source: LinkSource, link, position: Any, *, owner: str | None = None,
+                resolution=None, revision: str | None = None) -> Step:
+        if link.relationship not in self._request.kinds:
+            return Step(position)
+        resolution = resolution or self._view.resolve(link, source)
         detail = {'form': link.form, 'written': link.written, **({'owner': owner} if owner is not None else {})}
+        if owner is not None:
+            revision = self._written_revision(item, owner)
+        occurrence = (owner or 'document', revision, link.start, link.ordinal)
         if not resolution.resolved:
             if not resolution.counted:
                 return Step(position)
             return _unfollowed('outside' if resolution.outside else 'unresolved', Link(link.relationship, item, '', {
-                **detail, 'reason': resolution.reason,
+                **detail, 'reason': resolution.reason, 'status': 'outside' if resolution.outside else 'unresolved',
                 **({'outside': True} if resolution.outside else {}),
                 **({'names_pending': True} if resolution.names_pending else {}),
-            }), position)
+            }, occurrence), position)
         link_to = Link(link.relationship, item, resolution.target, {
             **detail, 'match': resolution.match,
             **({'path_case_fallback': True} if resolution.path_case_fallback else {}),
-        })
-        if link.form == 'mention' and not self._request.mentions:
-            return _unfollowed('mention', link_to, position)
-        return Step(position, (link_to,), resolution.target)
+        }, occurrence)
+        return Step(position, link_to, resolution.target)
 
     def _replacements(self, record, resume, examine, *, outgoing):
         page = self._store.database.correction_relationships(record.id, after=resume or 0, limit=min(examine, 64))
@@ -265,7 +273,10 @@ class IndexGraph:
             if self._items.memory(reached) is None:
                 steps.append(Step(position))
                 continue
-            steps.append(Step(position, (Link('replaces', winner, predecessor, detail),), reached))
+            occurrence = (('route', str(self._items.memory(winner).incarnation_id),
+                           str(self._items.memory(predecessor).incarnation_id)) if detail.get('route') else
+                          ('correction', row['correction_id']))
+            steps.append(Step(position, Link('replaces', winner, predecessor, detail, occurrence), reached))
         after = page.rows[-1]['position'] if len(page.rows) == min(examine, 64) else None
         return Expanded(tuple(steps), len(page.rows), after)
 
@@ -278,47 +289,43 @@ class IndexGraph:
     def _contains(self, document: WalkDocument, resume: int | None, examine: int) -> Expanded:
         parent = document.entry.ordinal if document.entry is not None else 0
         children = self._view.children(document.visible, parent, after=resume or 0, limit=examine + 1)
-        steps = tuple(Step(entry.ordinal, (self._structural_link('contains', document.item, child),), child)
+        steps = tuple(Step(entry.ordinal, self._structural_link(document, 'contains', document.item, child), child)
                       for entry, child in children[:examine])
         return Expanded(steps, len(steps), steps[-1].position if len(children) > examine else None)
 
-    @staticmethod
-    def _structural_link(kind: str, source: str, target: str) -> Link:
-        if kind == 'part_of':
-            return Link('contains', target, source)
-        if kind == 'previous':
-            return Link('next', target, source)
-        return Link(kind, source, target)
+    def _structural_link(self, document: WalkDocument, kind: str, source: str, target: str) -> Link:
+        return Link(kind, source, target, occurrence=('outline', document.revision))
 
     @staticmethod
-    def _neighbors(document: WalkDocument) -> list[tuple[int, str]]:
+    def _neighbors(document: WalkDocument) -> list[tuple[int, str, bool]]:
         """The outline positions around an item, in file order."""
         entry = document.entry
         if document.item.startswith('corp_'):
             # A passage's holder is the heading with its words, or its file.
-            return [(entry.ordinal if entry is not None else 0, 'part_of')]
+            return [(entry.ordinal if entry is not None else 0, 'contains', False)]
         if entry is None:
             return []
-        neighbors = [(entry.parent, 'part_of')]
+        neighbors = [(entry.parent, 'contains', False)]
         if entry.ordinal > 1:
-            neighbors.append((entry.ordinal - 1, 'previous'))
-        neighbors.append((entry.ordinal + 1, 'next'))
+            neighbors.append((entry.ordinal - 1, 'next', False))
+        neighbors.append((entry.ordinal + 1, 'next', True))
         return sorted(neighbors, key=lambda item: item[0])
 
     def _structure(self, document: WalkDocument, resume: int | None, examine: int) -> Expanded:
         start = resume or 0
         neighbors = self._neighbors(document)
         steps = []
-        for position, (ordinal, kind) in enumerate(neighbors[start:start + examine], start + 1):
+        for position, (ordinal, kind, forward) in enumerate(neighbors[start:start + examine], start + 1):
             heading = self._view.outline_entry(document.visible, ordinal)
             if heading is None:
                 steps.append(Step(position))
                 continue
-            link = self._structural_link(kind, document.item, heading[1])
-            follows = (self._request.direction == 'both'
+            source, target = (document.item, heading[1]) if forward else (heading[1], document.item)
+            link = self._structural_link(document, kind, source, target)
+            follows = link.kind in self._request.kinds and (self._request.direction == 'both'
                        or self._request.direction == 'out' and link.source == document.item
                        or self._request.direction == 'in' and link.target == document.item)
-            steps.append(Step(position, (link,), heading[1]) if follows else Step(position))
+            steps.append(Step(position, link, heading[1]) if follows else Step(position))
         end = start + len(steps)
         return Expanded(tuple(steps), len(steps), end if end < len(neighbors) else None)
 
@@ -347,26 +354,22 @@ class IndexGraph:
 
     def _incoming_link(self, incoming: IncomingLink, section: WalkDocument | None) -> Step:
         position = (incoming.source_id, incoming.owner or '', incoming.link.ordinal)
+        if incoming.link.relationship not in self._request.kinds:
+            return Step(position)
         if section is not None and not self._lands_in(incoming, section):
             return Step(position)
         if incoming.owner is not None:
             record = self._items.memory(incoming.source_id)
             if record is None:
                 return Step(position)
-            if link_revisions(record).get(incoming.owner) != incoming.revision:
+            if self._written_revision(record.id, incoming.owner) != incoming.revision:
                 # Found in an earlier revision: the memory's links are
                 # pending, as its outgoing view counts them.
                 pending = Link(incoming.link.relationship, incoming.source_id, incoming.resolution.target, {'owner': incoming.owner})
                 return _unfollowed('pending', pending, position)
-        detail = {
-            'form': incoming.link.form, 'written': incoming.link.written, 'match': incoming.resolution.match,
-            **({'path_case_fallback': True} if incoming.resolution.path_case_fallback else {}),
-            **({'owner': incoming.owner} if incoming.owner is not None else {}),
-        }
-        link = Link(incoming.link.relationship, incoming.source_id, incoming.resolution.target, detail)
-        if incoming.link.form == 'mention' and not self._request.mentions:
-            return _unfollowed('mention', link, position)
-        return Step(position, (link,), incoming.source_id)
+        step = self._linked(incoming.source_id, LinkSource(), incoming.link, position,
+                            owner=incoming.owner, resolution=incoming.resolution, revision=incoming.revision)
+        return replace(step, reaches=incoming.source_id)
 
     def _memory_cites_in(self, record: MemoryRecord, resume: Any, examine: int) -> Expanded:
         return self._cites_in(record.id, None, resume, examine)
@@ -390,72 +393,6 @@ class IndexGraph:
         step = self._cited(citation.memory_id, citation.owner, citation.entry, citation.key, reading=citation.reading)
         return replace(step, reaches=citation.memory_id) if step.skipped is None else step
 
-    def _first_reading(self, state: _CoCitation, entry: Mapping[str, Any], revision: int) -> _CoCitation:
-        reading = self._citations.read(
-            entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'],
-        )
-        section = self._items.section(reading) if reading.status in ('current', 'modified') else None
-        return replace(state, revision=revision, reading=reading, section=section)
-
-    def _co_cites(self, record: MemoryRecord, resume: _CoCitation | None, examine: int) -> Expanded:
-        """Other memories citing the same passage or section."""
-        resume = resume or _CoCitation()
-        own = [(owner, entry) for owner, entry in record_citations(record)
-               if cites_document(entry) and not str(entry['target_id']).startswith('imp_')]
-        steps: list[Step] = []
-        spent = 0
-        revision = self.links_revision()
-        for index in range(resume.index, len(own)):
-            owner, entry = own[index]
-            following = _CoCitation(index + 1) if index + 1 < len(own) else None
-            state = resume if index == resume.index else _CoCitation(index)
-            if state.reading is None or state.revision != revision:
-                state = self._first_reading(state, entry, revision)
-                spent += 1
-            if state.section is None:
-                if spent >= examine:
-                    return Expanded(tuple(steps), spent, following)
-                continue
-            if spent >= examine:
-                return Expanded(tuple(steps), spent, state)
-            found, after, examined = incoming_citations(
-                self._store, self._conn, state.reading.document_id, visible_scopes=self._scopes, consent=self._consent,
-                history=False, after=state.after,
-                limit=examine - spent, examine=examine - spent,
-                documents=self._view,
-            )
-            spent += examined
-            steps += [self._shared_evidence(record, owner, entry, state, citation) for citation in found]
-            if after is not None:
-                return Expanded(tuple(steps), spent, replace(state, after=after))
-            if spent >= examine:
-                return Expanded(tuple(steps), spent, following)
-        return Expanded(tuple(steps), spent, None)
-
-    def _shared_evidence(self, record: MemoryRecord, owner: str, entry: Mapping[str, Any], state: _CoCitation,
-                         citation) -> Step:
-        """Another memory's citation, as one step when it shares this one's passage or section."""
-        position = replace(state, after=citation.key)
-        reading, theirs = state.reading, citation.reading
-        if citation.memory_id == record.id or theirs is None or theirs.status == 'stale':
-            return Step(position)
-        landed = self._items.section(theirs)
-        if reading.span is not None and theirs.span is not None and (
-            reading.span[0] < theirs.span[1] and theirs.span[0] < reading.span[1]
-        ):
-            shared = 'passage'
-        elif landed == state.section:
-            shared = 'section'
-        else:
-            return Step(position)
-        links = (
-            Link('cites', record.id, state.section, _read({'edge': entry['edge_id'], 'owner': owner}, reading)),
-            Link('cites', citation.memory_id, landed or state.section, {
-                **_read({'edge': citation.entry['edge_id'], 'owner': citation.owner}, theirs),
-                'shared': shared,
-            }),
-        )
-        return Step(position, links, citation.memory_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,61 +400,35 @@ class _Edge:
     """One kind of step out of an item: when a walk follows it, and how it expands."""
 
     name: str
-    applies: Callable[[WalkRequest, str], bool]
+    kinds: tuple[str, ...]
+    direction: LinkSide | None
     expand: Callable[[IndexGraph, Any, Any, int], Expanded]
+    accept: Callable[[str], bool] | None = None
 
-
-def _outgoing(request: WalkRequest, _item: str) -> bool:
-    return request.direction in ('out', 'both')
-
-
-def _incoming(request: WalkRequest, _item: str) -> bool:
-    return request.direction in ('in', 'both')
-
-
-def _both_ways(request: WalkRequest, _item: str) -> bool:
-    return request.direction == 'both'
-
-
-def _outgoing_history(request: WalkRequest, item: str) -> bool:
-    return _outgoing(request, item) and request.history
-
-
-def _incoming_history(request: WalkRequest, item: str) -> bool:
-    return _incoming(request, item) and request.history
-
-
-def _outgoing_imported(request: WalkRequest, item: str) -> bool:
-    return _outgoing(request, item) and item.startswith('imp_')
-
-
-def _structural(request: WalkRequest, item: str) -> bool:
-    return request.structure
-
-
-def _holds_headings(request: WalkRequest, item: str) -> bool:
-    return request.structure and request.direction in ('out', 'both') and not item.startswith('corp_')
+    def applies(self, request: WalkRequest, item: str) -> bool:
+        return ((self.direction is None or request.direction in ('both', self.direction))
+                and (self.accept is None or self.accept(item)))
 
 
 # A page consumes an item's edges in this order and its results depend on it.
 _EDGES = {
     'memory': {edge.name: edge for edge in (
-        _Edge('cites_out', _outgoing, IndexGraph._cites_out),
-        _Edge('reasons_out', _outgoing, IndexGraph._reasons_out),
-        _Edge('links_out', _outgoing, IndexGraph._memory_links),
-        _Edge('passage_links_out', _outgoing_imported, IndexGraph._passage_links),
-        _Edge('replaced_out', _outgoing_history, IndexGraph._replaced_out),
-        _Edge('cites_in', _incoming, IndexGraph._memory_cites_in),
-        _Edge('links_in', _incoming, IndexGraph._memory_links_in),
-        _Edge('replaced_in', _incoming_history, IndexGraph._replaced_in),
-        _Edge('co_cites', _both_ways, IndexGraph._co_cites),
+        _Edge('cites_out', ('cites',), 'out', IndexGraph._cites_out),
+        _Edge('reasons_out', ('cites',), 'out', IndexGraph._reasons_out),
+        _Edge('links_out', ('points_to', 'mentions'), 'out', IndexGraph._memory_links),
+        _Edge('passage_links_out', ('points_to', 'mentions'), 'out', IndexGraph._passage_links,
+              lambda item: item.startswith('imp_')),
+        _Edge('replaced_out', ('replaces',), 'out', IndexGraph._replaced_out),
+        _Edge('cites_in', ('cites',), 'in', IndexGraph._memory_cites_in),
+        _Edge('links_in', ('points_to', 'mentions'), 'in', IndexGraph._memory_links_in),
+        _Edge('replaced_in', ('replaces',), 'in', IndexGraph._replaced_in),
     )},
     'document': {edge.name: edge for edge in (
-        _Edge('links_out', _outgoing, IndexGraph._document_links),
-        _Edge('structure', _structural, IndexGraph._structure),
-        _Edge('contains', _holds_headings, IndexGraph._contains),
-        _Edge('cites_in', _incoming, IndexGraph._document_cites_in),
-        _Edge('links_in', _incoming, IndexGraph._document_links_in),
+        _Edge('links_out', ('points_to', 'mentions'), 'out', IndexGraph._document_links),
+        _Edge('structure', ('contains', 'next'), None, IndexGraph._structure),
+        _Edge('contains', ('contains',), 'out', IndexGraph._contains, lambda item: not item.startswith('corp_')),
+        _Edge('cites_in', ('cites',), 'in', IndexGraph._document_cites_in),
+        _Edge('links_in', ('points_to', 'mentions'), 'in', IndexGraph._document_links_in),
     )},
 }
 
@@ -531,7 +442,7 @@ def restore_position(value: Any) -> Any:
 
 def _unfollowed(reason: str, link: Link, position: Any) -> Step:
     """A link the walk counts and does not follow, kept with what it names."""
-    return Step(position, (link,), skipped=reason)
+    return Step(position, link, skipped=reason)
 
 
 def _read(detail: dict[str, Any], reading: CitationReading) -> dict[str, Any]:

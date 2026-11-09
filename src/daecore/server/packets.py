@@ -139,12 +139,6 @@ from .packet_contracts import (
     ExploreLink as ExploreLink,
 )
 from .packet_contracts import (
-    ExploreOutline as ExploreOutline,
-)
-from .packet_contracts import (
-    ExploreOutlineEntry as ExploreOutlineEntry,
-)
-from .packet_contracts import (
     ExplorePacket as ExplorePacket,
 )
 from .packet_contracts import (

@@ -96,18 +96,18 @@ def test_a_walk_serves_its_page_in_one_validated_packet(tool):
     # Responses name items by their short form, and the root is echoed that way.
     memory, install = shown(memory), shown(INSTALL)
     assert packet['ok'] and packet['root'] == memory
-    assert (packet['status'], packet.get('cursor'), packet['links_changed']) == ('complete', None, False)
+    assert (packet['complete'], packet.get('cursor'), packet.get('links_changed', False)) == (True, None, False)
     items = {item['id']: item for item in packet['items']}
     assert set(items) == {memory, install}
-    (cited,) = items[install]['links']
-    assert (cited['kind'], cited['from'], cited['status']) == ('cites', memory, 'current')
-    assert items[install]['via'] == [memory, install]
-    assert (items[install]['file'], items[install]['heading']) == ('docs/guide.md', ['Guide'])
-    assert items[install]['content'] == 'Run the installer twice.'
+    assert packet['links'] == [(memory, 'cites', install, {'quote': 'Run the installer twice.'})]
+    assert 'via' not in items[install] and items[install]['depth'] == 1
+    assert (items[install]['source_path'], items[install]['section_path']) == ('docs/guide.md', ['Guide'])
+    assert items[install]['content'].startswith('Run the installer twice.')
 
 
 @pytest.mark.parametrize('extension', ['pdf', 'docx', 'pptx', 'html'])
-def test_extracted_document_walk_keeps_source_metadata_in_a_valid_packet(tool, extension):
+def test_extracted_document_walk_is_compact_and_inspection_keeps_source_metadata(tool, extension):
+    from daecore.memory.evidence_inspection import inspect_evidence
     path = f'docs/extracted.{extension}'
     extraction = {'format': extension, 'class': 'native_text', 'contract': 1, 'input_sha256': 'a' * 64,
                   'sections': [{'heading': 'Guide', 'location': {'page': 1}}]}
@@ -119,7 +119,12 @@ def test_extracted_document_walk_keeps_source_metadata_in_a_valid_packet(tool, e
         conn.commit()
     packet = _packet(tool, root=path + '#guide')
     assert packet['ok'], packet
-    source = packet['items'][0]['source_document']
+    item = packet['items'][0]
+    assert item['source_path'] == path and item['section_path'] == ['Guide']
+    assert 'source_document' not in item
+    with closing(connections.open_db(tool.base)) as conn:
+        inspected = inspect_evidence(heading_id(WS, path, ('Guide',), 0), index_conn=conn)
+    source = inspected['document']['source_document']
     assert source == {key: value for key, value in extraction.items() if key != 'sections'} | {'locations': [{'page': 1}]}
 
 
@@ -140,7 +145,7 @@ def test_a_passage_in_an_archive_folder_is_an_ordinary_root(tool, short):
     packet = _packet(tool, root=root)
     assert packet['ok'], packet
     assert 'archived' not in packet['items'][0]
-    assert packet['items'][0]['passage'] == shown(passage)
+    assert packet['items'][0]['id'] == shown(passage)
     assert packet['items'][0]['content'] == 'Old evidence.'
 
 
@@ -171,11 +176,11 @@ def test_structure_takes_a_passage_to_what_holds_its_words(tool, text, heading):
     holder = document_id(WS, path) if heading is None else heading_id(WS, path, heading, 0)
 
     assert len(_packet(tool, root=passage)['items']) == 1
-    packet = _packet(tool, root=passage, structure=True)
+    packet = _packet(tool, root=passage, kinds=['contains', 'next'], max_depth=1)
     assert packet['ok'], packet
     (_root, reached) = packet['items']
     assert reached['id'] == shown(holder)
-    assert [link['kind'] for link in reached['links']] == ['contains']
+    assert packet['links'] == [(shown(holder), 'contains', shown(passage))]
     # The id the walk hands over reads the whole section.
     with closing(connections.open_db(tool.base)) as conn:
         assert 'First the long part.' in inspect_evidence(holder, index_conn=conn)['document']['content']
@@ -185,15 +190,15 @@ def test_structure_keeps_a_records_passage_in_place(tool):
     # A records file has no outline, so its passages stay the way to read it.
     passage = _indexed_passage(tool, 'data/rows.jsonl', '{"note": "first"}', outline=None)
 
-    packet = _packet(tool, root=passage, structure=True)
+    packet = _packet(tool, root=passage, kinds=['contains', 'next'], max_depth=1)
     assert packet['ok'], packet
-    assert packet['status'] == 'complete'
+    assert packet['complete'] is True
     assert [item['id'] for item in packet['items']] == [shown(passage)]
 
 
 def test_a_missing_file_root_is_not_available(tool):
     missing = _packet(tool, root='docs/missing.md')
-    assert missing['code'] == 'not_available' and 'history' not in missing['action']
+    assert missing['code'] == 'not_indexed' and 'history' not in missing['action']
 
 
 @pytest.mark.parametrize('source', [False, True])
@@ -220,7 +225,7 @@ def test_a_walk_that_reaches_nothing_says_so_plainly(tool):
         index_projection.project_record(conn, tool.store.get(record.id), [0.25] * 3)
         conn.commit()
     packet = _packet(tool, root=record.id)
-    assert (packet['ok'], packet['outcome'], packet['status']) == (True, 'empty', 'complete')
+    assert (packet['ok'], packet['outcome'], packet['complete']) == (True, 'empty', True)
     assert packet['note'] == 'No links were followed from this item.'
     assert [item['id'] for item in packet['items']] == [shown(record.id)]
     (memory,) = _citing(tool, 1)
@@ -244,20 +249,20 @@ def test_record_files_return_a_path_and_passage_roots_return_the_named_content(t
             passages.append(conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0])
         conn.commit()
     (file,) = _packet(tool, root=document_id(WS, path))['items']
-    assert file['file'] == path and 'excerpt' not in file
+    assert file['source_path'] == path and 'excerpt' not in file
     for passage, content in zip(passages, contents, strict=True):
         (named,) = _packet(tool, root=passage)['items']
-        assert (named['file'], named['passage'], named['content']) == (path, shown(passage), content)
+        assert (named['source_path'], named['id'], named['content']) == (path, shown(passage), content)
 
 
 def test_a_walk_continues_by_cursor_and_restarts_when_access_changes(tool):
     from daecore.sync.consent import grant_install_sources
 
-    citing = _citing(tool, 25)
+    citing = _citing(tool, 65)
     first = _packet(tool, root='docs/guide.md', direction='in')
-    assert first['status'] == 'partial' and first['cursor']
+    assert first['complete'] is False and first['cursor']
     second = _packet(tool, root='docs/guide.md', direction='in', cursor=first['cursor'])
-    assert second['status'] == 'complete' and 'cursor' not in second
+    assert second['complete'] is True and 'cursor' not in second
     reached = [item['id'] for item in first['items'] + second['items']]
     assert set(reached) == {shown(GUIDE_ID), *map(shown, citing)} and len(reached) == len(set(reached))
     # The same cursor under other access starts over rather than guessing.
@@ -271,7 +276,7 @@ def test_a_walk_continues_by_cursor_and_restarts_when_access_changes(tool):
     assert refused['action'] == 'call explore_link again without a cursor'
 
 
-@pytest.mark.parametrize('groups', [3, 6], ids=['final-page', 'partial-page'])
+@pytest.mark.parametrize('groups', [7, 14], ids=['final-page', 'partial-page'])
 def test_a_refused_packet_does_not_consume_its_continuation(tool, monkeypatch, groups):
     from dataclasses import replace
 
@@ -293,12 +298,12 @@ def test_a_refused_packet_does_not_consume_its_continuation(tool, monkeypatch, g
         save_registry(replace(registry, workspaces=(replace(entry, disabled=True, display_name=name),)))
 
     def page(cursor=None):
-        return shown_packet(tool.explore(root=root, direction='out', depth=2, workspaces='current',
+        return shown_packet(tool.explore(root=root, direction='out', max_depth=2, workspaces='current',
                                          cursor=cursor))
 
     rename('disabled workspace')
     first = page()
-    assert first['ok'] and first['status'] == 'partial'
+    assert first['ok'] and first['complete'] is False
     # Workspace names have no length limit; this notice exceeds the packet
     # budget without changing the reader's access or the walk's request.
     rename('long workspace name ' * 2000)
@@ -306,11 +311,11 @@ def test_a_refused_packet_does_not_consume_its_continuation(tool, monkeypatch, g
     assert not refused['ok'] and refused['code'] == 'response_limit'
     rename('disabled workspace')
     last = page(first['cursor'])
-    assert last['ok'] and last['status'] == ('complete' if groups == 3 else 'partial')
+    assert last['ok'] and last['complete'] is (groups == 7)
     found = [item['id'] for item in first['items'] + last['items']]
     if last.get('cursor'):
         last = page(last['cursor'])
-        assert last['ok'] and last['status'] == 'complete'
+        assert last['ok'] and last['complete'] is True
         found.extend(item['id'] for item in last['items'])
     assert set(found) == set(map(shown, expected)) and len(found) == len(expected)
 
@@ -329,11 +334,11 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool):
     save_registry(replace(registry, workspaces=(
         entry, WorkspaceEntry('ws-inner', 'inner', entry.root_path + '/vendor/inner'),
     )))
-    _citing(tool, 25)
+    _citing(tool, 65)
 
     def continuation(change=None):
         first = _packet(tool, root='docs/guide.md', direction='in')
-        assert first['status'] == 'partial' and first['links_changed'] is False
+        assert first['complete'] is False and first.get('links_changed', False) is False
         if change is not None:
             path, target = change
             text = f'# Notes\n\nSee [the guide]({target}).\n'
@@ -345,7 +350,7 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool):
                 ))
                 conn.commit()
         page = _packet(tool, root='docs/guide.md', direction='in', cursor=first['cursor'])
-        return {key: page.get(key) for key in ('items', 'skipped', 'status', 'links_changed')}
+        return {key: page.get(key) for key in ('items', 'links', 'counts', 'levels', 'attention', 'skipped', 'complete', 'links_changed')}
 
     control = continuation()
     assert continuation(('vendor/inner/notes.md', '../../docs/guide.md')) == control
@@ -356,9 +361,9 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool):
 def test_a_saved_walk_with_unavailable_evidence_returns_a_restart_instruction(tool):
     from daecore.storage.index.document_writers import delete_document
 
-    _citing(tool, 25)
+    _citing(tool, 65)
     first = _packet(tool, root='docs/guide.md', direction='in')
-    assert first['status'] == 'partial' and first['cursor']
+    assert first['complete'] is False and first['cursor']
     with closing(connections.open_db(tool.base)) as conn:
         delete_document(conn, WS, 'docs/guide.md')
         conn.commit()
@@ -380,7 +385,7 @@ def test_link_pages_continue_after_native_sync_bookkeeping(tool, surface):
     )
     grant_install_sources([source])
     assert record_import_complete([source], imported_count=0)
-    citing = _citing(tool, 40)
+    citing = _citing(tool, 65 if surface == 'walk' else 40)
     if surface == 'walk':
         first = _packet(tool, root='docs/guide.md', direction='in')
         cursor = first['cursor']
@@ -398,7 +403,7 @@ def test_link_pages_continue_after_native_sync_bookkeeping(tool, surface):
                 break
             pages.append(_packet(tool, root='docs/guide.md', direction='in', cursor=pages[-1]['cursor']))
             assert pages[-1]['ok'], pages[-1]
-        assert pages[-1]['status'] == 'complete' and 'cursor' not in pages[-1]
+        assert pages[-1]['complete'] is True and 'cursor' not in pages[-1]
         reached = [row['id'] for page in pages for row in page['items']]
         assert set(reached) == {shown(GUIDE_ID), *map(shown, citing)} and len(reached) == len(set(reached))
     else:
@@ -429,8 +434,8 @@ def test_link_access_ignores_workspace_observations_but_tracks_roots(tool):
 @pytest.mark.parametrize(('arguments', 'code'), [
     ({'root': ''}, 'invalid_request'),
     ({'root': 'docs/guide.md', 'direction': 'sideways'}, 'invalid_request'),
-    ({'root': 'docs/guide.md', 'depth': 4}, 'invalid_request'),
-    ({'root': 'docs/missing.md'}, 'not_available'),
+    ({'root': 'docs/guide.md', 'max_depth': 4}, 'invalid_request'),
+    ({'root': 'docs/missing.md'}, 'not_indexed'),
     ({'root': 'docs/guide.md', 'cursor': 'not-a-cursor'}, 'invalid_cursor'),
 ])
 def test_each_refusal_names_its_reason(tool, arguments, code):
@@ -513,7 +518,7 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
     rows = {(row['kind'], row.get('item'), row.get('status'), row.get('reason')) for row in page['items']}
     assert ('cites', shown(INSTALL), 'current', None) in rows
     assert ('cites', shown(gone_id), 'gone', None) in rows
-    assert ('points_to', None, None, 'not available here') in rows
+    assert ('points_to', None, 'unresolved', 'not available here') in rows
     assert all(row['direction'] == 'out' for row in page['items'])
     assert sorted(row['edge_id'] for row in page['items'] if row['kind'] == 'cites') == sorted(
         shown(entry['edge_id']) for entry in stored.citations)
@@ -649,7 +654,7 @@ def test_a_walk_resolves_short_and_retired_ids_and_explains_ambiguous_roots(tool
     )
     historical = _packet(tool, root=retired.id[:20])
     assert historical['ok'] and historical['root'] == shown(retired.id)
-    assert historical['items'][0]['retired'] is True
+    assert historical['items'][0]['state'] == 'retired'
     # These two bodies share the first eight characters of their ids.
     first, second = (tool.store.remember(f'Memory prefix collision case {number}.').record.id for number in (28475, 32810))
     assert first[:12] == second[:12] and first != second
@@ -674,7 +679,7 @@ def test_file_names_starting_like_ids_remain_file_paths(tool, path):
         packet = _packet(tool, root=root)
         assert packet['ok'], packet
         assert packet['root'] == shown(target)
-        assert packet['items'][0]['file'] == path
+        assert packet['items'][0]['source_path'] == path
 
 
 def test_passage_ids_resolve_only_among_passages_a_reader_can_reach(tool):
@@ -711,9 +716,9 @@ def test_passage_ids_resolve_only_among_passages_a_reader_can_reach(tool):
 
 
 def test_a_walk_whose_links_changed_still_completes_and_says_so(tool):
-    _citing(tool, 25)
+    _citing(tool, 65)
     first = _packet(tool, root='docs/guide.md', direction='in')
-    assert first['status'] == 'partial' and not first['links_changed']
+    assert first['complete'] is False and not first.get('links_changed', False)
     record = tool.store.remember(
         'A later memory relies on the guide too.', corpus_resolver=_resolve,
         citations=(CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),),
@@ -722,21 +727,22 @@ def test_a_walk_whose_links_changed_still_completes_and_says_so(tool):
         index_projection.project_record(conn, tool.store.get(record.id), [0.25] * 3)
         conn.commit()
     last = _packet(tool, root='docs/guide.md', direction='in', cursor=first['cursor'])
-    assert (last['status'], last.get('cursor'), last['links_changed']) == ('complete', None, True)
+    assert (last['complete'], last.get('cursor'), last['links_changed']) == (True, None, True)
 
 
 def test_canonical_citation_changes_are_disclosed_before_projection_catches_up(tool):
-    _citing(tool, 25)
+    _citing(tool, 65)
     first = _packet(tool, root='docs/guide.md', direction='in')
-    assert first['status'] == 'partial' and not first['links_changed']
+    assert first['complete'] is False and not first.get('links_changed', False)
     tool.store.remember('A new unprojected citation of the guide.', corpus_resolver=_resolve,
                         citations=(CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),))
     last = _packet(tool, root='docs/guide.md', direction='in', cursor=first['cursor'])
-    assert last['status'] == 'complete' and last['links_changed'] is True
+    assert last['complete'] is True and last['links_changed'] is True
 
 
-def test_a_root_whose_outline_overflows_a_page_is_refused_before_a_walk_starts(tool):
-    """A file whose first 32 headings carry very long titles cannot fit one page with its outline."""
+def test_large_heading_paths_page_within_the_rendered_budget(tool):
+    from tests._helpers.replies import rendered
+
     path = 'docs/large.md'
     text = 'Opening words.\n\n' + ''.join(
         f'# Heading {heading}: ' + 'a very long descriptive title ' * 30 + '\n\nWords under it.\n\n'
@@ -748,13 +754,24 @@ def test_a_root_whose_outline_overflows_a_page_is_refused_before_a_walk_starts(t
             input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
         ))
         conn.commit()
-    for _attempt in range(2):
-        refused = _packet(tool, root=path, structure=True)
-        assert (refused['ok'], refused['code'], refused['action']) == (
-            False, 'root_too_large', 'start from a narrower heading, or explore without structure',
-        )
-    served = _packet(tool, root=path)
-    assert served['ok'] and served['items'][0]['id'] == shown(document_id(WS, path))
+    cursor, items, pages = None, [], []
+    for _ in range(8):
+        result = tool.explore(root=path, kinds=['contains'], direction='out', max_depth=1, workspaces='all', cursor=cursor)
+        packet = rendered(result)
+        assert not result.is_error, packet
+        assert len(result.content[0].text.encode('utf-8')) <= 24_000
+        assert not packet.get('skipped')
+        items.extend(packet.get('items', []))
+        pages.append(packet)
+        cursor = packet.get('cursor')
+        if cursor is None:
+            assert packet['complete'] is True
+            break
+    else:
+        pytest.fail('large heading paths never finished paging')
+    assert len(pages) > 1 and len(items) == len({item['id'] for item in items}) == 41
+    assert items[0]['id'] == shown(document_id(WS, path))
+    assert all('outline' not in item for item in items)
 
 
 def test_an_internal_failure_is_not_reported_as_the_callers_request(tool, monkeypatch):

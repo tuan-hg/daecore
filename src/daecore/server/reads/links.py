@@ -20,8 +20,8 @@ from daecore.server.notices import tool_notice
 from daecore.server.reads.link_graph import IndexGraph, restore_position
 from daecore.server.reads.link_walks import (
     ContinuationCache,
-    Link,
     SnapshotRetired,
+    Step,
     WalkPage,
     WalkRequest,
     read_instant,
@@ -209,7 +209,7 @@ def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, _S
         raise SnapshotRetired(str(exc)) from exc
 
 
-def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAccess) -> IndexGraph:
+def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAccess, *, reason_history=True) -> IndexGraph:
     from daecore.memory.policy import indexed_memory_selection
 
     return IndexGraph(
@@ -217,6 +217,7 @@ def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAcc
         memory_selection=(('SELECT NULL AS id WHERE 0', ()) if isinstance(snapshot, _NoMemory) else
                           indexed_memory_selection(dict(access.consent), current=True)),
         memory_available=not isinstance(snapshot, _NoMemory),
+        reason_history=reason_history,
     )
 
 
@@ -226,6 +227,7 @@ def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAcc
 def explore_page(
     request: WalkRequest, *, cursor: str | None, searcher, store, access: LinkAccess, cache: ContinuationCache,
     validate_page: Callable[[WalkPage], None] | None = None,
+    measure_page: Callable[[WalkPage], int] | None = None,
 ) -> WalkPage:
     """One page of a walk, each page read in its own pair of snapshots."""
 
@@ -236,7 +238,7 @@ def explore_page(
 
     return walk_page(
         request, cursor=cursor, open_graph=open_graph, epoch=access.epoch,
-        generation=index_generation(searcher), cache=cache, validate_page=validate_page,
+        generation=index_generation(searcher), cache=cache, validate_page=validate_page, measure_page=measure_page,
     )
 
 
@@ -272,8 +274,8 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
     for attempt in range(2):
         try:
             with link_snapshot(searcher, store, access) as (conn, snapshot):
-                request = WalkRequest(reference, workspaces=access.workspaces, history=history)
-                graph = _graph(conn, snapshot, request, access)
+                request = WalkRequest(reference, workspaces=access.workspaces)
+                graph = _graph(conn, snapshot, request, access, reason_history=history)
                 # Retired memory is a visible root as well.
                 exact = graph.resolve_reference(reference, memory_available=store is not None, current=False)
                 request_key = digest(['inspect_links', exact, list(access.workspaces), history])
@@ -318,8 +320,9 @@ def _link_rows(graph: IndexGraph, item: str, kind: str, index: int, resume: Any)
             raise RuntimeError(f'the link view made no progress listing {item}')
         examined += expanded.examined
         for step in expanded.steps:
-            for link in step.links:
-                row = _row(item, link, step.skipped)
+            if step.link is not None:
+                link = step.link
+                row = _row(item, step)
                 repair = graph.repair_for(link)
                 if repair is not None:
                     row['repair'] = repair
@@ -359,10 +362,10 @@ def _bounded_row(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _row(item: str, link: Link, skipped: str | None) -> dict[str, Any]:
-    outgoing = link.source == item
-    other = link.target if outgoing else link.source
-    row: dict[str, Any] = {'kind': link.kind, 'direction': 'out' if outgoing else 'in', 'item': other or None}
+def _row(item: str, step: Step) -> dict[str, Any]:
+    link = step.link
+    outgoing = step.side_from(item) == 'out'
+    row: dict[str, Any] = {'kind': link.kind, 'direction': step.side_from(item), 'item': step.followed_item(item) or None}
     for key in _ROW_DETAIL:
         value = link.detail.get(key)
         if value is not None:
@@ -374,7 +377,7 @@ def _row(item: str, link: Link, skipped: str | None) -> dict[str, Any]:
         # A citation of what the reader may not see reads as nothing more.
         row['status'] = 'unresolved'
         row['reason'] = 'not available here'
-    if skipped == 'pending':
+    if step.skipped == 'pending':
         row['pending'] = True
     return row
 

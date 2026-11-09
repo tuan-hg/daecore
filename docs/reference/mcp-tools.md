@@ -645,65 +645,65 @@ text, or retire instead.
 Description:
 
 ```text
-Walk the links around one known memory, passage or file to find related
-evidence: what it cites, what cites it, and other memories citing the same
-source, up to three hops, without ranking, a model or any write.
+Map links around one known memory, passage, file or heading, without
+ranking, a model or any write. Use to trace evidence, follow replacements,
+or find what relies on a file before editing it. Start from one useful
+item, not every recall result. inspect opens whole items; inspect with
+links=true lists individual citations and written links, including ones
+whose targets cannot be followed.
 
-Use when recall's `support` flag says cited evidence changed, when one
-returned item needs its evidence trail, or when the memories relying on a
-file or section matter, for example before changing it. Start from one
-item; explore another with a separate call only when it matters, never
-every recall result. Not a search. `inspect` reads one item in full, and
-inspect(id, links=true) lists its citations and written links, including
-unresolved ones a walk does not follow.
+Arguments: root (required) is one returned id, its unique prefix of at
+least eight characters after the underscore, or an indexed document path:
+absolute, workspace-relative, a unique suffix or filename, optionally
+path#heading. direction is out, in or both (default). max_depth is 1 to 3,
+default 2. kinds selects cites, points_to, mentions, replaces (the default
+four), contains or next. contains is parent-to-child document structure;
+next is earlier-to-later heading order. include accepts excerpts for
+longer content. workspaces is current (default), all or enabled workspace
+names. cursor continues a page with every other argument unchanged.
 
-Effective use: to find what relies on a file before editing it, use its
-path as `root` with direction `in`; to trace a memory's evidence,
-its id with `out` and depth 2; to follow a decision through its
-replacements, add history=true; to read a passage's whole section, add
-structure=true and inspect the `doc_` it reaches.
+Examples: a file root with direction=in finds references anywhere inside
+it; a memory root with direction=out traces its evidence; kinds=[replaces]
+follows correction history; kinds=[contains] navigates the outline.
+A heading or passage restricts written-link discovery to its own text.
 
-Arguments: `root` (required): one id a read tool returned (`mem_`, `imp_`,
-`corp_` or `doc_`; the short form or a unique prefix of at least 8
-characters after the underscore), or an indexed workspace-relative file
-path, optionally `path#heading`. `direction` (default `both`): `out`,
-`in` or `both`. `depth` (default 1): hops from the root, 1 to 3.
-`mentions` (default false): also follow file paths written in inline code
-and section references. `history` (default false): follow replacement links (`replaces`), including retained decisions
-whose successor routes are unavailable. Retired roots and targets are ordinary items. `structure` (default false): also follow child headings,
-the enclosing heading or file, and adjacent headings; from a passage, only
-the enclosing heading or file. `workspaces`
-(default `current`): whose documents count: `current`, `all` or a list of
-enabled workspace names. `cursor` (default none): the previous page's
-cursor, with every other argument unchanged.
+Reading the reply: items contain id, depth, recorded_at, time_basis and
+compact content; shortened marks a cut. Retired memories add state=retired
+and a proven current_id when one exists. lineage_members appears above
+one, annotations carries total only, and document items add source_path
+and section_path. Links are [from,kind,to], with an optional fourth object
+for quote, noncurrent citation status, moved_to or route=true. Their
+direction never reverses. A document-written link always names its file
+as writer. Naming an exact endpoint does not automatically add it to
+items or expand it; inspect opens that id. Each reached item and each
+link occurrence appears once across pages, with stable id spellings.
 
-Reading the reply: by default the walk follows deliberate links one hop
-both ways: citations, explicit links, and from a memory the other memories
-citing the same passage or section (`shared`). Each item appears once, on
-one shortest path, with a short `id`, `kind`, `depth`, `recorded_at` and
-`time_basis`, exact `content`
-(`shortened` when cut), `via` (the ids from the root) and `links` (the hop
-that reached it). A memory with notes carries `annotations`: their
-`total`, the dated notes shown in `items` and, while some are not shown,
-a `hint`; no `annotations` means no notes. A citation carries its
-`status` (`current`, `changed`, `gone` or `moved`) and `moved_to` when its file
-probably moved. Stale citations,
-mentions, links that do not resolve or await the index, and items too
-large for a page (`oversized`) are counted in `skipped`, not followed; outside files and web addresses are counted as `outside`. Unknown paths
-remain unresolved, with a notice when a completed file scan is unavailable.
-Incoming links come from current memories; retired targets remain reachable. A page holds at most 20
-items; `status` is `partial` with a `cursor`, `complete`, or
-`limit_reached` when the walk's allowance ran out. `links_changed` means
-links changed during the walk. A link is what an agent or a document
-wrote, never proof.
+levels counts reached items by depth; counts gives the root's links by
+kind and direction plus outside references. attention lists up to five
+observed problems on this page, worst first, and a repair only where one
+exists. attention_total appears when more problems have been observed.
+levels, counts and attention_total accumulate across pages and are exact
+only when complete=true. skipped counts selected occurrences that could
+not be followed, including unresolved, pending and oversized ones.
+Outside files and web addresses are references, not graph items. A
+missing completed file scan produces a notice, not a guessed answer.
 
-Refusals: an ambiguous root (`ambiguous_root`): name the file through one workspace or
-give a longer id. A root too large (`root_too_large`): start from a
-narrower heading, or explore without structure. An unknown root: start
-from an id a read tool returned or an indexed file path. A cursor that no
-longer fits (`cursor_stale`, `invalid_cursor`, `walk_expired`,
-`path_changed`): call again without it. `retrieval_changed` is `retryable`: retry
-shortly.
+Current items and the root expand every selected kind. Other retired
+items expand replacements only. Incoming sources must be current except
+for replacements. Items at max_depth are shown but not expanded; links
+among those leaves are not sought. A changed, gone or moved citation can
+still link to a visible held target and also appear in attention. A page
+holds at most 60 items. complete=false has a cursor to continue, or a
+reason such as limit_reached. links_changed means pages read changed
+links; completion then describes the links observed during this walk.
+A link records a written reference or structural relationship, never proof.
+
+Refusals: not_indexed means no indexed document matches the path in the
+selected workspaces; browse with named_file finds memories naming it.
+For ambiguous_root, narrow the workspace or give a longer path or id.
+For an unavailable root, use an id a read tool returned. Restart without
+the cursor after cursor_stale, invalid_cursor, walk_expired or path_changed.
+retrieval_changed and read_incomplete are retryable.
 ```
 
 <details>
@@ -717,11 +717,6 @@ shortly.
       "description": "The `cursor` the previous page returned, with every other argument unchanged. Omit to start.",
       "type": "string"
     },
-    "depth": {
-      "default": 1,
-      "description": "Hops from the root, 1 (default) to 3; more hops also follow the links of the items reached.",
-      "type": "integer"
-    },
     "direction": {
       "default": "both",
       "description": "`both` (default), `out` or `in`.",
@@ -732,24 +727,37 @@ shortly.
       ],
       "type": "string"
     },
-    "history": {
-      "default": false,
-      "description": "Follow replacement links (`replaces`), from newer to older memory. Retired roots and targets are visible without this option.",
-      "type": "boolean"
+    "include": {
+      "description": "Use excerpts for longer item text; inspect reads whole items.",
+      "items": {
+        "const": "excerpts",
+        "type": "string"
+      },
+      "type": "array"
     },
-    "mentions": {
-      "default": false,
-      "description": "Also follow resolvable id mentions, file paths written in inline code and section references.",
-      "type": "boolean"
+    "kinds": {
+      "description": "Kinds to follow: cites, points_to, mentions, replaces (all four by default), contains and next. contains and next navigate document structure and must be requested.",
+      "items": {
+        "enum": [
+          "cites",
+          "points_to",
+          "mentions",
+          "replaces",
+          "contains",
+          "next"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "max_depth": {
+      "default": 2,
+      "description": "Traversal depth, 1 to 3; default 2. Items at the limit are shown, not expanded.",
+      "type": "integer"
     },
     "root": {
-      "description": "Exactly one starting item: an id a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`; the short form shown or any unique prefix of at least 8 characters after the underscore), or an indexed workspace-relative file path, optionally `path#heading`.",
+      "description": "Exactly one starting item: an id a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`; the short form shown or any unique prefix of at least 8 characters after the underscore), or an indexed file path (absolute, workspace-relative, unique suffix or filename), optionally `path#heading`.",
       "type": "string"
-    },
-    "structure": {
-      "default": false,
-      "description": "Follow parent-to-child `contains` and earlier-to-later `next` links in the selected direction, with bounded outlines. A passage has only an incoming link from its enclosing heading or file.",
-      "type": "boolean"
     },
     "workspaces": {
       "anyOf": [

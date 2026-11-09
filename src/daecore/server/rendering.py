@@ -30,7 +30,7 @@ _SOURCE_PREFIXES = ('corp_', 'doc_')
 # Views that preview note text in the space a reply has left, from notes their
 # packets dated. Recent context shows a noted entry's newest note as its
 # content; the lists that point at inspection show only the count.
-NOTE_PREVIEW_TOOLS = frozenset({'recall', 'browse', 'explore_link'})
+NOTE_PREVIEW_TOOLS = frozenset({'recall', 'browse'})
 
 @dataclass(frozen=True)
 class ReplyView:
@@ -53,6 +53,9 @@ class ReplyView:
     calendar: Any = None
     features: AgentFeatures | None = None
     publication_ticket: bool | None = None
+    # A walk keeps names stable across pages. Candidate fitting extends its
+    # own copy before the page and its continuation are accepted together.
+    reference_aliases: dict[str, str] | None = None
 
 
 _PLAIN = ReplyView()

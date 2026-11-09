@@ -31,7 +31,7 @@ WS = 'ws-a'
 ROOTS = {WS: 'C:/work/a'}
 HUB = '# Hub\n\nEverything links here.\n'
 FILES = 500
-REQUEST = WalkRequest(document_id(WS, 'hub.md'), direction='in', workspaces=(WS,))
+REQUEST = WalkRequest(document_id(WS, 'hub.md'), direction='in', max_depth=1, workspaces=(WS,))
 
 
 def _document(path, text):

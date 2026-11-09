@@ -9,6 +9,7 @@ from typing import Any
 
 from daecore.classifier.facets import CLASSIFIER_LABELS
 from daecore.classifier.labels import label_expressions, scored_sql, strong_facet_sql
+from daecore.link_contract import CITATION_STATUSES, DEFAULT_LINK_KINDS, LINK_DIRECTIONS
 from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.memory.records.authoring import model_key, model_key_sql
 from daecore.storage.index.text_match import CompiledQuery, QueryError, QueryLimits, compile_query
@@ -354,11 +355,7 @@ def plain_filter(value):
     return value
 
 
-LINK_KINDS = ('cites', 'points_to', 'mentions', 'replaces', 'any')
-
-LINK_DIRECTIONS = ('out', 'in', 'both')
-
-CITATION_STATUSES = ('current', 'changed', 'gone', 'moved', 'pending', 'unresolved')
+LINK_KINDS = (*DEFAULT_LINK_KINDS, 'any')
 
 _LINK_KEYS = frozenset({'kind', 'direction', 'status', 'absent'})
 

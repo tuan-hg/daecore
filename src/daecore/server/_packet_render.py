@@ -35,7 +35,7 @@ def _canonical_reference():
     return re.compile(rf'(?:{kinds})_[0-9a-f]{{{CANONICAL_BODY_LENGTH}}}')
 
 
-def shortened_references(packet: dict) -> dict:
+def shortened_references(packet: dict, aliases: dict[str, str] | None = None) -> dict:
     """``packet`` with its navigation references shortened for the caller.
 
     References are 16 hexadecimal characters after the namespace, lengthened
@@ -47,6 +47,11 @@ def shortened_references(packet: dict) -> dict:
 
     pattern = _canonical_reference()
     found: set[str] = set()
+
+    def link_tuple(value, field):
+        return (field == 'links' and len(value) in (3, 4)
+                and isinstance(value[0], str) and isinstance(value[2], str)
+                and pattern.fullmatch(value[0]) and pattern.fullmatch(value[2]))
 
     def collect(value, field=None):
         if field in RETAINED_FIELDS:
@@ -60,14 +65,26 @@ def shortened_references(packet: dict) -> dict:
                     found.add(key)
                 collect(child, key)
         elif isinstance(value, list | tuple):
+            if link_tuple(value, field):
+                collect(value[0], 'from')
+                collect(value[2], 'to')
+                if len(value) == 4:
+                    collect(value[3])
+                return
             for child in value:
                 collect(child, field)
 
     collect(packet)
     if not found:
         return packet
-    ordered = sorted(found)
-    short = dict(zip(ordered, abbreviate_many(ordered, minimum=DISPLAY_BODY_LENGTH), strict=True))
+    ordered = sorted(found | set(aliases or ()))
+    proposed = dict(zip(ordered, abbreviate_many(ordered, minimum=DISPLAY_BODY_LENGTH), strict=True))
+    if aliases is None:
+        short = proposed
+    else:
+        for identity in found - aliases.keys():
+            aliases[identity] = proposed[identity]
+        short = aliases
 
     def rewrite(value, field=None):
         if field in RETAINED_FIELDS:
@@ -78,7 +95,12 @@ def shortened_references(packet: dict) -> dict:
             return {short.get(key, key) if field in _REFERENCE_KEYED_FIELDS else key: rewrite(child, key)
                     for key, child in value.items()}
         if isinstance(value, list | tuple):
-            return [rewrite(child, field) for child in value]
+            if link_tuple(value, field):
+                rewritten = [rewrite(value[0], 'from'), value[1], rewrite(value[2], 'to'),
+                             *([rewrite(value[3])] if len(value) == 4 else [])]
+            else:
+                rewritten = [rewrite(child, field) for child in value]
+            return tuple(rewritten) if isinstance(value, tuple) else rewritten
         return value
 
     return rewrite(packet)
@@ -95,7 +117,7 @@ def reply_body(packet: dict, view: ReplyView | None = None, *, fields: tuple[str
     units = detail_units(packet, view, body) if automatic else []
     if units:
         body = admit_details(body, units, fits=_DetailBudget(packet, view).fits)
-    body = shortened_references(body)
+    body = shortened_references(body, view.reference_aliases)
     if fields is not None:
         body = {key: body[key] for key in fields if key in body}
     return json.dumps(public_names(body, packet['tool']), ensure_ascii=False, separators=(',', ':'), allow_nan=False)
@@ -117,7 +139,7 @@ class _DetailBudget:
         from daecore.server.reply_contracts import public_names
 
         note_disclosure(candidate, self.packet)
-        measured = public_names(shortened_references({**candidate, 'duration_ms': 0}), self.packet['tool'])
+        measured = public_names(shortened_references({**candidate, 'duration_ms': 0}, self.view.reference_aliases), self.packet['tool'])
         text = json.dumps(measured, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
         size = (_text_result_overhead(self.packet['ok'], publication=bool(self.view.publication_ticket)) +
                 len(json.dumps(text, ensure_ascii=False).encode('utf-8'))

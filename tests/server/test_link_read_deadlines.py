@@ -21,7 +21,7 @@ def test_a_native_sql_stop_keeps_the_accepted_root_and_resumable_page(served, mo
     target = _remember(served, 'The target evidence.')
     source = _remember(served, 'The source cites its evidence.', target)
     tool = served.tools['explore_link']
-    arguments = {'root': source, 'direction': 'out', 'depth': 1, 'workspaces': 'all'}
+    arguments = {'root': source, 'direction': 'out', 'max_depth': 1, 'workspaces': 'all'}
     warm = rendered(tool(**arguments))
     assert {item['id'] for item in warm['items']} == {shown(source), shown(target)}
     searcher = get_context().searcher(allow_build=False)
@@ -42,11 +42,11 @@ def test_a_native_sql_stop_keeps_the_accepted_root_and_resumable_page(served, mo
     assert time.perf_counter() - started < 4.0
     first = rendered(stopped)
     assert not stopped.is_error, first
-    assert first['status'] == 'partial' and first.get('cursor')
+    assert first['complete'] is False and first.get('cursor')
     assert [item['id'] for item in first['items']] == [shown(source)]
     # The same serving worker/pool can finish the retained frontier; no late
     # timeout watchdog is needed to terminate unfinished native work.
     second = rendered(tool(**arguments, cursor=first['cursor']))
-    assert second['status'] == 'complete'
+    assert second['complete'] is True
     assert [item['id'] for item in second['items']] == [shown(target)]
     assert interrupted == [True] and exits == []

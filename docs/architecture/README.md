@@ -35,6 +35,12 @@ connected to the implementation without making every internal helper a public
 tool. Use the generated [MCP reference](../reference/mcp-tools.md) for arguments and
 responses, and the [CLI reference](../reference/cli.md) for command syntax.
 
+The dependency-free `link_contract` module owns link kinds, directions and
+citation-condition names shared by filters and tools. Graph links retain their
+writer and target identities; traversal steps separately describe the direction
+and item followed from a selected file, heading, passage or memory. Map walks,
+root counts and detailed inspection consume that same traversal context.
+
 ## A shared serving lifetime
 
 One serving context owns the searcher, model resources, memory store, file

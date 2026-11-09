@@ -71,13 +71,14 @@ def event_chain(served):
         shown(correction['correction_id']) for correction in corrections
     }
     assert all(served.store.get(record_id).superseded_by is None for record_id in ids)
+    assert set(served.store.database.replacement_component(ids[0])) == set(ids)
     return ids
 
 
 @pytest.mark.parametrize('root_index,direction', [(0, 'in'), (2, 'out')])
 def test_a_walk_reaches_the_event_only_chain_from_either_end(served, event_chain, root_index, direction):
     packet = read(served, 'explore_link', root=event_chain[root_index], direction=direction,
-                  depth=3, history=True, workspaces='all')
+                  max_depth=3, workspaces='all')
     assert {item['id'] for item in packet['items']} == {shown(record_id) for record_id in event_chain}
     inspected = read(served, 'inspect', id=event_chain[0])
     assert inspected['correction']['replaced_by'] == shown(event_chain[1])
@@ -100,7 +101,9 @@ def test_a_held_merge_winner_does_not_connect_its_other_members(served):
         expected_revisions=reviewed_revisions(served.store, [first, second, winner]),
     ), replacement=Replacement(served.store.get(winner)))
     hold(served, winner)
-    packet = read(served, 'explore_link', root=first, history=True, depth=3, workspaces='all')
+    assert served.store.database.replacement_component(first) == (first,)
+    assert served.store.database.replacement_component(second) == (second,)
+    packet = read(served, 'explore_link', root=first, max_depth=3, workspaces='all')
     assert {item['id'] for item in packet['items']} == {shown(first)}
     assert packet['items'][0].get('lineage_members', 1) == 1
     assert shown(winner) not in str(packet)
@@ -174,7 +177,7 @@ def test_a_retired_mention_remains_reachable_without_the_history_flag(served):
     target = _remember(served, 'The historical account.')
     source = _remember(served, f'This wording discusses {target}.')
     correct(served, target)
-    packet = read(served, 'explore_link', root=source, mentions=True, direction='out', workspaces='all')
+    packet = read(served, 'explore_link', root=source, direction='out', workspaces='all')
     assert {item['id'] for item in packet['items']} == {shown(source), shown(target)}
 
 
@@ -184,7 +187,7 @@ def test_a_retired_root_reads_its_own_written_links_without_index_projection(ser
     with closing(connections.open_db(served.base)) as conn:
         index_projection.remove_record(conn, source)
         conn.commit()
-    packet = read(served, 'explore_link', root=source, history=True, depth=1,
+    packet = read(served, 'explore_link', root=source, max_depth=1,
                   direction='out', workspaces='all')
     assert {item['id'] for item in packet['items']} == {shown(source), shown(document_id(WS, 'docs/guide.md'))}
 
@@ -222,24 +225,22 @@ def test_a_completed_walk_keeps_links_between_items_it_already_reached(served):
             _write(conn, WS, path, body)
         conn.commit()
     a, b, c = [shown(document_id(WS, path)) for path in paths]
-    packet = read(served, 'explore_link', root=paths[0], direction='out', depth=2, workspaces='all')
+    packet = read(served, 'explore_link', root=paths[0], direction='out', max_depth=2, workspaces='all')
     assert {item['id'] for item in packet['items']} == {a, b, c}
-    links = Counter((edge['from'], edge['kind'], edge['to'])
-                    for item in packet['items'] for edge in item.get('links', []))
+    links = Counter(tuple(edge[:3]) for edge in packet['links'])
     assert links == Counter({(a, 'points_to', b): 1, (a, 'points_to', c): 1,
                              (b, 'points_to', c): 1, (c, 'points_to', a): 1})
 
 
 def test_two_owners_linking_to_one_target_keep_both_relationships(served):
     source = _remember(served, 'Body: [guide](docs/guide.md).')
-    note = annotate_record(served.store, source, content='Note: [guide](docs/guide.md).',
-                           expected_revisions=reviewed_revisions(served.store, source))
+    annotate_record(served.store, source, content='Note: [guide](docs/guide.md).',
+                    expected_revisions=reviewed_revisions(served.store, source))
     _project(served, source)
-    packet = read(served, 'explore_link', root=source, depth=1, direction='out', workspaces='all')
-    links = Counter((edge['from'], edge['kind'], edge['to'], edge['owner'])
-                    for item in packet['items'] for edge in item.get('links', []))
-    assert links == Counter({(shown(source), 'points_to', shown(document_id(WS, 'docs/guide.md')), owner): 1
-                             for owner in ('body', note['note_id'])})
+    packet = read(served, 'explore_link', root=source, max_depth=1, direction='out', workspaces='all')
+    links = Counter(tuple(edge[:3]) for edge in packet['links'])
+    assert links == Counter({(shown(source), 'points_to', shown(document_id(WS, 'docs/guide.md'))): 2})
+    assert packet['counts'] == {'points_to': {'out': 2}}
 
 
 def test_a_citation_outside_the_selected_workspace_is_unresolved_in_browse_support(served):
@@ -263,9 +264,9 @@ def test_fresh_walk_judgments_do_not_relabel_an_unjudged_cached_citation(served)
     ).record.id
     before = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
     assert before['links']['citations']['pending'] == 1
-    walked = read(served, 'explore_link', root=source, depth=1, direction='out', workspaces='all')
-    citations = [edge for item in walked['items'] for edge in item.get('links', []) if edge['kind'] == 'cites']
-    assert len(citations) == 1 and citations[0]['status'] == 'current'
+    walked = read(served, 'explore_link', root=source, max_depth=1, direction='out', workspaces='all')
+    citations = [edge for edge in walked['links'] if edge[1] == 'cites']
+    assert len(citations) == 1 and (len(citations[0]) == 3 or 'status' not in citations[0][3])
     after = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
     assert after['links']['citations'] == before['links']['citations']
 

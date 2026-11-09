@@ -46,7 +46,11 @@ def test_reused_winner_keeps_the_same_correction_after_later_activity(served):
                     expected_revisions=reviewed_revisions(store, winner_id))
     summaries = []
     for name, item in _views(tools, winner_id):
-        assert item['current'] is True, name
+        if name == 'explore_link':
+            assert item.get('state', 'current') == 'current' and item['lineage_members'] == 2
+            assert 'correction' not in item and item['annotations'] == {'total': 1}
+            continue
+        assert item['state'] == 'current', name
         summary = item['correction']
         assert summary['resolution'] == 'current' and summary['scope'] == 'direct', name
         assert summary['events'][0]['correction_id'] == shown(correction['correction_id']), name
@@ -68,7 +72,10 @@ def test_every_read_says_when_a_chain_goes_further_back(served):
             expected_revisions=reviewed_revisions(store, target, winner=store.get(winner)),
         ), replacement=Replacement(store.get(winner)))
     for name, item in _views(tools, last):
-        assert item['correction']['older_history'] is True, name
+        if name == 'explore_link':
+            assert item['lineage_members'] == 3 and 'correction' not in item
+        else:
+            assert item['correction']['older_history'] is True, name
 
 
 def test_known_source_problem_has_the_same_body_repair_handle_everywhere(served):
@@ -78,11 +85,16 @@ def test_known_source_problem_has_the_same_body_repair_handle_everywhere(served)
     _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
     supports = []
     for name, item in _views(tools, memory_id):
+        if name == 'explore_link':
+            assert 'support' not in item
+            continue
         assert item['support']['status'] == 'gone', name
         assert item['support']['tool'] == 'update_citations', name
         assert item['support']['memory_revision'] == item['memory_revision'], name
         supports.append(item['support'])
     assert all(value == supports[0] for value in supports)
+    walked = rendered(tools['explore_link'](root=memory_id, workspaces='all'))
+    assert [problem['repair'] for problem in walked['attention'] if problem['from'] == shown(memory_id)] == [supports[0]]
 
 
 def test_exact_memory_keeps_its_text_when_support_index_is_unavailable(served, monkeypatch):

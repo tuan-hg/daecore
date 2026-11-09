@@ -2,7 +2,6 @@
 from collections.abc import Callable
 
 from daecore.documents.excerpts import bounded_prefix
-from daecore.memory.read_facts import show_note_times
 from daecore.server.notices import tool_notice, tool_notices
 from daecore.server.reads.pagination import group_cursor
 from daecore.server.rendering import ReplyView
@@ -177,7 +176,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
 
 def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
                    retryable: bool = False, action: str | None = None, notices=(),
-                   first_page: bool = False, view: ReplyView | None = None) -> ExplorePacket:
+                   first_page: bool = False, view: ReplyView | None = None, enforce_size: bool = True) -> ExplorePacket:
     """One walk page, or the refusal that replaced it.
 
     A complete first page that reached nothing beyond its root says so in
@@ -186,23 +185,24 @@ def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = 
     if page is None:
         return envelope('explore_link', outcome=failure_outcome(code), ok=False, code=code, error=error,
                         retryable=retryable, action=action, duration_ms=duration_ms)
-    calendar = (view.calendar if view is not None else None) or UTC_CALENDAR
     packet = {
         **envelope('explore_link', outcome='served', duration_ms=duration_ms),
-        'root': page['root'], 'items': [show_note_times(item, calendar) for item in page['items']],
+        'root': page['root'], 'items': page['items'], 'links': page['links'],
+        'levels': page['levels'], 'counts': page['counts'], 'complete': page['complete'],
         **({'skipped': dict(page['skipped'])} if page['skipped'] else {}),
-        'status': page['status'],
         **({'cursor': page['cursor']} if page['cursor'] is not None else {}),
-        'links_changed': page['links_changed'],
+        **({'links_changed': True} if page['links_changed'] else {}),
+        **({'reason': page['reason']} if page.get('reason') else {}),
+        **({'attention': page['attention']} if page['attention'] else {}),
+        **({'attention_total': page['attention_total']} if page['attention_total'] > len(page['attention']) else {}),
     }
-    if (first_page and page['status'] == 'complete'
-            and not any(item.get('depth', 0) > 0 for item in page['items'])):
+    if first_page and page['complete'] and not page['links']:
         packet['outcome'] = 'empty'
         packet['note'] = ('No links were followed from this item'
                           + ('; `skipped` counts the links left out.' if page['skipped'] else '.'))
     if notices:
         packet['notices'] = [dict(notice) for notice in notices]
-    if not _metadata_packet_fits(packet, limits.EXPLORE_PACKET_BUDGET_BYTES, view):
+    if enforce_size and not _metadata_packet_fits(packet, limits.EXPLORE_PACKET_BUDGET_BYTES, view):
         return {
             **envelope('explore_link', outcome='refused', ok=False, code='response_limit',
                        error='The walk page exceeds its response budget.', duration_ms=duration_ms),

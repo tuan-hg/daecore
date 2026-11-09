@@ -70,6 +70,14 @@ def _rows(conn, table: str, doc_id: str) -> int:
     ).fetchone()[0]
 
 
+@pytest.mark.parametrize(('maximum', 'expected'), [(5, 'First'), (10, 'First\n\nSec'), (40, 'First\n\nSecond é🙂')])
+def test_record_opening_uses_retained_parser_order_without_search_passages(conn, maximum, expected):
+    document = replace(_document(None, path='events.jsonl'), record_units=('First', 'Second é🙂'))
+    _write(conn, document)
+    doc_id = identity.document_id('ws-a', 'events.jsonl')
+    assert documents.read_record_opening(conn, doc_id, maximum=maximum) == expected
+
+
 def test_document_date_stays_bound_to_the_input_revision(conn, monkeypatch):
     from datetime import UTC, datetime
 

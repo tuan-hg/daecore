@@ -12,7 +12,7 @@ from typing import Any
 
 from daecore.documents.locators import locate_citation, passage_span
 from daecore.documents.outline import OutlineEntry
-from daecore.documents.resolution import VisibleDocument, resolve_fragment
+from daecore.documents.resolution import VisibleDocument, fold_path, resolve_fragment
 from daecore.evidence_dates import ContentDate, source_date
 from daecore.memory.policy import record_is_consented
 from daecore.memory.records.schema import MemoryRecord
@@ -40,6 +40,7 @@ class WalkDocument:
     visible: VisibleDocument
     entry: OutlineEntry | None
     dates: ContentDate
+    revision: str
     span: tuple[int, int] | None = None
 
     def holds(self, start: int) -> bool:
@@ -135,14 +136,14 @@ class WalkItems:
         ).fetchone()
         file_id, ordinal = (str(row[0]), int(row[1])) if row is not None else (item, 0)
         placed = self.conn.execute(
-            'SELECT workspace_id, source_path, recorded_at, time_basis FROM documents WHERE id = ?', (file_id,),
+            'SELECT workspace_id, source_path, recorded_at, time_basis, input_sha256_bytes FROM documents WHERE id = ?', (file_id,),
         ).fetchone()
         visible = self.view.document(str(placed[0]), str(placed[1])) if placed is not None else None
         if visible is None or visible.id != file_id:
             return None
         heading = self.view.outline_entry(visible, ordinal) if ordinal else None
         entry = heading[0] if heading is not None else None
-        return WalkDocument(item, visible, entry, {'recorded_at': placed[2], 'time_basis': placed[3]})
+        return WalkDocument(item, visible, entry, {'recorded_at': placed[2], 'time_basis': placed[3]}, bytes(placed[4]).hex())
 
     def text(self, file_id: str) -> StoredDocument | None:
         if file_id not in self._stored:
@@ -281,18 +282,34 @@ class WalkItems:
         return visible.id
 
     def _path(self, spec: str) -> str:
-        """A workspace-relative path with an optional ``#heading`` anchor."""
+        """Exact path, unique suffix, then unique filename in selected roots."""
+        import posixpath
+
         path, _, anchor = spec.partition('#')
-        found = [
-            document for document in (self.view.document(workspace, path) for workspace in self.request.workspaces)
-            if document is not None
-        ]
+        path = posixpath.normpath(path.replace('\\', '/'))
+        workspaces = self.request.workspaces
+        absolute = path.startswith('/') or len(path) >= 3 and path[1:3] == ':/'
+        if absolute:
+            located = self.view.locate(None, path)
+            if located is None:
+                raise WalkRootError('not_indexed', 'No indexed document matches this path in the selected workspaces.')
+            workspace, path = located
+            workspaces = (workspace,)
+        found = []
+        for kind, value, folded in (('path', path, False), ('path', fold_path(path), True),
+                                     ('suffix', fold_path(path), True),
+                                     ('any_file', fold_path(posixpath.basename(path)), True)):
+            found = [document for workspace in workspaces
+                     for document in self.view.find_documents(workspace, '', kind, (value,), case_insensitive=folded)]
+            if found:
+                break
         if not found:
-            raise WalkRootError('not_available', 'root names no indexed file of the selected workspaces')
+            raise WalkRootError('not_indexed', 'No indexed document matches this path in the selected workspaces.')
         if len(found) > 1:
             raise WalkRootError(
                 'ambiguous_root',
-                'root names a file in several workspaces: ' + ', '.join(document.id for document in found),
+                'root matches several paths: ' + ', '.join(document.path for document in found[:3])
+                + '; select one workspace or give a longer path',
             )
         if not anchor:
             return found[0].id

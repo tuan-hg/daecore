@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any, Literal, NotRequired, TypedDict
 
+from daecore.link_contract import SUPPORT_PRIORITY
 from daecore.memory.correction_state import resolve_successor
 from daecore.memory.records.annotations import (
     NoteDisclosure,
@@ -134,7 +135,7 @@ def replacement_link(row):
     A surviving route is used only when the original winner is unavailable;
     it never acquires the missing correction's meaning or changes current_id.
     """
-    winner = row['replacement'] or row['current_replacement']
+    winner = row['link_winner']
     if winner is None:
         return None
     detail = ({'correction': row['operation'], 'correction_id': row['correction_id']}
@@ -152,10 +153,25 @@ class MemoryRead:
         self.names = names
         self._records = {}
         self._reason_facts = {}
+        self._successors = {}
+        self._lineage_sizes = {}
+
+    def successor(self, record):
+        """The existing exact successor proof, reused within this snapshot."""
+        if record.id not in self._successors:
+            self._successors[record.id] = resolve_successor(record, self.record, max_hops=SUCCESSOR_HOPS)
+        return self._successors[record.id]
+
+    def lineage_members(self, record_id: str) -> int:
+        """Count each visible replacement component once for this reader."""
+        if record_id not in self._lineage_sizes:
+            members = self.reader.replacement_component(record_id)
+            self._lineage_sizes.update(dict.fromkeys(members, len(members)))
+        return self._lineage_sizes[record_id]
 
     def _reason_evidence(self, row):
         """Historical reason support is distinct from editable body citations."""
-        from daecore.memory.citation_upkeep import SUPPORT_PRIORITY, citation_states
+        from daecore.memory.citation_upkeep import citation_states
 
         identity = row['correction_id']
         if identity not in self._reason_facts:
@@ -250,7 +266,7 @@ class MemoryRead:
 
     def _summary(self, record, rows) -> CorrectionSummary | None:
         selected = rows.rows[:SUMMARY_RELATIONSHIPS]
-        resolution = resolve_successor(record, self.record, max_hops=SUCCESSOR_HOPS)
+        resolution = self.successor(record)
         if not rows.total and record.is_current:
             # Privacy removal can leave winner-side provenance after every
             # predecessor event has gone. It proves a correction, not a list

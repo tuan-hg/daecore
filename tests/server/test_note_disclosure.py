@@ -34,6 +34,9 @@ def test_every_view_counts_a_memorys_notes_and_no_count_means_none(served):
             continue
         block = item['annotations']
         assert block['total'] == 3, (name, item)
+        if name == 'explore_link':
+            assert block == {'total': 3}
+            continue
         shown = [note['content'] for note in block['items']]
         if name == 'recent_context':
             # Its content is the newest note; the count says two more exist.

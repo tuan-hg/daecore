@@ -258,6 +258,22 @@ def test_wide_merge_relationships_are_exact_and_pageable_without_bodies(store):
         for target in targets:
             own = read.facts(reader.observe_record(target.id))['correction']
             assert own['replaced_by'] == own['current_id'] == winner.id
+        steps = 0
+
+        def tick():
+            nonlocal steps
+            steps += 1
+
+        conn = reader._connection()
+        conn.set_progress_handler(tick, 1)
+        try:
+            assert read.lineage_members(winner.id) == 42
+            first_count = steps
+            assert first_count > 0
+            assert all(read.lineage_members(target.id) == 42 for target in targets)
+            assert steps == first_count  # The component is shared by every item on this page.
+        finally:
+            conn.set_progress_handler(None, 0)
 
 
 def test_erased_intermediate_keeps_the_surviving_route_separate_from_the_old_decision(store):

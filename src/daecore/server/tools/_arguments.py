@@ -20,6 +20,9 @@ from typing import Annotated, Literal, NotRequired, TypedDict, get_args
 from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, with_config
 
 from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
+from daecore.link_contract import DEFAULT_LINK_KINDS
+from daecore.link_contract import CitationStatus as CitationStatus
+from daecore.link_contract import LinkDirection as LinkDirection
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 from daecore.server import reply_contracts
 from daecore.server.reply_contracts import BrowseSection
@@ -38,9 +41,7 @@ Lifecycle = Literal['active', 'dormant']
 Tier = Literal['short', 'long']
 MatchMode = Literal['all', 'any', 'phrase']
 ContributionAction = Literal['created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'corrected', 'reverted', 'cited']
-LinkKind = Literal['cites', 'points_to', 'mentions', 'replaces', 'any']
-LinkDirection = Literal['out', 'in', 'both']
-CitationStatus = Literal['current', 'changed', 'gone', 'moved', 'pending', 'unresolved']
+LinkKind = Literal[*DEFAULT_LINK_KINDS, 'any']
 Order = Literal['newest_first', 'oldest_first']
 GroupDimension = Literal[
     'id_prefix', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',

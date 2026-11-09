@@ -69,6 +69,11 @@ def active_annotations(record: Any) -> list[dict[str, Any]]:
     return deepcopy((record.metadata or {}).get(ANNOTATIONS_KEY) or [])
 
 
+def annotation_count(record: Any) -> int:
+    """Count active notes without copying their bodies or author metadata."""
+    return len((record.metadata or {}).get(ANNOTATIONS_KEY) or ())
+
+
 def annotation_previews(record: Any) -> list[dict[str, Any]]:
     """Copy only the scalar fields recall needs."""
     return [{key: note[key] for key in ('content', 'note_id', 'at')}

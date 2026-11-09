@@ -3,10 +3,10 @@
 A walk starts from one root and follows links outgoing, incoming or both, to
 the requested depth. Each page reads what is committed when it runs, through a
 graph opened for that page alone; no read transaction is held between pages.
-An item appears at most once per walk, reached by one shortest path: items of
-one depth are expanded in the order of their ids, so a tie goes to the lower
-id. A walk presents one discovery path to each item; it does not claim to list
-every relationship among the items it returns.
+An item appears once at its earliest discovery depth. Items of one depth
+expand in id order. Every selected occurrence on an expanded item is emitted
+once, including links to already reached items. A scoped file or heading read
+can name exact endpoints without adding them to the traversal.
 
 The walk's state -- the expansions still pending and every item reached --
 stays in a continuation cache owned by the serving process; the cursor names
@@ -34,6 +34,15 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Literal, Protocol
 
 from daecore import read_posture
+from daecore.link_contract import (
+    DEFAULT_LINK_KINDS,
+    LINK_DIRECTIONS,
+    LINK_KINDS,
+    SUPPORT_PRIORITY,
+    LinkDirection,
+    LinkKind,
+    LinkSide,
+)
 from daecore.request_deadline import (
     ReadBudgetExceeded,
     check_read_budget,
@@ -44,7 +53,7 @@ from daecore.server.reads.pagination import PageError, decode_cursor, digest, en
 
 DEPTH_MAX = 3
 CURSOR_KIND = 'explore_link'
-Direction = Literal['out', 'in', 'both']
+Direction = LinkDirection
 Status = Literal['partial', 'complete', 'limit_reached']
 
 
@@ -52,10 +61,10 @@ Status = Literal['partial', 'complete', 'limit_reached']
 class PageLimits:
     """What one page may hold and spend."""
 
-    items: int = 20
-    links: int = 64
-    # Rendered UTF-8 bytes of the page's items, the array's brackets and commas included.
-    item_bytes: int = 24_000
+    items: int = 60
+    links: int = 256
+    # Every rendered field, including metadata, links and the continuation.
+    bytes: int = 24_000
     visited: int = 128
     examined: int = 512
 
@@ -78,25 +87,29 @@ class WalkRequest:
 
     root: str
     direction: Direction = 'both'
-    depth: int = 1
-    mentions: bool = False
-    history: bool = False
-    structure: bool = False
+    max_depth: int = 2
+    kinds: tuple[LinkKind, ...] = DEFAULT_LINK_KINDS
+    include: tuple[str, ...] = ()
     workspaces: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.root, str) or not self.root.strip():
             raise ValueError('a walk starts from one id or workspace path')
-        if self.direction not in ('out', 'in', 'both'):
+        if self.direction not in LINK_DIRECTIONS:
             raise ValueError('direction must be out, in or both')
-        if type(self.depth) is not int or not 1 <= self.depth <= DEPTH_MAX:
-            raise ValueError(f'depth must be 1 to {DEPTH_MAX}')
+        if type(self.max_depth) is not int or not 1 <= self.max_depth <= DEPTH_MAX:
+            raise ValueError(f'max_depth must be 1 to {DEPTH_MAX}')
+        if any(kind not in LINK_KINDS for kind in self.kinds):
+            raise ValueError('kinds must contain only ' + ', '.join(LINK_KINDS))
+        if any(option != 'excerpts' for option in self.include):
+            raise ValueError('include accepts excerpts')
+        object.__setattr__(self, 'kinds', tuple(kind for kind in LINK_KINDS if kind in self.kinds))
+        object.__setattr__(self, 'include', ('excerpts',) if self.include else ())
 
     @property
     def digest(self) -> str:
         return digest([
-            'walk', self.root, self.direction, self.depth, self.mentions, self.history,
-            self.structure, list(self.workspaces),
+            'walk', self.root, self.direction, self.max_depth, list(self.kinds), list(self.include), list(self.workspaces),
         ])
 
 
@@ -111,21 +124,38 @@ class Link:
     source: str
     target: str
     detail: Mapping[str, Any] = field(default_factory=dict)
+    occurrence: tuple = ()
+
+    @property
+    def identity(self) -> tuple:
+        """Stable endpoints and the owner/revision/position of this assertion."""
+        return self.source, self.kind, self.target, *self.occurrence
 
 
 @dataclass(frozen=True, slots=True)
 class Step:
     """One thing an expansion examined, and the position that resumes after it.
 
-    A step follows ``links`` to ``reaches`` -- one link to its other end, or
-    two for a shortcut through what both cite -- or records why it was
-    ``skipped``.
+    The exact endpoints of ``link`` need not include the expanded scope.
+    ``reaches`` identifies the other side the selected traversal follows.
     """
 
     position: Any
-    links: tuple[Link, ...] = ()
+    link: Link | None = None
     reaches: str | None = None
     skipped: str | None = None
+    direction: LinkSide | None = None
+
+    def side_from(self, item: str) -> LinkSide:
+        """The discovery direction, independent of the canonical writer's scope."""
+        assert self.link is not None
+        return self.direction or ('out' if self.link.source == item else 'in')
+
+    def followed_item(self, item: str) -> str:
+        """The item actually followed, not every endpoint named by the link."""
+        assert self.link is not None
+        return self.reaches if self.reaches is not None else (
+            self.link.target if self.side_from(item) == 'out' else self.link.source)
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,13 +170,11 @@ class Expanded:
 
 @dataclass(frozen=True, slots=True)
 class Reached:
-    """One item a page reached, with the links that reached it, the items from
-    its root to it, and how the graph presents it."""
+    """One reached item, its private discovery path and its public presentation."""
 
     item: str
     kind: str
     depth: int
-    links: tuple[Link, ...]
     path: tuple[str, ...]
     presentation: Mapping[str, Any] = field(default_factory=dict)
 
@@ -176,6 +204,12 @@ class WalkGraph(Protocol):
 
     def present(self, reached: Reached) -> Mapping[str, Any]:
         """One reached item as a page shows it, read from this snapshot."""
+
+    def present_link(self, link: Link) -> tuple:
+        """A fixed-direction link in the compact public form."""
+
+    def attention(self, link: Link) -> dict | None:
+        """An observed problem and any actionable repair."""
 
     def links_revision(self) -> int:
         """The watermark of what this reader can walk."""
@@ -227,6 +261,12 @@ class _Walk:
     examined: int = 0
     page: int = 0
     links_changed: bool = False
+    seen: set[tuple] = field(default_factory=set)
+    counted: set[tuple] = field(default_factory=set)
+    levels: Counter[int] = field(default_factory=Counter)
+    counts: Counter[tuple[str, str]] = field(default_factory=Counter)
+    attention_total: int = 0
+    aliases: dict[str, str] = field(default_factory=dict)
     used: float = 0.0
 
     def size(self) -> int:
@@ -260,6 +300,8 @@ class _Walk:
             later=[replace(expansion, phases=list(expansion.phases)) for expansion in self.later],
             reached=set(self.reached),
             visited=set(self.visited),
+            seen=set(self.seen), counted=set(self.counted), levels=self.levels.copy(), counts=self.counts.copy(),
+            aliases=dict(self.aliases),
         )
 
 
@@ -351,7 +393,24 @@ class WalkPage:
     cursor: str | None
     links_changed: bool
     page: int
+    links: tuple[tuple, ...] = ()
+    levels: tuple[int, ...] = ()
+    counts: Mapping[str, Any] = field(default_factory=dict)
+    attention: tuple[dict, ...] = ()
+    attention_total: int = 0
+    aliases: dict[str, str] = field(default_factory=dict)
     names_pending: bool = False
+
+    def payload(self) -> dict:
+        """The shared map fields used for exact fitting and final publication."""
+        return {
+            'root': self.root, 'items': [dict(item.presentation) for item in self.items],
+            'links': list(self.links), 'levels': list(self.levels), 'counts': dict(self.counts),
+            'skipped': dict(self.skipped), 'complete': self.status == 'complete',
+            'cursor': self.cursor, 'links_changed': self.links_changed,
+            'attention': list(self.attention), 'attention_total': self.attention_total,
+            **({'reason': 'limit_reached'} if self.status == 'limit_reached' else {}),
+        }
 
 
 def read_instant() -> str:
@@ -371,6 +430,7 @@ def walk_page(
     generation: str,
     cache: ContinuationCache,
     validate_page: Callable[[WalkPage], None] | None = None,
+    measure_page: Callable[[WalkPage], int] | None = None,
     limits: PageLimits = PAGE_LIMITS,
     ceilings: WalkLimits = WALK_LIMITS,
     clock: Callable[[], float] = time.monotonic,
@@ -379,10 +439,8 @@ def walk_page(
 
     ``epoch`` digests the reader's access (scope and consent) and
     ``generation`` names the index generation read; either changing since the
-    walk began restarts it. Each reached item is presented by the graph while
-    the page's snapshot is open and charged by its size against the page's
-    character limit, so an item that does not fit waits whole for the next
-    page.
+    walk began restarts it. Items, links and metadata are fitted together in
+    their rendered form while the page's snapshot is open.
     """
     with read_budget(clock=clock):
         walk = _resume(request, cursor, cache=cache, epoch=epoch, generation=generation)
@@ -393,7 +451,7 @@ def walk_page(
                     if state is None:
                         with graph.reading():
                             state = _begin(request, graph, epoch=epoch, generation=generation)
-                    page = _Page(request, state, graph, limits, ceilings).read()
+                    page = _Page(request, state, graph, limits, ceilings, measure_page).read()
                 break
             except SnapshotRetired:
                 if attempt:
@@ -404,18 +462,17 @@ def walk_page(
                 if walk is not None:
                     cache.discard(walk.id, page=walk.page)
                 raise
-        # Count once outside the cache lock; publication only sums saved sizes.
+        if page.status != 'partial':
+            page = replace(page, cursor=None)
+        if measure_page is not None:
+            measure_page(page)
+        state.aliases = dict(page.aliases)
+        # Count the exact retained names after rendering, outside the cache lock.
         retained_bytes = state.size() if page.status == 'partial' else 0
         if retained_bytes and not cache.can_retain(retained_bytes):
-            page = replace(page, status='limit_reached')
+            page = replace(page, status='limit_reached', cursor=None)
             retained_bytes = 0
-        if page.status == 'partial':
-            page = replace(page, cursor=encode_cursor(
-                request.digest, digest([epoch, generation]), [state.id, str(state.page)],
-                kind=CURSOR_KIND, now=state.started,
-            ))
-        # A reader must be able to serve the complete response before consuming
-        # its old cursor. Rejection leaves the cached page available for retry.
+        # Validate the final completion state before advancing its old cursor.
         if validate_page is not None:
             validate_page(page)
         cache.publish(state, previous_page=walk.page if walk is not None else None, retained_bytes=retained_bytes)
@@ -458,63 +515,84 @@ def _begin(request: WalkRequest, graph: WalkGraph, *, epoch: str, generation: st
 
 
 class _Page:
-    """One page's reading: what it reached and what it spent."""
+    """Accept each occurrence and its reached item atomically, after exact fitting."""
 
-    def __init__(self, request, walk, graph, limits, ceilings) -> None:
+    def __init__(self, request, walk, graph, limits, ceilings, measure_page) -> None:
         self.request, self.walk, self.graph = request, walk, graph
         self.limits, self.ceilings = limits, ceilings
+        self.measure_page = measure_page or (lambda page: len(json.dumps(page.payload(), ensure_ascii=False).encode('utf-8')))
         self.items: list[Reached] = []
+        self.links: list[tuple] = []
+        self.attention: list[dict] = []
         self.skipped: Counter[str] = Counter()
         self.names_pending = False
-        self.links = self.visited = self.examined = 0
-        self.item_bytes = 2  # The serialized items array's brackets.
+        self.visited = self.examined = 0
         self.checked: set[str] = set()
+        self.cursor: str | None = None
+
+    def _snapshot(self, status='partial', **changes) -> WalkPage:
+        counts: dict[str, Any] = {}
+        for (kind, direction), count in self.walk.counts.items():
+            if kind == 'outside':
+                counts[kind] = count
+            else:
+                counts.setdefault(kind, {})[direction] = count
+        page = WalkPage(
+            root=self.walk.root, items=tuple(self.items), links=tuple(self.links),
+            levels=tuple(self.walk.levels[depth] for depth in range(max(self.walk.levels, default=0) + 1)),
+            counts=counts, attention=tuple(self.attention), attention_total=self.walk.attention_total,
+            skipped=dict(self.skipped), status=status, cursor=self.cursor if status == 'partial' else None,
+            links_changed=self.walk.links_changed, page=self.walk.page, aliases=dict(self.walk.aliases),
+            names_pending=self.names_pending,
+        )
+        return replace(page, **changes) if changes else page
+
+    def _fits(self, page: WalkPage) -> bool:
+        check_read_budget()
+        size = self.measure_page(page)
+        # A root-only complete reply adds an explanatory note. Charge it too.
+        if page.page == 1 and not page.links:
+            size = max(size, self.measure_page(replace(page, status='complete', cursor=None)))
+        check_read_budget()
+        return size <= self.limits.bytes
 
     def read(self) -> WalkPage:
         walk = self.walk
         walk.page += 1
+        self.cursor = encode_cursor(self.request.digest, digest([walk.epoch, walk.generation]),
+                                    [walk.id, str(walk.page)], kind=CURSOR_KIND, now=walk.started)
         try:
             with self.graph.reading():
-                if self.graph.links_revision() != walk.first_links:
-                    walk.links_changed = True
+                walk.links_changed |= self.graph.links_revision() != walk.first_links
                 if walk.page > 1:
                     self._available((walk.root,))
                 if walk.root not in walk.visited:
-                    (expansion,) = walk.frontier
-                    root, size = self._presented(Reached(expansion.item, expansion.kind, 0, (), expansion.path))
-                    self.item_bytes += size
-                    self.items.append(root)
-                    self._visit(expansion.item)
-                    if self.item_bytes > self.limits.item_bytes:
-                        raise WalkRootError(
-                            'root_too_large', 'the starting item and its outline do not fit one page',
-                        )
+                    expansion = walk.frontier[0]
+                    root = self._presented(Reached(expansion.item, expansion.kind, 0, expansion.path))
+                    candidate = self._snapshot(items=(root,), levels=(1,))
+                    if self._fits(candidate):
+                        self.items.append(root)
+                        walk.levels[0] += 1
+                        walk.aliases = candidate.aliases
+                    else:
+                        self.skipped['oversized'] += 1
+                    self._visit(walk.root)
                 status = self._walk()
         except ReadBudgetExceeded:
             status = 'partial'
-        return WalkPage(
-            root=walk.root, items=tuple(self.items), skipped=dict(self.skipped), status=status,
-            cursor=None, links_changed=walk.links_changed, page=walk.page, names_pending=self.names_pending,
-        )
+        return self._snapshot(status)
 
     def _bound(self) -> Status | None:
-        walk, limits = self.walk, self.limits
-        if len(walk.visited) >= self.ceilings.visited or walk.examined >= self.ceilings.examined:
+        if len(self.walk.visited) >= self.ceilings.visited or self.walk.examined >= self.ceilings.examined:
             return 'limit_reached'
-        if (
-            len(self.items) >= limits.items or self.links >= limits.links or self.visited >= limits.visited
-            or self.examined >= limits.examined or current_read_budget().remaining() <= 0
-        ):
+        if (len(self.items) >= self.limits.items or len(self.links) >= self.limits.links
+                or self.visited >= self.limits.visited or self.examined >= self.limits.examined
+                or current_read_budget().remaining() <= 0):
             return 'partial'
         return None
 
     def _available(self, witnesses) -> None:
-        """A saved route cannot use evidence no longer available in this page.
-
-        Check each identity once per page, including the document between
-        the two citations of a shortcut. Ordinary link changes still use the
-        live-walk watermark; this check refuses unavailable path members.
-        """
+        """A continuation cannot use a discovery path whose evidence disappeared."""
         for item in witnesses:
             if item in self.checked:
                 continue
@@ -532,114 +610,136 @@ class _Page:
             if not walk.frontier:
                 if not walk.later:
                     return 'complete'
-                # The next depth expands in the order of its ids.
                 walk.frontier = sorted(walk.later, key=lambda expansion: expansion.item)
                 walk.later = []
-                continue
             expansion = walk.frontier[0]
             if not expansion.phases:
                 walk.frontier.pop(0)
                 continue
-            bound = self._bound()
-            if bound is not None:
+            if bound := self._bound():
                 return bound
             self._available((*expansion.path, *expansion.witnesses))
-            if current_read_budget().remaining() <= 0:
-                return 'partial'
-            # Examine no more than the page can still take: every link it
-            # follows takes a place, so the rest would only be read again.
             examine = max(1, min(
                 self.limits.examined - self.examined, self.ceilings.examined - walk.examined,
-                self.limits.links - self.links,
+                self.limits.links - len(self.links), self.limits.items - len(self.items),
                 self.limits.visited - self.visited, self.ceilings.visited - len(walk.visited),
             ))
-            expanded = self.graph.expand(
-                expansion.item, expansion.kind, expansion.phases[0], expansion.resume, examine=examine,
-            )
-            if (
-                not expanded.steps and not expanded.examined
-                and expanded.resume is not None and expanded.resume == expansion.resume
-            ):
+            expanded = self.graph.expand(expansion.item, expansion.kind, expansion.phases[0],
+                                         expansion.resume, examine=examine)
+            if (not expanded.steps and not expanded.examined and expanded.resume is not None
+                    and expanded.resume == expansion.resume):
                 raise RuntimeError(f'the walk graph made no progress expanding {expansion.item}')
             self.examined += expanded.examined
             walk.examined += expanded.examined
-            if not self._consume(expansion, expanded.steps):
-                return self._bound() or 'partial'
+            for step in expanded.steps:
+                if not self._accept(expansion, step):
+                    return self._bound() or 'partial'
+                expansion.resume = step.position
             expansion.resume = expanded.resume
             if expanded.resume is None:
                 expansion.phases.pop(0)
 
-    def _consume(self, expansion: _Expansion, steps) -> bool:
-        """Take each step in order; False when the page fills first, leaving
-        the expansion to resume after the last step taken."""
-        for step in steps:
-            if current_read_budget().remaining() <= 0:
-                return False
-            self.names_pending |= any(link.detail.get('names_pending', False) for link in step.links)
-            if step.skipped is not None:
-                self.skipped[step.skipped] += 1
-            elif step.links:
-                target = step.reaches or _other_end(step.links[0], expansion.item)
-                if target not in self.walk.reached and not self._reach(expansion, target, step.links):
-                    return False
-            expansion.resume = step.position
-        return True
+    def _root_counts(self, expansion, step, identity):
+        if expansion.item != self.walk.root or step.link is None or step.skipped not in (None, 'outside'):
+            return None
+        direction = step.side_from(expansion.item)
+        category = ('outside', '') if step.skipped == 'outside' else (step.link.kind, direction)
+        key = identity, category
+        return None if key in self.walk.counted else (key, category)
 
-    def _presented(self, reached: Reached) -> tuple[Reached, int]:
+    def _accept(self, expansion: _Expansion, step: Step) -> bool:
         check_read_budget()
-        presentation = self.graph.present(reached)
-        size = len(json.dumps(presentation, ensure_ascii=False).encode('utf-8'))
-        check_read_budget()
-        return replace(reached, presentation=presentation), size
-
-    def _reach(self, expansion: _Expansion, target: str, links: tuple[Link, ...]) -> bool:
-        if target not in self.walk.visited and (
-            self.visited >= self.limits.visited or len(self.walk.visited) >= self.ceilings.visited
-        ):
-            return False
-        kind = self.graph.kind(target)
-        reached, size = self._presented(Reached(target, kind, expansion.depth + 1, links, (*expansion.path, target)))
-        limits = self.limits
-        if size + 2 > limits.item_bytes or len(links) > limits.links:
-            # This item cannot fit even on a fresh page. Consume this step
-            # whole so it cannot stall every continuation or breach the cap.
-            self.skipped['oversized'] += 1
-            self._visit(target)
+        link = step.link
+        if link is None and step.skipped is None:
             return True
-        size += 2 if self.items else 0
-        if self.items and (
-            len(self.items) + 1 > limits.items or self.links + len(links) > limits.links
-            or self.item_bytes + size > limits.item_bytes
-        ):
-            return False
-        self.items.append(reached)
-        self.links += len(links)
-        self.item_bytes += size
-        self.walk.reached.add(target)
-        self._visit(target)
-        if reached.depth < self.request.depth:
-            phases = self.graph.phases(target, kind)
-            if phases:
-                self.walk.later.append(_Expansion(
-                    target, kind, reached.depth, reached.path, list(phases),
-                    witnesses=tuple(dict.fromkeys((*expansion.witnesses,
-                                                   *(item for link in links for item in (link.source, link.target))))),
-                ))
+        identity = link.identity if link is not None else ('skip', expansion.item, expansion.phases[0], digest(step.position))
+        counted = self._root_counts(expansion, step, identity)
+        new = identity not in self.walk.seen
+        target = step.followed_item(expansion.item) if link is not None and step.skipped is None else None
+        needs_item = target is not None and target not in self.walk.reached
+        if not new and counted is None and not needs_item:
+            return True
+        item = None
+        phases = ()
+        row = self.graph.present_link(link) if new and link is not None and step.skipped is None else None
+        attention = self.graph.attention(link) if new and link is not None else None
+        if needs_item:
+            item = self._presented(Reached(target, self.graph.kind(target), expansion.depth + 1,
+                                          (*expansion.path, target)))
+            if item.depth < self.request.max_depth:
+                phases = self.graph.phases(item.item, item.kind)
+        # Build only the small proposed public fields; never copy a whole frontier per link.
+        candidate = self._snapshot()
+        counts = {kind: dict(value) if isinstance(value, dict) else value for kind, value in candidate.counts.items()}
+        if counted is not None:
+            kind, direction = counted[1]
+            if kind == 'outside':
+                counts[kind] = counts.get(kind, 0) + 1
+            else:
+                counts.setdefault(kind, {})[direction] = counts.get(kind, {}).get(direction, 0) + 1
+        levels = list(candidate.levels)
+        if item is not None:
+            while len(levels) <= item.depth:
+                levels.append(0)
+            levels[item.depth] += 1
+        skipped = dict(self.skipped)
+        if new and step.skipped is not None:
+            skipped[step.skipped] = skipped.get(step.skipped, 0) + 1
+        problems = sorted([*self.attention, *([attention] if attention is not None else [])],
+                          key=lambda problem: SUPPORT_PRIORITY.index(problem['status']))[:5]
+        candidate = replace(candidate, items=(*candidate.items, *((item,) if item is not None else ())),
+                            links=(*candidate.links, *((row,) if row is not None else ())), counts=counts,
+                            levels=tuple(levels), skipped=skipped, attention=tuple(problems),
+                            attention_total=self.walk.attention_total + (attention is not None),
+                            names_pending=self.names_pending or bool(link and link.detail.get('names_pending')))
+        room = (len(candidate.items) <= self.limits.items and len(candidate.links) <= self.limits.links
+                and (item is None or item.item in self.walk.visited or
+                     self.visited < self.limits.visited and len(self.walk.visited) < self.ceilings.visited))
+        if not room or not self._fits(candidate):
+            # Retry on a fresh page unless this occurrence can never fit one.
+            fresh = replace(candidate, items=(item,) if item is not None else (),
+                            links=(row,) if row is not None else (),
+                            attention=(attention,) if attention is not None else (),
+                            skipped={step.skipped: 1} if step.skipped else {}, aliases=dict(self.walk.aliases))
+            if self._fits(fresh):
+                return False
+            self.skipped['oversized'] += 1
+            if item is not None:
+                self._visit(item.item)
+        else:
+            self.items = list(candidate.items)
+            self.links = list(candidate.links)
+            self.attention = list(candidate.attention)
+            self.skipped = Counter(candidate.skipped)
+            self.names_pending = candidate.names_pending
+            self.walk.aliases = candidate.aliases
+            if item is not None:
+                self.walk.reached.add(item.item)
+                self.walk.levels[item.depth] += 1
+                self._visit(item.item)
+                if phases:
+                    self.walk.later.append(_Expansion(
+                        item.item, item.kind, item.depth, item.path, list(phases),
+                        witnesses=tuple(dict.fromkeys((*expansion.witnesses, link.source, link.target))),
+                    ))
+        if counted is not None:
+            self.walk.counted.add(counted[0])
+            self.walk.counts[counted[1]] += 1
+        if new:
+            self.walk.seen.add(identity)
+            self.walk.attention_total += attention is not None
         return True
+
+    def _presented(self, reached: Reached) -> Reached:
+        check_read_budget()
+        shown = self.graph.present(reached)
+        check_read_budget()
+        return replace(reached, presentation=shown)
 
     def _visit(self, item: str) -> None:
-        """Charge a distinct item once, including the root and skipped oversize items.
-
-        A temporarily deferred item is charged on the page that accepts it.
-        Oversize items remain eligible through another route whose links fit.
-        """
         if item not in self.walk.visited:
             self.walk.visited.add(item)
             self.visited += 1
-
-
-def _other_end(link: Link, item: str) -> str:
-    return link.target if link.source == item else link.source
 
 
 __all__ = [

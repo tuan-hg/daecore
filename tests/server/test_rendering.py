@@ -168,3 +168,16 @@ def test_empty_lists_leave_only_where_their_absence_reads_the_same():
     assert not {'items', 'notices'} & render(empty).keys()
     assert render(browse) == {'duration_ms': 12.5, 'outcome': 'served', 'count': 0}
     assert render(stats)['groups'] == {}
+def test_graph_tuple_references_keep_their_names_across_pages_without_shortening_quotes():
+    from daecore.server.packets import shortened_references
+
+    first = 'mem_' + 'a' * 16 + 'b' * 48
+    second = 'mem_' + 'a' * 16 + 'c' * 48
+    names = {}
+    initial = shortened_references({'root': first, 'links': [(first, 'mentions', first, {'quote': first})]}, names)
+    original_name = initial['root']
+    assert initial['links'] == [(original_name, 'mentions', original_name, {'quote': first})]
+    later = shortened_references({'root': first, 'links': [(second, 'replaces', first)]}, names)
+    assert later['root'] == later['links'][0][2] == original_name
+    assert later['links'][0][0] != original_name and second.startswith(later['links'][0][0])
+    assert names[first] == original_name

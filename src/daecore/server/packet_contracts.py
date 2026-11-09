@@ -2,6 +2,7 @@
 from typing import Any, Literal, NotRequired, TypedDict
 
 from daecore.evidence_dates import ContentDate
+from daecore.link_contract import CitationStatus, LinkKind, LinkProblem, LinkSide
 from daecore.memory.citation_upkeep import CitationBacklog, CitationRepair
 from daecore.memory.name_support import NamesDetails, NamesHealth
 from daecore.memory.read_facts import MemoryReadFacts
@@ -46,7 +47,7 @@ REQUEST_CODES = frozenset({
     # A walk that must restart without its cursor.
     'path_changed', 'scope_changed', 'generation_retired',
     # A walk's starting item that cannot be walked as asked.
-    'retired', 'ambiguous_root', 'root_too_large', 'not_available',
+    'ambiguous_root', 'not_indexed', 'not_available',
 })
 
 
@@ -215,68 +216,61 @@ BROWSE_BUDGET_BYTES = 24_000
 # --------------------------------------------------------------------------- #
 
 
-class ExploreOutlineEntry(TypedDict):
-    id: str
-    title: str
+class ExploreLinkFacts(TypedDict, total=False):
+    status: CitationStatus
+    moved_to: str
+    route: bool
+    quote: str
 
 
-class ExploreOutline(TypedDict):
-    entries: list[ExploreOutlineEntry]
+ExploreLink = tuple[str, LinkKind, str] | tuple[str, LinkKind, str, ExploreLinkFacts]
+
+
+class AnnotationCount(TypedDict):
     total: int
 
 
-# ``from`` is a keyword, so the link names its fields in the functional form.
-ExploreLink = TypedDict('ExploreLink', {
-    'kind': str,
-    'from': str,
-    'to': str,
-    'owner': NotRequired[str],
-    'status': NotRequired[str],
-    'moved_to': NotRequired[str],
-    'form': NotRequired[str],
-    'written': NotRequired[str],
-    'match': NotRequired[str],
-    'path_case_fallback': NotRequired[bool],
-    'shared': NotRequired[str],
-    'correction': NotRequired[str],
-    'correction_id': NotRequired[str],
-    'route': NotRequired[bool],
-})
-
-
-class ExploreItem(MemoryReadFacts):
+class ExploreItem(TypedDict):
     id: str
     recorded_at: str | None
     time_basis: str
-    memory_revision: NotRequired[str]
-    kind: str
     depth: int
-    via: list[str]
-    content: NotRequired[str]
-    links: NotRequired[list[ExploreLink]]
+    content: str
     shortened: NotRequired[bool]
     workspace_id: NotRequired[str | None]
-    origin_workspace_ids: NotRequired[list[str]]
-    file: NotRequired[str]
-    heading: NotRequired[list[str]]
-    outline: NotRequired[ExploreOutline]
-    retired: NotRequired[bool]
-    passage: NotRequired[str]
-    source_document: NotRequired[dict[str, Any]]
+    source_path: NotRequired[str]
+    section_path: NotRequired[list[str]]
+    state: NotRequired[Literal['retired']]
+    current_id: NotRequired[str]
+    lineage_members: NotRequired[int]
+    annotations: NotRequired[AnnotationCount]
+
+
+ExploreAttention = TypedDict('ExploreAttention', {
+    'from': str, 'kind': LinkKind, 'to': NotRequired[str],
+    'status': LinkProblem,
+    'moved_to': NotRequired[str], 'repair': NotRequired[CitationRepair],
+})
 
 
 class ExplorePacket(ToolPacket):
     root: NotRequired[str]
     items: NotRequired[list[ExploreItem]]
+    links: NotRequired[list[ExploreLink]]
+    levels: NotRequired[list[int]]
+    counts: NotRequired[dict[str, dict[LinkSide, int] | int]]
+    attention: NotRequired[list[ExploreAttention]]
+    attention_total: NotRequired[int]
     skipped: NotRequired[dict[str, int]]
-    status: NotRequired[str]
+    complete: NotRequired[bool]
+    reason: NotRequired[str]
     cursor: NotRequired[str | None]
     links_changed: NotRequired[bool]
     notices: NotRequired[list[Notice]]
     note: NotRequired[str]
 
 
-# A page's items fit their own 24,000-byte bound; the rest is the envelope.
+# Every rendered page field fits 24,000 bytes, with reserve for final framing.
 EXPLORE_PACKET_BUDGET_BYTES = 28_000
 
 

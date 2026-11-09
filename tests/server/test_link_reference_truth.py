@@ -70,7 +70,7 @@ def test_inline_paths_to_outside_and_missing_files_stay_out_of_link_filters(serv
     source = _remember(served, 'The implementation lives in `src/worker.py`.')
     absent = _read(served, 'browse', filters={'links': {'kind': 'points_to', 'absent': True}})
     present = _read(served, 'browse', filters={'links': {'kind': 'points_to'}})
-    walked = _read(served, 'explore_link', root=source, direction='out', mentions=True)
+    walked = _read(served, 'explore_link', root=source, direction='out')
     assert len(absent['items']) == 1
     assert present.get('items', []) == []
     assert walked['skipped'] == {'unresolved': 1}

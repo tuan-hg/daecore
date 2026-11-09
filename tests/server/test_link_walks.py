@@ -50,7 +50,7 @@ class Graph:
         chunk = targets[start:start + examine]
         steps = tuple(
             Step(start + offset + 1, skipped='stale') if target.startswith('!')
-            else Step(start + offset + 1, links=(Link('points_to', item, target),))
+            else Step(start + offset + 1, link=Link('points_to', item, target, occurrence=('body', 'v1', start + offset)))
             for offset, target in enumerate(chunk)
         )
         end = start + len(chunk)
@@ -62,11 +62,18 @@ class Graph:
     def present(self, reached):
         return {'id': reached.item, 'text': 'x' * self.text}
 
+    def present_link(self, link):
+        return (link.source, link.kind, link.target)
+
+    def attention(self, link):
+        return None
+
     def links_revision(self):
         return self.revision
 
 
 def _page(graph, request, *, cursor=None, cache, epoch='e', generation='g', **options):
+    options.setdefault('limits', PageLimits(items=20))
     return walk_page(
         request, cursor=cursor, open_graph=lambda: nullcontext(graph), epoch=epoch, generation=generation,
         cache=cache, **options,
@@ -95,7 +102,7 @@ def test_one_shortest_path_per_item_ties_to_the_lower_id():
         'a': ['x', 'c2', 'c1', 'd'],
         'c1': ['y'], 'c2': ['y', 'z'], 'd': ['z', 'a'],
     })
-    items, _pages = _walk(graph, WalkRequest('a', depth=2))
+    items, _pages = _walk(graph, WalkRequest('a', max_depth=2))
     reached = {item.item: item for item in items}
     assert [item.item for item in items] == ['a', 'x', 'c2', 'c1', 'd', 'y', 'z']
     assert reached['x'].path == ('a', 'x')
@@ -112,16 +119,53 @@ def test_a_root_is_one_named_item():
             WalkRequest(root)
 
 
+def test_occurrences_and_closing_links_survive_paging_without_repeating_the_same_assertion():
+    body = Link('points_to', 'a', 'b', occurrence=('body', 'v1', 1))
+    note = Link('points_to', 'a', 'b', occurrence=('note', 'v1', 1))
+    closing = Link('points_to', 'b', 'a', occurrence=('body', 'v1', 1))
+
+    class Occurrences(Graph):
+        def expand(self, item, kind, phase, resume, *, examine):
+            links = (body, note) if item == 'a' else (body, closing)
+            start = resume or 0
+            end = min(len(links), start + examine)
+            return Expanded(tuple(Step(index + 1, links[index], reaches='b' if item == 'a' else 'a')
+                                  for index in range(start, end)), end - start, end if end < len(links) else None)
+
+    items, pages = _walk(Occurrences({'a': ['b'], 'b': ['a']}), WalkRequest('a'), limits=PageLimits(links=1))
+    assert [item.item for item in items] == ['a', 'b']
+    assert [link for page in pages for link in page.links] == [('a', 'points_to', 'b'),
+                                                               ('a', 'points_to', 'b'), ('b', 'points_to', 'a')]
+    assert pages[-1].counts == {'points_to': {'out': 2}} and pages[-1].levels == (1, 1)
+
+
+def test_walk_aliases_survive_a_later_collision_and_a_closing_link():
+    from daecore.server.packets import shortened_references
+
+    root = 'doc_' + '0' * 64
+    first = 'doc_' + 'a' * 16 + 'b' * 48
+    later = 'doc_' + 'a' * 16 + 'c' * 48
+
+    def measure(page):
+        return len(json.dumps(shortened_references(page.payload(), page.aliases)).encode('utf-8'))
+
+    _items, pages = _walk(Graph({root: [first, later], later: [first]}), WalkRequest(root),
+                         limits=PageLimits(items=2), measure_page=measure)
+    replies = [shortened_references(page.payload(), page.aliases) for page in pages]
+    name = replies[0]['items'][1]['id']
+    assert replies[-1]['links'][-1] == (replies[-1]['items'][0]['id'], 'points_to', name)
+    assert replies[-1]['items'][0]['id'] != name
+
+
 def test_each_page_limit_ends_a_page_and_the_pages_together_hold_the_whole_walk():
     graph = Graph(_star(300), text=100)
     whole, _pages = _walk(graph, WalkRequest('root'), limits=PageLimits(
-        items=10_000, links=10_000, item_bytes=10_000_000, visited=10_000, examined=10_000,
+        items=10_000, links=10_000, bytes=10_000_000, visited=10_000, examined=10_000,
     ), ceilings=WalkLimits(visited=10_000, examined=10_000))
-    size = len(json.dumps(graph.present(whole[1]), ensure_ascii=False).encode('utf-8'))
     for limits, per_page in (
         (PageLimits(items=20), 20),
         (PageLimits(links=7, items=100), 7),
-        (PageLimits(item_bytes=1_500, items=100, links=1_000), 1_500 // size),
+        (PageLimits(bytes=1_500, items=100, links=1_000), None),
         (PageLimits(examined=16, items=100, links=1_000), 16),
         (PageLimits(visited=7, items=100, links=1_000), 7),
     ):
@@ -129,16 +173,18 @@ def test_each_page_limit_ends_a_page_and_the_pages_together_hold_the_whole_walk(
         assert [item.item for item in items] == [item.item for item in whole]
         assert [page.status for page in pages] == ['partial'] * (len(pages) - 1) + ['complete']
         # The root takes a place on the first page.
-        assert max(len(page.items) for page in pages[1:]) == per_page
+        if per_page is not None:
+            assert max(len(page.items) for page in pages[1:]) == per_page
+        assert all(len(json.dumps(page.payload(), ensure_ascii=False).encode('utf-8')) <= limits.bytes for page in pages)
 
 
-def test_the_byte_budget_includes_the_items_array_delimiters():
-    graph = Graph({'a': ['b']}, text=20)
-    exact = len(json.dumps([{'id': 'a', 'text': 'x' * 20}, {'id': 'b', 'text': 'x' * 20}]))
-    items, pages = _walk(graph, WalkRequest('a'), limits=PageLimits(item_bytes=exact - 1))
+def test_the_byte_budget_includes_links_metadata_and_the_cursor():
+    graph = Graph({'a': ['b']}, text=1_000)
+    items, pages = _walk(graph, WalkRequest('a'), limits=PageLimits(bytes=2_000))
     assert [item.item for item in items] == ['a', 'b']
     assert len(pages) == 2
-    assert all(len(json.dumps([item.presentation for item in page.items])) < exact for page in pages)
+    assert all(len(json.dumps(page.payload()).encode('utf-8')) <= 2_000 for page in pages)
+    assert [link for page in pages for link in page.links] == [('a', 'points_to', 'b')]
 
 
 def test_a_page_of_multibyte_text_is_bounded_in_bytes():
@@ -148,10 +194,10 @@ def test_a_page_of_multibyte_text_is_bounded_in_bytes():
             return {'id': reached.item, 'text': '字' * self.text}
 
     graph = Chinese(_star(40), text=100)
-    items, pages = _walk(graph, WalkRequest('root'), limits=PageLimits(item_bytes=4_000, items=100, links=1_000))
+    items, pages = _walk(graph, WalkRequest('root'), limits=PageLimits(bytes=4_000, items=100, links=1_000))
     assert len(items) == 41 and len(pages) > 1
     for page in pages:
-        assert len(json.dumps([item.presentation for item in page.items], ensure_ascii=False).encode('utf-8')) <= 4_000
+        assert len(json.dumps(page.payload(), ensure_ascii=False).encode('utf-8')) <= 4_000
 
 
 def test_a_walk_ceiling_ends_it_as_limit_reached_never_complete():
@@ -160,7 +206,7 @@ def test_a_walk_ceiling_ends_it_as_limit_reached_never_complete():
     assert pages[-1].status == 'limit_reached' and pages[-1].cursor is None
     assert 1 < len(items) < 101
     chain = {f'n{index}': [f'n{index + 1}'] for index in range(10)}
-    _items, pages = _walk(Graph(chain), WalkRequest('n0', depth=3), ceilings=WalkLimits(visited=2))
+    _items, pages = _walk(Graph(chain), WalkRequest('n0', max_depth=3), ceilings=WalkLimits(visited=2))
     assert pages[-1].status == 'limit_reached'
 
 
@@ -174,7 +220,7 @@ def test_leaf_results_and_roots_each_spend_one_visited_place(count, ceiling):
 
 def test_repeated_targets_and_later_expansions_do_not_spend_another_visited_place():
     graph = Graph({'root': ['a', 'a', 'b'], 'a': ['b', 'c'], 'b': ['c']})
-    items, pages = _walk(graph, WalkRequest('root', depth=3),
+    items, pages = _walk(graph, WalkRequest('root', max_depth=3),
                          limits=PageLimits(visited=2), ceilings=WalkLimits(visited=5))
     assert [item.item for item in items] == ['root', 'a', 'b', 'c']
     assert pages[-1].status == 'complete'
@@ -183,7 +229,7 @@ def test_repeated_targets_and_later_expansions_do_not_spend_another_visited_plac
 
 def test_the_requested_depth_bounds_the_walk_and_skips_are_counted():
     graph = Graph({'r': ['a', '!gone', 'b'], 'a': ['c'], 'c': ['d']})
-    items, pages = _walk(graph, WalkRequest('r', depth=2))
+    items, pages = _walk(graph, WalkRequest('r', max_depth=2))
     assert [item.item for item in items] == ['r', 'a', 'b', 'c']
     assert [item.depth for item in items] == [0, 1, 1, 2]
     assert pages[-1].status == 'complete'
@@ -214,7 +260,7 @@ def test_the_cursor_continues_only_its_own_walk_at_its_latest_page(partial):
         _page(graph, request, cursor=first.cursor, cache=cache)
     assert stale.value.code == 'cursor_stale'
     with pytest.raises(WalkRestart) as other:
-        _page(graph, WalkRequest('root', depth=2), cursor=second.cursor, cache=cache)
+        _page(graph, WalkRequest('root', max_depth=3), cursor=second.cursor, cache=cache)
     assert other.value.code == 'invalid_cursor'
     with pytest.raises(WalkRestart) as forged:
         _page(graph, request, cursor=second.cursor[:-4] + 'AAAA', cache=cache)
@@ -293,19 +339,18 @@ def test_changed_links_are_reported_from_the_page_that_sees_them_on(partial):
     assert second.links_changed and third.links_changed
 
 
-def test_a_shortcut_keeps_its_intermediate_document_as_a_required_witness():
-    class Shortcut(Graph):
+def test_a_scoped_link_keeps_its_exact_target_as_a_required_witness():
+    class Scoped(Graph):
         def expand(self, item, kind, phase, resume, *, examine):
             if item == 'root':
-                return Expanded((Step(1, (Link('cites', 'root', 'document'), Link('cites', 'peer', 'document')),
-                                      reaches='peer'),), 2)
+                return Expanded((Step(1, Link('cites', 'peer', 'document'), reaches='peer'),), 2)
             return super().expand(item, kind, phase, resume, examine=examine)
 
-    graph = Shortcut({'root': ['peer'], 'peer': ['leaf'], 'document': []})
-    request, cache = WalkRequest('root', depth=2), ContinuationCache()
+    graph = Scoped({'root': ['peer'], 'peer': ['leaf'], 'document': []})
+    request, cache = WalkRequest('root', max_depth=2), ContinuationCache()
     first = _page(graph, request, cache=cache, limits=PageLimits(items=2))
     assert [item.item for item in first.items] == ['root', 'peer']
-    assert first.items[-1].path == ('root', 'peer'), 'the shared document is not a depth step'
+    assert first.items[-1].path == ('root', 'peer'), 'naming the exact target does not traverse it'
     del graph.edges['document']
     graph.revision += 1
     with pytest.raises(WalkRestart) as restart:
@@ -330,13 +375,14 @@ def test_a_retired_snapshot_reads_the_page_again_and_twice_restarts(partial, whe
     with pytest.raises(WalkRestart) as busy:
         walk_page(
             request, cursor=first.cursor, open_graph=lambda: flaky(True), epoch='e', generation='g', cache=cache,
+            limits=PageLimits(items=20),
         )
     assert busy.value.code == 'retrieval_changed'
     # Neither failed read may consume the cursor or mutate the saved frontier.
     failures = iter([True, False])
     page = walk_page(
         request, cursor=first.cursor, open_graph=lambda: flaky(next(failures)), epoch='e',
-        generation='g', cache=cache,
+        generation='g', cache=cache, limits=PageLimits(items=20),
     )
     assert page.page == 2 and page.status == 'partial' and opened == [True, True, True, False]
     assert [item.item for item in page.items] == graph.edges['root'][19:39]
@@ -372,7 +418,7 @@ def test_an_oversized_route_does_not_hide_a_later_route_that_fits():
             return {'id': reached.item, 'text': 'x' * (30_000 if long_route else 10)}
 
     graph = LargeRoute({'root': ['a', 'b'], 'a': ['target'], 'b': ['target']})
-    items, pages = _walk(graph, WalkRequest('root', depth=2), ceilings=WalkLimits(visited=5))
+    items, pages = _walk(graph, WalkRequest('root', max_depth=2), ceilings=WalkLimits(visited=5))
     assert [item.item for item in items] == ['root', 'a', 'b', 'target']
     assert items[-1].path == ('root', 'b', 'target')
     assert sum(page.skipped.get('oversized', 0) for page in pages) == 1
@@ -492,7 +538,7 @@ def test_rejected_response_does_not_consume_the_cursor(targets):
 def test_an_oversized_continuation_keeps_its_results_and_consumes_only_an_accepted_response():
     class LargePosition(Graph):
         def expand(self, item, kind, phase, resume, *, examine):
-            return Expanded((Step(1, (Link('points_to', item, 'next'),)),), 1, 'x' * 100_000)
+            return Expanded((Step(1, Link('points_to', item, 'next')),), 1, 'x' * 100_000)
 
     request, cache = WalkRequest('root'), ContinuationCache(max_bytes=64 << 10)
     first = _page(Graph(_star(60)), request, cache=cache)

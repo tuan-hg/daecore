@@ -237,19 +237,35 @@ def read_document_text(conn, doc_id: str) -> str | None:
         return read_text_payloads(conn, [bytes(row[0])])[0] if row is not None and row[0] is not None else None
 
 
+def _record_units(conn, doc_id: str) -> tuple[str, ...]:
+    """Complete parser units, independent of search passage boundaries."""
+    from daecore.documents.record_units import decode_record_units
+    from daecore.storage.index.payloads import read_text_payloads
+
+    with _one_snapshot(conn, protect_payloads=True):
+        row = conn.execute('SELECT record_units_ref_bytes FROM documents WHERE id=?', (doc_id,)).fetchone()
+        if row is None or row[0] is None:
+            raise ValueError('a record document has no complete parser-unit text')
+        return decode_record_units(read_text_payloads(conn, [bytes(row[0])])[0])
+
+
+def read_record_opening(conn, doc_id: str, *, maximum: int) -> str:
+    """A bounded opening from retained records in their parser order."""
+    opening = ''
+    for unit in _record_units(conn, doc_id):
+        opening += ('\n\n' if opening else '') + unit[:maximum - len(opening)]
+        if len(opening) >= maximum:
+            break
+    return opening[:maximum]
+
+
 def _record_document_texts(conn, document: StoredDocument) -> Iterator[tuple[str, str, str]]:
     """Read complete parser units, never infer missing text from search fragments."""
-    from daecore.documents.record_units import decode_record_units, record_dependency_texts
-    from daecore.storage.index.payloads import read_text_payloads
+    from daecore.documents.record_units import record_dependency_texts
 
     if document.format != 'records':
         raise ValueError('record text requires a records document')
-    with _one_snapshot(conn, protect_payloads=True):
-        row = conn.execute('SELECT record_units_ref_bytes FROM documents WHERE id=?', (document.id,)).fetchone()
-        if row is None or row[0] is None:
-            raise ValueError('a record document has no complete parser-unit text')
-        units = decode_record_units(read_text_payloads(conn, [bytes(row[0])])[0])
-        yield from record_dependency_texts(document.id, units)
+    yield from record_dependency_texts(document.id, _record_units(conn, document.id))
 
 
 def retained_document_texts(conn) -> Iterator[tuple[str, str, StoredFormat, str, str]]:
@@ -383,5 +399,6 @@ __all__ = [
     'read_document_links',
     'read_document_link_prefixes',
     'read_document_text',
+    'read_record_opening',
     'retained_document_texts',
 ]

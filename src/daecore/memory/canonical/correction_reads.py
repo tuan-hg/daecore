@@ -114,13 +114,15 @@ def _relations_sql(*, component: bool) -> str:
                     WHERE json_extract(undo.payload,'$.metadata.correction_id')=
                           json_extract(e.payload,'$.metadata.correction_id')
                     AND undo.event_type='correction_reverted')
-        ), relations AS MATERIALIZED (
+        ), raw_relations AS MATERIALIZED (
             SELECT * FROM event_relations
             UNION ALL
             SELECT -p.rowid,p.id,NULL,NULL,NULL,NULL,NULL,NULL,w.id,1
             FROM scoped_memories scoped CROSS JOIN visible p ON p.id=scoped.id
             JOIN visible w ON p.superseded_by=w.id AND p.successor_incarnation_id=w.incarnation_id
             WHERE NOT EXISTS (SELECT 1 FROM event_relations e WHERE e.predecessor=p.id AND e.current_replacement=w.id)
+        ), relations AS MATERIALIZED (
+            SELECT *,COALESCE(replacement,current_replacement) AS link_winner FROM raw_relations
         )
     """
     if component:
@@ -176,12 +178,25 @@ def replacement_relationship(conn, reference: str):
     """The root's closing relationship, independent of a summary page limit."""
     row = conn.execute(_relations_sql(component=False) + """
         SELECT selected.* FROM selected JOIN record_queries root ON root.id=:root
-        WHERE predecessor=:root AND (replacement IS NOT NULL OR current_replacement IS NOT NULL)
+        WHERE predecessor=:root AND link_winner IS NOT NULL
               AND (correction_id=root.closed_by OR correction_id IS NULL
               OR root.closed_by IS NULL AND at=root.invalid_at)
         ORDER BY position DESC LIMIT 1
     """, {'root': reference}).fetchone()
     return dict(row) if row is not None else None
+
+
+def replacement_component(conn, reference: str) -> tuple[str, ...]:
+    """Only members joined by visible replacement links, not hidden merge peers."""
+    rows = conn.execute(_relations_sql(component=True) + """,
+        visible_component(id) AS (
+            SELECT :root
+            UNION SELECT r.link_winner FROM relations r JOIN visible_component c ON r.predecessor=c.id
+                WHERE r.link_winner IS NOT NULL
+            UNION SELECT r.predecessor FROM relations r JOIN visible_component c ON r.link_winner=c.id
+        ) SELECT id FROM visible_component ORDER BY id
+    """, {'root': reference}).fetchall()
+    return tuple(str(row[0]) for row in rows)
 
 
 def correction_chain(conn, reference: str) -> tuple[str, ...]:

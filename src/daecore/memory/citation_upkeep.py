@@ -13,6 +13,7 @@ from functools import lru_cache
 from itertools import batched
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
+from daecore.link_contract import SUPPORT_PRIORITY, LinkProblem
 from daecore.memory.records.annotations import (
     NoteDisclosure,
     annotation_previews,
@@ -24,9 +25,6 @@ from daecore.request_deadline import check_read_budget, read_budget
 if TYPE_CHECKING:
     from daecore.storage.index.citation_reading import CitationReading
 
-SUPPORT_PRIORITY = ('gone', 'changed', 'unresolved', 'moved')
-
-
 @dataclass(frozen=True, slots=True)
 class CitationJudgment:
     """One citation's condition and the document reading that established it."""
@@ -37,7 +35,7 @@ class CitationJudgment:
 
 
 class CitationRepair(TypedDict):
-    status: Literal['gone', 'changed', 'unresolved', 'moved']
+    status: LinkProblem
     memory_id: str
     memory_revision: str
     edge_id: str
@@ -70,7 +68,7 @@ class FlaggedMemory(TypedDict):
     """A memory with citations needing rechecking, under its worst state, with that citation's repair."""
 
     id: str
-    status: Literal['gone', 'changed', 'unresolved', 'moved']
+    status: LinkProblem
     content: str
     repair: CitationRepair
     annotations: NotRequired[NoteDisclosure]

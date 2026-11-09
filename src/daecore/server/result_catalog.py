@@ -38,7 +38,7 @@ _DIALECT = 'https://json-schema.org/draft/2020-12/schema'
 _READ_REQUIREMENTS = {
     'browse': {(): ('count',), ('items', '[]'): ('id', 'recorded_at', 'time_basis', 'current', 'roles'),
                ('full_text', '[]'): ('id', 'content'), ('record_facts', '[]'): ('id',)},
-    'explore_link': {(): ('root', 'status', 'links_changed')},
+    'explore_link': {(): ('root', 'levels', 'counts', 'complete')},
 }
 
 

@@ -156,6 +156,12 @@ class HistoryReads:
 
         return replacement_relationship(self._connection(), record_id)
 
+    def replacement_component(self, record_id: str) -> tuple[str, ...]:
+        """The visible graph component, without connecting hidden merge winners."""
+        from daecore.memory.canonical.correction_reads import replacement_component
+
+        return replacement_component(self._connection(), record_id)
+
     def correction_chain(self, record_id: str) -> tuple[str, ...]:
         """The other memories in this one's correction history, earlier or later."""
         from daecore.memory.canonical.correction_reads import correction_chain

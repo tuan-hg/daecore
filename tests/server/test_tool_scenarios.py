@@ -179,10 +179,12 @@ def test_one_recalled_memory_leads_to_its_evidence_trail_and_back(world):
 
         # The id recall showed starts the walk; the walk ends on its own.
         walk = await call('explore_link', root=memory['id'], workspaces='all')
-        assert (walk['root'], walk['status']) == (saved['id'], 'complete') and 'cursor' not in walk
+        assert (walk['root'], walk['complete']) == (saved['id'], True) and 'cursor' not in walk
         (section,) = [item for item in walk['items'] if item['depth'] == 1]
-        assert (section['id'], section['source_path'], section['via']) == (shown(RESTORES), PATH, [saved['id'], shown(RESTORES)])
-        assert section['links'][0]['status'] == 'current'
+        assert (section['id'], section['source_path']) == (shown(RESTORES), PATH)
+        assert 'via' not in section
+        cited, = [edge for edge in walk['links'] if edge[1] == 'cites']
+        assert cited == [saved['id'], 'cites', shown(RESTORES), {'quote': 'Restores must finish within an hour.'}]
 
         # The section the walk reached lists who relies on it, by the same
         # short id, beside the link its subsection writes.
@@ -281,7 +283,7 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         # Retirement retains the claim as an ordinary readable root.
         historical_root = await call('explore_link', root=wrong['id'], workspaces='all')
         assert historical_root['root'] == wrong['id'] and historical_root['items'][0]['state'] == 'retired'
-        history = await call('explore_link', root=wrong['id'], history=True, workspaces='all')
+        history = await call('explore_link', root=wrong['id'], kinds=['replaces'], workspaces='all')
         assert 'code' not in history and history['items'][0]['id'] == wrong['id']
         retired = await call('browse', filters={'state': 'retired', 'id_prefix': ['mem_']})
         assert [(item['id'], item['state']) for item in retired['items']] == [(wrong['id'], 'retired')]

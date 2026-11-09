@@ -46,14 +46,14 @@ def project(conn, record, *, consent=None):
 
 def walk(conn, store, root, *, consent=None, **options):
     consent = consent or {}
-    request = WalkRequest(root, workspaces=(WS,), **options)
+    request = WalkRequest(root, workspaces=(WS,), max_depth=1, **options)
 
     @contextmanager
     def graph():
         with index_memory_snapshot(conn, store) as (index, snapshot):
             yield IndexGraph(conn=index, store=snapshot, request=request, roots=ROOTS,
                              scopes=(WS, *consented_source_ids(consent)), consent=consent,
-                             memory_selection=indexed_memory_selection(consent, current=not request.history))
+                             memory_selection=indexed_memory_selection(consent, current=True))
 
     cache, cursor, items, skipped = ContinuationCache(), None, {}, {}
     for _ in range(100):
@@ -93,13 +93,13 @@ def test_all_four_kinds_and_heading_ids_resolve_both_ways(world):
     targets = (owned.id, imported.id, doc, heading, passage)
     source = store.remember('See ' + ' and '.join(f'`{target[:target.index("_") + 9]}`' for target in targets)).record
     project(conn, source)
-    shown, skipped = walk(conn, store, source.id, consent=consent, direction='out', mentions=False)
-    assert set(shown) == {source.id} and skipped['mention'] == len(targets)
-    shown, _ = walk(conn, store, source.id, consent=consent, direction='out', mentions=True)
+    shown, skipped = walk(conn, store, source.id, consent=consent, direction='out', kinds=())
+    assert set(shown) == {source.id} and skipped == {}
+    shown, _ = walk(conn, store, source.id, consent=consent, direction='out', kinds=('mentions',))
     assert set(targets).issubset(shown)
     assert shown[passage]['content'] == 'First exact passage.'
     for target in targets:
-        incoming, _ = walk(conn, store, target, consent=consent, direction='in', mentions=True)
+        incoming, _ = walk(conn, store, target, consent=consent, direction='in', kinds=('mentions',))
         assert source.id in incoming
 
 
@@ -110,11 +110,11 @@ def test_corpus_mentions_do_not_merge_siblings_or_fall_back_when_the_id_leaves(w
     for record in sources:
         project(conn, record)
     for passage, source, other in ((passages[0], sources[0], sources[1]), (passages[1], sources[1], sources[0])):
-        found, _ = walk(conn, store, passage, direction='in', mentions=True)
+        found, _ = walk(conn, store, passage, direction='in', kinds=('mentions',))
         assert source.id in found and other.id not in found
     conn.execute('DELETE FROM chunks WHERE id=?', (passages[0],))
     conn.commit()
-    shown, _ = walk(conn, store, sources[0].id, direction='out', mentions=True)
+    shown, _ = walk(conn, store, sources[0].id, direction='out', kinds=('mentions',))
     assert set(shown) == {sources[0].id}
     assert doc not in shown and heading not in shown
 
@@ -125,13 +125,11 @@ def test_retired_mentions_stay_visible_without_redirecting_or_rewriting_text(wor
     source = store.remember(f'About {target.id}').record
     project(conn, source)
     supersede_record(store, target.id, CorrectionRequest(reason='No longer applies.', expected_revisions=reviewed_revisions(store, target.id)))
-    current, _ = walk(conn, store, source.id, direction='out', mentions=True)
-    history, _ = walk(conn, store, source.id, direction='out', mentions=True, history=True)
+    current, _ = walk(conn, store, source.id, direction='out', kinds=('mentions',))
     assert set(current) == {source.id, target.id}
-    assert set(history) == {source.id, target.id}
-    assert history[target.id]['retired'] is True
+    assert current[target.id]['state'] == 'retired'
     seed_exact_state(store, [source])
-    erased, _ = walk(conn, store, source.id, direction='out', mentions=True, history=True)
+    erased, _ = walk(conn, store, source.id, direction='out', kinds=('mentions',))
     assert set(erased) == {source.id}
     assert store.get(source.id).content == f'About {target.id}'
 
@@ -142,7 +140,7 @@ def test_file_and_heading_incoming_pages_include_id_mentions_of_their_members(wo
     source = store.remember(f'About the exact passage {passage}.').record
     project(conn, source)
     for target in (doc, heading):
-        found, _ = walk(conn, store, target, direction='in', mentions=True)
+        found, _ = walk(conn, store, target, direction='in', kinds=('mentions',))
         assert source.id in found
 
 
@@ -157,7 +155,7 @@ def test_a_repeated_passage_does_not_borrow_links_from_its_containing_file(world
                 embedding=[.25] * model_policy.infer_embed_dim(model_policy.EMBED_MODEL), now_epoch=0)
     passage = str(conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0])
     conn.commit()
-    found, _ = walk(conn, store, passage, direction='out', mentions=True)
+    found, _ = walk(conn, store, passage, direction='out', kinds=('mentions',))
     assert set(found) == {passage}
     assert found[passage]['content'] == 'Repeated passage.'
 
@@ -170,11 +168,11 @@ def test_ambiguous_prefixes_refuse_and_hidden_candidates_do_not_change_results(w
     prefix = first.id[:12]
     source = store.remember(f'About {prefix}.').record
     project(conn, source)
-    one, _ = walk(conn, store, source.id, direction='out', mentions=True)
+    one, _ = walk(conn, store, source.id, direction='out', kinds=('mentions',))
     assert first.id in one
     second = store.remember('Memory prefix collision case 32810.').record
     assert second.id[:12] == prefix and second.id != first.id
-    ambiguous, skipped = walk(conn, store, source.id, direction='out', mentions=True)
+    ambiguous, skipped = walk(conn, store, source.id, direction='out', kinds=('mentions',))
     assert set(ambiguous) == {source.id} and skipped['unresolved'] == 1
     canonical = store.database._connection()
     payload = canonical.execute('SELECT payload FROM records WHERE id=?', (second.id,)).fetchone()[0]
@@ -182,5 +180,5 @@ def test_ambiguous_prefixes_refuse_and_hidden_candidates_do_not_change_results(w
                        failure=PayloadFailure('payload_schema_invalid', second.schema_version),
                        current_runtime_identity=runtime_identity())
     canonical.commit()
-    hidden, _ = walk(conn, store, source.id, direction='out', mentions=True)
+    hidden, _ = walk(conn, store, source.id, direction='out', kinds=('mentions',))
     assert hidden == one

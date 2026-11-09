@@ -195,6 +195,23 @@ class IndexLinkView:
             owned = self._owner(workspace_id, folder)
             if owned is not None:
                 workspace_id, folder = owned
+                if kind in ('path', 'suffix', 'any_file'):
+                    eligible, params = self._admission(workspace_id)
+                    column = ('file_name_key' if kind == 'any_file' else
+                              'source_path_key' if case_insensitive else 'source_path')
+                    for name in names:
+                        predicate = (f'substr({column},-length(?)-1)=?'
+                                     if kind == 'suffix' else f'{column}=?')
+                        values = (name, '/' + name) if kind == 'suffix' else (name,)
+                        rows = self._conn.execute(
+                            f'SELECT {_VISIBLE_COLUMNS} FROM documents WHERE workspace_id=? '
+                            f'AND {predicate} AND {eligible} ORDER BY source_path LIMIT 2',
+                            (workspace_id, *values, *params),
+                        ).fetchall()
+                        if rows:
+                            break
+                    self._named_documents[key] = tuple(self._visible(row) for row in rows)
+                    return self._named_documents[key]
                 name_column = {'file': 'file_name_key', 'stem': 'file_stem_key', 'declared': 'declared_name_key'}[kind]
                 eligible, params = self._admission(workspace_id)
                 columns = ', '.join('hit.' + column for column in _VISIBLE_COLUMNS.split(', '))
@@ -449,7 +466,7 @@ class IndexLinkView:
         """One candidate link, when this reader resolves it to ``document``."""
         if source_id.startswith('doc_'):
             row = self._conn.execute(
-                'SELECT workspace_id, source_path FROM documents WHERE id = ?', (source_id,),
+                'SELECT workspace_id, source_path, input_sha256_bytes FROM documents WHERE id = ?', (source_id,),
             ).fetchone()
             visible = self.document(str(row[0]), str(row[1])) if row is not None else None
             if visible is None or visible.id != source_id:
@@ -458,7 +475,7 @@ class IndexLinkView:
                 f'SELECT {LINK_COLUMNS} FROM document_links WHERE document_id = ? AND ordinal = ?',
                 (source_id, ordinal),
             ).fetchone()
-            source, revision = LinkSource(visible.workspace_id, visible.path), None
+            source, revision = LinkSource(visible.workspace_id, visible.path), bytes(row[2]).hex()
         else:
             stored = self._conn.execute(
                 'SELECT l.ordinal, 0, l.start_byte, l.end_byte, l.form, l.kind, l.written, '
