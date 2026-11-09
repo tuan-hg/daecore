@@ -24,7 +24,7 @@ from tests._helpers.memory_revisions import (
     reviewed_revisions,
     reviewed_targets,
 )
-from tests._helpers.replies import internal_packet, shown_packet
+from tests._helpers.replies import internal_packet, rendered, shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -492,7 +492,8 @@ def _support(references, store):
                           get_store=lambda: store, access=access)
 
 
-def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_still_matches(served, tmp_path):
+@pytest.mark.parametrize('surface', ['links', 'stats', 'health'])
+def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_still_matches(served, tmp_path, surface):
     from dataclasses import replace
     from types import SimpleNamespace
 
@@ -549,6 +550,16 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
     walked = shown_packet(tools['explore_link'](root=citer.id, workspaces='all', direction='outgoing'))
     assert walked['ok'] and len(walked['items']) == 1
     assert _support([citer.id], store) == ({}, {})
+    if surface == 'stats':
+        result = tools['fetch_stats'](filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
+        counted = rendered(result)
+        assert not result.is_error, counted
+        assert counted['links']['citations']['stale'] == 1, counted['links']['citations']
+    elif surface == 'health':
+        result = tools['health']()
+        health = rendered(result)
+        assert not result.is_error, health
+        assert health['citations']['gone'] == 1, health['citations']
 
 
 def test_connection_reads_stay_batched_as_more_items_are_returned(served, monkeypatch):
