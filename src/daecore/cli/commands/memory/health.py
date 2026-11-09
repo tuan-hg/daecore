@@ -14,7 +14,7 @@ from daecore.status.memory_health import (
 # The plain view lists this many flagged memories; -v lists every one.
 _SHOWN = 3
 # What happened to a listed memory's source, in one column-width word.
-_REASONS = {'gone': 'removed', 'changed': 'changed', 'moved': 'moved'}
+_REASONS = {'gone': 'removed', 'changed': 'changed', 'unresolved': 'unresolved', 'moved': 'moved'}
 # Kinds of recent change in reading order, as people say them.
 _CHANGES = (('created', 'saved'), ('superseded', 'corrected'), ('cited', 'cited'), ('annotated', 'annotated'),
             ('reaffirmed', 'saved again'), ('readopted', 'readopted'), ('reverted', 'corrections undone'),
@@ -63,6 +63,7 @@ def _render_attention(citations, *, verbose: bool, stream, dot: str) -> int:
         term.step('warn', f"{term.count(attention, 'citation')} to recheck",
                   detail=_nonzero(((counts['changed'], 'with a changed source'),
                                    (counts['gone'], 'with a removed source'),
+                                   (counts['unresolved'], 'with an unresolved source'),
                                    (counts['moved'], 'with a moved source')), dot), stream=stream)
         from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
 

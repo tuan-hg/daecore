@@ -406,7 +406,7 @@ def test_heading_matches_use_bounded_indexed_reads(index, written):
 
 
 @pytest.mark.parametrize(('written', 'queries'), [
-    ('[[guide-note]]', 1), ('[[guide]]', 2), ('[folder](../docs/)', 1), ('[folder](../notes/)', 8),
+    ('[[guide-note]]', 1), ('[[guide]]', 2), ('[folder](../docs/)', 1), ('[folder](../notes/)', 1),
 ])
 def test_document_names_do_not_load_every_file_in_the_folder(index, written, queries):
     statements = []

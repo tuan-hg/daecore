@@ -30,6 +30,7 @@ from typing import Any
 from daecore.documents.locators import passage_span
 from daecore.documents.resolution import LinkSource, resolve_link
 from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
+from daecore.memory.citation_upkeep import read_citation
 from daecore.memory.index_projection import current_memory_link_page, link_revisions
 from daecore.memory.records.citations import cites_document, record_citations
 from daecore.memory.records.origin_rights import mirrored_header_length
@@ -153,30 +154,24 @@ class IndexGraph:
                       for citation in found)
         return Expanded(steps, examined, after)
 
-    def _cited(self, memory_id: str, owner: str, entry: Mapping[str, Any], position: Any) -> Step:
+    def _cited(self, memory_id: str, owner: str, entry: Mapping[str, Any], position: Any,
+               *, reading: CitationReading | None = None) -> Step:
         target = str(entry['target_id'])
         detail = {'edge': entry['edge_id'], 'owner': owner}
-        if not cites_document(entry):
-            # What the reader may not see reads as unresolved whatever its
-            # state, before its currency is judged.
-            cited = self._items.visible(target)
-            if cited is None:
-                return _unfollowed('unresolved', Link('cites', memory_id, target, {**detail, 'status': None}), position)
-            if not cited.is_current:
-                return _unfollowed('stale', Link('cites', memory_id, target, {**detail, 'status': 'stale'}), position)
-            revision = entry['target_binding']['content_revision']
-            status = 'current' if revision == str(cited.correction_revision_identity) else 'modified'
-            return Step(position, (Link('cites', memory_id, target, {**detail, 'status': status}),), target)
-        reading = self._citations.read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
-        named = {**detail, 'path': entry['target_binding'].get('path')}
-        if reading.status is None:
-            return _unfollowed('unresolved', Link('cites', memory_id, target, {**named, 'status': None}), position)
-        if reading.status == 'stale':
-            return _unfollowed('stale', Link('cites', memory_id, target, _read(named, reading)), position)
-        landed = target if target.startswith('imp_') else self._items.section(reading)
-        if landed is None or (landed.startswith('imp_') and self._items.memory(landed) is None):
-            return _unfollowed('unresolved', Link('cites', memory_id, target, {**named, 'status': None}), position)
-        return Step(position, (Link('cites', memory_id, landed, _read(detail, reading)),), landed)
+        judgment = read_citation(entry, self._citations, self._items.visible, lambda _record: True,
+                                  fresh=True, reading=reading)
+        reading = judgment.reading
+        status = {'gone': 'stale', 'changed': 'modified', 'unresolved': None}.get(judgment.status, judgment.status)
+        if judgment.status in ('gone', 'unresolved', 'unavailable', 'pending'):
+            named = {**detail, 'path': entry['target_binding'].get('path'), 'status': status}
+            if reading is not None:
+                named = _read(named, reading)
+            return _unfollowed(status or 'unresolved', Link('cites', memory_id, target, named), position)
+        landed = self._items.section(reading) if reading is not None and not target.startswith('imp_') else target
+        if landed is None:
+            return _unfollowed('unresolved', Link('cites', memory_id, target, {**detail, 'status': None}), position)
+        detail = _read(detail, reading) if reading is not None else {**detail, 'status': status}
+        return Step(position, (Link('cites', memory_id, landed, detail),), landed)
 
     def _memory_links(self, record: MemoryRecord, start: Any, examine: int) -> Expanded:
         found, resume = current_memory_link_page(self._conn, record, after=start, limit=examine)
@@ -371,33 +366,14 @@ class IndexGraph:
             history=self._request.history, after=resume, limit=examine, examine=examine,
             documents=self._view,
         )
-        return Expanded(tuple(self._citing(citation, target, document) for citation in found), max(1, examined), after)
+        return Expanded(tuple(self._citing(citation, document) for citation in found), max(1, examined), after)
 
-    def _citing(self, citation, target: str, document: WalkDocument | None) -> Step:
-        detail = {'edge': citation.entry['edge_id'], 'owner': citation.owner}
-        if citation.reading is None and not cites_document(citation.entry):
-            # Judge the same binding in either direction. History admits a
-            # retired root, but cannot make its supporting citation current.
-            step = self._cited(citation.memory_id, citation.owner, citation.entry, citation.key)
-            return replace(step, reaches=citation.memory_id) if step.skipped is None else step
-        if citation.reading is None:
-            # A mirrored memory, cited through a locator into its note file.
-            reading = self._citations.read(
-                citation.entry['target_binding'], quote=citation.entry['target_quote'],
-                edge_id=citation.entry['edge_id'],
-            )
-            link = Link('cites', citation.memory_id, target, _read(detail, reading))
-            if reading.status in (None, 'stale'):
-                return _unfollowed(reading.status or 'unresolved', link, citation.key)
-            return Step(citation.key, (link,), citation.memory_id)
-        if document is not None and not self._items.inside(document, citation.reading):
+    def _citing(self, citation, document: WalkDocument | None) -> Step:
+        if (document is not None and citation.reading is not None
+                and not self._items.inside(document, citation.reading)):
             return Step(citation.key)
-        if citation.reading.status == 'stale':
-            link = Link('cites', citation.memory_id, target, _read(detail, citation.reading))
-            return _unfollowed('stale', link, citation.key)
-        landed = self._items.section(citation.reading) or target
-        link = Link('cites', citation.memory_id, landed, _read(detail, citation.reading))
-        return Step(citation.key, (link,), citation.memory_id)
+        step = self._cited(citation.memory_id, citation.owner, citation.entry, citation.key, reading=citation.reading)
+        return replace(step, reaches=citation.memory_id) if step.skipped is None else step
 
     def _first_reading(self, state: _CoCitation, entry: Mapping[str, Any], revision: int) -> _CoCitation:
         reading = self._citations.read(

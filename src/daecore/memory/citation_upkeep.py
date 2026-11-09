@@ -7,8 +7,11 @@ as a side effect of reading.
 from __future__ import annotations
 
 import json
+from contextlib import closing
+from dataclasses import dataclass
 from functools import lru_cache
-from typing import Literal, NotRequired, TypedDict
+from itertools import batched
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from daecore.memory.records.annotations import (
     NoteDisclosure,
@@ -17,11 +20,23 @@ from daecore.memory.records.annotations import (
 )
 from daecore.memory.records.citations import citations_revision_for, cites_document
 
-SUPPORT_PRIORITY = ('gone', 'changed', 'moved')
+if TYPE_CHECKING:
+    from daecore.storage.index.citation_reading import CitationReading
+
+SUPPORT_PRIORITY = ('gone', 'changed', 'unresolved', 'moved')
+
+
+@dataclass(frozen=True, slots=True)
+class CitationJudgment:
+    """One citation's condition and the document reading that established it."""
+
+    status: str
+    reading: CitationReading | None = None
+    target_held: bool | None = None
 
 
 class CitationRepair(TypedDict):
-    status: Literal['gone', 'changed', 'moved']
+    status: Literal['gone', 'changed', 'unresolved', 'moved']
     memory_id: str
     memory_revision: str
     edge_id: str
@@ -44,6 +59,7 @@ class CitationBacklog(TypedDict):
     gone: int
     changed: int
     moved: int
+    unresolved: int
     pending: int
     current: int
     checked: int
@@ -53,7 +69,7 @@ class FlaggedMemory(TypedDict):
     """A memory with citations needing rechecking, under its worst state, with that citation's repair."""
 
     id: str
-    status: Literal['gone', 'changed', 'moved']
+    status: Literal['gone', 'changed', 'unresolved', 'moved']
     content: str
     repair: CitationRepair
     annotations: NotRequired[NoteDisclosure]
@@ -62,7 +78,7 @@ class FlaggedMemory(TypedDict):
 def support_state(status: str | None, *, moved: bool = False) -> str:
     """Translate an admitted citation judgment into its upkeep state."""
     if status is None:
-        return 'unavailable'
+        return 'unresolved'
     if status == 'stale':
         return 'gone'
     if status == 'modified':
@@ -70,22 +86,77 @@ def support_state(status: str | None, *, moved: bool = False) -> str:
     return 'moved' if moved else 'current'
 
 
-def citation_state(entry, view, record_for, admit) -> str:
-    """The same cached support judgment for recall and passive backlog reads."""
+def read_citation(entry, view, record_for, admit, *, fresh: bool = False,
+                  reading: CitationReading | None = None, need_target: bool = False) -> CitationJudgment:
+    """Judge a citation within the caller's admitted snapshot.
+
+    Aggregates use the cached document judgment; a single-item read may ask
+    for a fresh one. An incoming reader may supply the document reading it
+    already obtained under the same visibility and snapshots. A missing or
+    hidden memory is unresolved, while an unavailable check stays unknown.
+    Mirrored citations must retain a current passage as well as matching text.
+    ``need_target`` resolves an uncached destination when the caller needs
+    navigation, including moves and heading changes. Ordinary condition
+    counts keep their cached judgment and need no extra lookup.
+    """
+    target = str(entry['target_id'])
+    cited = None
+    if target.startswith(('mem_', 'imp_')):
+        cited = record_for(target)
+        if cited is None or not admit(cited):
+            return CitationJudgment('unresolved', target_held=False)
+        if not cited.is_current:
+            return CitationJudgment('gone', target_held=cited.pending_winner_for is None)
     if cites_document(entry):
         if view is None:
-            return 'unavailable'
-        reading = view.cached(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+            return CitationJudgment('unavailable', target_held=True if cited is not None else None)
         if reading is None:
-            return 'pending'
-        return support_state(reading.status, moved=reading.moved)
-    cited = record_for(str(entry['target_id']))
-    if cited is None or not admit(cited):
-        return 'unavailable'
-    if not cited.is_current:
-        return 'gone'
-    return ('current' if entry['target_binding']['content_revision'] ==
-            str(cited.correction_revision_identity) else 'changed')
+            read = view.read if fresh else view.cached
+            reading = read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+            if reading is None and need_target:
+                reading = view.read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+        if reading is None:
+            return CitationJudgment('pending', target_held=True if cited is not None else None)
+        return CitationJudgment(support_state(reading.status, moved=reading.moved), reading,
+                                cited is not None or reading.document_id is not None)
+    return CitationJudgment('current' if entry['target_binding']['content_revision'] ==
+                           str(cited.correction_revision_identity) else 'changed', target_held=True)
+
+
+def citation_state(entry, view, record_for, admit) -> str:
+    """The cached condition when a caller needs no document navigation facts."""
+    return read_citation(entry, view, record_for, admit).status
+
+
+def citation_record_reader(store_conn, consent, *, references=None):
+    """Resolve each nearby memory once, without retaining a whole population.
+
+    The returned reader belongs to one canonical snapshot. A bounded batch
+    may preload its targets in one query; single-item reads retain a small
+    cache. Eligibility precedes decoding, so hidden and absent targets agree.
+    """
+    from daecore.memory.policy import canonical_selection_sql
+    from daecore.memory.records.schema import MemoryRecord
+
+    visible, parameters = canonical_selection_sql(consent)
+
+    def read_batch(wanted):
+        if not wanted:
+            return {}
+        return {str(row[0]): MemoryRecord.from_dict(json.loads(row[1])) for row in store_conn.execute(
+            'SELECT r.id, p.payload FROM records p JOIN record_queries r ON r.id=p.id '
+            f'WHERE r.id IN (SELECT value FROM json_each(?)) AND {visible}',
+            (json.dumps(sorted(set(wanted))), *parameters),
+        )}
+
+    if references is not None:
+        return read_batch(references).get
+
+    @lru_cache(maxsize=256)
+    def record_for(reference):
+        return read_batch((reference,)).get(reference)
+
+    return record_for
 
 
 def citation_repair(observation, entry, status: str, *, more: bool = False) -> CitationRepair:
@@ -140,63 +211,63 @@ def citation_support(observation, view, record_for, admit) -> CitationSupport | 
 
 def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
                      flagged: list[FlaggedMemory] | None = None, observe=None) -> CitationBacklog:
-    """Current visible bodies, in bounded pages under held snapshots.
+    """Current visible bodies and standing reasons, under held snapshots.
 
-    ``flagged``, when given, receives each memory holding a citation that
-    needs rechecking, once, with the worst state among its citations and the
-    repair that citation needs. ``observe`` reads a memory and its edit token
-    in the same snapshot; a memory it withholds is counted but not flagged.
+    ``flagged`` receives actionable body citations once per memory, with the
+    worst condition and its repair. Reason evidence is counted but cannot be
+    changed by ``update_citations``. ``observe`` reads a memory and its edit
+    token in the same snapshot; a withheld memory is counted but not flagged.
     """
-    from daecore.memory.policy import canonical_selection_sql, record_is_consented
+    from daecore.memory.canonical.citation_index import read_assertions
+    from daecore.memory.policy import canonical_selection_sql
     from daecore.memory.records.schema import MemoryRecord
     from daecore.storage.index.citation_reading import IndexCitationView
 
     eligible, params = canonical_selection_sql(consent, current=True)
-    visible, visible_params = canonical_selection_sql(consent)
     counts = dict.fromkeys(('needs_rechecking', *SUPPORT_PRIORITY, 'pending', 'current', 'checked'), 0)
-
-    @lru_cache(maxsize=256)
-    def record_for(reference):
-        row = store_conn.execute(
-            'SELECT p.payload FROM records p JOIN record_queries r ON r.id=p.id '
-            f'WHERE r.id=? AND {visible}', (reference, *visible_params),
-        ).fetchone()
-        return MemoryRecord.from_dict(json.loads(row[0])) if row is not None else None
 
     after = ''
     while True:
         rows = store_conn.execute(
             'SELECT p.id, p.payload FROM records p JOIN record_queries r ON r.id=p.id '
             f'WHERE r.id>? AND {eligible} AND EXISTS ('
-            "SELECT 1 FROM canonical_citations c WHERE c.holder_id=r.id AND c.owner_kind='record') "
+            "SELECT 1 FROM canonical_citations c WHERE c.holder_id=r.id) "
             'ORDER BY r.id LIMIT 128', (after, *params),
         ).fetchall()
         if not rows:
             break
-        # Status cache hydration stays bounded to this page of citing records.
+        records = {str(reference): MemoryRecord.from_dict(json.loads(payload)) for reference, payload in rows}
         view = IndexCitationView(index_conn, scopes, roots=roots)
-        for reference, payload in rows:
-            record = MemoryRecord.from_dict(json.loads(payload))
-            citations = record.citations
-            view.prefetch(entry for entry in citations if cites_document(entry))
-            found = []
-            for entry in citations:
-                state = citation_state(entry, view, record_for, lambda target: record_is_consented(target, consent))
-                if state == 'unavailable':
+        body_problems = {}
+        with closing(read_assertions(store_conn, records, selection=(eligible, params))) as assertions:
+            for batch in batched(assertions, 256):
+                view.prefetch(entry for _reference, _owner, entry in batch)
+                record_for = citation_record_reader(store_conn, consent, references=[
+                    str(entry['target_id']) for _reference, _owner, entry in batch
+                    if str(entry['target_id']).startswith(('mem_', 'imp_'))
+                ])
+                for reference, owner, entry in batch:
+                    state = citation_state(entry, view, record_for, lambda _record: True)
+                    if state == 'unavailable':
+                        continue
+                    counts[state] += 1
+                    counts['checked'] += int(state != 'pending')
+                    counts['needs_rechecking'] += int(state in SUPPORT_PRIORITY)
+                    if owner == 'body' and state in SUPPORT_PRIORITY:
+                        body_problems.setdefault(reference, []).append((state, entry))
+        if flagged is not None:
+            for reference, found in body_problems.items():
+                observation = observe(reference)
+                if observation is None:
                     continue
-                counts[state] += 1
-                counts['checked'] += int(state != 'pending')
-                counts['needs_rechecking'] += int(state in SUPPORT_PRIORITY)
-                if state in SUPPORT_PRIORITY:
-                    found.append((state, entry))
-            if flagged is not None and found and (observation := observe(record.id)) is not None:
+                record = records[reference]
                 worst, entry = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
                 item = {'id': record.id, 'status': worst, 'content': record.content,
                         'repair': citation_repair(observation, entry, worst, more=len(found) > 1)}
                 if (notes := note_preview_block(annotation_previews(observation.record))) is not None:
                     item['annotations'] = notes
                 flagged.append(item)
-            after = str(reference)
+        after = str(rows[-1][0])
     return counts
 
 

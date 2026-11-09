@@ -137,6 +137,28 @@ def test_a_correction_reason_is_counted_as_a_citation(served, surface):
         assert packet['citations']['cited'] == 1, packet['citations']
 
 
+def test_body_citation_coverage_counts_the_records_its_filter_lists(served):
+    source = _remember(served, 'The guide supports this body.', (WS, 'docs/guide.md'))
+    _remember(served, 'This body carries no citation.')
+    counted = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['citations'], workspaces='all')
+    listed = read(served, 'browse', filters={'links': {'type': 'cites'}}, workspaces='all')
+    assert {item['id'] for item in listed['items']} == {shown(source)}
+    assert counted['citations'] == {'cited': 1, 'population': 2}
+
+
+def test_health_counts_reason_evidence_without_offering_a_body_citation_repair(served):
+    evidence = _remember(served, 'The evidence used by the correction.')
+    prior = _remember(served, 'The old account supported by an earlier decision.')
+    winner = _remember(served, 'The corrected account supported by retained evidence.')
+    correct(served, prior, winner, reason_citations=(CitationInput(evidence),))
+    before = read(served, 'health')['citations']
+    assert before['current'] == 1 and before['checked'] == 1
+    correct(served, evidence)
+    after = read(served, 'health')['citations']
+    assert after['gone'] == 1 and after['needs_rechecking'] == 1
+    assert not after.get('recheck')
+    listed = read(served, 'browse', filters={'links': {'type': 'cites', 'status': 'stale'}}, workspaces='all')
+    assert {item['id'] for item in listed['items']} == {shown(winner)}
 @pytest.mark.parametrize('absent', [False, True])
 def test_positive_and_absent_filters_agree_that_an_unindexed_path_is_not_a_held_link(served, absent):
     record_id = _remember(served, 'The implementation lives in `src/missing.py`.')
@@ -244,16 +266,21 @@ def test_fresh_walk_judgments_do_not_relabel_an_unjudged_cached_citation(served)
     assert after['links']['citations'] == before['links']['citations']
 
 
-@pytest.mark.parametrize('case', ['unindexed_path', 'retired_mention', 'reason_citation', 'stale_citation'])
+@pytest.mark.parametrize('case', ['unindexed_path', 'retired_mention', 'reason_citation', 'moved_reason', 'stale_citation'])
 def test_recall_hints_describe_the_same_relationships_as_filters(served, case):
     expected = {'links_to': 'out'}
     if case == 'unindexed_path':
         source = _remember(served, 'The code lives in `src/unindexed.py`.')
         expected = {}
-    elif case == 'reason_citation':
+    elif case in ('reason_citation', 'moved_reason'):
         prior = _remember(served, 'The earlier reason-only account.')
         source = _remember(served, 'The current reason-only account.')
         correct(served, prior, source, reason_citations=(CitationInput(document_id(WS, 'docs/guide.md')),))
+        if case == 'moved_reason':
+            with closing(connections.open_db(served.base)) as conn:
+                _write(conn, WS, 'docs/new-guide.md', TEXTS[(WS, 'docs/guide.md')])
+                delete_document(conn, WS, 'docs/guide.md')
+                conn.commit()
         expected = {'cites': 'out'}
     else:
         target = _remember(served, 'The target is retained as history.')

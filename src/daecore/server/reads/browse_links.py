@@ -1,14 +1,9 @@
-"""The links filter of ``browse`` and the link counts of ``fetch_stats``.
+"""Confirm link filters and count citations under paired admitted snapshots.
 
-Both read what the index holds about links beside canonical memory, for one
-reader: the status cache of document citations and the links written in owned
-memory bodies and active local notes. A citation of a scope the reader may not see is unresolved
-whatever the cache says, and a memory at the other end of a citation or a
-correction counts only where the eligibility rule lets the reader see it.
-Statuses are read as the index last judged them and never judged afresh here,
-so a memory still waiting to be indexed has citations of no status yet. A
-memory's body never changes in place, so a citation of owned memory is
-current, stale or unresolved by the state of the memory it names.
+SQL narrows candidates; canonical assertion ownership, citation conditions,
+written-link resolution and correction history each retain one owner. Cached
+document conditions are pending until judged. Hidden or absent targets are
+unresolved; a moved citation has its own exclusive condition.
 """
 
 from __future__ import annotations
@@ -17,141 +12,202 @@ import json
 import time
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import closing
+from itertools import batched
 from typing import Any
 
-from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.filtering import CITATION_STATUSES
 from daecore.storage.index.memory_links import current_link_owner_sql, incoming_memory_mentions_sql
 
 _CHUNK = 500
 _DEADLINE_EVERY = 256
-# A citation that binds an owned memory's revision rather than a locator.
-_CITES_MEMORY = "json_type(c.value, '$.target_binding.incarnation_id') IS NOT NULL"
 
 
-def _any_citation(payload: str, condition: str) -> str:
-    """SQL true when a body citation in ``payload``, as ``c``, meets ``condition``."""
-    return f"EXISTS (SELECT 1 FROM json_each({payload}, '$.citations') c WHERE {condition})"
+def link_candidates_sql(links: Mapping[str, Any], *, consent: dict) -> tuple[str, list[Any]]:
+    """A superset of possible matches; the shared readers decide membership.
 
-
-def _cached_status_sql(links: Mapping[str, Any], scopes: Collection[str], roots: Mapping[str, str]) -> tuple[str, list[Any]]:
-    """Status cache rows holding the status or move a links filter asks for, for this reader."""
-    from daecore.storage.index.citation_reading import citation_visibility_keys
-
-    visible = 's.scope IN (SELECT key FROM json_each(?))'
-    policies = json.dumps(citation_visibility_keys(scopes, roots))
-    params: list[Any] = [policies]
-    if links.get('status') == 'unresolved':
-        return f'NOT {visible}', params
-    clauses = [visible, 's.visibility = (SELECT value FROM json_each(?) WHERE key=s.scope)']
-    params.append(policies)
-    if 'status' in links:
-        clauses.append('status = ?')
-        params.append(links['status'])
-    if links.get('moved'):
-        clauses.append('resolved_document_id IS NOT NULL AND resolved_document_id <> cited_document_id')
-    return ' AND '.join(clauses), params
-
-
-def _same_binding_sql() -> str:
-    """Compare the whole locator, independent of JSON key order and escaping."""
-    cached = 'SELECT fullkey, type, atom FROM json_tree(s.locator)'
-    asserted = "SELECT fullkey, type, atom FROM json_tree(json_extract(c.value, '$.target_binding'))"
-    return f'NOT EXISTS ({cached} EXCEPT {asserted}) AND NOT EXISTS ({asserted} EXCEPT {cached})'
-
-
-def _cited_memory_sql(status: str | None, consent: dict) -> tuple[str, list[Any]] | None:
-    """A citation of owned memory, as ``c``, in the status asked for."""
-    from daecore.memory.policy import canonical_selection_sql
-
-    eligible, params = canonical_selection_sql(consent, alias='t', database='canonical_memory')
-    target = "t.id = json_extract(c.value, '$.target_id')"
-    current = 't.invalid_at IS NULL AND t.superseded_by IS NULL'
-    if status == 'current':
-        condition = f'EXISTS (SELECT 1 FROM canonical_memory.record_queries t WHERE {target} AND {eligible} AND {current})'
-    elif status == 'stale':
-        condition = f'EXISTS (SELECT 1 FROM canonical_memory.record_queries t WHERE {target} AND {eligible} AND NOT ({current}))'
-    elif status == 'unresolved':
-        condition = f'NOT EXISTS (SELECT 1 FROM canonical_memory.record_queries t WHERE {target} AND {eligible})'
-    else:
-        return None
-    return f'{_CITES_MEMORY} AND {condition}', list(params)
-
-
-def links_sql(links: Mapping[str, Any], *, consent: dict, scopes: Collection[str], roots: Mapping[str, str]) -> tuple[str, list[Any]]:
-    """Probe links for each canonical ``rec`` inside the ordered page query.
-
-    The canonical snapshot is attached to the index connection. No complete
-    population of matching ids is copied into Python before the page limit.
+    Absence cannot negate an approximate selector. Retired written text and
+    retained correction events must remain candidates even without an index
+    projection or surviving replacement route.
     """
-    from daecore.documents.links import PROSE_PATHS_QUALIFIED
+    if links.get('absent'):
+        return '1', []
     from daecore.memory.policy import canonical_selection_sql
 
-    out = links['direction'] in ('out', 'both')
-    into = links['direction'] in ('in', 'both')
+    out, into = links['direction'] in ('out', 'both'), links['direction'] in ('in', 'both')
     kind = links['type']
-    parts: list[str] = []
-    params: list[Any] = []
-    if kind in ('cites', 'any') and out:
-        if 'status' in links or links.get('moved'):
-            where, cached_params = _cached_status_sql(links, scopes, roots)
-            matches = _any_citation('rec.payload',
-                "json_extract(c.value, '$.edge_id') = s.edge_id AND "
-                "json_extract(c.value, '$.target_quote') IS s.quote AND " + _same_binding_sql())
-            parts.append('EXISTS (SELECT 1 FROM citation_statuses s '
-                         f'WHERE s.memory_id = rec.id AND {where} AND {matches})')
-            params.extend(cached_params)
-            memory = None if links.get('moved') else _cited_memory_sql(links.get('status'), consent)
-            if memory is not None:
-                parts.append(_any_citation('rec.payload', memory[0]))
-                params.extend(memory[1])
-        else:
-            parts.append(_any_citation('rec.payload', '1'))
-    if kind in ('cites', 'any') and into:
-        # A current citer the reader may see whose body cites the record;
-        # the reference index narrows, the citer's payload decides.
-        eligible, eligible_params = canonical_selection_sql(consent, current=True, alias='w', database='canonical_memory')
-        names = "json_extract(c.value, '$.target_id') = rec.id"
-        parts.append(
-            'EXISTS (SELECT 1 FROM canonical_memory.durable_reference_index x '
-            'JOIN canonical_memory.record_queries w ON w.id = x.owner_id '
-            "JOIN canonical_memory.records cr ON cr.id = x.owner_id WHERE x.target_id = rec.id AND x.owner_kind = 'record' "
-            f"AND x.owner = 'body' AND {eligible} AND {_any_citation('cr.payload', names)})"
-        )
-        params.extend(eligible_params)
-    if kind in ('links_to', 'any') and out:
-        prose = '' if PROSE_PATHS_QUALIFIED else " AND l.kind <> 'prose'"
-        parts.append('EXISTS (SELECT 1 FROM memory_links l JOIN memory_link_owners o '
-                     'ON o.memory_id = l.memory_id AND o.owner = l.owner '
-                     f"WHERE l.memory_id = rec.id AND l.target_kind <> 'address'{prose} AND {current_link_owner_sql()})")
-    if kind in ('links_to', 'any') and into:
-        from daecore.memory.policy import indexed_memory_selection
-
-        condition, values = incoming_memory_mentions_sql(indexed_memory_selection(consent, current=True))
-        parts.append(condition)
-        params.extend(values)
-    if kind in ('replaced_by', 'any'):
-        eligible, eligible_params = canonical_selection_sql(consent, alias='w', database='canonical_memory')
+    clauses, parameters = [], []
+    if kind in ('cites', 'any'):
         if out:
-            parts.append(f'EXISTS (SELECT 1 FROM canonical_memory.record_queries w WHERE {succession_join_sql("r", "w")} AND {eligible})')
-            params.extend(eligible_params)
+            clauses.append('EXISTS (SELECT 1 FROM canonical_memory.canonical_citations c WHERE c.holder_id=rec.id)')
         if into:
-            parts.append(f'EXISTS (SELECT 1 FROM canonical_memory.record_queries w WHERE {succession_join_sql("w", "r")} AND {eligible})')
-            params.extend(eligible_params)
-    matched = '(' + ' OR '.join(parts) + ')'
-    return (f'NOT {matched}' if links.get('absent') else matched), params
+            eligible, values = canonical_selection_sql(consent, current=True, alias='w', database='canonical_memory')
+            clauses.append('EXISTS (SELECT 1 FROM canonical_memory.canonical_citations c '
+                           'JOIN canonical_memory.record_queries w ON w.id=c.holder_id '
+                           f'WHERE c.target_id=rec.id AND {eligible})')
+            parameters.extend(values)
+    if kind in ('links_to', 'any'):
+        if out:
+            clauses.append('(r.invalid_at IS NOT NULL OR r.superseded_by IS NOT NULL OR EXISTS ('
+                           'SELECT 1 FROM memory_links l WHERE l.memory_id=rec.id))')
+        if into:
+            from daecore.memory.policy import indexed_memory_selection
+
+            clause, values = incoming_memory_mentions_sql(indexed_memory_selection(consent, current=True),
+                                                          targets=indexed_memory_selection(consent, current=False))
+            clauses.append(clause)
+            parameters.extend(values)
+    if kind in ('replaced_by', 'any'):
+        clauses.append('(r.invalid_at IS NOT NULL OR EXISTS ('
+                       'SELECT 1 FROM canonical_memory.record_queries p WHERE p.superseded_by=rec.id) OR EXISTS ('
+                       'SELECT 1 FROM canonical_memory.events e '
+                       "WHERE e.event_type='superseded' AND json_extract(e.payload, '$.metadata.winner_id')=rec.id))")
+    return '(' + ' OR '.join(clauses) + ')', parameters
+
+
+class LinkFilterRead:
+    """Confirm one filter under the page's paired snapshots and visibility.
+
+    SQL only selects possible matches. Citation conditions, written target
+    resolution and correction relationships stay with their existing owners.
+    This object keeps their caches for the whole page or count.
+    """
+
+    PREFIX_LINKS = 16
+
+    def __init__(self, conn, reader, *, filters, consent, workspaces, scopes, roots):
+        from daecore.memory.citation_upkeep import citation_record_reader
+        from daecore.memory.policy import indexed_memory_selection
+        from daecore.storage.index.citation_reading import IndexCitationView
+        from daecore.storage.index.link_view import IndexLinkView
+
+        self.conn, self.database = conn, reader
+        self.filters, self.consent = filters, consent
+        self.scopes = scopes
+        self._record_for = citation_record_reader(reader._connection(), consent) if reader is not None else lambda _id: None
+        self._current_record = None
+        self._written_prefixes = {}
+        self.documents = IndexLinkView(
+            conn, workspaces, roots=roots, imports=tuple(scope for scope in scopes if scope not in workspaces),
+            memory_selection=indexed_memory_selection(consent, current=True) if reader is not None else None,
+            memory_targets=indexed_memory_selection(consent, current=False) if reader is not None else None,
+        )
+        self.citations = IndexCitationView(conn, scopes, roots=roots, documents=self.documents)
+
+    def prefetch(self, references):
+        """Batch ordinary written-link reads; long owners continue by position."""
+        from daecore.storage.index.memory_links import read_memory_link_prefixes
+
+        if self.filters['type'] in ('links_to', 'any') and self.filters['direction'] in ('out', 'both'):
+            self._written_prefixes = read_memory_link_prefixes(self.conn, references, limit=self.PREFIX_LINKS)
+
+    def get(self, reference):
+        if self._current_record is not None and self._current_record.id == reference:
+            return self._current_record
+        return self._record_for(reference)
+
+    def _citations_out(self, record):
+        from daecore.memory.citation_lookup import read_assertions
+        from daecore.memory.policy import canonical_selection_sql
+
+        with closing(read_assertions(self.database._connection(), [record.id],
+                                      selection=canonical_selection_sql(self.consent))) as assertions:
+            yield from ((owner, entry) for _reference, owner, entry in assertions)
+
+    def _cites(self, record, *, out, into):
+        from daecore.memory.citation_lookup import incoming_citations
+        from daecore.memory.citation_upkeep import citation_state
+
+        wanted = self.filters.get('status')
+        wanted = {'stale': 'gone', 'modified': 'changed'}.get(wanted, wanted)
+        if self.filters.get('moved'):
+            wanted = 'moved'
+        if out:
+            for _owner, entry in self._citations_out(record):
+                if wanted is None or citation_state(entry, self.citations, self.get, lambda _record: True) == wanted:
+                    return True
+        if into:
+            after = None
+            while True:
+                rows, after, _examined = incoming_citations(
+                    self, self.conn, record.id, visible_scopes=self.scopes, consent=self.consent,
+                    history=False, after=after, limit=1, examine=64, documents=self.documents,
+                )
+                if rows:
+                    return True
+                if after is None:
+                    break
+        return False
+
+    def _written(self, record, *, out, into):
+        from daecore.documents.resolution import LinkSource, resolve_link
+        from daecore.memory.index_projection import (
+            current_memory_link_page,
+            link_revisions,
+            memory_link_owners,
+        )
+
+        if out:
+            if record.is_current:
+                after = None
+                prefix = self._written_prefixes.pop(record.id, None)
+                while True:
+                    if prefix is not None:
+                        rows, after = prefix, prefix[-1][0] if len(prefix) == self.PREFIX_LINKS else None
+                        prefix = None
+                    else:
+                        rows, after = current_memory_link_page(self.conn, record, after=after, limit=64)
+                    if any(link is not None and resolve_link(link, LinkSource(), self.documents).resolved
+                           for _position, _owner, link in rows):
+                        return True
+                    if after is None:
+                        break
+            elif any(resolve_link(link, LinkSource(), self.documents).resolved
+                     for _owner, _revision, links in memory_link_owners(record) for link in links):
+                return True
+        if into:
+            after = None
+            while True:
+                rows, after, _examined = self.documents.incoming(record.id, after=after, examine=64)
+                if any(row.owner is None or (source := self.get(row.source_id)) is not None
+                       and source.is_current and link_revisions(source).get(row.owner) == row.revision
+                       for row in rows):
+                    return True
+                if after is None:
+                    break
+        return False
+
+    def _replaces(self, record, *, out, into):
+        after = 0
+        while True:
+            page = self.database.correction_relationships(record.id, after=after, limit=64)
+            for row in page.rows:
+                winner = row['replacement'] or row['current_replacement']
+                if winner is not None and ((out and row['predecessor'] == record.id)
+                                           or (into and winner == record.id)):
+                    return True
+            if not page.rows or len(page.rows) < 64:
+                return False
+            after = page.rows[-1]['position']
+
+    def matches(self, record):
+        self._current_record = record
+        out = self.filters['direction'] in ('out', 'both')
+        into = self.filters['direction'] in ('in', 'both')
+        kind = self.filters['type']
+        matched = ((kind in ('cites', 'any') and self._cites(record, out=out, into=into))
+                   or (kind in ('links_to', 'any') and self._written(record, out=out, into=into))
+                   or (kind in ('replaced_by', 'any') and self._replaces(record, out=out, into=into)))
+        return not matched if self.filters.get('absent') else bool(matched)
 
 
 def cited_memories(conn, memory_ids: Collection[str], *, consent: dict) -> set[str]:
-    """Which of ``memory_ids`` a current memory the reader may see cites in its
-    body or active notes: the incoming citations browse's links filter means."""
-    if not memory_ids:
-        return set()
-    predicate, params = links_sql({'type': 'cites', 'direction': 'in'}, consent=consent, scopes=(), roots={})
-    return {str(row[0]) for row in conn.execute(
-        f'SELECT rec.id FROM (SELECT value AS id FROM json_each(?)) rec WHERE {predicate}',
-        (json.dumps(sorted(memory_ids)), *params),
-    )}
+    """Targets cited by a current visible body or standing correction reason."""
+    from daecore.memory.citation_lookup import cited_targets
+    from daecore.memory.policy import canonical_selection_sql
+
+    return cited_targets(conn, memory_ids, database='canonical_memory', selection=canonical_selection_sql(
+        consent, current=True, database='canonical_memory',
+    ))
 
 
 def mentioned_memories(conn, memory_ids: Collection[str], *, consent: dict) -> set[str]:
@@ -160,7 +216,8 @@ def mentioned_memories(conn, memory_ids: Collection[str], *, consent: dict) -> s
         return set()
     from daecore.memory.policy import indexed_memory_selection
 
-    predicate, params = incoming_memory_mentions_sql(indexed_memory_selection(consent, current=True))
+    predicate, params = incoming_memory_mentions_sql(indexed_memory_selection(consent, current=True),
+                                                     targets=indexed_memory_selection(consent, current=False))
     return {str(row[0]) for row in conn.execute(
         f'SELECT rec.id FROM (SELECT value AS id FROM json_each(?)) rec WHERE {predicate}',
         (json.dumps(sorted(memory_ids)), *params),
@@ -179,13 +236,6 @@ def _chunks(values: Sequence[Any]):
         yield values[start:start + _CHUNK]
 
 
-_CITATIONS_SQL = (
-    "SELECT json_extract(c.value, '$.edge_id'), json_extract(c.value, '$.target_id'), "
-    f"{_CITES_MEMORY}, c.value FROM records rec, json_each(rec.payload, '$.citations') c "
-    'WHERE rec.id IN (SELECT value FROM json_each(?))'
-)
-
-
 def citation_counts(
     store_conn, index_conn, memory_ids: Sequence[str], *, scopes: Collection[str], consent: dict, deadline: float,
     roots: Mapping[str, str], clock=time.monotonic,
@@ -194,49 +244,31 @@ def citation_counts(
     with how many probably moved. ``pending`` counts document citations the
     index has not judged yet. Raises :class:`LinkCountDeadline` past
     ``deadline``."""
+    from daecore.memory.citation_lookup import read_assertions
+    from daecore.memory.citation_upkeep import citation_record_reader, citation_state
     from daecore.memory.policy import canonical_selection_sql
     from daecore.storage.index.citation_reading import IndexCitationView
 
-    statuses = dict.fromkeys((*CITATION_STATUSES, 'pending'), 0)
-    documents: dict[str, dict] = {}
-    memories: list[str] = []
+    statuses = dict.fromkeys((*CITATION_STATUSES, 'pending', 'moved'), 0)
+    # The statistics reply still uses the persisted status vocabulary.
+    vocabulary = {'gone': 'stale', 'changed': 'modified'}
     for chunk in _chunks(list(memory_ids)):
         if clock() >= deadline:
             raise LinkCountDeadline
-        for edge_id, target_id, cites_memory, entry in store_conn.execute(_CITATIONS_SQL, (json.dumps(chunk),)):
-            if cites_memory:
-                memories.append(str(target_id))
-            else:
-                documents[str(edge_id)] = json.loads(entry)
-    view = IndexCitationView(index_conn, scopes, roots=roots)
-    moved = 0
-    judged: set[str] = set()
-    for chunk in _chunks(list(documents)):
-        if clock() >= deadline:
-            raise LinkCountDeadline
-        view.prefetch(documents[edge] for edge in chunk)
-        for edge_id in chunk:
-            current = documents[edge_id]
-            reading = view.cached(current['target_binding'], quote=current['target_quote'], edge_id=edge_id)
-            if reading is None:
-                continue
-            judged.add(edge_id)
-            statuses[reading.status or 'unresolved'] += 1
-            moved += int(reading.moved)
-    statuses['pending'] += len(documents) - len(judged)
-    eligible, params = canonical_selection_sql(consent, alias='t')
-    for chunk in _chunks(memories):
-        if clock() >= deadline:
-            raise LinkCountDeadline
-        found = dict(store_conn.execute(
-            'SELECT t.id, t.invalid_at IS NULL AND t.superseded_by IS NULL FROM record_queries t '
-            f'WHERE t.id IN (SELECT value FROM json_each(?)) AND {eligible}',
-            (json.dumps(sorted(set(chunk))), *params),
-        ).fetchall())
-        for target_id in chunk:
-            state = found.get(target_id)
-            statuses['unresolved' if state is None else 'current' if state else 'stale'] += 1
-    return {**statuses, 'moved': moved}
+        with closing(read_assertions(store_conn, chunk, selection=canonical_selection_sql(consent))) as assertions:
+            for rows in batched(assertions, _CHUNK):
+                batch = [entry for _reference, _owner, entry in rows]
+                view = IndexCitationView(index_conn, scopes, roots=roots)
+                view.prefetch(batch)
+                record_for = citation_record_reader(store_conn, consent, references=[
+                    str(entry['target_id']) for entry in batch if str(entry['target_id']).startswith(('mem_', 'imp_'))
+                ])
+                for entry in batch:
+                    if clock() >= deadline:
+                        raise LinkCountDeadline
+                    state = citation_state(entry, view, record_for, lambda _target: True)
+                    statuses[vocabulary.get(state, state)] += 1
+    return statuses
 
 
 def written_link_counts(
@@ -255,7 +287,8 @@ def written_link_counts(
     from daecore.storage.index.link_view import IndexLinkView
 
     view = IndexLinkView(index_conn, selected, roots=roots, imports=imports,
-                         memory_selection=indexed_memory_selection(dict(consent or {}), current=True))
+                         memory_selection=indexed_memory_selection(dict(consent or {}), current=True),
+                         memory_targets=indexed_memory_selection(dict(consent or {}), current=False))
     counts: dict[str, int] = {'resolved': 0, 'not available here': 0, 'ambiguous': 0, 'web address': 0}
     sources = {document_id(workspace, path): LinkSource(workspace, path) for workspace, path in files}
 
@@ -298,6 +331,7 @@ __all__ = [
     'citation_counts',
     'cited_memories',
     'mentioned_memories',
-    'links_sql',
+    'LinkFilterRead',
+    'link_candidates_sql',
     'written_link_counts',
 ]

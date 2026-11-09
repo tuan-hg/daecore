@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 
-from daecore.documents.links import PROSE_PATHS_QUALIFIED, WrittenLink
+from daecore.documents.links import WrittenLink
 from daecore.documents.resolution import LinkSource, link_keys
 from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH
 from daecore.storage.index.document_reads import link_from_row
@@ -107,21 +107,38 @@ def read_memory_links(conn, memory_id: str, owner: str, *, after: int, limit: in
     return tuple(link_from_row(row) for row in rows)
 
 
-def memories_writing_links(conn, owners: Sequence[tuple[str, str, str]]) -> set[str]:
-    """The memories among ``owners`` whose current owner revisions write a link
-    to a path, heading or name, in one read. A web address is not a link a walk
-    follows, and prose paths count only once they qualify."""
-    if not owners:
-        return set()
-    prose = '' if PROSE_PATHS_QUALIFIED else " AND l.kind <> 'prose'"
-    return {str(row[0]) for row in conn.execute(
-        'SELECT DISTINCT o.memory_id FROM json_each(?) wanted JOIN memory_link_owners o '
-        "ON o.memory_id = json_extract(wanted.value, '$[0]') AND o.owner = json_extract(wanted.value, '$[1]') "
-        "AND o.revision = json_extract(wanted.value, '$[2]') "
-        'WHERE EXISTS (SELECT 1 FROM memory_links l WHERE l.memory_id = o.memory_id AND l.owner = o.owner '
-        f"AND l.target_kind <> 'address'{prose})",
-        (json.dumps(owners),),
-    )}
+def read_memory_link_prefixes(conn, memory_ids: Sequence[str], *, limit: int):
+    """Read a bounded prefix per memory in one paired-snapshot query.
+
+    The canonical record is attached as ``canonical_memory``. Owner order
+    matches ``memory_link_owners``: an owned body, then notes in their stored
+    order. Returned positions continue through ``current_memory_link_page``.
+    """
+    if limit < 1:
+        raise ValueError('a memory link prefix needs a positive limit')
+    if not memory_ids:
+        return {}
+    rows = conn.execute(
+        'WITH selected AS MATERIALIZED ('
+        'SELECT id,origin,payload FROM canonical_memory.records WHERE id IN (SELECT value FROM json_each(:ids))), '
+        'owners AS MATERIALIZED ('
+        "SELECT id,0 AS position,'body' AS owner,json_extract(payload,'$.correction_revision_identity') AS revision "
+        "FROM selected WHERE origin<>'imported' UNION ALL "
+        "SELECT rec.id,CAST(note.key AS INTEGER)+(CASE WHEN rec.origin='imported' THEN 0 ELSE 1 END),"
+        "json_extract(note.value,'$.note_id'),json_extract(note.value,'$.revision') "
+        "FROM selected rec,json_each(rec.payload,'$.metadata.annotations') note) "
+        'SELECT wanted.value, (SELECT json_group_array(json_array('
+        'owner_position, owner, ordinal, 0, start_byte, end_byte, form, kind, written, '
+        'target_kind, target, fragment, section)) FROM ('
+        'SELECT owner.position AS owner_position,l.* FROM owners owner '
+        'JOIN memory_link_owners o ON o.memory_id=owner.id AND o.owner=owner.owner AND o.revision=owner.revision '
+        'JOIN memory_links l ON l.memory_id=o.memory_id AND l.owner=o.owner AND l.ordinal IN ('
+        'SELECT ordinal FROM memory_links WHERE memory_id=o.memory_id AND owner=o.owner ORDER BY ordinal LIMIT :lim) '
+        'WHERE owner.id=wanted.value ORDER BY owner_position,l.ordinal LIMIT :lim)) FROM json_each(:ids) wanted',
+        {'lim': limit, 'ids': json.dumps(list(dict.fromkeys(memory_ids)))},
+    )
+    return {str(memory_id): tuple(((int(row[0]), int(row[2])), str(row[1]), link_from_row(row[2:]))
+                                 for row in json.loads(encoded or '[]')) for memory_id, encoded in rows}
 
 
 def read_memory_link_revisions(conn) -> dict[str, dict[str, str]]:
@@ -140,14 +157,15 @@ def current_link_owner_sql(record_alias: str = 'rec') -> str:
         raise ValueError('invalid record alias')
     payload = f'{record_alias}.payload'
     return (
-        f"((o.owner = 'body' AND o.revision = json_extract({payload}, '$.correction_revision_identity')) OR "
+        f"((o.owner = 'body' AND {record_alias}.origin <> 'imported' "
+        f"AND o.revision = json_extract({payload}, '$.correction_revision_identity')) OR "
         f"EXISTS (SELECT 1 FROM json_each({payload}, '$.metadata.annotations') n "
         "WHERE json_extract(n.value, '$.note_id') = o.owner "
         "AND json_extract(n.value, '$.revision') = o.revision))"
     )
 
 
-def incoming_memory_mentions_sql(selection: tuple[str, tuple]) -> tuple[str, tuple]:
+def incoming_memory_mentions_sql(selection: tuple[str, tuple], *, targets: tuple[str, tuple]) -> tuple[str, tuple]:
     """A visible, uniquely named memory ``rec.id`` with a current referring owner.
 
     The same predicate serves population filters and batched recall hints.
@@ -155,6 +173,7 @@ def incoming_memory_mentions_sql(selection: tuple[str, tuple]) -> tuple[str, tup
     eligibility and owner revision are checked before it can match.
     """
     selected, parameters = selection
+    visible, target_parameters = targets
     query = (
         'EXISTS (SELECT 1 FROM link_keys k JOIN memory_links l '
         'ON l.memory_id=k.source_id AND l.owner=k.owner AND l.ordinal=k.ordinal '
@@ -164,11 +183,11 @@ def incoming_memory_mentions_sql(selection: tuple[str, tuple]) -> tuple[str, tup
         "AND l.target_kind='id' AND substr(rec.id,1,length(l.target))=l.target "
         f'AND {current_link_owner_sql("written")} '
         f'AND EXISTS (SELECT 1 FROM ({selected}) source WHERE source.id=l.memory_id) '
-        f'AND EXISTS (SELECT 1 FROM ({selected}) target WHERE target.id=rec.id) '
-        f'AND NOT EXISTS (SELECT 1 FROM ({selected}) candidate WHERE candidate.id<>rec.id '
+        f'AND EXISTS (SELECT 1 FROM ({visible}) target WHERE target.id=rec.id) '
+        f'AND NOT EXISTS (SELECT 1 FROM ({visible}) candidate WHERE candidate.id<>rec.id '
         "AND candidate.id>=l.target AND candidate.id<l.target || 'g'))"
     )
-    return query, parameters * 3
+    return query, (*parameters, *target_parameters, *target_parameters)
 
 
 __all__ = [
@@ -177,8 +196,8 @@ __all__ = [
     'delete_memory_links',
     'incoming_memory_mentions_sql',
     'matching_memory_link_owners',
-    'memories_writing_links',
     'read_memory_link_revisions',
+    'read_memory_link_prefixes',
     'read_memory_links',
     'write_memory_links',
 ]

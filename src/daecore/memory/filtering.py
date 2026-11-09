@@ -141,6 +141,11 @@ class Filters:
         return 'corp_' in self.id_prefixes and self.memory_only_filter is None
 
     @property
+    def needs_confirmation(self) -> bool:
+        """Whether SQL selects candidates that a reader must still confirm."""
+        return self.query is not None or self.links is not None
+
+    @property
     def lanes(self) -> tuple[str, ...]:
         """The id prefixes this population selects.
 

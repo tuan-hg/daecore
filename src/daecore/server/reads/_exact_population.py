@@ -69,7 +69,8 @@ def _fts_query(query: CompiledQuery) -> str:
     return ' OR '.join('(' + records_word_query(group, every=True) + ')' for group in query.candidate_groups)
 
 
-def memory_match(row, *, reader, creators, contract, labels_readable, now_text, matcher, query, memory_read):
+def memory_match(row, *, reader, creators, contract, labels_readable, now_text, matcher, query, memory_read,
+                 link_read=None):
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.records.origin_rights import mirrored_header_length
     from daecore.memory.records.schema import revision_is_current
@@ -86,6 +87,8 @@ def memory_match(row, *, reader, creators, contract, labels_readable, now_text, 
     body = unframed_text(record.content, mirrored_header_length(record))
     span = matcher.first_span(query, body) if query else None
     if query is not None and span is None:
+        return None
+    if link_read is not None and not link_read.matches(record):
         return None
     owned = str(row['origin']) == 'authored'
     roles = evidence_roles({'facet_posteriors': json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None,
@@ -171,7 +174,7 @@ def corpus_relation(contract: str | None, *, membership: bytes | None = None) ->
 
 
 def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
-                      database: str = 'main', link_scopes=(), link_roots=None, contract: str | None = None) -> tuple[str, list[Any]]:
+                      database: str = 'main', contract: str | None = None) -> tuple[str, list[Any]]:
     from daecore.memory.filtering import memory_filter_sql
     from daecore.memory.policy import canonical_selection_sql
 
@@ -180,9 +183,9 @@ def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
     clauses = [f'({eligibility})', selected]
     params = [*eligible_params, *params]
     if filters.links is not None:
-        from daecore.server.reads.browse_links import links_sql
+        from daecore.server.reads.browse_links import link_candidates_sql
 
-        linked, linked_params = links_sql(filters.links, consent=consent, scopes=link_scopes, roots=link_roots or {})
+        linked, linked_params = link_candidates_sql(filters.links, consent=consent)
         clauses.append(linked)
         params.extend(linked_params)
     return ' AND '.join(clauses), params
@@ -193,10 +196,10 @@ def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order
                  include_body: bool = False, include_citations: bool = True, link_read=None, contract: str | None = None):
     if filters.links is not None and link_read is None:
         raise ValueError('a links filter requires the paired index and canonical snapshot')
-    conn, scopes, roots = link_read if link_read is not None else (reader._connection(), (), {})
+    conn = link_read.conn if link_read is not None else reader._connection()
     database = 'canonical_memory' if link_read is not None else 'main'
     predicate, params = _memory_predicate(filters, consent=consent, now_text=now_text,
-                                          database=database, link_scopes=scopes, link_roots=roots, contract=contract)
+                                          database=database, contract=contract)
     direction = 'DESC' if order == 'newest_first' else 'ASC'
     if after is not None:
         comparison = '<' if direction == 'DESC' else '>'
@@ -223,7 +226,11 @@ def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order
     # Text hits arrive unordered, so the page is chosen by its keys alone and
     # only its rows read their JSON columns. Bounding both orderings keeps each
     # sort to the page's rows.
-    citations = ", (SELECT COUNT(*) FROM json_each(rec.payload, '$.citations')) AS citation_count" if include_citations else ''
+    citations = ''
+    if include_citations:
+        from daecore.memory.citation_lookup import assertion_count_sql
+
+        citations = ', ' + assertion_count_sql('rec.id', database=database) + ' AS citation_count'
     label_join, label_params = _label_join('rec.classifier_input_digest', contract, database=database)
     params.extend(label_params)
     if limit is not None:

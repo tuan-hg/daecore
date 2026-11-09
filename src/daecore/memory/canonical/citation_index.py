@@ -8,6 +8,7 @@ for the search index's memory projection.
 from __future__ import annotations
 
 import heapq
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import groupby
@@ -118,6 +119,80 @@ class CitationCandidate:
         return self.holder_id, self.edge_id
 
 
+def _standing_reason_sql(database: str = '') -> str:
+    prefix = database + '.' if database else ''
+    return (
+        "c.owner_kind='event' AND c.correction_id=subject.closed_by "
+        f'AND NOT EXISTS (SELECT 1 FROM {prefix}record_holds h WHERE h.record_id=c.subject_id) '
+        "AND e.event_id=c.owner_id AND e.record_id=c.subject_id AND e.event_type='superseded' "
+        "AND COALESCE(json_extract(e.payload, '$.metadata.winner_id'), e.record_id)=c.holder_id "
+        "AND json_extract(e.payload, '$.metadata.correction_id')=c.correction_id"
+    )
+
+
+def _current_owner_sql(database: str = '') -> str:
+    """A candidate still belongs to its canonical body or standing reason.
+
+    Callers join the holder as ``r`` and the correction subject as
+    ``subject``. This condition is shared by pages and batched existence
+    reads; an index row alone cannot keep a removed assertion alive.
+    """
+    prefix = database + '.' if database else ''
+    return (
+        "((c.owner_kind='record' AND EXISTS ("
+        f"SELECT 1 FROM {prefix}records owner, json_each(owner.payload, '$.citations') entry "
+        "WHERE owner.id=c.holder_id AND json_extract(entry.value, '$.edge_id')=c.edge_id "
+        "AND json_extract(entry.value, '$.target_id')=c.target_id)) OR ("
+        f"EXISTS (SELECT 1 FROM {prefix}events e, json_each(e.payload, '$.metadata.reason_citations') entry "
+        f"WHERE {_standing_reason_sql(database)} "
+        "AND json_extract(entry.value, '$.edge_id')=c.edge_id "
+        "AND json_extract(entry.value, '$.target_id')=c.target_id)))"
+    )
+
+
+def _assertions_sql(selector: str, database: str = '') -> str:
+    """Read each selected body and standing reason once, not once per edge."""
+    prefix = database + '.' if database else ''
+    return (
+        'WITH holders AS MATERIALIZED ('
+        f'SELECT p.id,p.payload FROM {prefix}records p JOIN {prefix}record_queries r ON r.id=p.id '
+        f'WHERE {selector}), reasons AS MATERIALIZED ('
+        f'SELECT c.holder_id,MIN(e.event_id) AS owner_id FROM {prefix}canonical_citations c '
+        'JOIN holders holder ON holder.id=c.holder_id '
+        f'JOIN {prefix}record_queries subject ON subject.id=c.subject_id '
+        f'JOIN {prefix}events e ON e.event_id=c.owner_id '
+        f'WHERE {_standing_reason_sql(database)} GROUP BY c.holder_id,c.correction_id) '
+        "SELECT holder.id AS memory_id,'body' AS owner,entry.value AS assertion "
+        "FROM holders holder,json_each(holder.payload, '$.citations') entry UNION ALL "
+        "SELECT reasons.holder_id,'correction',entry.value FROM reasons "
+        f'JOIN {prefix}events e ON e.event_id=reasons.owner_id '
+        "JOIN json_each(e.payload, '$.metadata.reason_citations') entry"
+    )
+
+
+def read_assertions(conn, references, *, selection, database: str = ''):
+    """Yield ``(memory_id, owner, citation)`` for one admitted set of memories.
+
+    Body and correction identities are already distinct in ``edge_id``.
+    A merge's repeated reason events contribute their common assertion once.
+    The cursor stays streaming and closes when its consumer stops early.
+    """
+    from contextlib import closing
+
+    if not references:
+        return
+    eligible, parameters = selection
+    sql = _assertions_sql(f'r.id IN (SELECT value FROM json_each(?)) AND {eligible}', database)
+    with closing(conn.execute(sql, (json.dumps(sorted(set(references))), *parameters))) as rows:
+        for reference, owner, entry in rows:
+            yield str(reference), str(owner), json.loads(entry)
+
+
+def assertion_count_sql(reference: str, *, database: str = '') -> str:
+    """Count the same assertions for an already admitted canonical record."""
+    return '(SELECT COUNT(*) FROM (' + _assertions_sql(f'r.id={reference}', database) + '))'
+
+
 def _page(conn, clause, parameters, *, after, limit, selection) -> list[CitationCandidate]:
     eligible, eligibility_params = selection
     rows = conn.execute(
@@ -125,8 +200,7 @@ def _page(conn, clause, parameters, *, after, limit, selection) -> list[Citation
         'FROM canonical_citations c JOIN record_queries r ON r.id = c.holder_id '
         'JOIN record_queries subject ON subject.id = c.subject_id '
         f'WHERE {clause} AND {eligible} '
-        "AND (c.owner_kind = 'record' OR (c.correction_id = subject.closed_by "
-        'AND NOT EXISTS (SELECT 1 FROM record_holds h WHERE h.record_id = c.subject_id))) '
+        f'AND {_current_owner_sql()} '
         + ('AND (c.holder_id, c.edge_id) > (?, ?) ' if after is not None else '')
         + 'GROUP BY c.holder_id, c.edge_id ORDER BY c.holder_id, c.edge_id LIMIT ?) '
         'SELECT c.holder_id, c.edge_id, c.subject_id, c.owner_kind, c.owner_id, c.owner '
@@ -135,6 +209,22 @@ def _page(conn, clause, parameters, *, after, limit, selection) -> list[Citation
         (*parameters, *eligibility_params, *(after or ()), limit),
     ).fetchall()
     return [CitationCandidate(*map(str, row)) for row in rows]
+
+
+def cited_targets(conn, references, *, selection, database: str = '') -> set[str]:
+    """Which selected targets have a visible current citer, in one query."""
+    if not references:
+        return set()
+    prefix = database + '.' if database else ''
+    eligible, parameters = selection
+    return {str(row[0]) for row in conn.execute(
+        'SELECT value FROM json_each(?) wanted WHERE EXISTS ('
+        f'SELECT 1 FROM {prefix}canonical_citations c '
+        f'JOIN {prefix}record_queries r ON r.id=c.holder_id '
+        f'JOIN {prefix}record_queries subject ON subject.id=c.subject_id '
+        f'WHERE c.target_id=wanted.value AND {eligible} AND {_current_owner_sql(database)})',
+        (json.dumps(sorted(set(references))), *parameters),
+    )}
 
 
 def incoming_candidates(conn, target_id, *, document, moved, after, limit, selection):

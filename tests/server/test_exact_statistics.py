@@ -66,17 +66,14 @@ def test_default_counts_skip_optional_reports_and_facet_parsing(exact_population
                    for sql in statements)
 
 
-def test_requested_citation_counts_enumerate_stored_citations(exact_population, monkeypatch):
+def test_requested_citation_report_includes_uncited_records(exact_population):
     _, database, deps = exact_population
     commit_test_records(database, [make_record('uncited memory')])
-    statements = []
-    _observe_memory_queries(monkeypatch, database, statements.append)
     result = fetch_stats(compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value),
                          **deps, include=frozenset({'citations'}))
     assert result['complete'] and result['citations'] == {
         'cited': 0, 'population': 1, 'unit': 'owned current records with at least one citation',
     }
-    assert any("json_each(rec.payload, '$.citations')" in sql for sql in statements)
 
 
 def test_malformed_memory_labels_raise_without_poisoning_later_reads(exact_population):

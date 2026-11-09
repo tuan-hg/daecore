@@ -47,6 +47,48 @@ def add_passage(searcher, path, text, at, *, header_length=0):
     return searcher.conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
 
 
+@pytest.mark.parametrize('absent', [False, True])
+def test_sparse_confirmed_links_keep_every_match_across_short_pages(exact_population, absent):
+    from daecore.memory.index_projection import project_record
+
+    searcher, database, deps = exact_population
+    start = datetime(2026, 9, 1, tzinfo=UTC)
+    target = make_record('The held target.', created_at=start)
+    expected = {target.id} if absent else set()
+    records = [target]
+    for number in range(25):
+        hit = number in (9, 23)
+        reference = target.id if hit != absent else '[evidence](missing.md)'
+        record = make_record(f'Record {number}: {reference}.',
+                             created_at=start + timedelta(seconds=number + 1))
+        records.append(record)
+        if hit:
+            expected.add(record.id)
+    commit_test_records(database, records)
+    for record in records:
+        project_record(searcher.conn, record, [1., 0., 0.])
+    searcher.conn.commit()
+    filters = words({'links': {'type': 'links_to', 'absent': absent}})
+    request = browse_request(filters, order='oldest_first')
+    cursor, seen, empty = None, [], False
+    for _ in range(20):
+        page = read_exact_page(request, **deps, cursor=cursor,
+                               limits=PageLimits(3, ordinary_confirmations=4))
+        assert page.work.memory_confirmations <= 4
+        empty |= not page.matches
+        seen.extend(match.id for match in page.matches)
+        next_cursor = continuation_for(page.prefix())
+        assert next_cursor is None or next_cursor != cursor
+        cursor = next_cursor
+        if cursor is None:
+            break
+    else:
+        pytest.fail('link confirmation stopped advancing')
+    assert empty and len(seen) == len(set(seen)) and set(seen) == expected
+    counted = fetch_stats(filters, **deps)
+    assert counted['complete'] and counted['totals']['records'] == len(expected)
+
+
 @pytest.mark.parametrize('direction', ['oldest_first', 'newest_first'])
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
 def test_tiny_shared_budgets_and_fitted_prefixes_never_skip_across_lanes(exact_population, direction, mode):

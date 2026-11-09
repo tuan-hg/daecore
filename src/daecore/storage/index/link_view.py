@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import heapq
+import json
 import os
 import posixpath
 import sys
@@ -169,9 +170,12 @@ class IndexLinkView:
                 workspace_id, folder = owned
                 name_column = {'file': 'file_name_key', 'stem': 'file_stem_key', 'declared': 'declared_name_key'}[kind]
                 eligible, params = self._admission(workspace_id)
+                columns = ', '.join('hit.' + column for column in _VISIBLE_COLUMNS.split(', '))
                 lookup = (
-                    f'SELECT {_VISIBLE_COLUMNS} FROM documents '
-                    f'WHERE workspace_id = ? AND folder_key = ? AND {name_column} = ? AND {eligible} '
+                    f'SELECT {columns}, wanted.key AS preference FROM json_each(?) wanted '
+                    'JOIN documents hit ON hit.rowid IN ('
+                    f'SELECT rowid FROM documents WHERE {name_column}=wanted.value '
+                    f'AND workspace_id = ? AND folder_key = ? AND {eligible} '
                 )
                 exact_folder, bounds = '', ()
                 if folder and not case_insensitive:
@@ -179,16 +183,15 @@ class IndexLinkView:
                     # exact folder spelling before considering a case fallback.
                     exact_folder = 'AND source_path > ? AND source_path < ? '
                     bounds = (f'{folder}/', f'{folder}0')
-                # Names are in preference order. Stop at the first visible name:
-                # only a second match of that name can make the target ambiguous.
-                # Each query seeks one folder/name and hydrates at most two rows.
-                for name in names:
-                    rows = self._conn.execute(
-                        lookup + exact_folder + 'ORDER BY source_path LIMIT 2',
-                        (workspace_id, fold_path(folder), name, *params, *bounds),
-                    ).fetchall()
-                    if rows:
-                        break
+                # Bound each indexed name seek before sorting preferences.
+                # Even a popular declared name hydrates only two candidates;
+                # unrelated folders and additional matches cost no scan.
+                rows = self._conn.execute(
+                    lookup + exact_folder + 'ORDER BY source_path LIMIT 2) '
+                    'ORDER BY CAST(wanted.key AS INTEGER), hit.source_path LIMIT 2',
+                    (json.dumps(names), workspace_id, fold_path(folder), *params, *bounds),
+                ).fetchall()
+                rows = [row for row in rows if row[-1] == rows[0][-1]]
             self._named_documents[key] = tuple(self._visible(row) for row in rows)
         return self._named_documents[key]
 

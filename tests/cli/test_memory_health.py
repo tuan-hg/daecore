@@ -23,7 +23,7 @@ REPORT = {
     'observed_at': '2026-10-27T17:00:00-05:00',
     'names': {'state': 'available', 'flagged_memories': 0, 'unknown_memories': 0},
     'citations': {'state': 'available', 'memories': FLAGGED,
-                  'counts': {'needs_rechecking': 6, 'gone': 2, 'changed': 4, 'moved': 0, 'pending': 0,
+                  'counts': {'needs_rechecking': 6, 'gone': 2, 'changed': 4, 'unresolved': 0, 'moved': 0, 'pending': 0,
                              'current': 20, 'checked': 26}},
     'composition': {'state': 'available',
                     'saved': {'current': 40, 'long_term': 10, 'short_term': 30, 'active': 25, 'dormant': 15},
@@ -78,6 +78,14 @@ def test_verbose_lists_every_memory_that_needs_attention():
     lines = _screen(verbose=True)
     assert sum(line.startswith('    mem_') for line in lines) == 5
     assert not any('more · daecore memory health -v' in line for line in lines)
+
+
+def test_unresolved_sources_are_named_in_the_attention_count():
+    report = copy.deepcopy(REPORT)
+    report['citations']['counts']['unresolved'] = 1
+    report['citations']['counts']['needs_rechecking'] += 1
+    lines = _screen(report)
+    assert any('7 citations to recheck' in line and '1 with an unresolved source' in line for line in lines)
 
 
 def test_missing_names_are_distinct_from_citation_repairs():

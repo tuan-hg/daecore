@@ -351,7 +351,7 @@ def test_recall_reads_cached_document_support_in_one_batch(served, monkeypatch):
     assert len(reads) == 1, f'{len(reads)} status queries for one recalled memory with 32 citations'
 
 
-def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, monkeypatch):
+def test_corpus_only_recall_confirms_links_without_a_canonical_snapshot(served, monkeypatch):
     from daecore.memory.canonical.database import CanonicalDatabase
     from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -360,6 +360,11 @@ def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, mon
     text = GUIDE + '\nSee [the notes](notes.md).\n'
     _write(base, text)
     with closing(connections.open_db(base)) as conn:
+        notes = '# Notes\n\nEvidence available from this file.\n'
+        write_document(conn, IndexedDocument(
+            workspace_id=WS, source_path='docs/notes.md', corpus_state='live',
+            input_sha256=hashlib.sha256(notes.encode()).hexdigest(), outline=outline_document(notes, markdown=True),
+        ))
         [chunk] = project_chunks([make_chunk(text, source_path='docs/guide.md', workspace_id=WS)])
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
         conn.commit()
@@ -381,7 +386,9 @@ def test_corpus_only_recall_finds_links_without_a_canonical_snapshot(served, mon
     assert not snapshots, f'{len(snapshots)} canonical snapshots for a corpus-only result'
 
 
-def test_recall_checks_for_written_links_without_loading_link_text(served, monkeypatch):
+def test_recall_confirms_written_links_with_one_bounded_batch(served, monkeypatch):
+    import re
+
     from daecore.server.reads import links
 
     tools, base, store = served
@@ -404,9 +411,12 @@ def test_recall_checks_for_written_links_without_loading_link_text(served, monke
     packet = _recall(recall)
     assert len(packet['items']) == 2
     assert [item['links'] for item in packet['items']] == [{'links_to': 'out'}] * 2
-    # One existence read for every returned memory, never their link text.
+    # Confirmation reads a bounded prefix per memory, in one batch. The
+    # first link already resolves, so loading all 64 would waste work.
     reads = [sql for sql in statements if 'FROM memory_links' in sql]
-    assert len(reads) == 1 and reads[0].startswith('SELECT DISTINCT o.memory_id ') and 'EXISTS' in reads[0], reads
+    assert len(reads) == 1, reads
+    limits = [int(value) for value in re.findall(r'\bLIMIT (\d+)\b', reads[0])]
+    assert limits and all(0 < limit < 64 for limit in limits), reads
 
 
 def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
@@ -549,7 +559,9 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
     set_exact_record_state(store, [citer, replace(imported, invalid_at=utc_now())])
     walked = shown_packet(tools['explore_link'](root=citer.id, workspaces='all', direction='outgoing'))
     assert walked['ok'] and len(walked['items']) == 1
-    assert _support([citer.id], store) == ({}, {})
+    flags, hints = _support([citer.id], store)
+    assert flags[citer.id]['status'] == 'gone'
+    assert hints == {citer.id: {'cites': 'out'}}
     if surface == 'stats':
         result = tools['fetch_stats'](filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
         counted = rendered(result)
@@ -592,7 +604,7 @@ def test_connection_reads_stay_batched_as_more_items_are_returned(served, monkey
 
 
 @pytest.mark.parametrize('file_count', [2, 20])
-def test_corpus_link_hints_use_two_reads_for_the_whole_result_set(served, monkeypatch, file_count):
+def test_corpus_link_hints_batch_reads_and_cache_repeated_destinations(served, monkeypatch, file_count):
     from daecore.server.reads import links
     from tests._helpers.chunks import make_chunk, project_chunks
 
@@ -612,8 +624,7 @@ def test_corpus_link_hints_use_two_reads_for_the_whole_result_set(served, monkey
             rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[.25] * 3, now_epoch=0)
             reference = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
             references.append(reference)
-            if number % 4 < 2:
-                # This is written-link presence, not proof the target resolves.
+            if number % 4 == 0:
                 expected[reference] = {'links_to': 'out'}
         conn.commit()
     statements = []
@@ -632,4 +643,6 @@ def test_corpus_link_hints_use_two_reads_for_the_whole_result_set(served, monkey
     assert _support(references, store) == ({}, expected)
     reads = [sql for sql in statements if 'FROM document_links' in sql
              or 'SELECT id, workspace_id, source_path' in sql]
-    assert len(reads) == 2, reads
+    # Two batch reads plus at most four target lookups, regardless of the
+    # number of files repeating these destinations (two or twenty here).
+    assert len(reads) <= 6, reads

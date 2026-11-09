@@ -5,9 +5,10 @@ import logging
 
 from daecore.documents.resolution import LinkSource, resolve_link
 from daecore.memory.citation_lookup import incoming_citations
+from daecore.memory.citation_upkeep import read_citation
 from daecore.memory.index_projection import link_revisions, memory_link_owners
 from daecore.memory.policy import canonical_selection_sql, indexed_memory_selection
-from daecore.memory.records.citations import cites_document, record_citations
+from daecore.memory.records.citations import record_citations
 from daecore.storage.index.citation_reading import IndexCitationView
 from daecore.storage.index.link_view import IndexLinkView
 
@@ -19,19 +20,15 @@ def outgoing_links(record, conn, snapshot, access):
     """The committed canonical wording, without waiting for its projection."""
     view = IndexLinkView(conn, access.workspaces, roots=access.roots,
                          imports=tuple(scope for scope in access.scopes if scope not in access.workspaces),
-                         memory_selection=indexed_memory_selection(dict(access.consent), current=True))
+                         memory_selection=indexed_memory_selection(dict(access.consent), current=True),
+                         memory_targets=indexed_memory_selection(dict(access.consent), current=False))
     citations = IndexCitationView(conn, access.scopes, roots=access.roots, documents=view)
 
     def rows():
         for owner, entry in record_citations(record):
-            if cites_document(entry):
-                reading = citations.read(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
-                if reading.status is None:
-                    continue
-            else:
-                target = snapshot.get(entry['target_id'])
-                if target is None or not access.admit(target):
-                    continue
+            judgment = read_citation(entry, citations, snapshot.get, access.admit, fresh=True)
+            if not judgment.target_held:
+                continue
             yield {'type': 'cites', 'target_id': entry['target_id'], 'owner': owner, 'edge_id': entry['edge_id']}
         for owner, _, links in memory_link_owners(record):
             for link in links:
@@ -70,7 +67,7 @@ def current_referrers(targets, conn, snapshot, access):
                     )
                     candidates = ({'memory_id': row.memory_id, 'target_id': target, 'type': relation,
                                    'owner': row.owner, 'edge_id': row.entry['edge_id']}
-                                  for row in rows if row.owner != 'correction')
+                                  for row in rows)
                 else:
                     rows, resume, examined = view.incoming(target, after=after, examine=budget)
                     candidates = []

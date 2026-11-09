@@ -284,10 +284,10 @@ def test_health_and_index_resource_pin_the_resolved_generation(configured, monke
     assert resource['fusion'] == {'mode': 'rrf', 'rrf_k': 60}
 
 
-def _backlog(*, current=0, gone=0, changed=0, moved=0, pending=0, recheck=()):
-    counts = {'needs_rechecking': gone + changed + moved, 'gone': gone, 'changed': changed,
-              'moved': moved, 'current': current, 'pending': pending,
-              'checked': current + gone + changed + moved}
+def _backlog(*, current=0, gone=0, changed=0, moved=0, unresolved=0, pending=0, recheck=()):
+    counts = {'needs_rechecking': gone + changed + unresolved + moved, 'gone': gone, 'changed': changed,
+              'moved': moved, 'unresolved': unresolved, 'current': current, 'pending': pending,
+              'checked': current + gone + changed + unresolved + moved}
     if recheck:
         # Replies show the 16-character short id that inspect takes.
         counts['recheck'] = [{'memory_id': memory_id[:20], 'status': status} for memory_id, status in recheck]
@@ -451,7 +451,7 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
         assert _citations() == expected
 
 
-def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reconnected(indexed, tmp_path):
+def test_health_marks_citations_into_a_disconnected_source_unresolved_until_reconnected(indexed, tmp_path):
     """An owned memory cites a mirrored note file of an import source. While
     the source is disconnected, whether that file is present or long gone
     changes nothing health reports; reconnected, the citation counts again."""
@@ -514,7 +514,7 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
         assert apply_disconnect(plan_disconnect('codex')).reconciled
     present = _citations()
     mirror(False)
-    assert present == _citations() == _backlog()
+    assert present == _citations() == _backlog(unresolved=1, recheck=[(record.id, 'unresolved')])
     with patch('daecore.memory.native_import.refresh_native_memory_source', return_value=source):
         apply_connect(plan_connect('codex'))
     # Reconnected before its mirror is rebuilt: the citation is the reader's again, and gone.
@@ -524,7 +524,7 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
 
 
 @pytest.mark.parametrize('access', ['disabled', 'unregistered'])
-def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(indexed, access):
+def test_health_reports_inaccessible_citation_targets_as_unresolved_and_recovers(indexed, access):
     import hashlib
 
     from daecore.documents.identity import document_id
@@ -558,11 +558,11 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
         hidden = (tuple(replace(entry, disabled=True) for entry in registry.workspaces)
                   if access == 'disabled' else ())
         save_registry(replace(registry, workspaces=hidden))
-        assert _citations() == _backlog()
+        assert _citations() == _backlog(unresolved=1, recheck=[(record.id, 'unresolved')])
         with closing(connections.open_db(indexed.index_path)) as conn:
             delete_document(conn, 'ws-test', 'guide.md')
             conn.commit()
-        assert _citations() == _backlog()
+        assert _citations() == _backlog(unresolved=1, recheck=[(record.id, 'unresolved')])
         save_registry(registry)
         assert _citations() == _backlog(gone=1, recheck=[(record.id, 'gone')])
 

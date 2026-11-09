@@ -13,6 +13,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, parse_lookup
+from daecore.memory.canonical.citation_index import (
+    assertion_count_sql,
+    cited_targets,
+    read_assertions,
+)
 from daecore.memory.policy import record_is_consented
 from daecore.memory.records.citations import record_citations
 from daecore.storage.index.citation_reading import CitationReading, IndexCitationView
@@ -146,3 +151,13 @@ def incoming_citations(
                 break
     resume = candidates[count - 1].key if len(candidates) > count else None
     return tuple(found), resume, count
+
+
+__all__ = [
+    'IncomingCitation',
+    'assertion_count_sql',
+    'cited_targets',
+    'incoming_citations',
+    'read_assertions',
+    'reason_citation_page',
+]

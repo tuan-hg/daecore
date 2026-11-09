@@ -145,6 +145,20 @@ def read_document_links(
     return tuple(link_from_row(row) for row in rows)
 
 
+def read_document_link_prefixes(conn, doc_ids: Sequence[str], *, limit: int):
+    """One bounded indexed prefix per file, without reading each file's tail."""
+    if limit < 1:
+        raise ValueError('a document link prefix needs a positive limit')
+    rows = conn.execute(
+        'SELECT wanted.value,(SELECT json_group_array(json_array(' + LINK_COLUMNS + ')) FROM ('
+        f'SELECT {LINK_COLUMNS} FROM document_links WHERE document_id=wanted.value '
+        'ORDER BY start_byte,ordinal LIMIT ?)) FROM json_each(?) wanted',
+        (limit, json.dumps(list(dict.fromkeys(doc_ids)))),
+    )
+    return {str(reference): tuple(link_from_row(row) for row in json.loads(encoded or '[]'))
+            for reference, encoded in rows}
+
+
 def _anchors(conn, doc_id: str) -> tuple[OutlineAnchor, ...]:
     return tuple(
         OutlineAnchor(str(anchor[0]), anchor[1], int(anchor[2]), int(anchor[3]))
@@ -367,6 +381,7 @@ __all__ = [
     'read_document',
     'read_document_by_id',
     'read_document_links',
+    'read_document_link_prefixes',
     'read_document_text',
     'retained_document_texts',
 ]

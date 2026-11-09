@@ -30,7 +30,7 @@ from ._exact_types import (
 class _MemorySource:
     name = 'memory'
 
-    def __init__(self, snapshot, request, selection, *, now_text, matcher):
+    def __init__(self, snapshot, request, selection, *, now_text, matcher, positions):
         from daecore.memory.policy import record_is_consented
         from daecore.memory.read_facts import MemoryRead
         from daecore.retrieval.name_history import current_name_support
@@ -38,6 +38,7 @@ class _MemorySource:
 
         self.snapshot, self.request = snapshot, request
         self.now_text, self.matcher = now_text, matcher
+        self.positions = positions
         self.memory_read = MemoryRead(snapshot.reader, citations=support_view(
             snapshot.searcher.conn if snapshot.searcher is not None else None,
             selection.workspace_ids, snapshot.policy),
@@ -57,12 +58,17 @@ class _MemorySource:
     def project(self, rows):
         snapshot = self.snapshot
         creators = read_creators(snapshot.reader, [str(row['id']) for row in rows])
-        for row in rows:
-            yield row, memory_match(
-                row, reader=snapshot.reader, creators=creators, contract=snapshot.contract,
-                labels_readable=snapshot.labels_readable, now_text=self.now_text,
-                matcher=self.matcher, query=self.request.population.query, memory_read=self.memory_read,
-            )
+        for start in range(0, len(rows), self.positions):
+            batch = rows[start:start + self.positions]
+            if self.link_read is not None:
+                self.link_read.prefetch([str(row['id']) for row in batch])
+            for row in batch:
+                yield row, memory_match(
+                    row, reader=snapshot.reader, creators=creators, contract=snapshot.contract,
+                    labels_readable=snapshot.labels_readable, now_text=self.now_text,
+                    matcher=self.matcher, query=self.request.population.query, memory_read=self.memory_read,
+                    link_read=self.link_read,
+                )
 
 
 class _CorpusSource:
@@ -163,6 +169,7 @@ class _PageRead:
                             'the cursor belongs to a different query, filters, order or workspace; restart without it')
         self.after = Position(*self.decoded['after']) if self.decoded else None
         self.query = request.population.query
+        self.confirming = request.population.needs_confirmation
         self.remaining = limits.identifier_confirmations if self.query and self.query.has_identifiers else limits.ordinary_confirmations
         # One position past the page shows whether another page follows.
         self.positions = limits.max_positions + 1
@@ -180,7 +187,7 @@ class _PageRead:
             self.confirmations[lane.source.name] += used
 
     def may_retry(self):
-        return self.query is None or self.remaining >= max(1, len(self.lanes))
+        return not self.confirming or self.remaining >= max(1, len(self.lanes))
 
     def scan(self, snapshot, stack):
         if self.decoded and self.decoded['state'] != snapshot.state:
@@ -189,9 +196,9 @@ class _PageRead:
         matcher = stack.enter_context(TextMatcher()) if self.query else None
         self._open_lanes(snapshot, matcher)
         for index, lane in enumerate(self.lanes):
-            allowance = self.remaining // (len(self.lanes) - index) if self.query else self.positions
+            allowance = self.remaining // (len(self.lanes) - index) if self.confirming else self.positions
             self._scan_lane(lane, allowance)
-        if self.query:
+        if self.confirming:
             for lane in self.lanes:
                 self._scan_lane(lane, self.remaining)
 
@@ -201,13 +208,14 @@ class _PageRead:
         if snapshot.reader is not None and filters.wants_memory:
             sources.append(_MemorySource(
                 snapshot, self.request, self.selection, now_text=self.now_text, matcher=matcher,
+                positions=self.positions,
             ))
         if snapshot.searcher is not None and filters.wants_corpus:
             sources.append(_CorpusSource(
                 snapshot, self.request, self.selection, matcher=matcher, calendar=self.calendar,
                 positions=self.positions,
             ))
-        self.lanes = [_Lane(source, self.after, positions=self.positions, confirming=self.query is not None)
+        self.lanes = [_Lane(source, self.after, positions=self.positions, confirming=self.confirming)
                       for source in sources]
 
     def finish(self, snapshot, totals):
@@ -221,7 +229,7 @@ class _PageRead:
         shown = entries[:self.limits.max_positions]
         resume = shown[-1].position if len(entries) > self.limits.max_positions else frontier
         work = ScanWork(self.confirmations['memory'], self.confirmations['corpus'],
-                        bool(self.query and self.remaining == 0 and unfinished))
+                        bool(self.confirming and self.remaining == 0 and unfinished))
         return ExactPage(
             self.request, tuple(self.selection.workspace_ids),
             tuple(entry for entry in shown if isinstance(entry, ExactMatch)),

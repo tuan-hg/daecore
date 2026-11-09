@@ -393,20 +393,21 @@ def recall_support(
 
     Connections name citations and written links an agent can investigate, by type and
     direction (``out``, ``in`` or ``both``): a memory ``cites`` when one of its
-    citations reaches current evidence the reader may see, is cited by a current
+    citations names evidence the reader still holds, even if retired, is cited by a current
     memory the reader may see, and ``links_to`` when its current text writes a
     link to a path, heading or name. A passage's connections are its file's:
-    that file writes such a link. Citation targets the reader may not see or
-    that no longer resolve are left out. Written links are not resolved here;
-    their current wording establishes their presence, not a reachable target.
+    that file writes a resolvable link. Citation targets the reader may not
+    see or that no longer resolve are left out. Written links use the same
+    resolver as navigation.
     A few batched reads serve every item; nothing changes what recall ranks.
     """
     from functools import cache
 
-    from daecore.memory.index_projection import current_memory_linkers
-    from daecore.memory.records.citations import cites_document, record_citations
+    from daecore.memory.citation_lookup import reason_citation_page
+    from daecore.memory.citation_upkeep import read_citation
+    from daecore.memory.records.citations import record_citations
     from daecore.memory.support import memory_support
-    from daecore.server.reads.browse_links import cited_memories, mentioned_memories
+    from daecore.server.reads.browse_links import LinkFilterRead, cited_memories, mentioned_memories
     from daecore.storage.index.citation_reading import IndexCitationView
 
     memories = [reference for reference in references if reference.startswith(('mem_', 'imp_'))]
@@ -427,7 +428,6 @@ def recall_support(
             observation = observation_for(identity)
             return observation.record if observation is not None else None
         view = IndexCitationView(conn, access.scopes, roots=access.roots)
-        selected = []
         records = []
         for memory_id in memories:
             record = record_for(memory_id)
@@ -439,44 +439,53 @@ def recall_support(
                 flags[memory_id] = {'status': 'unavailable'}
                 continue
             records.append(record)
-            selected.append((memory_id, record_citations(record)))
-        view.prefetch(entry for _memory, citations in selected for _owner, entry in citations)
-        for memory_id, citations in selected:
+        view.prefetch(entry for record in records for _owner, entry in record_citations(record))
+
+        def citations_for(record):
+            yield from (entry for _owner, entry in record_citations(record))
+            after = None
+            while True:
+                rows, after, _examined = reason_citation_page(
+                    snapshot, record.id, consent=access.consent, history=True, after=after, examine=32,
+                )
+                yield from (row.entry for row in rows)
+                if after is None:
+                    break
+
+        for record in records:
+            memory_id = record.id
             # Recall carries no name-change signal; browse, inspect and health show it for upkeep.
             repair = memory_support(observation_for(memory_id), view, record_for, access.admit)
             if repair is not None:
                 flags[memory_id] = repair
-            if any(_followable(entry, view, record_for, access, cites_document(entry)) for _owner, entry in citations):
+            if any(read_citation(entry, view, record_for, access.admit, need_target=True).target_held
+                   for entry in citations_for(record)):
                 connect(memory_id, 'cites', 'out')
+        written = LinkFilterRead(conn, None if isinstance(snapshot, _NoMemory) else snapshot.database,
+                                 filters={'type': 'links_to', 'direction': 'out'}, consent=access.consent,
+                                 workspaces=access.workspaces, scopes=access.scopes, roots=access.roots)
         if records:
             for memory_id in sorted(cited_memories(conn, [record.id for record in records], consent=access.consent)):
                 connect(memory_id, 'cites', 'in')
-            for memory_id in sorted(current_memory_linkers(conn, records)):
-                connect(memory_id, 'links_to', 'out')
+            written.prefetch([record.id for record in records])
+            for record in records:
+                if written.matches(record):
+                    connect(record.id, 'links_to', 'out')
             for memory_id in sorted(mentioned_memories(conn, [record.id for record in records], consent=access.consent)):
                 connect(memory_id, 'links_to', 'in')
-        for passage in _passages_linking(conn, passages):
+        for passage in _passages_linking(conn, passages, written.documents):
             connect(passage, 'links_to', 'out')
     return flags, {reference: connections[reference] for reference in references if reference in connections}
 
 
-def _followable(entry: Mapping[str, Any], view, record_for, access: LinkAccess, document: bool) -> bool:
-    """Whether a citation reaches current evidence the reader may see."""
-    if document:
-        reading = view.cached(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
-        if reading is None or reading.status not in ('current', 'modified'):
-            return False
-        if not str(entry['target_id']).startswith('imp_'):
-            return True
-        # A mirrored-file locator can still match after its particular
-        # imported passage retires. The walk also requires that passage.
-    cited = record_for(str(entry['target_id']))
-    return cited is not None and access.admit(cited) and cited.is_current
-
-
-def _passages_linking(conn, passages: Sequence[str]) -> set[str]:
-    """The passages whose file writes an explicit link that is not a web address."""
+def _passages_linking(conn, passages: Sequence[str], view) -> set[str]:
+    """Resolve each returned file's links once, under the same visibility."""
     from daecore.documents.identity import document_id
+    from daecore.documents.resolution import LinkSource, resolve_link
+    from daecore.storage.index.document_reads import (
+        read_document_link_prefixes,
+        read_document_links,
+    )
 
     if not passages:
         return set()
@@ -485,12 +494,20 @@ def _passages_linking(conn, passages: Sequence[str]) -> set[str]:
         f'SELECT id, workspace_id, source_path FROM chunks WHERE id IN ({placeholders})', tuple(passages),
     ).fetchall()
     documents = {str(row[0]): document_id(str(row[1]), str(row[2])) for row in rows}
-    linking = {row[0] for row in conn.execute(
-        "SELECT value FROM json_each(?) wanted WHERE EXISTS ("
-        "SELECT 1 FROM document_links WHERE document_id = wanted.value AND form = 'explicit' "
-        "AND target_kind <> 'address')",
-        (json.dumps(sorted(set(documents.values()))),),
-    )}
+    sources = {documents[str(row[0])]: LinkSource(str(row[1]), str(row[2])) for row in rows}
+    linking = set()
+    size = 16
+    prefixes = read_document_link_prefixes(conn, sorted(sources), limit=size)
+    for identity, source in sources.items():
+        batch = prefixes.pop(identity)
+        while batch:
+            if any(resolve_link(link, source, view).resolved for link in batch):
+                linking.add(identity)
+                break
+            if len(batch) < size:
+                break
+            after = batch[-1].start, batch[-1].ordinal
+            batch = read_document_links(conn, identity, first=0, last=None, after=after, limit=size)
     return {passage for passage, document in documents.items() if document in linking}
 
 

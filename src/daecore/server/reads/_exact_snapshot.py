@@ -172,6 +172,8 @@ class Snapshot:
 
     def link_read(self, filters: Filters, selection):
         """The paired connection and visible scopes for a links predicate."""
+        from daecore.server.reads.browse_links import LinkFilterRead
+
         if filters.links is None:
             return None
         if not self.links_readable:
@@ -181,7 +183,9 @@ class Snapshot:
             )
         self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True,
                                           include_labels=self.label_contract is not None)
-        return self.searcher.conn, self.link_scopes(selection), self.link_roots()
+        return LinkFilterRead(self.searcher.conn, self.reader, filters=filters.links,
+                              consent=self.policy['consent'], workspaces=selection.workspace_ids,
+                              scopes=self.link_scopes(selection), roots=self.link_roots())
 
     def link_roots(self) -> dict[str, str]:
         return {entry['workspace_id']: entry['root_path'] for entry in self.policy['registry']['workspaces']

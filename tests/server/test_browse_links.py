@@ -70,7 +70,11 @@ def test_a_links_page_does_not_materialize_all_matching_ids(served, monkeypatch)
     assert len(first['items']) == 20 and len(second['items']) == 5
     assert {item['id'] for item in first['items'] + second['items']} == {shown(record_id) for record_id in ids}
     matches = [sql for sql in reads if 'FROM memory_links' in sql]
-    assert len(matches) == 2 and all('LIMIT 21' in sql for sql in matches), matches
+    # Candidate selection and confirmation each use one bounded read per
+    # page; confirming twenty records must not add twenty link queries.
+    selections = [sql for sql in matches if sql.startswith('WITH page AS MATERIALIZED')]
+    assert len(selections) == 2 and all('LIMIT 21' in sql for sql in selections), matches
+    assert len(matches) == 4 and all('LIMIT ' in sql for sql in matches), matches
 
 
 def test_link_filters_share_phrase_attribution_order_and_count_semantics(served):
@@ -160,7 +164,7 @@ def test_the_filter_lists_memories_by_their_citations_and_statuses(served, graph
     }
     assert _listed(served, {'type': 'cites', 'status': 'stale'}) == {graph.stale, graph.cites_old}
     assert _listed(served, {'type': 'cites', 'status': 'current'}) == {
-        graph.current, graph.moved, graph.other, graph.cites_memory,
+        graph.current, graph.other, graph.cites_memory,
     }
     assert _listed(served, {'type': 'cites', 'moved': True}) == {graph.moved}
     assert _listed(served, {'type': 'cites', 'status': 'unresolved'}) == set()
@@ -205,6 +209,27 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
     assert _listed(served, {'type': 'cites', 'status': 'current'}) == set()
     assert _listed(served, {'type': 'links_to'}) == set()
     assert _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=['links'])['links']['written']['resolved'] == 0
+
+
+@pytest.mark.parametrize('absent', [False, True])
+def test_incoming_filter_ignores_an_edited_notes_stale_projection(served, absent):
+    from daecore.memory.annotation_writes import edit_annotation
+
+    target = _remember(served, 'A target with a temporary incoming mention.')
+    source = _remember(served, 'A source with a changeable note.')
+    annotate_record(served.store, source, content=f'See {target}.',
+                    expected_revisions=reviewed_revisions(served.store, source))
+    _project(served, source)
+    assert target in _listed(served, {'type': 'links_to', 'direction': 'in'})
+    note = served.store.get(source).metadata['annotations'][0]
+    edit_annotation(served.store, source, note_id=note['note_id'], note_revision=note['revision'],
+                    content='The note no longer refers to that target.',
+                    expected_revisions=reviewed_revisions(served.store, source))
+    selected = _listed(served, {'type': 'links_to', 'direction': 'in', 'absent': absent})
+    assert (target in selected) is absent
+    counted = _call(served.stats, filters={'links': {'type': 'links_to', 'direction': 'in', 'absent': absent}},
+                    workspaces='all')
+    assert counted['complete'] and counted['totals']['records'] == len(selected)
 
 
 def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(served):
@@ -265,14 +290,43 @@ def test_stats_count_citations_by_status_and_written_links_by_resolution(served,
     assert packet['ok'] and packet['complete'], packet
     links = packet['links']
     assert links['citations'] == {
-        'current': 4, 'modified': 0, 'stale': 2, 'unresolved': 0, 'pending': 0, 'moved': 1,
+        'current': 3, 'modified': 0, 'stale': 2, 'unresolved': 0, 'pending': 0, 'moved': 1,
     }
     assert links['written'] == {'resolved': 1, 'not available here': 0, 'ambiguous': 0, 'web address': 1}
     narrowed = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces=['test'], include=['citations', 'links'])['links']
-    assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 3
+    assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 2
     everything = _call(served.stats, workspaces=['test'], include=['citations', 'links'])['links']
     # The guide's link to the notes, which are gone, beside the memories' links.
     assert everything['written'] == {'resolved': 1, 'not available here': 1, 'ambiguous': 0, 'web address': 1}
+
+
+def test_citation_counts_batch_distinct_target_reads(served):
+    from time import monotonic
+
+    from daecore.server.reads.browse_links import citation_counts
+    from tests._helpers.serving_index import index_memory_snapshot
+
+    sources = []
+    for number in range(32):
+        target = _remember(served, f'Independent evidence {number}.')
+        sources.append(_remember(served, f'The assertion relying on evidence {number}.', target))
+    with closing(connections.open_db(served.base)) as conn, index_memory_snapshot(conn, served.store) as (index, snapshot):
+        canonical = snapshot.database._connection()
+        statements = []
+        canonical.set_trace_callback(statements.append)
+        try:
+            one = citation_counts(canonical, index, sources[:1], scopes=(WS,), consent={}, roots={},
+                                  deadline=monotonic() + 5)
+            one_query_count = len(statements)
+            statements.clear()
+            many = citation_counts(canonical, index, sources, scopes=(WS,), consent={}, roots={},
+                                   deadline=monotonic() + 5)
+            many_query_count = len(statements)
+        finally:
+            canonical.set_trace_callback(None)
+    assert one['current'] == 1 and sum(one.values()) == 1
+    assert many['current'] == 32 and sum(many.values()) == 32
+    assert many_query_count <= one_query_count + 2, (one_query_count, many_query_count)
 
 
 def test_stats_include_local_annotation_links_on_consented_imported_memories(served):

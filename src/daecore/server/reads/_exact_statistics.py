@@ -110,12 +110,15 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     # One row past the cap proves the population exceeds it; a text predicate
     # may need more candidates before that many confirmed records are found.
     with closing(memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
-                              after=None, limit=None if filters.query else limits.memory_records + 1,
+                              after=None, limit=None if filters.needs_confirmation else limits.memory_records + 1,
                               include_body=filters.query is not None, include_citations='citations' in include,
+                              include_payload=filters.links is not None,
                               link_read=link_read, contract=contract)) as cursor, (
             TextMatcher() if filters.query else nullcontext()
     ) as matcher:
         for batch in iter(lambda: cursor.fetchmany(500), []):
+            if link_read is not None:
+                link_read.prefetch([str(row['id']) for row in batch])
             for row in batch:
                 if clock() >= budget_deadline:
                     return facts, False, 'the aggregate exceeded its time budget'
@@ -126,6 +129,15 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                     if body is None:
                         return facts, False, 'a candidate memory body could not be read'
                     if not matcher.matches(filters.query, body):
+                        continue
+                if link_read is not None:
+                    from daecore.memory.records.schema import MemoryRecord
+
+                    try:
+                        record = MemoryRecord.from_dict(json.loads(row['payload']))
+                    except (KeyError, TypeError, ValueError):
+                        return facts, False, 'a candidate memory could not be read for its links'
+                    if not link_read.matches(record):
                         continue
                 fact = projection.project(row)
                 if fact is None:
@@ -265,7 +277,7 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
             consent=consent,
             deadline=deadline, clock=clock,
         ),
-        'unit': ('citations the current memories of the population make in their bodies, by status '
+        'unit': ('citations the current memories of the population make in their bodies and standing reasons, by status '
                  'as the index last judged them for this reader (pending: not judged yet; moved: judged where '
                  'the cited file probably moved); written links in owned bodies, local notes and the files holding '
                  'its source passages, by what each resolves to here'),

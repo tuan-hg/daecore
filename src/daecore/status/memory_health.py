@@ -101,7 +101,7 @@ def _citations(store, config) -> dict:
 
 
 def _empty_backlog() -> dict:
-    return dict.fromkeys(('needs_rechecking', 'gone', 'changed', 'moved', 'pending', 'current', 'checked'), 0)
+    return dict.fromkeys(('needs_rechecking', 'gone', 'changed', 'unresolved', 'moved', 'pending', 'current', 'checked'), 0)
 
 
 def _names(store, config) -> dict:
