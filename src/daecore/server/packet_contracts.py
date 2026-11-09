@@ -519,7 +519,7 @@ class MemoryNeighbor(TypedDict):
 
 
 class LinkSummaryItem(TypedDict):
-    type: Literal['cites', 'links_to']
+    kind: Literal['cites', 'points_to', 'mentions']
     target_id: str
     owner: str
     memory_id: NotRequired[str]

@@ -78,13 +78,9 @@ class FlaggedMemory(TypedDict):
 
 def support_state(status: str | None, *, moved: bool = False) -> str:
     """Translate an admitted citation judgment into its upkeep state."""
-    if status is None:
-        return 'unresolved'
-    if status == 'stale':
-        return 'gone'
-    if status == 'modified':
-        return 'changed'
-    return 'moved' if moved else 'current'
+    if moved:
+        return 'moved'
+    return {None: 'unresolved', 'stale': 'gone', 'modified': 'changed'}.get(status, status)
 
 
 def read_citation(entry, view, record_for, admit, *, fresh: bool = False,

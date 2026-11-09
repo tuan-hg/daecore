@@ -38,7 +38,7 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
     write_authority(Path(os.environ['DAECORE_HOME']), workspace_ids=(WS, OTHER))
     source = _remember(served, 'Read [code](src/worker.py), [missing](src/missing.py), '
                        '[web](https://example.org/guide) and [held](docs/guide.md).')
-    before = _read(served, 'explore_link', root=source, direction='outgoing')
+    before = _read(served, 'explore_link', root=source, direction='out')
     assert before['skipped'] == {'unresolved': 2, 'outside': 1}
     assert any(item['code'] == 'names_unchecked' for item in before['notices'])
 
@@ -47,7 +47,7 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
     with closing(open_db(served.base)) as conn:
         scan = scan_workspace(conn, root=root, workspace_id=WS, policy_hash=policy, boot_id='reference-test')
     assert scan.complete
-    after = _read(served, 'explore_link', root=source, direction='outgoing')
+    after = _read(served, 'explore_link', root=source, direction='out')
     assert after['skipped'] == {'outside': 2, 'unresolved': 1}
     assert not any(item['code'] == 'names_unchecked' for item in after.get('notices', []))
     assert [item['id'] for item in after['items']] == [item['id'] for item in before['items']]
@@ -61,16 +61,16 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
     with closing(open_db(served.base)) as conn:
         InventoryWriter(conn, WS, started_at=time.time(), boot_id='next-scan',
                         policy_hash=policy, root_identity=scan.root_identity)
-    during = _read(served, 'explore_link', root=source, direction='outgoing')
+    during = _read(served, 'explore_link', root=source, direction='out')
     assert during['skipped'] == before['skipped']
     assert any(item['code'] == 'names_unchecked' for item in during['notices'])
 
 
 def test_inline_paths_to_outside_and_missing_files_stay_out_of_link_filters(served):
     source = _remember(served, 'The implementation lives in `src/worker.py`.')
-    absent = _read(served, 'browse', filters={'links': {'type': 'links_to', 'absent': True}})
-    present = _read(served, 'browse', filters={'links': {'type': 'links_to'}})
-    walked = _read(served, 'explore_link', root=source, direction='outgoing', mentions=True)
+    absent = _read(served, 'browse', filters={'links': {'kind': 'points_to', 'absent': True}})
+    present = _read(served, 'browse', filters={'links': {'kind': 'points_to'}})
+    walked = _read(served, 'explore_link', root=source, direction='out', mentions=True)
     assert len(absent['items']) == 1
     assert present.get('items', []) == []
     assert walked['skipped'] == {'unresolved': 1}

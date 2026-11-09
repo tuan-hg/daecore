@@ -641,7 +641,7 @@ COMMON_ROUTES = (
     "Exact counts: `fetch_stats` with the same filters, grouped by up to two dimensions.",
     "What changed since the last session: `recent_context`, then `inspect` what matters.",
     'Where a memory came from: `inspect` it with include ["provenance", "events"]; a passage\'s source: '
-    'include ["occurrence"]; what relies on a file: `explore_link` from its path with direction "incoming".',
+    'include ["occurrence"]; what relies on a file: `explore_link` from its path with direction "in".',
     "A settled fact to keep: `remember` one fact with citations, searching first only for a material gap, "
     "then compare its `related_memories`.",
     "A wrong, stale or duplicated memory: `correct_memory` (`replace`, `retire` or `merge`) with each "

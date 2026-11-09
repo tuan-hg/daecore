@@ -37,10 +37,10 @@ RecordState = Literal['current', 'retired', 'all']
 Lifecycle = Literal['active', 'dormant']
 Tier = Literal['short', 'long']
 MatchMode = Literal['all', 'any', 'phrase']
-ContributionAction = Literal['created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'superseded', 'reverted', 'cited']
-LinkType = Literal['cites', 'links_to', 'replaced_by', 'any']
+ContributionAction = Literal['created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'corrected', 'reverted', 'cited']
+LinkKind = Literal['cites', 'points_to', 'mentions', 'replaces', 'any']
 LinkDirection = Literal['out', 'in', 'both']
-CitationStatus = Literal['current', 'modified', 'stale', 'unresolved']
+CitationStatus = Literal['current', 'changed', 'gone', 'moved', 'pending', 'unresolved']
 Order = Literal['newest_first', 'oldest_first']
 GroupDimension = Literal[
     'id_prefix', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
@@ -86,10 +86,9 @@ ContributionFilter = with_config(ConfigDict(extra='forbid'))(TypedDict('Contribu
 
 @with_config(ConfigDict(extra='forbid'))
 class LinksFilter(TypedDict, total=False):
-    type: LinkType
+    kind: LinkKind
     direction: LinkDirection
     status: CitationStatus
-    moved: Literal[True]
     absent: bool
 
 
@@ -215,6 +214,6 @@ __all__ = [
     'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'CarriedCitations', 'Citation', 'CitationEdit',
     'CitationEdits', 'CitationList', 'CitationStatus', 'Citations', 'CorrectionOperation', 'CorrectionTarget',
     'ContributionAction', 'ContributionFilter', 'Filters', 'GroupDimension', 'IdPrefix',
-    'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkType', 'LinksFilter', 'MatchMode', 'Model', 'Order',
+    'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkKind', 'LinksFilter', 'MatchMode', 'Model', 'Order',
     'MemoryRevision', 'Readopt', 'ReplacementRevision', 'RecordState', 'StatsSection', 'Tier', 'Workspaces',
 ]

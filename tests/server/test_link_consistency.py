@@ -74,7 +74,7 @@ def event_chain(served):
     return ids
 
 
-@pytest.mark.parametrize('root_index,direction', [(0, 'outgoing'), (2, 'incoming')])
+@pytest.mark.parametrize('root_index,direction', [(0, 'in'), (2, 'out')])
 def test_a_walk_reaches_the_event_only_chain_from_either_end(served, event_chain, root_index, direction):
     packet = read(served, 'explore_link', root=event_chain[root_index], direction=direction,
                   depth=3, history=True, workspaces='all')
@@ -86,7 +86,7 @@ def test_a_walk_reaches_the_event_only_chain_from_either_end(served, event_chain
 
 
 def test_the_replacement_filter_finds_event_only_relationships(served, event_chain):
-    packet = read(served, 'browse', filters={'state': 'retired', 'links': {'type': 'replaced_by'}},
+    packet = read(served, 'browse', filters={'state': 'retired', 'links': {'kind': 'replaces', 'direction': 'in'}},
                   workspaces='all')
     assert {item['id'] for item in packet.get('items', [])} == {shown(record_id) for record_id in event_chain[:-1]}
 
@@ -134,7 +134,7 @@ def test_a_correction_reason_is_counted_as_a_citation(served, surface):
     winner = _remember(served, 'The revised installation account.')
     correct(served, prior, winner, reason_citations=(CitationInput(document_id(WS, 'docs/guide.md')),))
     if surface == 'browse':
-        packet = read(served, surface, filters={'links': {'type': 'cites'}}, workspaces='all')
+        packet = read(served, surface, filters={'links': {'kind': 'cites'}}, workspaces='all')
         assert {item['id'] for item in packet.get('items', [])} == {shown(winner)}
     else:
         packet = read(served, surface, filters={'id_prefix': ['mem_']}, include=['citations'], workspaces='all')
@@ -145,7 +145,7 @@ def test_body_citation_coverage_counts_the_records_its_filter_lists(served):
     source = _remember(served, 'The guide supports this body.', (WS, 'docs/guide.md'))
     _remember(served, 'This body carries no citation.')
     counted = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['citations'], workspaces='all')
-    listed = read(served, 'browse', filters={'links': {'type': 'cites'}}, workspaces='all')
+    listed = read(served, 'browse', filters={'links': {'kind': 'cites'}}, workspaces='all')
     assert {item['id'] for item in listed['items']} == {shown(source)}
     assert counted['citations'] == {'cited': 1, 'population': 2}
 
@@ -161,12 +161,12 @@ def test_health_counts_reason_evidence_without_offering_a_body_citation_repair(s
     after = read(served, 'health')['citations']
     assert after['gone'] == 1 and after['needs_rechecking'] == 1
     assert not after.get('recheck')
-    listed = read(served, 'browse', filters={'links': {'type': 'cites', 'status': 'stale'}}, workspaces='all')
+    listed = read(served, 'browse', filters={'links': {'kind': 'cites', 'status': 'gone'}}, workspaces='all')
     assert {item['id'] for item in listed['items']} == {shown(winner)}
 @pytest.mark.parametrize('absent', [False, True])
 def test_positive_and_absent_filters_agree_that_an_unindexed_path_is_not_a_held_link(served, absent):
     record_id = _remember(served, 'The implementation lives in `src/missing.py`.')
-    packet = read(served, 'browse', filters={'links': {'type': 'links_to', 'absent': absent}}, workspaces='all')
+    packet = read(served, 'browse', filters={'links': {'kind': 'points_to', 'absent': absent}}, workspaces='all')
     assert {item['id'] for item in packet.get('items', [])} == ({shown(record_id)} if absent else set())
 
 
@@ -174,7 +174,7 @@ def test_a_retired_mention_remains_reachable_without_the_history_flag(served):
     target = _remember(served, 'The historical account.')
     source = _remember(served, f'This wording discusses {target}.')
     correct(served, target)
-    packet = read(served, 'explore_link', root=source, mentions=True, direction='outgoing', workspaces='all')
+    packet = read(served, 'explore_link', root=source, mentions=True, direction='out', workspaces='all')
     assert {item['id'] for item in packet['items']} == {shown(source), shown(target)}
 
 
@@ -185,7 +185,7 @@ def test_a_retired_root_reads_its_own_written_links_without_index_projection(ser
         index_projection.remove_record(conn, source)
         conn.commit()
     packet = read(served, 'explore_link', root=source, history=True, depth=1,
-                  direction='outgoing', workspaces='all')
+                  direction='out', workspaces='all')
     assert {item['id'] for item in packet['items']} == {shown(source), shown(document_id(WS, 'docs/guide.md'))}
 
 
@@ -222,12 +222,12 @@ def test_a_completed_walk_keeps_links_between_items_it_already_reached(served):
             _write(conn, WS, path, body)
         conn.commit()
     a, b, c = [shown(document_id(WS, path)) for path in paths]
-    packet = read(served, 'explore_link', root=paths[0], direction='outgoing', depth=2, workspaces='all')
+    packet = read(served, 'explore_link', root=paths[0], direction='out', depth=2, workspaces='all')
     assert {item['id'] for item in packet['items']} == {a, b, c}
     links = Counter((edge['from'], edge['kind'], edge['to'])
                     for item in packet['items'] for edge in item.get('links', []))
-    assert links == Counter({(a, 'links_to', b): 1, (a, 'links_to', c): 1,
-                             (b, 'links_to', c): 1, (c, 'links_to', a): 1})
+    assert links == Counter({(a, 'points_to', b): 1, (a, 'points_to', c): 1,
+                             (b, 'points_to', c): 1, (c, 'points_to', a): 1})
 
 
 def test_two_owners_linking_to_one_target_keep_both_relationships(served):
@@ -235,10 +235,10 @@ def test_two_owners_linking_to_one_target_keep_both_relationships(served):
     note = annotate_record(served.store, source, content='Note: [guide](docs/guide.md).',
                            expected_revisions=reviewed_revisions(served.store, source))
     _project(served, source)
-    packet = read(served, 'explore_link', root=source, depth=1, direction='outgoing', workspaces='all')
+    packet = read(served, 'explore_link', root=source, depth=1, direction='out', workspaces='all')
     links = Counter((edge['from'], edge['kind'], edge['to'], edge['owner'])
                     for item in packet['items'] for edge in item.get('links', []))
-    assert links == Counter({(shown(source), 'links_to', shown(document_id(WS, 'docs/guide.md')), owner): 1
+    assert links == Counter({(shown(source), 'points_to', shown(document_id(WS, 'docs/guide.md')), owner): 1
                              for owner in ('body', note['note_id'])})
 
 
@@ -263,7 +263,7 @@ def test_fresh_walk_judgments_do_not_relabel_an_unjudged_cached_citation(served)
     ).record.id
     before = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
     assert before['links']['citations']['pending'] == 1
-    walked = read(served, 'explore_link', root=source, depth=1, direction='outgoing', workspaces='all')
+    walked = read(served, 'explore_link', root=source, depth=1, direction='out', workspaces='all')
     citations = [edge for item in walked['items'] for edge in item.get('links', []) if edge['kind'] == 'cites']
     assert len(citations) == 1 and citations[0]['status'] == 'current'
     after = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
@@ -272,7 +272,7 @@ def test_fresh_walk_judgments_do_not_relabel_an_unjudged_cached_citation(served)
 
 @pytest.mark.parametrize('case', ['unindexed_path', 'retired_mention', 'reason_citation', 'moved_reason', 'stale_citation'])
 def test_recall_hints_describe_the_same_relationships_as_filters(served, case):
-    expected = {'links_to': 'out'}
+    expected = {'mentions': 'out'}
     if case == 'unindexed_path':
         source = _remember(served, 'The code lives in `src/unindexed.py`.')
         expected = {}

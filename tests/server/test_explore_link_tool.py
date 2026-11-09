@@ -175,7 +175,7 @@ def test_structure_takes_a_passage_to_what_holds_its_words(tool, text, heading):
     assert packet['ok'], packet
     (_root, reached) = packet['items']
     assert reached['id'] == shown(holder)
-    assert [link['kind'] for link in reached['links']] == ['part_of']
+    assert [link['kind'] for link in reached['links']] == ['contains']
     # The id the walk hands over reads the whole section.
     with closing(connections.open_db(tool.base)) as conn:
         assert 'First the long part.' in inspect_evidence(holder, index_conn=conn)['document']['content']
@@ -210,7 +210,7 @@ def test_a_file_names_its_workspace_by_public_name(tool):
     from tests._helpers.replies import rendered
 
     reply = rendered(tool.explore(root='docs/guide.md', workspaces='all'))
-    assert {item['workspace'] for item in reply['items'] if 'file' in item} == {'test'}
+    assert {item['workspace'] for item in reply['items'] if 'source_path' in item} == {'test'}
     assert 'workspace_id' not in json.dumps(reply)
 
 
@@ -254,19 +254,19 @@ def test_a_walk_continues_by_cursor_and_restarts_when_access_changes(tool):
     from daecore.sync.consent import grant_install_sources
 
     citing = _citing(tool, 25)
-    first = _packet(tool, root='docs/guide.md', direction='incoming')
+    first = _packet(tool, root='docs/guide.md', direction='in')
     assert first['status'] == 'partial' and first['cursor']
-    second = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
+    second = _packet(tool, root='docs/guide.md', direction='in', cursor=first['cursor'])
     assert second['status'] == 'complete' and 'cursor' not in second
     reached = [item['id'] for item in first['items'] + second['items']]
     assert set(reached) == {shown(GUIDE_ID), *map(shown, citing)} and len(reached) == len(set(reached))
     # The same cursor under other access starts over rather than guessing.
-    again = _packet(tool, root='docs/guide.md', direction='incoming')
+    again = _packet(tool, root='docs/guide.md', direction='in')
     grant_install_sources([SimpleNamespace(
         kind='codex', consent_key='imported:codex', workspace_id=None,
         path=Path(serving_context().config().index_path).parent / 'native-memory', segment_key='', files=(),
     )])
-    refused = _packet(tool, root='docs/guide.md', direction='incoming', cursor=again['cursor'])
+    refused = _packet(tool, root='docs/guide.md', direction='in', cursor=again['cursor'])
     assert (refused['ok'], refused['code']) == (False, 'scope_changed')
     assert refused['action'] == 'call explore_link again without a cursor'
 
@@ -293,7 +293,7 @@ def test_a_refused_packet_does_not_consume_its_continuation(tool, monkeypatch, g
         save_registry(replace(registry, workspaces=(replace(entry, disabled=True, display_name=name),)))
 
     def page(cursor=None):
-        return shown_packet(tool.explore(root=root, direction='outgoing', depth=2, workspaces='current',
+        return shown_packet(tool.explore(root=root, direction='out', depth=2, workspaces='current',
                                          cursor=cursor))
 
     rename('disabled workspace')
@@ -332,7 +332,7 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool):
     _citing(tool, 25)
 
     def continuation(change=None):
-        first = _packet(tool, root='docs/guide.md', direction='incoming')
+        first = _packet(tool, root='docs/guide.md', direction='in')
         assert first['status'] == 'partial' and first['links_changed'] is False
         if change is not None:
             path, target = change
@@ -344,7 +344,7 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool):
                     outline=outline_document(text, markdown=True),
                 ))
                 conn.commit()
-        page = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
+        page = _packet(tool, root='docs/guide.md', direction='in', cursor=first['cursor'])
         return {key: page.get(key) for key in ('items', 'skipped', 'status', 'links_changed')}
 
     control = continuation()
@@ -357,12 +357,12 @@ def test_a_saved_walk_with_unavailable_evidence_returns_a_restart_instruction(to
     from daecore.storage.index.document_writers import delete_document
 
     _citing(tool, 25)
-    first = _packet(tool, root='docs/guide.md', direction='incoming')
+    first = _packet(tool, root='docs/guide.md', direction='in')
     assert first['status'] == 'partial' and first['cursor']
     with closing(connections.open_db(tool.base)) as conn:
         delete_document(conn, WS, 'docs/guide.md')
         conn.commit()
-    refused = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
+    refused = _packet(tool, root='docs/guide.md', direction='in', cursor=first['cursor'])
     assert (refused['ok'], refused['code'], refused['retryable']) == (False, 'path_changed', False)
     assert refused['action'] == 'call explore_link again without a cursor'
     # Restarting is the agent's to do, so the walk refuses rather than reports a failure.
@@ -382,7 +382,7 @@ def test_link_pages_continue_after_native_sync_bookkeeping(tool, surface):
     assert record_import_complete([source], imported_count=0)
     citing = _citing(tool, 40)
     if surface == 'walk':
-        first = _packet(tool, root='docs/guide.md', direction='incoming')
+        first = _packet(tool, root='docs/guide.md', direction='in')
         cursor = first['cursor']
     else:
         first = _links(tool, INSTALL)
@@ -390,13 +390,13 @@ def test_link_pages_continue_after_native_sync_bookkeeping(tool, surface):
     assert first['ok'] and cursor
     assert record_import_complete([source], imported_count=7)
     if surface == 'walk':
-        second = _packet(tool, root='docs/guide.md', direction='incoming', cursor=cursor)
+        second = _packet(tool, root='docs/guide.md', direction='in', cursor=cursor)
         assert second['ok'], second
         pages = [first, second]
         for _ in range(3):
             if 'cursor' not in pages[-1]:
                 break
-            pages.append(_packet(tool, root='docs/guide.md', direction='incoming', cursor=pages[-1]['cursor']))
+            pages.append(_packet(tool, root='docs/guide.md', direction='in', cursor=pages[-1]['cursor']))
             assert pages[-1]['ok'], pages[-1]
         assert pages[-1]['status'] == 'complete' and 'cursor' not in pages[-1]
         reached = [row['id'] for page in pages for row in page['items']]
@@ -510,19 +510,19 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
                           'citations_revision': citations_revision_for(stored),
                           'recorded_at': format_time(stored.created_at), 'time_basis': 'recorded'}
     assert page['continuation'] is None
-    rows = {(row['type'], row.get('item'), row.get('status'), row.get('reason')) for row in page['items']}
+    rows = {(row['kind'], row.get('item'), row.get('status'), row.get('reason')) for row in page['items']}
     assert ('cites', shown(INSTALL), 'current', None) in rows
-    assert ('cites', shown(gone_id), 'stale', None) in rows
-    assert ('links_to', None, None, 'not available here') in rows
+    assert ('cites', shown(gone_id), 'gone', None) in rows
+    assert ('points_to', None, None, 'not available here') in rows
     assert all(row['direction'] == 'out' for row in page['items'])
-    assert sorted(row['edge_id'] for row in page['items'] if row['type'] == 'cites') == sorted(
+    assert sorted(row['edge_id'] for row in page['items'] if row['kind'] == 'cites') == sorted(
         shown(entry['edge_id']) for entry in stored.citations)
-    assert all('edge_id' not in row for row in page['items'] if row['type'] != 'cites')
+    assert all('edge_id' not in row for row in page['items'] if row['kind'] != 'cites')
     cited_back = _links(tool, INSTALL)['inspection']['links']['items']
-    assert [(row['type'], row['direction'], row['item']) for row in cited_back] == [('cites', 'in', shown(record.id))]
+    assert [(row['kind'], row['direction'], row['item']) for row in cited_back] == [('cites', 'in', shown(record.id))]
     assert 'edge_id' not in cited_back[0], "an incoming citation is the citing memory's to repair"
     # One read prepared the repair: drop the stale citation by its edge id.
-    (stale,) = [row for row in page['items'] if row.get('status') == 'stale']
+    (stale,) = [row for row in page['items'] if row.get('status') == 'gone']
     repaired = shown_packet(tool.update_citations(
         id=page['of']['id'], citations_revision=page['of']['citations_revision'], model='test-model',
         remove=[stale['edge_id']],
@@ -564,8 +564,8 @@ def test_inspection_keeps_an_oversized_link_and_pages_after_its_bounded_preview(
     first = _links(tool, document_id(WS, 'docs/long.md'))['inspection']['links']
     assert len(json.dumps(first['items'], ensure_ascii=False)) <= INSPECTION_CHARS
     (row,) = first['items']
-    assert (row['item'], row['type'], row['direction'], row['match']) == (
-        shown(GUIDE_ID), 'links_to', 'out', 'exact',
+    assert (row['item'], row['kind'], row['direction'], row['match']) == (
+        shown(GUIDE_ID), 'points_to', 'out', 'exact',
     )
     assert row['written_truncated'] is True and row['written_length'] == len(written)
     assert written.startswith(row['written']) and 0 < len(row['written']) < len(written)
@@ -712,7 +712,7 @@ def test_passage_ids_resolve_only_among_passages_a_reader_can_reach(tool):
 
 def test_a_walk_whose_links_changed_still_completes_and_says_so(tool):
     _citing(tool, 25)
-    first = _packet(tool, root='docs/guide.md', direction='incoming')
+    first = _packet(tool, root='docs/guide.md', direction='in')
     assert first['status'] == 'partial' and not first['links_changed']
     record = tool.store.remember(
         'A later memory relies on the guide too.', corpus_resolver=_resolve,
@@ -721,17 +721,17 @@ def test_a_walk_whose_links_changed_still_completes_and_says_so(tool):
     with closing(connections.open_db(tool.base)) as conn:
         index_projection.project_record(conn, tool.store.get(record.id), [0.25] * 3)
         conn.commit()
-    last = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
+    last = _packet(tool, root='docs/guide.md', direction='in', cursor=first['cursor'])
     assert (last['status'], last.get('cursor'), last['links_changed']) == ('complete', None, True)
 
 
 def test_canonical_citation_changes_are_disclosed_before_projection_catches_up(tool):
     _citing(tool, 25)
-    first = _packet(tool, root='docs/guide.md', direction='incoming')
+    first = _packet(tool, root='docs/guide.md', direction='in')
     assert first['status'] == 'partial' and not first['links_changed']
     tool.store.remember('A new unprojected citation of the guide.', corpus_resolver=_resolve,
                         citations=(CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),))
-    last = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
+    last = _packet(tool, root='docs/guide.md', direction='in', cursor=first['cursor'])
     assert last['status'] == 'complete' and last['links_changed'] is True
 
 
@@ -796,7 +796,7 @@ def test_link_inspection_refuses_wrong_kind_ids_and_reads_retired_roots(tool):
     assert retired['ok']
     assert retired['inspection']['links']['of']['id'] == shown(memory)
     assert 'citations_revision' not in retired['inspection']['links']['of']
-    assert any(row['type'] == 'cites' and row['direction'] == 'out'
+    assert any(row['kind'] == 'cites' and row['direction'] == 'out'
                for row in retired['inspection']['links']['items'])
     assert _links(tool, memory, history=True)['ok']
 

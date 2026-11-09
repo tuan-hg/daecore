@@ -91,6 +91,11 @@ class WrittenLink:
     fragment: str | None = None
     section: str | None = None
 
+    @property
+    def relationship(self) -> Literal['points_to', 'mentions']:
+        """The graph kind, distinct from the syntax that wrote this link."""
+        return 'points_to' if self.form == 'explicit' else 'mentions'
+
 
 def _segments(path: str, *, climb: bool) -> str:
     """Collapse empty and ``.`` segments and ``name/..`` pairs; keep a trailing slash."""

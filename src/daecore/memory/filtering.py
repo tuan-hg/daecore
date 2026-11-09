@@ -42,7 +42,7 @@ EVENT_ACTIONS: dict[str, tuple[str, ...]] = {
     'reaffirmed': ('reaffirmed',),
     'readopted': ('readopted',),
     'reinforced': ('reinforced',),
-    'superseded': ('superseded',),
+    'corrected': ('superseded',),
     'reverted': ('correction_reverted',),
     'cited': ('citations_changed',),
 }
@@ -50,7 +50,7 @@ EVENT_ACTIONS: dict[str, tuple[str, ...]] = {
 # their last writer and write time; a withdrawn note no longer counts.
 NOTE_ACTION = 'annotated'
 
-CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', NOTE_ACTION, 'superseded', 'reverted',
+CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', NOTE_ACTION, 'corrected', 'reverted',
                         'cited')
 
 _FILTER_KEYS = frozenset({
@@ -354,54 +354,39 @@ def plain_filter(value):
     return value
 
 
-LINK_TYPES = ('cites', 'links_to', 'replaced_by', 'any')
+LINK_KINDS = ('cites', 'points_to', 'mentions', 'replaces', 'any')
 
 LINK_DIRECTIONS = ('out', 'in', 'both')
 
-CITATION_STATUSES = ('current', 'modified', 'stale', 'unresolved')
+CITATION_STATUSES = ('current', 'changed', 'gone', 'moved', 'pending', 'unresolved')
 
-_LINK_KEYS = frozenset({'type', 'direction', 'status', 'moved', 'absent'})
+_LINK_KEYS = frozenset({'kind', 'direction', 'status', 'absent'})
 
 
 def compile_links(raw: Any) -> dict[str, Any]:
-    """The closed links filter with its defaults; ValueError names what is wrong.
-
-    ``type`` (default any) and ``direction`` (default out) select the links; a
-    record matches when it has one, or with ``absent`` when it has none.
-    ``status`` and ``moved`` describe a citation the memory makes itself.
-    """
+    """One graph vocabulary for exact filters; no legacy spellings are accepted."""
     if not isinstance(raw, dict):
         raise ValueError('links must be an object')
     unknown = set(raw) - _LINK_KEYS
     if unknown:
         raise ValueError('unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
-    kind, direction = raw.get('type', 'any'), raw.get('direction', 'out')
-    if kind not in LINK_TYPES:
-        raise ValueError('type must be one of ' + ', '.join(LINK_TYPES))
+    kind, direction = raw.get('kind', 'any'), raw.get('direction', 'out')
+    if kind not in LINK_KINDS:
+        raise ValueError('kind must be one of ' + ', '.join(LINK_KINDS))
     if direction not in LINK_DIRECTIONS:
         raise ValueError('direction must be one of ' + ', '.join(LINK_DIRECTIONS))
-    status, moved, absent = raw.get('status'), raw.get('moved'), raw.get('absent', False)
+    status, absent = raw.get('status'), raw.get('absent', False)
     if status is not None and status not in CITATION_STATUSES:
         raise ValueError('status must be one of ' + ', '.join(CITATION_STATUSES))
-    if moved is not None and moved is not True:
-        raise ValueError('moved must be true')
     if not isinstance(absent, bool):
         raise ValueError('absent must be true or false')
-    if (status is not None or moved) and (kind != 'cites' or direction != 'out'):
-        raise ValueError(
-            'status and moved describe a citation a memory makes: use type cites with direction out; '
-            'a written link has no status until it is read, and inspect or explore_link show why one '
-            'does not resolve',
-        )
-    if (status is not None or moved) and absent:
-        raise ValueError('absent takes no status or moved')
-    if status == 'unresolved' and moved:
-        raise ValueError('an unresolved citation has no location to have moved to')
-    compiled: dict[str, Any] = {'type': kind, 'direction': direction}
+    if status is not None and (kind != 'cites' or direction != 'out'):
+        raise ValueError('status describes a citation a memory makes: use kind cites with direction out')
+    if status is not None and absent:
+        raise ValueError('absent takes no status')
+    compiled: dict[str, Any] = {'kind': kind, 'direction': direction}
     if status is not None:
         compiled['status'] = status
-    if moved:
-        compiled['moved'] = True
     if absent:
         compiled['absent'] = True
     return compiled

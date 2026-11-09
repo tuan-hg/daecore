@@ -30,7 +30,7 @@ from typing import Any
 from daecore.documents.locators import passage_span
 from daecore.documents.resolution import LinkSource
 from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
-from daecore.memory.citation_upkeep import read_citation
+from daecore.memory.citation_upkeep import read_citation, support_state
 from daecore.memory.index_projection import link_revisions, memory_link_page
 from daecore.memory.read_facts import replacement_link
 from daecore.memory.records.citations import cites_document, record_citations
@@ -168,7 +168,7 @@ class IndexGraph:
         judgment = read_citation(entry, self._citations, self._items.visible, lambda _record: True,
                                   fresh=True, reading=reading)
         reading = judgment.reading
-        status = {'gone': 'stale', 'changed': 'modified', 'unresolved': None}.get(judgment.status, judgment.status)
+        status = judgment.status
         if judgment.status in ('gone', 'unresolved', 'unavailable', 'pending'):
             named = {**detail, 'path': entry['target_binding'].get('path'), 'status': status}
             if reading is not None:
@@ -183,7 +183,7 @@ class IndexGraph:
     def _memory_links(self, record: MemoryRecord, start: Any, examine: int) -> Expanded:
         found, resume = memory_link_page(self._conn, record, after=start, limit=examine)
         steps = tuple(
-            _unfollowed('pending', Link('links_to', record.id, '', {'owner': owner}), position)
+            _unfollowed('pending', Link('points_to', record.id, '', {'owner': owner}), position)
             if link is None else self._linked(record.id, LinkSource(), link, position, owner=owner)
             for position, owner, link in found
         )
@@ -235,12 +235,12 @@ class IndexGraph:
         if not resolution.resolved:
             if not resolution.counted:
                 return Step(position)
-            return _unfollowed('outside' if resolution.outside else 'unresolved', Link('links_to', item, '', {
+            return _unfollowed('outside' if resolution.outside else 'unresolved', Link(link.relationship, item, '', {
                 **detail, 'reason': resolution.reason,
                 **({'outside': True} if resolution.outside else {}),
                 **({'names_pending': True} if resolution.names_pending else {}),
             }), position)
-        link_to = Link('links_to', item, resolution.target, {
+        link_to = Link(link.relationship, item, resolution.target, {
             **detail, 'match': resolution.match,
             **({'path_case_fallback': True} if resolution.path_case_fallback else {}),
         })
@@ -258,14 +258,14 @@ class IndexGraph:
                 steps.append(Step(position))
                 continue
             predecessor, winner, detail = link
-            if (predecessor if outgoing else winner) != record.id:
+            if (winner if outgoing else predecessor) != record.id:
                 steps.append(Step(position))
                 continue
-            reached = winner if outgoing else predecessor
+            reached = predecessor if outgoing else winner
             if self._items.memory(reached) is None:
                 steps.append(Step(position))
                 continue
-            steps.append(Step(position, (Link('replaced_by', predecessor, winner, detail),), reached))
+            steps.append(Step(position, (Link('replaces', winner, predecessor, detail),), reached))
         after = page.rows[-1]['position'] if len(page.rows) == min(examine, 64) else None
         return Expanded(tuple(steps), len(page.rows), after)
 
@@ -282,12 +282,12 @@ class IndexGraph:
                       for entry, child in children[:examine])
         return Expanded(steps, len(steps), steps[-1].position if len(children) > examine else None)
 
-    def _structural_link(self, kind: str, source: str, target: str) -> Link:
-        # Each structural relation has its inverse. For a walk in both
-        # directions the outgoing witness wins the same-neighbor tie.
-        if self._request.direction == 'incoming':
-            inverse = {'contains': 'part_of', 'part_of': 'contains', 'next': 'previous', 'previous': 'next'}
-            return Link(inverse[kind], target, source)
+    @staticmethod
+    def _structural_link(kind: str, source: str, target: str) -> Link:
+        if kind == 'part_of':
+            return Link('contains', target, source)
+        if kind == 'previous':
+            return Link('next', target, source)
         return Link(kind, source, target)
 
     @staticmethod
@@ -311,9 +311,14 @@ class IndexGraph:
         steps = []
         for position, (ordinal, kind) in enumerate(neighbors[start:start + examine], start + 1):
             heading = self._view.outline_entry(document.visible, ordinal)
-            steps.append(Step(position) if heading is None else Step(
-                position, (self._structural_link(kind, document.item, heading[1]),), heading[1],
-            ))
+            if heading is None:
+                steps.append(Step(position))
+                continue
+            link = self._structural_link(kind, document.item, heading[1])
+            follows = (self._request.direction == 'both'
+                       or self._request.direction == 'out' and link.source == document.item
+                       or self._request.direction == 'in' and link.target == document.item)
+            steps.append(Step(position, (link,), heading[1]) if follows else Step(position))
         end = start + len(steps)
         return Expanded(tuple(steps), len(steps), end if end < len(neighbors) else None)
 
@@ -351,14 +356,14 @@ class IndexGraph:
             if link_revisions(record).get(incoming.owner) != incoming.revision:
                 # Found in an earlier revision: the memory's links are
                 # pending, as its outgoing view counts them.
-                pending = Link('links_to', incoming.source_id, incoming.resolution.target, {'owner': incoming.owner})
+                pending = Link(incoming.link.relationship, incoming.source_id, incoming.resolution.target, {'owner': incoming.owner})
                 return _unfollowed('pending', pending, position)
         detail = {
             'form': incoming.link.form, 'written': incoming.link.written, 'match': incoming.resolution.match,
             **({'path_case_fallback': True} if incoming.resolution.path_case_fallback else {}),
             **({'owner': incoming.owner} if incoming.owner is not None else {}),
         }
-        link = Link('links_to', incoming.source_id, incoming.resolution.target, detail)
+        link = Link(incoming.link.relationship, incoming.source_id, incoming.resolution.target, detail)
         if incoming.link.form == 'mention' and not self._request.mentions:
             return _unfollowed('mention', link, position)
         return Step(position, (link,), incoming.source_id)
@@ -463,11 +468,11 @@ class _Edge:
 
 
 def _outgoing(request: WalkRequest, _item: str) -> bool:
-    return request.direction in ('outgoing', 'both')
+    return request.direction in ('out', 'both')
 
 
 def _incoming(request: WalkRequest, _item: str) -> bool:
-    return request.direction in ('incoming', 'both')
+    return request.direction in ('in', 'both')
 
 
 def _both_ways(request: WalkRequest, _item: str) -> bool:
@@ -491,7 +496,7 @@ def _structural(request: WalkRequest, item: str) -> bool:
 
 
 def _holds_headings(request: WalkRequest, item: str) -> bool:
-    return request.structure and not item.startswith('corp_')
+    return request.structure and request.direction in ('out', 'both') and not item.startswith('corp_')
 
 
 # A page consumes an item's edges in this order and its results depend on it.
@@ -532,7 +537,7 @@ def _unfollowed(reason: str, link: Link, position: Any) -> Step:
 def _read(detail: dict[str, Any], reading: CitationReading) -> dict[str, Any]:
     """A citation link's detail from its reading: its status, where its file
     probably moved, and the byte span of its words now."""
-    detail = {**detail, 'status': reading.status}
+    detail = {**detail, 'status': support_state(reading.status, moved=reading.moved)}
     if reading.moved:
         detail['moved_to'] = reading.path
     if reading.span is not None:

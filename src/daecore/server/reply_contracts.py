@@ -40,6 +40,7 @@ PUBLIC_FIELD_NAMES = {
     'neighbors': 'related_memories', 'closeness': 'similarity', 'outgoing': 'outgoing_links',
     'roles': 'labels', 'continuation': 'cursor', 'invalid_at': 'retired_at', 'by': 'action_by',
     'selection': 'relevance', 'of': 'root',
+    'file': 'source_path', 'heading': 'section_path',
 }
 # Who produced a record depends on how it arrived; an unknown origin keeps the
 # internal name, which no published schema accepts.
@@ -62,6 +63,10 @@ def public_names(value, tool: str | None = None):
             return node
         renamed = {}
         for key, item in node.items():
+            if key in ('current', 'retired') and type(item) is bool:
+                current = item if key == 'current' else not item
+                renamed['state'] = 'current' if current else 'retired'
+                continue
             if key == 'origin_subtype':
                 key = PUBLIC_ORIGIN_DETAIL.get(node.get('origin'), key)
             else:
@@ -88,6 +93,9 @@ def public_schema_names(schema: dict) -> dict:
         if isinstance(properties, dict):
             renamed = {}
             for key, item in properties.items():
+                if key in ('current', 'retired') and item.get('type') == 'boolean':
+                    renamed['state'] = {'type': 'string', 'enum': ['current', 'retired']}
+                    continue
                 if key == 'origin_subtype':
                     for name in dict.fromkeys(PUBLIC_ORIGIN_DETAIL.values()):
                         renamed[name] = item
@@ -95,7 +103,9 @@ def public_schema_names(schema: dict) -> dict:
                 renamed[PUBLIC_FIELD_NAMES.get(key, key)] = item
             node['properties'] = renamed
             if 'required' in node:
-                node['required'] = [PUBLIC_FIELD_NAMES.get(key, key) for key in node['required']
+                node['required'] = [('state' if key in ('current', 'retired')
+                                     and properties[key].get('type') == 'boolean' else PUBLIC_FIELD_NAMES.get(key, key))
+                                    for key in node['required']
                                     if key != 'origin_subtype']
 
     def walk(node):

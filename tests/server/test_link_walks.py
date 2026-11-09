@@ -50,7 +50,7 @@ class Graph:
         chunk = targets[start:start + examine]
         steps = tuple(
             Step(start + offset + 1, skipped='stale') if target.startswith('!')
-            else Step(start + offset + 1, links=(Link('links_to', item, target),))
+            else Step(start + offset + 1, links=(Link('points_to', item, target),))
             for offset, target in enumerate(chunk)
         )
         end = start + len(chunk)
@@ -492,7 +492,7 @@ def test_rejected_response_does_not_consume_the_cursor(targets):
 def test_an_oversized_continuation_keeps_its_results_and_consumes_only_an_accepted_response():
     class LargePosition(Graph):
         def expand(self, item, kind, phase, resume, *, examine):
-            return Expanded((Step(1, (Link('links_to', item, 'next'),)),), 1, 'x' * 100_000)
+            return Expanded((Step(1, (Link('points_to', item, 'next'),)),), 1, 'x' * 100_000)
 
     request, cache = WalkRequest('root'), ContinuationCache(max_bytes=64 << 10)
     first = _page(Graph(_star(60)), request, cache=cache)

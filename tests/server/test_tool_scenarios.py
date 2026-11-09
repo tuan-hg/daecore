@@ -157,7 +157,7 @@ def test_a_settled_decision_is_saved_found_whole_and_needs_nothing_more(world):
         (passage,) = [item for item in found['items'] if item['id'].startswith('corp_')]
         assert passage['content'] == 'Rebuild the cache nightly.' and passage['source_path'] == PATH
         # A passage names the links its file writes, never a memory's facts.
-        assert passage['file_links'] == {'links_to': 'out'}
+        assert passage['file_links'] == {'points_to': 'out'}
         assert not {'links', 'correction', 'annotations', 'support'} & passage.keys()
 
         # Saying it again is recognised as the same call: nothing new is written.
@@ -181,15 +181,15 @@ def test_one_recalled_memory_leads_to_its_evidence_trail_and_back(world):
         walk = await call('explore_link', root=memory['id'], workspaces='all')
         assert (walk['root'], walk['status']) == (saved['id'], 'complete') and 'cursor' not in walk
         (section,) = [item for item in walk['items'] if item['depth'] == 1]
-        assert (section['id'], section['file'], section['via']) == (shown(RESTORES), PATH, [saved['id'], shown(RESTORES)])
+        assert (section['id'], section['source_path'], section['via']) == (shown(RESTORES), PATH, [saved['id'], shown(RESTORES)])
         assert section['links'][0]['status'] == 'current'
 
         # The section the walk reached lists who relies on it, by the same
         # short id, beside the link its subsection writes.
         listed = await call('inspect', id=section['id'], links=True, workspaces='all')
-        assert sorted((link['type'], link['direction'], link['item'])
+        assert sorted((link['kind'], link['direction'], link['item'])
                       for link in listed['inspection']['links']['items']) == [
-            ('cites', 'in', saved['id']), ('links_to', 'out', shown(document_id(WS, 'docs/restore.md')))]
+            ('cites', 'in', saved['id']), ('points_to', 'out', shown(document_id(WS, 'docs/restore.md')))]
         assert listed['inspection']['links']['cursor'] is None
 
         # The full record names the token a citation change needs.
@@ -278,13 +278,13 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         assert replaced['outcome'] == 'replaced' and replaced['retired'] == [wrong['id']]
         assert replaced['id'] != wrong['id'] and replaced['correction_id'].startswith('corr_')
 
-        # The retired claim is still reachable, on the path the refusal names.
-        refused = await call('explore_link', root=wrong['id'], workspaces='all')
-        assert (refused['code'], refused['action']) == ('retired', 'call explore_link again with history=true')
+        # Retirement retains the claim as an ordinary readable root.
+        historical_root = await call('explore_link', root=wrong['id'], workspaces='all')
+        assert historical_root['root'] == wrong['id'] and historical_root['items'][0]['state'] == 'retired'
         history = await call('explore_link', root=wrong['id'], history=True, workspaces='all')
         assert 'code' not in history and history['items'][0]['id'] == wrong['id']
         retired = await call('browse', filters={'state': 'retired', 'id_prefix': ['mem_']})
-        assert [(item['id'], item['current']) for item in retired['items']] == [(wrong['id'], False)]
+        assert [(item['id'], item['state']) for item in retired['items']] == [(wrong['id'], 'retired')]
         assert 'cursor' not in retired
 
         # The correction was the mistake: its short id undoes it.
@@ -306,7 +306,7 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         # The topic's history, oldest first, keeps each retired revision and what replaced it.
         dated = await call('browse', filters={'contains': 'cache rebuild', 'state': 'all'}, order='oldest_first')
         entries = {item['id']: item for item in dated['items']}
-        assert entries[first['id']]['current'] is False and entries[first['id']]['replaced_by'] == merged['id']
+        assert entries[first['id']]['state'] == 'retired' and entries[first['id']]['replaced_by'] == merged['id']
         assert entries[first['id']]['retired_at'] and 'cursor' not in dated
 
     _run(scenario, SCENARIO_TOOLS['corrections'])
@@ -322,14 +322,14 @@ def test_recent_activity_and_operational_state_are_read_only_views(world):
 
         recent = await call('recent_context')
         kinds = [(item['id'], item['activity_kind']) for item in recent['items']]
-        assert kinds[0] == (replaced['id'], 'corrected')
+        assert kinds[0] == (replaced['id'], 'replaced')
         # Fewer than a page of changes: no continuation to follow.
         assert 'cursor' not in recent
 
         state = await call('health')
         assert state['content']['current_memories'] == 1
         assert 'archive' not in state
-        assert set(state['citations']) == {'needs_rechecking', 'gone', 'changed', 'moved', 'pending', 'current', 'checked'}
+        assert set(state['citations']) == {'needs_rechecking', 'gone', 'changed', 'unresolved', 'moved', 'pending', 'current', 'checked'}
         # Both reads left memory exactly as it was.
         assert len(world.store.list_events()) == before
 

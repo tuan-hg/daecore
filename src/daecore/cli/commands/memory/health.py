@@ -16,7 +16,7 @@ _SHOWN = 3
 # What happened to a listed memory's source, in one column-width word.
 _REASONS = {'gone': 'removed', 'changed': 'changed', 'unresolved': 'unresolved', 'moved': 'moved'}
 # Kinds of recent change in reading order, as people say them.
-_CHANGES = (('created', 'saved'), ('superseded', 'corrected'), ('cited', 'cited'), ('annotated', 'annotated'),
+_CHANGES = (('created', 'saved'), ('corrected', 'corrected'), ('cited', 'cited'), ('annotated', 'annotated'),
             ('reaffirmed', 'saved again'), ('readopted', 'readopted'), ('reverted', 'corrections undone'),
             ('reinforced', 'arrived again'))
 _AGES = ('past week', '1–4 weeks', '1–3 months', 'older')

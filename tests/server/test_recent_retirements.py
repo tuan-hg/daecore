@@ -44,7 +44,7 @@ def test_a_pure_retirement_has_its_time_and_reason_and_disappears_on_revert(rece
     )
     reply = read()
     (item,) = reply['items']
-    assert item['id'] == shown(record.id) and item['activity_kind'] == 'retired'
+    assert item['id'] == shown(record.id) and item['activity_kind'] == 'retired_outright'
     assert item['activity_at'].startswith('2026-10-20T00:00:01') and item['reason'] == 'This claim was disproved.'
     assert 'content' not in item
     revert_correction(store, result['correction_id'], now=NOW + timedelta(seconds=2))
@@ -98,7 +98,7 @@ def test_retiring_again_at_the_same_instant_reports_only_the_standing_reason(rec
     ),
     )
     (item,) = read()['items']
-    assert item['activity_kind'] == 'retired' and item['reason'] == 'The standing reason.'
+    assert item['activity_kind'] == 'retired_outright' and item['reason'] == 'The standing reason.'
 
 
 def test_retirements_tied_in_time_use_ids_to_continue_without_repeats(recent):
@@ -126,5 +126,5 @@ def test_the_registered_tool_validates_and_renders_a_retirement(served):
     ),
     )
     (item,) = rendered(tools['recent_context']())['items']
-    assert item['id'] == shown(record.id) and item['activity_kind'] == 'retired'
+    assert item['id'] == shown(record.id) and item['activity_kind'] == 'retired_outright'
     assert item['reason'] == 'The source corrected this claim.' and 'content' not in item

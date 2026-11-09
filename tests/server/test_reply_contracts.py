@@ -48,7 +48,8 @@ def test_schema_generation_preserves_examples_and_does_not_expose_shared_mutable
 
 
 def test_public_names_rename_server_fields_and_leave_stored_data_exact():
-    stored = {'by': 'user', 'roles': ['mine'], 'origin_subtype': 'kept', 'code': 'similar_memory'}
+    stored = {'by': 'user', 'roles': ['mine'], 'origin_subtype': 'kept', 'code': 'similar_memory',
+              'current': False, 'retired': True, 'file': 'literal/file', 'heading': 'literal heading'}
     reply = {'neighbors': [{'id': 'mem_1', 'closeness': 0.5}], 'notices': [{'code': 'similar_memory'}],
              'error': {'by': 'agent'}, 'items': [{'origin': 'authored', 'origin_subtype': 'cli', 'roles': None},
                                                 {'origin': 'imported', 'origin_subtype': 'codex'}],
@@ -68,6 +69,11 @@ def test_public_names_rename_server_fields_and_leave_stored_data_exact():
     assert public_names({'provenance': section}, 'inspect') == {
         'provenance': {'origin': 'authored', 'client': 'cli', 'provenance': stored, 'metadata': stored}}
     assert public_names({'provenance': deepcopy(stored)}, 'recall') == {'provenance': stored}
+    assert public_names({'items': [{'current': False, 'retired': True, 'file': 'guide.md', 'heading': ['Start']}],
+                         'citations': {'current': 3, 'gone': 1}}) == {
+        'items': [{'state': 'retired', 'source_path': 'guide.md', 'section_path': ['Start']}],
+        'citations': {'current': 3, 'gone': 1},
+    }
 
 
 def test_public_schema_names_publish_every_origin_detail_and_skip_stored_data():
@@ -75,6 +81,7 @@ def test_public_schema_names_publish_every_origin_detail_and_skip_stored_data():
         origin: str
         origin_subtype: str | None
         invalid_at: str
+        current: bool
 
     class Reply(TypedDict):
         items: list[Item]
@@ -82,6 +89,7 @@ def test_public_schema_names_publish_every_origin_detail_and_skip_stored_data():
 
     schema = public_schema_names(result_schema(Reply))
     item = schema['$defs']['Item']
-    assert set(item['properties']) == {'origin', 'client', 'source_provider', 'discovered_by', 'retired_at'}
+    assert set(item['properties']) == {'origin', 'client', 'source_provider', 'discovered_by', 'retired_at', 'state'}
+    assert item['properties']['state'] == {'type': 'string', 'enum': ['current', 'retired']}
     Draft202012Validator(schema).validate({'items': [{'origin': 'discovered', 'discovered_by': None}],
                                            'metadata': {'invalid_at': 'stored'}})

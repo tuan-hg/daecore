@@ -148,8 +148,8 @@ def browse(
         'characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` '
         'or `-` matches only that whole identifier; blank adds no word filter. `match`, with '
         '`contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in '
-        'order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a '
-        'memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` '
+        'order). `links` (memory only): `kind` (default any) and `direction` (default out); for citations a '
+        'memory makes (cites, out) `status` as the index last judged it, including moved and pending; `absent: true` '
         'lists memory without such a link.'
     ))] = None,
     workspaces: Workspaces = 'current',
@@ -182,10 +182,10 @@ def browse(
     none returns; past about 60, narrow by date or workspace first.
     Other wording needs another search. For how a decision changed, use order
     `oldest_first` with filters {"contains": "retry limit", "state": "all"};
-    retired items show `current: false`, `retired_at` and `replaced_by`. For
-    one author's work use `created_by`; for stale citations, `links`
-    {"type": "cites", "status": "stale"}; for memory citing nothing, `links`
-    {"type": "cites", "absent": true}. Read a `shortened` preview with
+    retired items show `state: "retired"`, `retired_at` and `replaced_by`. For
+    one author's work use `created_by`; for gone citations, `links`
+    {"kind": "cites", "status": "gone"}; for memory citing nothing, `links`
+    {"kind": "cites", "absent": true}. Read a `shortened` preview with
     `inspect` or `full_text`.
 
     Arguments: `filters` (default none): a closed object of the keys below.

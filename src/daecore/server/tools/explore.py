@@ -57,21 +57,20 @@ def explore_link(
         'form shown or any unique prefix of at least 8 characters after the underscore), or an indexed '
         'workspace-relative file path, optionally `path#heading`.'
     ))],
-    direction: Annotated[Direction, Field(description='`both` (default), `outgoing` or `incoming`.')] = 'both',
+    direction: Annotated[Direction, Field(description='`both` (default), `out` or `in`.')] = 'both',
     depth: Annotated[int, Field(description=(
         'Hops from the root, 1 (default) to 3; more hops also follow the links of the items reached.'
     ))] = 1,
     mentions: Annotated[bool, Field(description=(
-        'Also follow resolvable file paths written in inline code and section references.'
+        'Also follow resolvable id mentions, file paths written in inline code and section references.'
     ))] = False,
     history: Annotated[bool, Field(description=(
-        'Also reach noncurrent memories and follow replacement links '
-        '(`replaced_by`). Each replacement link states how it was formed.'
+        'Follow replacement links (`replaces`), from newer to older memory. '
+        'Retired roots and targets are visible without this option.'
     ))] = False,
     structure: Annotated[bool, Field(description=(
-        'Also follow child headings (`contains`), the enclosing heading or file (`part_of`) and adjacent '
-        'headings in file order (`next`, `previous`), with bounded outlines. From a passage, only the enclosing '
-        'heading or file.'
+        'Follow parent-to-child `contains` and earlier-to-later `next` links in the selected direction, '
+        'with bounded outlines. A passage has only an incoming link from its enclosing heading or file.'
     ))] = False,
     workspaces: Workspaces = 'current',
     cursor: Annotated[str | None, Field(description=(
@@ -92,18 +91,18 @@ def explore_link(
     unresolved ones a walk does not follow.
 
     Effective use: to find what relies on a file before editing it, use its
-    path as `root` with direction `incoming`; to trace a memory's evidence,
-    its id with `outgoing` and depth 2; to follow a decision through its
+    path as `root` with direction `in`; to trace a memory's evidence,
+    its id with `out` and depth 2; to follow a decision through its
     replacements, add history=true; to read a passage's whole section, add
     structure=true and inspect the `doc_` it reaches.
 
     Arguments: `root` (required): one id a read tool returned (`mem_`, `imp_`,
     `corp_` or `doc_`; the short form or a unique prefix of at least 8
     characters after the underscore), or an indexed workspace-relative file
-    path, optionally `path#heading`. `direction` (default `both`): `outgoing`,
-    `incoming` or `both`. `depth` (default 1): hops from the root, 1 to 3.
+    path, optionally `path#heading`. `direction` (default `both`): `out`,
+    `in` or `both`. `depth` (default 1): hops from the root, 1 to 3.
     `mentions` (default false): also follow file paths written in inline code
-    and section references. `history` (default false): follow replacement links (`replaced_by`), including retained decisions
+    and section references. `history` (default false): follow replacement links (`replaces`), including retained decisions
     whose successor routes are unavailable. Retired roots and targets are ordinary items. `structure` (default false): also follow child headings,
     the enclosing heading or file, and adjacent headings; from a passage, only
     the enclosing heading or file. `workspaces`
@@ -120,7 +119,7 @@ def explore_link(
     that reached it). A memory with notes carries `annotations`: their
     `total`, the dated notes shown in `items` and, while some are not shown,
     a `hint`; no `annotations` means no notes. A citation carries its
-    `status` (`current`, `modified` or `stale`) and `moved_to` when its file
+    `status` (`current`, `changed`, `gone` or `moved`) and `moved_to` when its file
     probably moved. Stale citations,
     mentions, links that do not resolve or await the index, and items too
     large for a page (`oversized`) are counted in `skipped`, not followed; outside files and web addresses are counted as `outside`. Unknown paths

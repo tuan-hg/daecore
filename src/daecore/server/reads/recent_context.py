@@ -270,7 +270,9 @@ def _memory_activity(reader, consent, after, *, memory_read):
                           'origin': record.origin.value, 'origin_subtype': record.origin_subtype,
                           'workspace_id': record.workspace_id,
                           'source_path': source_path,
-                          'activity_at': row['activity_at'], 'activity_kind': row['activity_kind'],
+                          'activity_at': row['activity_at'], 'activity_kind': {
+                              'corrected': 'replaced', 'retired': 'retired_outright',
+                          }.get(row['activity_kind'], row['activity_kind']),
                           **({'reason': reason} if retired else {}),
                           **({} if text is None else {'excerpt': opening, 'truncated': opening != text})})
         return items, unreadable, stale

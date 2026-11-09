@@ -362,7 +362,7 @@ def _bounded_row(row: dict[str, Any]) -> dict[str, Any]:
 def _row(item: str, link: Link, skipped: str | None) -> dict[str, Any]:
     outgoing = link.source == item
     other = link.target if outgoing else link.source
-    row: dict[str, Any] = {'type': link.kind, 'direction': 'out' if outgoing else 'in', 'item': other or None}
+    row: dict[str, Any] = {'kind': link.kind, 'direction': 'out' if outgoing else 'in', 'item': other or None}
     for key in _ROW_DETAIL:
         value = link.detail.get(key)
         if value is not None:
@@ -401,7 +401,7 @@ def recall_support(
     Connections name citations and written links an agent can investigate, by type and
     direction (``out``, ``in`` or ``both``): a memory ``cites`` when one of its
     citations names evidence the reader still holds, even if retired, is cited by a current
-    memory the reader may see, and ``links_to`` when its current text writes a
+    memory the reader may see, and ``points_to`` or ``mentions`` when its current text writes a
     link to a path, heading or name. A passage's connections are its file's:
     that file writes a resolvable link. Citation targets the reader may not
     see or that no longer resolve are left out. Written links use the same
@@ -414,7 +414,11 @@ def recall_support(
     from daecore.memory.citation_upkeep import read_citation
     from daecore.memory.records.citations import record_citations
     from daecore.memory.support import memory_support
-    from daecore.server.reads.browse_links import LinkFilterRead, cited_memories, mentioned_memories
+    from daecore.server.reads.browse_links import (
+        LinkFilterRead,
+        cited_memories,
+        incoming_written_kinds,
+    )
     from daecore.storage.index.citation_reading import IndexCitationView
 
     memories = [reference for reference in references if reference.startswith(('mem_', 'imp_'))]
@@ -469,23 +473,24 @@ def recall_support(
                    for entry in citations_for(record)):
                 connect(memory_id, 'cites', 'out')
         written = LinkFilterRead(conn, None if isinstance(snapshot, _NoMemory) else snapshot.database,
-                                 filters={'type': 'links_to', 'direction': 'out'}, consent=access.consent,
+                                 filters={'kind': 'any', 'direction': 'out'}, consent=access.consent,
                                  workspaces=access.workspaces, scopes=access.scopes, roots=access.roots)
         if records:
             for memory_id in sorted(cited_memories(conn, [record.id for record in records], consent=access.consent)):
                 connect(memory_id, 'cites', 'in')
             written.prefetch([record.id for record in records])
             for record in records:
-                if written.matches(record):
-                    connect(record.id, 'links_to', 'out')
-            for memory_id in sorted(mentioned_memories(conn, [record.id for record in records], consent=access.consent)):
-                connect(memory_id, 'links_to', 'in')
-        for passage in _passages_linking(conn, passages, written.documents):
-            connect(passage, 'links_to', 'out')
+                if kind := written.written_kind(record, out=True, into=False):
+                    connect(record.id, kind, 'out')
+            for memory_id, kinds in incoming_written_kinds(conn, [record.id for record in records], consent=access.consent).items():
+                for kind in sorted(kinds):
+                    connect(memory_id, kind, 'in')
+        for passage, kind in _passages_linking(conn, passages, written.documents).items():
+            connect(passage, kind, 'out')
     return flags, {reference: connections[reference] for reference in references if reference in connections}
 
 
-def _passages_linking(conn, passages: Sequence[str], view) -> set[str]:
+def _passages_linking(conn, passages: Sequence[str], view) -> dict[str, str]:
     """Resolve each returned file's links once, under the same visibility."""
     from daecore.documents.identity import document_id
     from daecore.documents.resolution import LinkSource
@@ -495,27 +500,29 @@ def _passages_linking(conn, passages: Sequence[str], view) -> set[str]:
     )
 
     if not passages:
-        return set()
+        return {}
     placeholders = ','.join('?' for _ in passages)
     rows = conn.execute(
         f'SELECT id, workspace_id, source_path FROM chunks WHERE id IN ({placeholders})', tuple(passages),
     ).fetchall()
     documents = {str(row[0]): document_id(str(row[1]), str(row[2])) for row in rows}
     sources = {documents[str(row[0])]: LinkSource(str(row[1]), str(row[2])) for row in rows}
-    linking = set()
+    linking = {}
     size = 16
     prefixes = read_document_link_prefixes(conn, sorted(sources), limit=size)
     for identity, source in sources.items():
         batch = prefixes.pop(identity)
         while batch:
-            if any(view.resolve(link, source, classify_unheld=False).resolved for link in batch):
-                linking.add(identity)
+            found = next((link.relationship for link in batch
+                          if view.resolve(link, source, classify_unheld=False).resolved), None)
+            if found is not None:
+                linking[identity] = found
                 break
             if len(batch) < size:
                 break
             after = batch[-1].start, batch[-1].ordinal
             batch = read_document_links(conn, identity, first=0, last=None, after=after, limit=size)
-    return {passage for passage, document in documents.items() if document in linking}
+    return {passage: linking[document] for passage, document in documents.items() if document in linking}
 
 
 # -- remember: the uncited-files notice ----------------------------------------

@@ -228,7 +228,7 @@ def recall(
     repair the citation or correct the claim. This never changes ranking or
     proves the claim wrong; check current code before correcting.
     `links` names a memory's
-    `cites` and `links_to`, `file_links` the links in a passage's file.
+    `cites`, `points_to` and `mentions`, `file_links` the links in a passage's file.
     `workspace` and `origin_workspaces` name origins, not where an item
     applies. `relevance` or `below_relevance_threshold` marks a weak match;
     `next` names an exact `browse` search after a weak match or a full 20.
@@ -509,7 +509,7 @@ def recent_context(
     unchanged rebuilds and recall activity are not changes, and deleted, held
     or disabled material is left out. Each item has a short `id`,
     `activity_at` and an `activity_kind` such as `source_changed`, `created`,
-    `imported`, `annotated`, `corrected`, `merged` or `retired`. A memory
+    `imported`, `annotated`, `replaced`, `merged` or `retired_outright`. A memory
     change carries a bounded `content` excerpt (`shortened` when cut); an
     `annotated` memory, whose note was added or edited, carries that note
     instead of its own words, and a withdrawn note leaves no entry. A

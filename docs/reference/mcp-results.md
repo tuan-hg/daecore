@@ -95,7 +95,7 @@ neighborhood adds no context block; a failed lookup is reported as unknown.
 | The visible history is bounded or incomplete | Counts, `older_history`, the resolution state and continuation distinguish what was shown from what is known. No intermediate record is mislabeled as the current conclusion. |
 | An accidental correction was canceled | Its detour disappears from effective lineage. A replacement created by that correction is deleted and cannot be inspected; minimal cancellation audit remains. |
 
-Ordinary recall and graph walks exclude superseded or withdrawn bodies. Explicit
+Ordinary recall excludes retired bodies. Graph walks can reach retained retired memories, and explicit
 history requests can return retained old bodies with their state. An old ID in a
 citation or a correction notice does not make its wording current. Citations are
 not silently redirected to a replacement. Correction-reason evidence belongs to

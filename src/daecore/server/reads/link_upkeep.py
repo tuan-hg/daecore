@@ -30,12 +30,12 @@ def outgoing_links(record, conn, snapshot, access):
             judgment = read_citation(entry, citations, snapshot.get, access.admit, fresh=True)
             if not judgment.target_held:
                 continue
-            yield {'type': 'cites', 'target_id': entry['target_id'], 'owner': owner, 'edge_id': entry['edge_id']}
+            yield {'kind': 'cites', 'target_id': entry['target_id'], 'owner': owner, 'edge_id': entry['edge_id']}
         for owner, _, links in memory_link_owners(record):
             for link in links:
                 resolved = view.resolve(link, LinkSource(), classify_unheld=False)
                 if resolved.resolved:
-                    yield {'type': 'links_to', 'target_id': resolved.target, 'owner': owner, 'form': link.form}
+                    yield {'kind': link.relationship, 'target_id': resolved.target, 'owner': owner, 'form': link.form}
 
     from itertools import islice
 
@@ -58,7 +58,7 @@ def current_referrers(targets, conn, snapshot, access):
     ).fetchone()[0])
     found, seen, more = [], set(), False
     for target in dict.fromkeys(targets):
-        for relation in ('cites', 'links_to'):
+        for relation in ('cites', 'written'):
             after, budget = None, SUMMARY_EXAMINED
             while budget > 0:
                 if relation == 'cites':
@@ -66,7 +66,7 @@ def current_referrers(targets, conn, snapshot, access):
                         snapshot, conn, target, visible_scopes=access.scopes, consent=access.consent,
                         history=False, after=after, limit=SUMMARY_ITEMS + 1, examine=budget,
                     )
-                    candidates = ({'memory_id': row.memory_id, 'target_id': target, 'type': relation,
+                    candidates = ({'memory_id': row.memory_id, 'target_id': target, 'kind': relation,
                                    'owner': row.owner, 'edge_id': row.entry['edge_id']}
                                   for row in rows)
                 else:
@@ -79,7 +79,7 @@ def current_referrers(targets, conn, snapshot, access):
                         if link_revisions(record).get(row.owner) != row.revision:
                             pending = True
                             continue
-                        candidates.append({'memory_id': row.source_id, 'target_id': target, 'type': relation,
+                        candidates.append({'memory_id': row.source_id, 'target_id': target, 'kind': row.link.relationship,
                                            'owner': row.owner})
                 for candidate in candidates:
                     if candidate['memory_id'] in seen:

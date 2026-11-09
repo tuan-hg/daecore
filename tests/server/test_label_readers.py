@@ -1,11 +1,8 @@
-"""Reader SQL and display invariants without an encrypted-file or model dependency.
+"""Classifier reader invariants through real store/index snapshots, without a model.
 
-The SQLite fixture exercises the production predicates, joins and counting code.
-Encrypted snapshot admission and attachment are covered by test_browse_scoring.
+Only classifier outputs are supplied by fixtures. SQL, citation counts, metadata
+admission, attachment and cursor invalidation use their production owners.
 """
-import json
-import sqlite3
-from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -19,12 +16,9 @@ from daecore.server.reads.browse import browse_request
 from daecore.server.reads.exact import PageLimits, continuation_for, fetch_stats, read_exact_page
 from daecore.server.reads.pagination import PageError
 from daecore.server.scoping import CorpusWorkspaceSelection
-from daecore.time_utils import format_time, sortable_time
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label
-from tests._helpers.memory_revisions import observation_fixture
 from tests._helpers.records import make_record
-from tests._helpers.search_membership import StoreReaderStub
 
 
 def policy():
@@ -36,115 +30,42 @@ def filters(**values):
 
 
 @pytest.fixture
-def rows(monkeypatch, tmp_path):
+def store(tmp_path):
+    from contextlib import closing
+
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.memory_store import store_config
+
+    with closing(MemoryStore(store_config(tmp_path / 'store'), encryption_key=b'L' * 32)) as value:
+        yield value
+
+
+@pytest.fixture
+def rows(monkeypatch, store, native_text_searcher, canonical_store_authority):
+    """Real canonical and index owners; only classifier output is a fixture."""
+    from tests._helpers.labels import put_label
+    from tests._helpers.records import commit_test_records
+    from tests.retrieval.test_unique_text_ranking import _put
+
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
-    from daecore.storage.index.payloads import IndexPayloads
-
-    class Texts(IndexPayloads):
-        """Exact in-memory text bytes at the payload-owner boundary, without file encryption."""
-        def __init__(self):
-            self.values = {}
-
-        def read(self, keys):
-            return [self.values[key] for key in keys]
-
-    class Connection(sqlite3.Connection):
-        pass
-
-    conn = sqlite3.connect(':memory:', factory=Connection)
-    conn.payloads = Texts()
-    conn.row_factory = sqlite3.Row
-    conn.executescript('''
-        CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
-        CREATE TABLE records(id TEXT PRIMARY KEY, origin TEXT, origin_subtype TEXT, created_at TEXT,
-            invalid_at TEXT, superseded_by TEXT, pending_winner_for TEXT, dormant_at TEXT,
-            tier_mode TEXT, auto_long_until TEXT, content TEXT, payload TEXT, classifier_input_digest BLOB);
-        CREATE TABLE record_queries(id TEXT PRIMARY KEY, origin TEXT, timeline_at TEXT,
-            invalid_at TEXT, superseded_by TEXT, pending_winner_for TEXT);
-        CREATE INDEX idx_records_timeline ON record_queries(timeline_at, id);
-        CREATE TABLE record_holds(record_id TEXT);
-        CREATE TABLE events(record_id TEXT, event_type TEXT, payload TEXT);
-        CREATE TABLE facet_labels(input_digest BLOB, contract TEXT, content_types TEXT, posteriors TEXT,
-            classifier_version TEXT, tau_version TEXT, PRIMARY KEY(input_digest, contract));
-        ATTACH DATABASE ':memory:' AS canonical_memory;
-        CREATE TABLE canonical_memory.facet_labels(input_digest BLOB, contract TEXT, content_types TEXT,
-            posteriors TEXT, classifier_version TEXT, tau_version TEXT, PRIMARY KEY(input_digest, contract));
-        CREATE TABLE chunks(id TEXT PRIMARY KEY, classifier_input_digest BLOB, content_ref BLOB,
-            header_length INTEGER, source TEXT, source_path TEXT, section_path TEXT, workspace_id TEXT,
-            corpus_state TEXT, metadata TEXT);
-        CREATE TABLE search_occurrences(id TEXT PRIMARY KEY, memory_id TEXT, invalid_at TEXT,
-            corpus_state TEXT, workspace_id TEXT, source TEXT, timeline_at TEXT, timeline_basis TEXT,
-            timeline_precision TEXT);
-    ''')
-    records, passages = [], []
+    records, passages, passage_digests = [], [], []
     for name in ('current', 'older', 'missing'):
         record = make_record(name + '\r\nexact body')
+        commit_test_records(store.database, [record])
         records.append(record)
-        digest = input_digest(record.content)
-        conn.execute('INSERT INTO records VALUES (?,?,?,?,NULL,NULL,NULL,?,?,?,?,?,?)', (
-            record.id, 'authored', 'agent', format_time(record.created_at), format_time(record.dormant_at),
-            record.tier_mode.value, None, record.content, json.dumps(record.to_dict()), digest,
-        ))
-        conn.execute('INSERT INTO record_queries VALUES (?,?,?,NULL,NULL,NULL)',
-                     (record.id, 'authored', sortable_time(format_time(record.created_at))))
-        passage = corp_ref(name)
-        passages.append(passage)
-        conn.payloads.values[digest] = record.content.encode('utf-8')
-        conn.execute('INSERT INTO chunks VALUES (?,?,?,0,?,?,?,?,?,?)',
-                     (passage, digest, digest.hex(), 'docs', f'{name}.md', name, 'a', 'live', '{}'))
-        conn.execute('INSERT INTO search_occurrences VALUES (?,NULL,NULL,?,?,?,?,?,?)',
-                     (passage, 'live', 'a', 'docs', '2026-10-23T00:00:00.000000Z', 'date', 'instant'))
-    for record, contract in zip(records, (CONTRACT, OLD_CONTRACT), strict=False):
-        value = label('decision')
-        values = (input_digest(record.content), contract, json.dumps(value.content_types),
-                  json.dumps(value.posteriors), value.classifier_version, value.tau_version)
-        conn.execute('INSERT INTO facet_labels VALUES (?,?,?,?,?,?)', values)
-        conn.execute('INSERT INTO canonical_memory.facet_labels VALUES (?,?,?,?,?,?)', values)
-    conn.commit()
-
-    store_path = tmp_path / 'store.enc'
-    store_path.touch()
-
-    class Reader(StoreReaderStub):
-        def __init__(self):
-            self.store_path = store_path
-
-        def _connection(self):
-            return conn
-
-        @contextmanager
-        def query_snapshot(self):
-            yield self
-
-        def record_revision(self):
-            return 1
-
-        def label_revision(self):
-            return 2
-
-        def observe_record(self, identity):
-            from daecore.memory.records.schema import MemoryRecord
-
-            row = conn.execute('SELECT payload FROM records WHERE id=?', (identity,)).fetchone()
-            return observation_fixture(MemoryRecord.from_dict(json.loads(row[0]))) if row else None
-
-        def attach_query_snapshot(self, connection, *, include_metadata=False, include_labels=False):
-            assert connection is conn and include_metadata and include_labels
-
-    class Searcher:
-        resolved_db_path = 'fixture'
-
-        @contextmanager
-        def read_snapshot(self, **kwargs):
-            yield 1
-
-    searcher = Searcher()
-    searcher.conn = conn
-
-    database = Reader()
-    yield SimpleNamespace(conn=conn, database=database, records=records, passages=passages,
-                          searcher=searcher, selection=CorpusWorkspaceSelection.pinned('a'))
-    conn.close()
+        rowid = _put(native_text_searcher, f'{name}.md', record.content)
+        row = native_text_searcher.conn.execute(
+            'SELECT id,classifier_input_digest FROM chunks WHERE rowid=?', (rowid,),
+        ).fetchone()
+        passages.append(str(row[0]))
+        passage_digests.append(bytes(row[1]))
+    for record, digest, contract in zip(records, passage_digests, (CONTRACT, OLD_CONTRACT), strict=False):
+        put_label(store, record, label('decision'), contract=contract)
+        if digest != input_digest(record.content):
+            put_label(store, digest, label('decision'), contract=contract)
+    yield SimpleNamespace(conn=native_text_searcher.conn, database=store.database, store=store,
+                          records=records, passages=passages, searcher=native_text_searcher,
+                          selection=CorpusWorkspaceSelection.pinned('a'))
 
 
 @pytest.mark.parametrize('selectors', [{'label': 'decision'}, {'label': 'decision', 'strict': False},
@@ -204,20 +125,25 @@ def test_current_contract_counts_match_filters_and_ignore_older_labels(rows):
                          selection=rows.selection, policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}},
                          include=frozenset({'classification', 'labels'}), group_by=('label',))
     assert report['complete'] and report['totals']['records'] == 3
-    assert report['classification'] == {'complete': 1, 'incomplete': 2, 'population': 3,
+    assert report['classification'] == {'labeled': 1, 'unlabeled': 2, 'population': 3,
         'unit': 'current records whose text is labeled under the current classifier'}
     assert report['labels']['loose'] == {'decision': 1}
     assert report['labels']['unscored'] == 2
 
 
 def test_classification_counts_only_current_records_even_in_a_history_population(rows):
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.correction_request import CorrectionRequest
+    from tests._helpers.memory_revisions import reviewed_revisions
+
     retired = rows.records[0].id
-    for table in ('records', 'record_queries'):
-        rows.conn.execute(f'UPDATE {table} SET invalid_at=? WHERE id=?', ('2026-10-23T00:00:00Z', retired))
+    supersede_record(rows.store, retired, CorrectionRequest(
+        reason='This wording was retired.', expected_revisions=reviewed_revisions(rows.store, retired),
+    ))
     report = fetch_stats(filters(id_prefix=['mem_'], state='all'), searcher=None, memory_database=rows.database,
                          selection=rows.selection, policy_snapshot=policy, include=frozenset({'classification'}))
     assert report['complete'] and report['totals']['records'] == 3
-    assert report['classification'] == {'complete': 0, 'incomplete': 2, 'population': 2,
+    assert report['classification'] == {'labeled': 0, 'unlabeled': 2, 'population': 2,
         'unit': 'current records whose text is labeled under the current classifier'}
 
 
@@ -229,7 +155,9 @@ def test_browse_cursor_binds_contract_and_label_revision(rows, monkeypatch, chan
     cursor = continuation_for(first.prefix())
     assert cursor is not None
     if changed == 'labels':
-        monkeypatch.setattr(rows.database, 'label_revision', lambda: 3)
+        from tests._helpers.labels import put_label
+
+        put_label(rows.store, rows.records[2], label('decision'))
     else:
         monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: OLD_CONTRACT)
     with pytest.raises(PageError) as failure:
@@ -245,8 +173,8 @@ def test_unavailable_label_store_refuses_instead_of_returning_empty(rows, monkey
         database = rows.database
         def unavailable(*args, **kwargs):
             raise ValueError('refused snapshot')
-        monkeypatch.setattr(database, 'query_snapshot' if failure == 'unreadable' else 'attach_query_snapshot',
-                            unavailable, raising=False)
+        monkeypatch.setattr(type(database), 'query_snapshot' if failure == 'unreadable' else 'attach_query_snapshot',
+                            unavailable)
     searcher = None
     if failure == 'attachment':
         from contextlib import nullcontext
@@ -266,7 +194,7 @@ def inspection_store(record, lookup):
 def test_inspection_label_lookup_uses_exact_bytes_and_current_contract(rows, monkeypatch):
     from daecore.memory.canonical.database import CanonicalDatabase
 
-    # The public database method runs its real label lookup on this plain connection.
+    # Inspection uses the same real label reader as exact counts.
     def lookup(digests, *, contract):
         return CanonicalDatabase.facet_labels(rows.database, digests, contract=contract)
 

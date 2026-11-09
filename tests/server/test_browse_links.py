@@ -64,8 +64,8 @@ def test_a_links_page_does_not_materialize_all_matching_ids(served, monkeypatch)
                 searcher.conn.set_trace_callback(None)
 
     monkeypatch.setattr(SemanticSearcher, 'read_snapshot', traced)
-    first = _call(served.browse, filters={'links': {'type': 'links_to'}}, workspaces='all')
-    second = _call(served.browse, filters={'links': {'type': 'links_to'}}, workspaces='all', cursor=first['cursor'])
+    first = _call(served.browse, filters={'links': {'kind': 'points_to'}}, workspaces='all')
+    second = _call(served.browse, filters={'links': {'kind': 'points_to'}}, workspaces='all', cursor=first['cursor'])
     assert first['ok'] and second['ok']
     assert len(first['items']) == 20 and len(second['items']) == 5
     assert {item['id'] for item in first['items'] + second['items']} == {shown(record_id) for record_id in ids}
@@ -82,7 +82,7 @@ def test_link_filters_share_phrase_attribution_order_and_count_semantics(served)
     second = _remember(served, 'Beta exact phrase: read [the guide](docs/guide.md).')
     _remember(served, 'This exact phrase has no link.')
     _remember(served, 'Unrelated words: [the guide](docs/guide.md).')
-    filters = {'links': {'type': 'links_to'}, 'contains': 'exact phrase', 'created_by': {'client': None},
+    filters = {'links': {'kind': 'points_to'}, 'contains': 'exact phrase', 'created_by': {'client': None},
                'contributed_by': {'action': 'created', 'client': None}}
     page = _call(served.browse, filters=filters, workspaces='all', order='oldest_first')
     assert page['ok'], page
@@ -129,7 +129,7 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     tool = served.browse if surface == 'browse' else served.stats
     filters = {'id_prefix': ['mem_']}
     if surface != 'stats':
-        filters['links'] = {'type': 'cites'}
+        filters['links'] = {'kind': 'cites'}
     packet = _call(tool, filters=filters, workspaces='all', include=reports if surface != 'browse' else None)
     assert changed
     # The paired snapshot is admitted before counting, even for an optional
@@ -152,30 +152,30 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
 
 
 def test_the_filter_lists_memories_by_their_citations_and_statuses(served, graph):
-    assert _listed(served, {'type': 'cites'}) == {
+    assert _listed(served, {'kind': 'cites'}) == {
         graph.current, graph.stale, graph.moved, graph.other, graph.cites_memory, graph.cites_old,
     }
-    assert _listed(served, {'type': 'cites', 'status': 'stale'}) == {graph.stale, graph.cites_old}
-    assert _listed(served, {'type': 'cites', 'status': 'current'}) == {
+    assert _listed(served, {'kind': 'cites', 'status': 'gone'}) == {graph.stale, graph.cites_old}
+    assert _listed(served, {'kind': 'cites', 'status': 'current'}) == {
         graph.current, graph.other, graph.cites_memory,
     }
-    assert _listed(served, {'type': 'cites', 'moved': True}) == {graph.moved}
-    assert _listed(served, {'type': 'cites', 'status': 'unresolved'}) == set()
+    assert _listed(served, {'kind': 'cites', 'status': 'moved'}) == {graph.moved}
+    assert _listed(served, {'kind': 'cites', 'status': 'unresolved'}) == set()
     # A reader of one workspace cannot see the other: that citation is unresolved to it.
-    assert _listed(served, {'type': 'cites', 'status': 'unresolved'}, workspaces=['test']) == {graph.other}
-    assert graph.other not in _listed(served, {'type': 'cites', 'status': 'current'}, workspaces=['test'])
+    assert _listed(served, {'kind': 'cites', 'status': 'unresolved'}, workspaces=['test']) == {graph.other}
+    assert graph.other not in _listed(served, {'kind': 'cites', 'status': 'current'}, workspaces=['test'])
 
 
 def test_the_filter_follows_direction_type_and_absence(served, graph):
-    assert _listed(served, {'type': 'cites', 'direction': 'in'}) == {graph.plain}
-    assert _listed(served, {'type': 'cites', 'direction': 'in'}, state='all') == {graph.plain, graph.old}
-    assert _listed(served, {'type': 'links_to'}) == {graph.linking}
-    assert _listed(served, {'type': 'replaced_by', 'direction': 'in'}) == {graph.new}
-    assert _listed(served, {'type': 'replaced_by'}, state='retired') == {graph.old}
-    assert _listed(served, {'type': 'cites', 'absent': True}) == {
+    assert _listed(served, {'kind': 'cites', 'direction': 'in'}) == {graph.plain}
+    assert _listed(served, {'kind': 'cites', 'direction': 'in'}, state='all') == {graph.plain, graph.old}
+    assert _listed(served, {'kind': 'points_to'}) == {graph.linking}
+    assert _listed(served, {'kind': 'replaces', 'direction': 'out'}) == {graph.new}
+    assert _listed(served, {'kind': 'replaces', 'direction': 'in'}, state='retired') == {graph.old}
+    assert _listed(served, {'kind': 'cites', 'absent': True}) == {
         graph.linking, graph.web, graph.prose, graph.plain, graph.new,
     }
-    assert _listed(served, {'absent': True}) == {graph.web, graph.prose, graph.plain, graph.new}
+    assert _listed(served, {'absent': True}) == {graph.web, graph.prose, graph.plain}
     assert _listed(served, {'direction': 'both', 'absent': True}) == {graph.web, graph.prose}
 
 
@@ -188,8 +188,8 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
         expected_revisions=reviewed_revisions(served.store, noted),
     )
     _project(served, noted)
-    assert _listed(served, {'type': 'cites', 'status': 'current'}) == {cited}
-    assert _listed(served, {'type': 'links_to'}) == {noted}
+    assert _listed(served, {'kind': 'cites', 'status': 'current'}) == {cited}
+    assert _listed(served, {'kind': 'points_to'}) == {noted}
     record = served.store.get(cited)
     served.store.update_citations(cited, citations_revision=citations_revision_for(record),
                                  memory_revision=served.store.observe(cited).memory_revision,
@@ -199,8 +199,8 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
                     content='The note no longer links anywhere.',
         expected_revisions=reviewed_revisions(served.store, noted),
     )
-    assert _listed(served, {'type': 'cites', 'status': 'current'}) == set()
-    assert _listed(served, {'type': 'links_to'}) == set()
+    assert _listed(served, {'kind': 'cites', 'status': 'current'}) == set()
+    assert _listed(served, {'kind': 'points_to'}) == set()
     assert _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=['links'])['links']['written']['resolved'] == 0
 
 
@@ -213,14 +213,14 @@ def test_incoming_filter_ignores_an_edited_notes_stale_projection(served, absent
     annotate_record(served.store, source, content=f'See {target}.',
                     expected_revisions=reviewed_revisions(served.store, source))
     _project(served, source)
-    assert target in _listed(served, {'type': 'links_to', 'direction': 'in'})
+    assert target in _listed(served, {'kind': 'mentions', 'direction': 'in'})
     note = served.store.get(source).metadata['annotations'][0]
     edit_annotation(served.store, source, note_id=note['note_id'], note_revision=note['revision'],
                     content='The note no longer refers to that target.',
                     expected_revisions=reviewed_revisions(served.store, source))
-    selected = _listed(served, {'type': 'links_to', 'direction': 'in', 'absent': absent})
+    selected = _listed(served, {'kind': 'mentions', 'direction': 'in', 'absent': absent})
     assert (target in selected) is absent
-    counted = _call(served.stats, filters={'links': {'type': 'links_to', 'direction': 'in', 'absent': absent}},
+    counted = _call(served.stats, filters={'links': {'kind': 'mentions', 'direction': 'in', 'absent': absent}},
                     workspaces='all')
     assert counted['complete'] and counted['totals']['records'] == len(selected)
 
@@ -233,7 +233,7 @@ def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(serve
     with closing(connections.open_db(served.base)) as conn:
         _write(conn, WS, path, revised)
         conn.commit()
-    assert _listed(served, {'type': 'cites', 'status': 'modified'}) == {cited}
+    assert _listed(served, {'kind': 'cites', 'status': 'changed'}) == {cited}
     before = served.store.get(cited).citations[0]['edge_id']
     served.store.update_citations(
         cited, citations_revision=citations_revision_for(served.store.get(cited)),
@@ -244,20 +244,23 @@ def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(serve
         ),
     )
     assert served.store.get(cited).citations[0]['edge_id'] == before
-    assert _listed(served, {'type': 'cites', 'status': 'modified'}) == set()
+    assert _listed(served, {'kind': 'cites', 'status': 'changed'}) == set()
     counts = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=['citations', 'links'])['links']['citations']
-    assert counts['modified'] == 0 and counts['pending'] == 1
+    assert counts['changed'] == 0 and counts['pending'] == 1
+    assert _listed(served, {'kind': 'cites', 'status': 'pending'}) == {cited}
 
 
 @pytest.mark.parametrize('links', [
-    {'type': 'links_to', 'status': 'stale'},
-    {'status': 'stale'},
-    {'type': 'cites', 'direction': 'in', 'status': 'current'},
-    {'type': 'cites', 'status': 'stale', 'absent': True},
-    {'type': 'cites', 'status': 'unresolved', 'moved': True},
-    {'type': 'cites', 'moved': False},
+    {'kind': 'points_to', 'status': 'gone'},
+    {'status': 'gone'},
+    {'kind': 'cites', 'direction': 'in', 'status': 'current'},
+    {'kind': 'cites', 'status': 'gone', 'absent': True},
+    {'kind': 'cites', 'status': 'unresolved', 'moved': True},
+    {'kind': 'cites', 'moved': False},
     {'type': 'mentions'},
-    {'kind': 'cites'},
+    {'type': 'cites'},
+    {'kind': 'cites', 'status': 'stale'},
+    {'kind': 'cites', 'status': 'modified'},
 ])
 def test_combinations_without_a_meaning_are_refused(served, links):
     packet = _call(served.browse, filters={'links': links}, workspaces='all')
@@ -268,14 +271,14 @@ def test_combinations_without_a_meaning_are_refused(served, links):
 def test_incoming_id_mentions_filter_before_paging_and_ignore_stale_source_revisions(served):
     target = _remember(served, 'The referenced installer constraint.')
     source = _remember(served, f'The installer points to {target[:12]}.')
-    assert _listed(served, {'type': 'links_to', 'direction': 'in'}) == {target}
-    assert _listed(served, {'type': 'links_to', 'direction': 'out'}) == {source}
+    assert _listed(served, {'kind': 'mentions', 'direction': 'in'}) == {target}
+    assert _listed(served, {'kind': 'mentions', 'direction': 'out'}) == {source}
     supersede_record(served.store, source, CorrectionRequest(
         reason='No longer needed.', expected_revisions=reviewed_revisions(served.store, source),
     ),
     )
     # No projection drain: canonical visibility must win over the old derived edge.
-    assert _listed(served, {'type': 'links_to', 'direction': 'in'}) == set()
+    assert _listed(served, {'kind': 'mentions', 'direction': 'in'}) == set()
 
 
 def test_stats_count_citations_by_status_and_written_links_by_resolution(served, graph):
@@ -283,7 +286,7 @@ def test_stats_count_citations_by_status_and_written_links_by_resolution(served,
     assert packet['ok'] and packet['complete'], packet
     links = packet['links']
     assert links['citations'] == {
-        'current': 3, 'modified': 0, 'stale': 2, 'unresolved': 0, 'pending': 0, 'moved': 1,
+        'current': 3, 'changed': 0, 'gone': 2, 'unresolved': 0, 'pending': 0, 'moved': 1,
     }
     assert links['written'] == {'resolved': 1, 'not available here': 0, 'ambiguous': 0, 'outside': 1}
     narrowed = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces=['test'], include=['citations', 'links'])['links']
@@ -337,7 +340,7 @@ def test_stats_include_local_annotation_links_on_consented_imported_memories(ser
         expected_revisions=reviewed_revisions(served.store, record.id),
     )
     _project(served, record.id, consent=consent)
-    assert _listed(served, {'type': 'links_to'}) == {record.id}
+    assert _listed(served, {'kind': 'points_to'}) == {record.id}
     packet = _call(served.stats, filters={'id_prefix': ['imp_']}, workspaces='all', include=['links'])
     assert packet['ok'] and packet['complete']
     assert packet['links']['written']['resolved'] == 1
@@ -349,9 +352,9 @@ def test_a_citation_status_filter_works_once_an_imported_source_is_consented(ser
     # Consent gives the eligibility clause its parameters; with none, a wrong count binds nothing.
     grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
                                            path=Path(os.environ['DAECORE_HOME']) / 'native', segment_key='', files=())])
-    assert _listed(served, {'type': 'cites', 'status': 'stale'}) == {graph.stale, graph.cites_old}
-    assert graph.current in _listed(served, {'type': 'cites', 'status': 'current'})
-    assert _listed(served, {'type': 'cites', 'status': 'unresolved'}, workspaces=['test']) == {graph.other}
+    assert _listed(served, {'kind': 'cites', 'status': 'gone'}) == {graph.stale, graph.cites_old}
+    assert graph.current in _listed(served, {'kind': 'cites', 'status': 'current'})
+    assert _listed(served, {'kind': 'cites', 'status': 'unresolved'}, workspaces=['test']) == {graph.other}
 
 
 def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, graph, monkeypatch):

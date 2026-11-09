@@ -34,7 +34,7 @@ def link_candidates_sql(links: Mapping[str, Any], *, consent: dict) -> tuple[str
     from daecore.memory.policy import canonical_selection_sql
 
     out, into = links['direction'] in ('out', 'both'), links['direction'] in ('in', 'both')
-    kind = links['type']
+    kind = links['kind']
     clauses, parameters = [], []
     if kind in ('cites', 'any'):
         if out:
@@ -45,7 +45,7 @@ def link_candidates_sql(links: Mapping[str, Any], *, consent: dict) -> tuple[str
                            'JOIN canonical_memory.record_queries w ON w.id=c.holder_id '
                            f'WHERE c.target_id=rec.id AND {eligible})')
             parameters.extend(values)
-    if kind in ('links_to', 'any'):
+    if kind in ('points_to', 'mentions', 'any'):
         if out:
             clauses.append('(r.invalid_at IS NOT NULL OR r.superseded_by IS NOT NULL OR EXISTS ('
                            'SELECT 1 FROM memory_links l WHERE l.memory_id=rec.id))')
@@ -56,7 +56,7 @@ def link_candidates_sql(links: Mapping[str, Any], *, consent: dict) -> tuple[str
                                                           targets=indexed_memory_selection(consent, current=False))
             clauses.append(clause)
             parameters.extend(values)
-    if kind in ('replaced_by', 'any'):
+    if kind in ('replaces', 'any'):
         clauses.append('(r.invalid_at IS NOT NULL OR EXISTS ('
                        'SELECT 1 FROM canonical_memory.record_queries p WHERE p.superseded_by=rec.id) OR EXISTS ('
                        'SELECT 1 FROM canonical_memory.events e '
@@ -97,7 +97,7 @@ class LinkFilterRead:
         """Batch ordinary written-link reads; long owners continue by position."""
         from daecore.storage.index.memory_links import read_memory_link_prefixes
 
-        if self.filters['type'] in ('links_to', 'any') and self.filters['direction'] in ('out', 'both'):
+        if self.filters['kind'] in ('points_to', 'mentions', 'any') and self.filters['direction'] in ('out', 'both'):
             self._written_prefixes = read_memory_link_prefixes(self.conn, references, limit=self.PREFIX_LINKS)
 
     def get(self, reference):
@@ -118,9 +118,6 @@ class LinkFilterRead:
         from daecore.memory.citation_upkeep import citation_state
 
         wanted = self.filters.get('status')
-        wanted = {'stale': 'gone', 'modified': 'changed'}.get(wanted, wanted)
-        if self.filters.get('moved'):
-            wanted = 'moved'
         if out:
             for _owner, entry in self._citations_out(record):
                 if wanted is None or citation_state(entry, self.citations, self.get, lambda _record: True) == wanted:
@@ -138,7 +135,7 @@ class LinkFilterRead:
                     break
         return False
 
-    def _written(self, record, *, out, into):
+    def written_kind(self, record, *, out, into):
         from daecore.documents.resolution import LinkSource
         from daecore.memory.index_projection import link_revisions, memory_link_page
 
@@ -151,19 +148,22 @@ class LinkFilterRead:
                     prefix = None
                 else:
                     rows, after = memory_link_page(self.conn, record, after=after, limit=64)
-                if any(link is not None and self.documents.resolve(link, LinkSource(), classify_unheld=False).resolved
-                       for _position, _owner, link in rows):
-                    return True
+                for _position, _owner, link in rows:
+                    if (link is not None and self.filters['kind'] in ('any', link.relationship)
+                            and self.documents.resolve(link, LinkSource(), classify_unheld=False).resolved):
+                        return link.relationship
                 if after is None:
                     break
         if into:
             after = None
             while True:
                 rows, after, _examined = self.documents.incoming(record.id, after=after, examine=64)
-                if any(row.owner is None or (source := self.get(row.source_id)) is not None
-                       and source.is_current and link_revisions(source).get(row.owner) == row.revision
-                       for row in rows):
-                    return True
+                for row in rows:
+                    if self.filters['kind'] not in ('any', row.link.relationship):
+                        continue
+                    if (row.owner is None or (source := self.get(row.source_id)) is not None
+                            and source.is_current and link_revisions(source).get(row.owner) == row.revision):
+                        return row.link.relationship
                 if after is None:
                     break
         return False
@@ -176,7 +176,7 @@ class LinkFilterRead:
             page = self.database.correction_relationships(record.id, after=after, limit=64)
             for row in page.rows:
                 link = replacement_link(row)
-                if link is not None and ((out and link[0] == record.id) or (into and link[1] == record.id)):
+                if link is not None and ((out and link[1] == record.id) or (into and link[0] == record.id)):
                     return True
             if not page.rows or len(page.rows) < 64:
                 return False
@@ -186,10 +186,10 @@ class LinkFilterRead:
         self._current_record = record
         out = self.filters['direction'] in ('out', 'both')
         into = self.filters['direction'] in ('in', 'both')
-        kind = self.filters['type']
+        kind = self.filters['kind']
         matched = ((kind in ('cites', 'any') and self._cites(record, out=out, into=into))
-                   or (kind in ('links_to', 'any') and self._written(record, out=out, into=into))
-                   or (kind in ('replaced_by', 'any') and self._replaces(record, out=out, into=into)))
+                   or (kind in ('points_to', 'mentions', 'any') and self.written_kind(record, out=out, into=into))
+                   or (kind in ('replaces', 'any') and self._replaces(record, out=out, into=into)))
         return not matched if self.filters.get('absent') else bool(matched)
 
 
@@ -203,18 +203,22 @@ def cited_memories(conn, memory_ids: Collection[str], *, consent: dict) -> set[s
     ))
 
 
-def mentioned_memories(conn, memory_ids: Collection[str], *, consent: dict) -> set[str]:
-    """Returned memories reached by current visible id mentions, in one read."""
+def incoming_written_kinds(conn, memory_ids: Collection[str], *, consent: dict) -> dict[str, set[str]]:
+    """Current visible writers by written form, using the indexed ID predicate."""
     if not memory_ids:
-        return set()
+        return {}
     from daecore.memory.policy import indexed_memory_selection
 
-    predicate, params = incoming_memory_mentions_sql(indexed_memory_selection(consent, current=True),
-                                                     targets=indexed_memory_selection(consent, current=False))
-    return {str(row[0]) for row in conn.execute(
-        f'SELECT rec.id FROM (SELECT value AS id FROM json_each(?)) rec WHERE {predicate}',
-        (json.dumps(sorted(memory_ids)), *params),
-    )}
+    found = {}
+    for form, kind in (('explicit', 'points_to'), ('mention', 'mentions')):
+        predicate, params = incoming_memory_mentions_sql(indexed_memory_selection(consent, current=True),
+                                                         targets=indexed_memory_selection(consent, current=False), form=form)
+        for row in conn.execute(
+            f'SELECT rec.id FROM (SELECT value AS id FROM json_each(?)) rec WHERE {predicate}',
+            (json.dumps(sorted(memory_ids)), *params),
+        ):
+            found.setdefault(str(row[0]), set()).add(kind)
+    return found
 
 
 # -- fetch_stats ---------------------------------------------------------------
@@ -242,9 +246,7 @@ def citation_counts(
     from daecore.memory.policy import canonical_selection_sql
     from daecore.storage.index.citation_reading import IndexCitationView
 
-    statuses = dict.fromkeys((*CITATION_STATUSES, 'pending', 'moved'), 0)
-    # The statistics reply still uses the persisted status vocabulary.
-    vocabulary = {'gone': 'stale', 'changed': 'modified'}
+    statuses = dict.fromkeys(CITATION_STATUSES, 0)
     for chunk in _chunks(list(memory_ids)):
         if clock() >= deadline:
             raise LinkCountDeadline
@@ -260,7 +262,7 @@ def citation_counts(
                     if clock() >= deadline:
                         raise LinkCountDeadline
                     state = citation_state(entry, view, record_for, lambda _target: True)
-                    statuses[vocabulary.get(state, state)] += 1
+                    statuses[state] += 1
     return statuses
 
 
@@ -325,7 +327,7 @@ __all__ = [
     'LinkCountDeadline',
     'citation_counts',
     'cited_memories',
-    'mentioned_memories',
+    'incoming_written_kinds',
     'LinkFilterRead',
     'link_candidates_sql',
     'written_link_counts',

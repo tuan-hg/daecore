@@ -21,7 +21,7 @@ def test_a_native_sql_stop_keeps_the_accepted_root_and_resumable_page(served, mo
     target = _remember(served, 'The target evidence.')
     source = _remember(served, 'The source cites its evidence.', target)
     tool = served.tools['explore_link']
-    arguments = {'root': source, 'direction': 'outgoing', 'depth': 1, 'workspaces': 'all'}
+    arguments = {'root': source, 'direction': 'out', 'depth': 1, 'workspaces': 'all'}
     warm = rendered(tool(**arguments))
     assert {item['id'] for item in warm['items']} == {shown(source), shown(target)}
     searcher = get_context().searcher(allow_build=False)

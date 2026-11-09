@@ -69,7 +69,7 @@ def test_sparse_confirmed_links_keep_every_match_across_short_pages(exact_popula
     for record in records:
         project_record(searcher.conn, record, [1., 0., 0.])
     searcher.conn.commit()
-    filters = words({'links': {'type': 'links_to', 'absent': absent}})
+    filters = words({'links': {'kind': 'points_to', 'absent': absent}})
     request = browse_request(filters, order='oldest_first')
     cursor, seen, empty = None, [], False
     for _ in range(20):

@@ -155,7 +155,7 @@ def _walk(conn, store, root, *, consent=None, workspaces=(WS,), limits=PAGE_LIMI
 def test_unprojected_retirements_do_not_consume_incoming_link_pages(world, store):
     conn, _memories = world
     limits = dataclasses.replace(PAGE_LIMITS, examined=8)
-    before = _shown(_walk(conn, store, 'docs/guide.md', direction='incoming', limits=limits))
+    before = _shown(_walk(conn, store, 'docs/guide.md', direction='in', limits=limits))
     for number in range(12):
         record = store.remember(f'Obsolete note {number}: [guide](docs/guide.md).').record
         index_projection.project_record(conn, record, [0.25] * DIMENSIONS)
@@ -163,7 +163,7 @@ def test_unprojected_retirements_do_not_consume_incoming_link_pages(world, store
         supersede_record(store, record.id, CorrectionRequest(
             reason='No longer applies.', expected_revisions=reviewed_revisions(store, record.id),
         ))
-    after = _shown(_walk(conn, store, 'docs/guide.md', direction='incoming', limits=limits))
+    after = _shown(_walk(conn, store, 'docs/guide.md', direction='in', limits=limits))
     assert after == before
 
 
@@ -215,7 +215,7 @@ def test_a_memory_reaches_what_it_cites_what_cites_it_its_links_and_the_same_sec
     cited = items[install].presentation
     assert cited['links'][0]['status'] == 'current' and cited['content'] == QUOTE
     assert cited['heading'] == ['Guide', 'Install'] and cited['file'] == 'docs/guide.md'
-    assert items[usage].links[0].kind == 'links_to' and items[usage].links[0].detail['form'] == 'explicit'
+    assert items[usage].links[0].kind == 'points_to' and items[usage].links[0].detail['form'] == 'explicit'
     # Other memories citing the same passage or section: two citations each.
     shortcut = {name: items[memories[name].id].links for name in ('same_words', 'same_section')}
     assert all(len(links) == 2 for links in shortcut.values())
@@ -227,19 +227,19 @@ def test_a_memory_reaches_what_it_cites_what_cites_it_its_links_and_the_same_sec
 
 def test_a_stale_citation_is_counted_never_followed(world, store):
     conn, memories = world
-    pages = _walk(conn, store, memories['gone'].id, direction='outgoing')
+    pages = _walk(conn, store, memories['gone'].id, direction='out')
     assert set(_items(pages)) == {memories['gone'].id}
-    assert _skipped(pages) == {'stale': 1}
+    assert _skipped(pages) == {'gone': 1}
 
 
 def test_retirement_makes_an_owned_citation_stale_in_both_directions(world, store):
     conn, memories = world
     target, citer = memories['first'].id, memories['citer'].id
     supersede_record(store, target, CorrectionRequest(reason='No longer applies.', expected_revisions=reviewed_revisions(store, target)))
-    for root, direction in ((target, 'incoming'), (citer, 'outgoing')):
+    for root, direction in ((target, 'in'), (citer, 'out')):
         pages = _walk(conn, store, root, direction=direction, history=True)
         assert set(_items(pages)) == {root}
-        assert _skipped(pages) == {'stale': 1}
+        assert _skipped(pages) == {'gone': 1}
 
 
 def test_history_labels_each_correction_even_when_the_winner_already_existed(world, store):
@@ -258,16 +258,16 @@ def test_history_labels_each_correction_even_when_the_winner_already_existed(wor
     ), replacement=Replacement(winner),
     )
     expected = {record.id: 'merge' for record in merged} | {replaced.id: 'replace'}
-    assert set(_items(_walk(conn, store, winner.id, direction='incoming'))) == {winner.id}
-    incoming = _items(_walk(conn, store, winner.id, direction='incoming', history=True,
+    assert set(_items(_walk(conn, store, winner.id, direction='out'))) == {winner.id}
+    incoming = _items(_walk(conn, store, winner.id, direction='out', history=True,
                             limits=PageLimits(examined=1)))
     assert set(incoming) == {winner.id, *expected}
     for predecessor, label in expected.items():
         link = incoming[predecessor].links[0]
         assert (link.kind, link.source, link.target, link.detail['correction']) == (
-            'replaced_by', predecessor, winner.id, label,
+            'replaces', winner.id, predecessor, label,
         )
-        outgoing = _items(_walk(conn, store, predecessor, direction='outgoing', history=True))
+        outgoing = _items(_walk(conn, store, predecessor, direction='in', history=True))
         assert set(outgoing) == {predecessor, winner.id}
         assert outgoing[winner.id].links == incoming[predecessor].links
 
@@ -281,11 +281,11 @@ def test_history_walk_preserves_an_erased_intermediates_route_without_inventing_
             expected_revisions=reviewed_revisions(store, prior.id, winner=winner),
         ), replacement=Replacement(winner))
     store.database.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0)
-    for root, direction, reached in ((a.id, 'outgoing', c.id), (c.id, 'incoming', a.id)):
+    for root, direction, reached in ((a.id, 'in', c.id), (c.id, 'out', a.id)):
         items = _items(_walk(conn, store, root, direction=direction, history=True))
         assert set(items) == {a.id, c.id}
         link = items[reached].links[0]
-        assert (link.source, link.target, link.detail) == (a.id, c.id, {'route': True})
+        assert (link.source, link.target, link.detail) == (c.id, a.id, {'route': True})
 
 
 def test_an_unavailable_successor_hint_never_links_a_later_save_with_identical_wording(world, store):
@@ -299,7 +299,7 @@ def test_an_unavailable_successor_hint_never_links_a_later_save_with_identical_w
     a.succession = SuccessionEndpoint('unavailable', old.id, old.incarnation_id)
     commit_test_records(store.database, [a])
     assert store.database.replaced_memories(now.id) == ()
-    for root, direction in ((a.id, 'outgoing'), (now.id, 'incoming')):
+    for root, direction in ((a.id, 'in'), (now.id, 'out')):
         assert set(_items(_walk(conn, store, root, direction=direction, history=True))) == {root}
 
 
@@ -317,12 +317,12 @@ def test_a_readoption_link_is_distinct_from_the_original_retirement(world, store
     ))
     review = review_retirement(store.database, a.id)
     store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The original policy applies again.'))
-    for root, direction, reached in ((b.id, 'outgoing', a.id), (a.id, 'incoming', b.id)):
+    for root, direction, reached in ((b.id, 'in', a.id), (a.id, 'out', b.id)):
         items = _items(_walk(conn, store, root, direction=direction, history=True))
         assert set(items) == {a.id, b.id}
         link = items[reached].links[0]
         assert (link.source, link.target, link.detail) == (
-            b.id, a.id, {'route': True},
+            a.id, b.id, {'route': True},
         )
 
 
@@ -338,7 +338,7 @@ def test_a_file_reaches_what_cites_it_and_its_links_both_ways_counting_the_rest(
     assert _skipped(pages) == {'mention': 1}
     mentioned = _items(_walk(conn, store, guide, mentions=True))
     assert _doc('docs/notes.md') in mentioned
-    unresolved = _walk(conn, store, _doc('docs/notes.md'), direction='outgoing')
+    unresolved = _walk(conn, store, _doc('docs/notes.md'), direction='out')
     assert _skipped(unresolved) == {'unresolved': 1}
 
 
@@ -350,17 +350,17 @@ def test_a_heading_holds_only_what_lands_under_it(world, store):
         install, _doc('docs/deploy.md', 'Deploy', 'Rollback'), memories['first'].id,
         memories['same_words'].id, memories['same_section'].id,
     }
-    usage = _items(_walk(conn, store, _doc('docs/guide.md', 'Guide', 'Usage'), direction='incoming'))
+    usage = _items(_walk(conn, store, _doc('docs/guide.md', 'Guide', 'Usage'), direction='in'))
     assert set(usage) == {_doc('docs/guide.md', 'Guide', 'Usage'), memories['first'].id}
 
 
 def test_depth_alone_controls_continuation_through_a_cited_document(world, store):
     conn, memories = world
     rollback = _doc('docs/deploy.md', 'Deploy', 'Rollback')
-    leaf = _items(_walk(conn, store, memories['same_section'].id, depth=1, direction='outgoing'))
+    leaf = _items(_walk(conn, store, memories['same_section'].id, depth=1, direction='out'))
     assert rollback not in leaf
     followed = _items(_walk(
-        conn, store, memories['same_section'].id, depth=2, direction='outgoing',
+        conn, store, memories['same_section'].id, depth=2, direction='out',
     ))
     assert rollback in followed and followed[rollback].depth == 2
 
@@ -368,14 +368,14 @@ def test_depth_alone_controls_continuation_through_a_cited_document(world, store
 def test_structure_adds_what_a_file_contains_and_its_outline(world, store):
     conn, _memories = world
     guide = _doc('docs/guide.md')
-    items = _items(_walk(conn, store, guide, direction='outgoing', structure=True))
+    items = _items(_walk(conn, store, guide, direction='out', structure=True))
     assert _doc('docs/guide.md', 'Guide') in items
     assert items[guide].presentation['outline'] == {
         'entries': [{'id': _doc('docs/guide.md', 'Guide'), 'title': 'Guide'}], 'total': 1,
     }
 
 
-@pytest.mark.parametrize('direction', ['outgoing', 'incoming', 'both'])
+@pytest.mark.parametrize('direction', ['out', 'in', 'both'])
 def test_structure_walks_parents_and_adjacent_headings_in_file_order(world, store, direction):
     conn, _memories = world
     text = '# First\n\n## Nested\n\n### Deep\n\n# Last\n\n'
@@ -385,26 +385,21 @@ def test_structure_walks_parents_and_adjacent_headings_in_file_order(world, stor
     )
     # No structural relations leak into a default walk.
     assert set(_items(_walk(conn, store, nested, direction=direction))) == {nested}
-    items = _items(_walk(conn, store, nested, direction=direction, structure=True))
-    assert set(items) == {nested, first, deep}
-    linked = items[first].links[0]
-    assert (linked.kind, linked.source, linked.target) == (
-        ('contains', first, nested) if direction == 'incoming' else ('part_of', nested, first)
-    )
-    # Deep has no children; its next heading leaves the subtree for Last.
-    items = _items(_walk(conn, store, deep, direction=direction, structure=True))
-    assert set(items) == {deep, nested, last}
-    linked = items[last].links[0]
-    assert (linked.kind, linked.source, linked.target) == (
-        ('previous', last, deep) if direction == 'incoming' else ('next', deep, last)
-    )
-    # The preceding heading of Last is Deep, not its sibling First.
-    items = _items(_walk(conn, store, last, direction=direction, structure=True))
-    assert set(items) == {last, deep, _doc('tree.md')}
-    linked = items[deep].links[0]
-    assert (linked.kind, linked.source, linked.target) == (
-        ('next', deep, last) if direction == 'incoming' else ('previous', last, deep)
-    )
+    for root, incoming, outgoing in ((nested, {first}, {deep}), (deep, {nested}, {last}),
+                                      (last, {deep, _doc('tree.md')}, set())):
+        items = _items(_walk(conn, store, root, direction=direction, structure=True))
+        neighbors = incoming if direction == 'in' else outgoing if direction == 'out' else incoming | outgoing
+        assert set(items) == {root, *neighbors}
+        for reached, item in items.items():
+            if reached == root:
+                continue
+            link, = item.links
+            assert link.kind in {'contains', 'next'}
+            assert (direction == 'both' or direction == 'out' and link.source == root
+                    or direction == 'in' and link.target == root)
+    both = _items(_walk(conn, store, last, structure=True))
+    link, = both[deep].links
+    assert (link.kind, link.source, link.target) == ('next', deep, last)
 
 
 @pytest.mark.parametrize('filename', ['plain.txt', 'records.json'])
@@ -454,7 +449,7 @@ def test_structural_neighbors_progress_with_one_link_per_page(world, store):
     conn, _memories = world
     _write(conn, 'steps.md', '# First\n\n## Nested\n\n# Last\n\n')
     root = _doc('steps.md', 'Last')
-    request = WalkRequest(root, workspaces=(WS,), structure=True, direction='outgoing')
+    request = WalkRequest(root, workspaces=(WS,), structure=True, direction='in')
     cache = ContinuationCache()
 
     @contextmanager
@@ -534,7 +529,7 @@ def test_hidden_candidates_cost_a_page_nothing(world, store):
     conn, _memories = world
     guide = _doc('docs/guide.md')
     small = PageLimits(examined=8)
-    before = _shown(_walk(conn, store, guide, direction='incoming', limits=small))
+    before = _shown(_walk(conn, store, guide, direction='in', limits=small))
     for number in range(20):
         hidden = _imported_linker(store, f'Hidden memory {number} links the guide.')
         index_projection.project_record(conn, hidden, [0.25] * DIMENSIONS, consent=ADMITTED)
@@ -543,9 +538,9 @@ def test_hidden_candidates_cost_a_page_nothing(world, store):
             workspace=OTHER,
         )
     conn.commit()
-    assert _shown(_walk(conn, store, guide, direction='incoming', limits=small)) == before
+    assert _shown(_walk(conn, store, guide, direction='in', limits=small)) == before
     # The same reader with the source admitted and the workspace selected reaches them.
-    reached = _items(_walk(conn, store, guide, direction='incoming', consent=ADMITTED, workspaces=(WS, OTHER)))
+    reached = _items(_walk(conn, store, guide, direction='in', consent=ADMITTED, workspaces=(WS, OTHER)))
     assert len([item for item in reached if item.startswith('imp_')]) == 20
     assert {_doc(f'docs/linking{number:02}.md', workspace=OTHER) for number in range(20)} <= set(reached)
 
@@ -559,16 +554,16 @@ def test_a_memory_whose_links_wait_for_the_index_counts_pending_both_ways(world,
     index_projection.project_record(conn, store.get(record.id), [0.25] * DIMENSIONS)
     conn.commit()
     usage = _doc('docs/guide.md', 'Guide', 'Usage')
-    assert record.id in _items(_walk(conn, store, usage, direction='incoming'))
+    assert record.id in _items(_walk(conn, store, usage, direction='in'))
     # The note changes; the index has not caught up with it yet.
     edit_annotation(
         store, record.id, note_id=note['note_id'], note_revision=note['note_revision'],
         content='The usage notes cover it.',
         expected_revisions=reviewed_revisions(store, record.id),
     )
-    incoming = _walk(conn, store, usage, direction='incoming')
+    incoming = _walk(conn, store, usage, direction='in')
     assert record.id not in _items(incoming) and _skipped(incoming) == {'pending': 1}
-    outgoing = _walk(conn, store, record.id, direction='outgoing')
+    outgoing = _walk(conn, store, record.id, direction='out')
     assert _skipped(outgoing) == {'pending': 1}
 
 
@@ -598,21 +593,21 @@ def test_imported_local_annotation_links_follow_consent_and_current_revision(wor
     index_projection.project_record(conn, record, [0.25] * DIMENSIONS, consent=consent)
     conn.commit()
     usage = _doc('docs/guide.md', 'Guide', 'Usage')
-    assert usage in _items(_walk(conn, store, record.id, direction='outgoing', consent=consent))
-    assert record.id in _items(_walk(conn, store, usage, direction='incoming', consent=consent))
-    assert record.id not in _items(_walk(conn, store, usage, direction='incoming'))
+    assert usage in _items(_walk(conn, store, record.id, direction='out', consent=consent))
+    assert record.id in _items(_walk(conn, store, usage, direction='in', consent=consent))
+    assert record.id not in _items(_walk(conn, store, usage, direction='in'))
     other_source = {source.consent_key: {**consent[source.consent_key], 'source_id': 'src_' + '0' * 32}}
-    assert record.id not in _items(_walk(conn, store, usage, direction='incoming', consent=other_source))
+    assert record.id not in _items(_walk(conn, store, usage, direction='in', consent=other_source))
     with pytest.raises(WalkRootError):
-        _walk(conn, store, record.id, direction='outgoing', consent=other_source)
+        _walk(conn, store, record.id, direction='out', consent=other_source)
     edit_annotation(
         store, record.id, note_id=note['note_id'], note_revision=note['note_revision'],
         content='No longer a link.',
         expected_revisions=reviewed_revisions(store, record.id),
     )
-    outgoing = _walk(conn, store, record.id, direction='outgoing', consent=consent)
+    outgoing = _walk(conn, store, record.id, direction='out', consent=consent)
     assert usage not in _items(outgoing) and _skipped(outgoing) == {'pending': 1}
-    incoming = _walk(conn, store, usage, direction='incoming', consent=consent)
+    incoming = _walk(conn, store, usage, direction='in', consent=consent)
     assert record.id not in _items(incoming) and _skipped(incoming) == {'pending': 1}
 
 
@@ -628,25 +623,25 @@ def test_a_citation_of_a_duplicate_heading_lands_on_that_heading(tmp_path, store
         _write(conn, 'docs/dup.md', text)
         index_projection.project_record(conn, record, [0.25] * DIMENSIONS)
         conn.commit()
-        cited = _items(_walk(conn, store, record.id, direction='outgoing'))
+        cited = _items(_walk(conn, store, record.id, direction='out'))
         assert second in cited and first not in cited
         assert cited[second].presentation['content'] == 'Second notes body, about pears.\n'
-        assert record.id in _items(_walk(conn, store, second, direction='incoming'))
-        assert record.id not in _items(_walk(conn, store, first, direction='incoming'))
+        assert record.id in _items(_walk(conn, store, second, direction='in'))
+        assert record.id not in _items(_walk(conn, store, first, direction='in'))
 
 
 def test_a_deleted_file_is_no_longer_walked(world, store):
     conn, memories = world
     delete_document(conn, WS, 'docs/deploy.md')
     conn.commit()
-    items = _items(_walk(conn, store, memories['first'].id, direction='outgoing'))
+    items = _items(_walk(conn, store, memories['first'].id, direction='out'))
     assert _doc('docs/deploy.md') not in items
 
 
 def test_document_link_expansion_reads_only_its_requested_page(world, store):
     conn, _memories = world
     _write(conn, 'docs/many.md', '# Many\n\n' + '\n'.join(f'[Link {n}](guide.md)' for n in range(1_000)))
-    request = WalkRequest('docs/many.md', direction='outgoing', workspaces=(WS,))
+    request = WalkRequest('docs/many.md', direction='out', workspaces=(WS,))
     with index_memory_snapshot(conn, store) as (index, snapshot):
         graph = IndexGraph(conn=index, store=snapshot, request=request, roots=ROOTS, scopes=(WS,), consent={},
                            memory_selection=indexed_memory_selection({}, current=True))
@@ -692,10 +687,10 @@ def test_imported_memory_files_are_walked_while_their_source_is_admitted(tmp_pat
         conn.commit()
         raw, summary = document_id(scope, 'MEMORY.md'), document_id(scope, 'memory_summary.md')
         alpha = next(record.id for record in records if 'Alpha context' in record.content)
-        assert summary in _items(_walk(conn, native, raw, consent=admitted, workspaces=(), direction='outgoing'))
-        assert raw in _items(_walk(conn, native, summary, consent=admitted, workspaces=(), direction='incoming'))
+        assert summary in _items(_walk(conn, native, raw, consent=admitted, workspaces=(), direction='out'))
+        assert raw in _items(_walk(conn, native, summary, consent=admitted, workspaces=(), direction='in'))
         # An imported memory follows the links its own passage of the file writes.
-        assert summary in _items(_walk(conn, native, alpha, consent=admitted, workspaces=(), direction='outgoing'))
+        assert summary in _items(_walk(conn, native, alpha, consent=admitted, workspaces=(), direction='out'))
         with pytest.raises(WalkRootError):
             _walk(conn, native, raw, workspaces=())
 
@@ -759,16 +754,16 @@ _IN = ('cites_in', 'links_in')
 
 
 @pytest.mark.parametrize(('item', 'kind', 'options', 'edges'), [
-    ('mem_x', 'memory', {'direction': 'outgoing'}, _OUT),
-    ('mem_x', 'memory', {'direction': 'outgoing', 'history': True}, (*_OUT, 'replaced_out')),
-    ('imp_x', 'memory', {'direction': 'outgoing'}, (*_OUT, 'passage_links_out')),
-    ('mem_x', 'memory', {'direction': 'incoming'}, _IN),
-    ('mem_x', 'memory', {'direction': 'incoming', 'history': True}, (*_IN, 'replaced_in')),
+    ('mem_x', 'memory', {'direction': 'out'}, _OUT),
+    ('mem_x', 'memory', {'direction': 'out', 'history': True}, (*_OUT, 'replaced_out')),
+    ('imp_x', 'memory', {'direction': 'out'}, (*_OUT, 'passage_links_out')),
+    ('mem_x', 'memory', {'direction': 'in'}, _IN),
+    ('mem_x', 'memory', {'direction': 'in', 'history': True}, (*_IN, 'replaced_in')),
     ('mem_x', 'memory', {'direction': 'both'}, (*_OUT, *_IN, 'co_cites')),
     ('imp_x', 'memory', {'direction': 'both', 'history': True},
      (*_OUT, 'passage_links_out', 'replaced_out', *_IN, 'replaced_in', 'co_cites')),
-    ('doc_x', 'document', {'direction': 'outgoing'}, ('links_out',)),
-    ('doc_x', 'document', {'direction': 'incoming'}, _IN),
+    ('doc_x', 'document', {'direction': 'out'}, ('links_out',)),
+    ('doc_x', 'document', {'direction': 'in'}, _IN),
     ('doc_x', 'document', {'direction': 'both'}, ('links_out', *_IN)),
     ('doc_x', 'document', {'direction': 'both', 'structure': True}, ('links_out', 'structure', 'contains', *_IN)),
     ('corp_x', 'document', {'direction': 'both', 'structure': True}, ('links_out', 'structure', *_IN)),
@@ -784,7 +779,7 @@ def test_a_shortcut_stands_when_only_other_words_of_the_section_changed(world, s
     conn, memories = world
     _write(conn, 'docs/guide.md', GUIDE.replace(QUOTE, f'{QUOTE} Then reboot.'))
     links = _items(_walk(conn, store, memories['first'].id))[memories['same_words'].id].links
-    assert [link.detail['status'] for link in links] == ['modified', 'modified']
+    assert [link.detail['status'] for link in links] == ['changed', 'changed']
     assert links[-1].detail['shared'] == 'passage'
 
 
@@ -854,7 +849,7 @@ def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_pat
     root = store.remember('The starting evidence.', citations=(CitationInput(withdrawn.id),)).record
     path = tmp_path / 'index.db'
     create_index(path)
-    request = WalkRequest(root.id, workspaces=(WS,), direction='outgoing', depth=3)
+    request = WalkRequest(root.id, workspaces=(WS,), direction='out', depth=3)
     cache = ContinuationCache()
     with closing(connections.open_db(path)) as conn:
         @contextmanager
@@ -936,7 +931,7 @@ def test_an_imported_memory_follows_only_the_links_inside_its_own_passage(tmp_pa
         heading = heading_id(scope, 'memory_summary.md', ('Summary',), 0)
 
         def reached(memory):
-            return _items(_walk(conn, native, memory, consent=admitted, workspaces=(), direction='outgoing'))
+            return _items(_walk(conn, native, memory, consent=admitted, workspaces=(), direction='out'))
 
         assert summary in reached(alpha) and heading not in reached(alpha)
         assert heading in reached(beta) and summary not in reached(beta)
@@ -970,7 +965,7 @@ def test_written_memory_links_are_read_within_the_page_allowance(world, store):
     record = store.remember(' '.join(f'[{n}](docs/guide.md)' for n in range(64))).record
     index_projection.project_record(conn, record, [0.25] * DIMENSIONS)
     conn.commit()
-    request = WalkRequest(record.id, workspaces=(WS,), direction='outgoing')
+    request = WalkRequest(record.id, workspaces=(WS,), direction='out')
     with index_memory_snapshot(conn, store) as (index, snapshot):
         graph = IndexGraph(conn=index, store=snapshot, request=request, roots=ROOTS, scopes=(WS,), consent={},
                            memory_selection=indexed_memory_selection({}, current=True))

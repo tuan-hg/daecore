@@ -36,7 +36,7 @@ class PresentedEvidence(MemoryReadFacts):
     # The workspaces that saved a memory's exact text, when more than one did;
     # the reply names them publicly.
     origin_workspace_ids: NotRequired[list[str]]
-    # Connections an agent can investigate, by type (cites, links_to) and
+    # Connections an agent can investigate, by kind (cites, points_to, mentions) and
     # direction (out, in, both): a memory's own; for a passage, the links
     # its file writes.
     links: NotRequired[dict[str, str]]

@@ -165,7 +165,8 @@ def current_link_owner_sql(record_alias: str = 'rec') -> str:
     )
 
 
-def incoming_memory_mentions_sql(selection: tuple[str, tuple], *, targets: tuple[str, tuple]) -> tuple[str, tuple]:
+def incoming_memory_mentions_sql(selection: tuple[str, tuple], *, targets: tuple[str, tuple],
+                                 form: str | None = None) -> tuple[str, tuple]:
     """A visible, uniquely named memory ``rec.id`` with a current referring owner.
 
     The same predicate serves population filters and batched recall hints.
@@ -181,13 +182,14 @@ def incoming_memory_mentions_sql(selection: tuple[str, tuple], *, targets: tuple
         'JOIN canonical_memory.records written ON written.id=l.memory_id '
         f"WHERE k.key='id' || char(9) || substr(rec.id,1,instr(rec.id,'_')+{MINIMUM_LOOKUP_LENGTH}) "
         "AND l.target_kind='id' AND substr(rec.id,1,length(l.target))=l.target "
+        + ('AND l.form=? ' if form is not None else '') +
         f'AND {current_link_owner_sql("written")} '
         f'AND EXISTS (SELECT 1 FROM ({selected}) source WHERE source.id=l.memory_id) '
         f'AND EXISTS (SELECT 1 FROM ({visible}) target WHERE target.id=rec.id) '
         f'AND NOT EXISTS (SELECT 1 FROM ({visible}) candidate WHERE candidate.id<>rec.id '
         "AND candidate.id>=l.target AND candidate.id<l.target || 'g'))"
     )
-    return query, (*parameters, *target_parameters, *target_parameters)
+    return query, (*((form,) if form is not None else ()), *parameters, *target_parameters, *target_parameters)
 
 
 __all__ = [

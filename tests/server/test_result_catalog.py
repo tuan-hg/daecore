@@ -108,14 +108,14 @@ def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unkno
         assert not validators['inspect'].is_valid(broken), field
     memory = {**empty, 'id': 'mem_0123456789abcdef', 'content': 'Exact saved wording.',
               'recorded_at': '2026-01-01T00:00:00Z', 'time_basis': 'recorded',
-              'current': True, 'created_at': '2026-01-01T00:00:00Z', 'memory_revision': 'mrv1_' + 'a' * 64,
+              'state': 'current', 'created_at': '2026-01-01T00:00:00Z', 'memory_revision': 'mrv1_' + 'a' * 64,
               **({'labels': None} if installed else {})}
     validators['inspect'].validate(memory)
-    for field in ('current', 'created_at', 'memory_revision', 'recorded_at', 'time_basis'):
+    for field in ('state', 'created_at', 'memory_revision', 'recorded_at', 'time_basis'):
         assert not validators['inspect'].is_valid({key: value for key, value in memory.items() if key != field}), field
     # A stripped memory cannot be mistaken for a valid corpus inspection.
     assert not validators['inspect'].is_valid({key: value for key, value in memory.items()
-                                              if key not in {'current', 'created_at', 'memory_revision'}})
+                                              if key not in {'state', 'created_at', 'memory_revision'}})
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

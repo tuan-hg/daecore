@@ -225,8 +225,8 @@ def test_recall_names_incoming_id_mentions_without_marking_them_as_support(serve
     target = _remember(store, base, 'The installer constraint is recorded here.')
     source = _remember(store, base, f'The installer refers to {target[:12]}.')
     packet = _recall(tools['recall'])
-    assert _links_of(packet, target) == {'links_to': 'in'}
-    assert _links_of(packet, source) == {'links_to': 'out'}
+    assert _links_of(packet, target) == {'mentions': 'in'}
+    assert _links_of(packet, source) == {'mentions': 'out'}
     assert not any('support' in item for item in packet['items'])
 
 
@@ -236,7 +236,7 @@ def test_a_save_summarizes_its_committed_mentions_before_projection(served):
     result = shown_packet(tools['remember'](content=f'Installer context refers to {target.id}.', model='test-model'))
     assert result['ok'], result
     assert result['outgoing']['items'] == [
-        {'type': 'links_to', 'target_id': shown(target.id), 'owner': 'body', 'form': 'mention'},
+        {'kind': 'mentions', 'target_id': shown(target.id), 'owner': 'body', 'form': 'mention'},
     ]
     assert result['outgoing']['more'] is False
 
@@ -259,7 +259,7 @@ def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(serv
     inspected = shown_packet(tools['inspect'](id=target, links=True, history=True, workspaces='all'))
     assert inspected['ok'], inspected
     incoming = {row['item'] for row in inspected['inspection']['links']['items']
-                if row['type'] == 'links_to' and row['direction'] == 'in'}
+                if row['kind'] == 'mentions' and row['direction'] == 'in'}
     assert incoming == {shown(source) for source in sources}
     for source in sources:
         supersede_record(store, source, CorrectionRequest(
@@ -382,7 +382,7 @@ def test_corpus_only_recall_confirms_links_without_a_canonical_snapshot(served, 
     assert packet['outcome'] == 'served' and len(packet['items']) == 1
     assert packet['items'][0]['id'].startswith('corp_')
     # The written link is the file's, so the passage does not claim it.
-    assert packet['items'][0]['file_links'] == {'links_to': 'out'} and 'links' not in packet['items'][0]
+    assert packet['items'][0]['file_links'] == {'points_to': 'out'} and 'links' not in packet['items'][0]
     assert not snapshots, f'{len(snapshots)} canonical snapshots for a corpus-only result'
 
 
@@ -410,7 +410,7 @@ def test_recall_confirms_written_links_with_one_bounded_batch(served, monkeypatc
     monkeypatch.setattr(links, 'link_snapshot', traced)
     packet = _recall(recall)
     assert len(packet['items']) == 2
-    assert [item['links'] for item in packet['items']] == [{'links_to': 'out'}] * 2
+    assert [item['links'] for item in packet['items']] == [{'points_to': 'out'}] * 2
     # Confirmation reads a bounded prefix per memory, in one batch. The
     # first link already resolves, so loading all 64 would waste work.
     reads = [sql for sql in statements if 'FROM memory_links' in sql]
@@ -431,7 +431,7 @@ def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
     with closing(connections.open_db(base)) as conn:
         index_projection.project_links(conn, store.get(memory))
         conn.commit()
-    assert _links_of(_recall(recall), memory) == {'links_to': 'out'}
+    assert _links_of(_recall(recall), memory) == {'points_to': 'out'}
     [note] = store.get(memory).metadata['annotations']
     edit_annotation(store, memory, note_id=note['note_id'], note_revision=note['revision'],
                     content='The installer observation is still useful.',
@@ -557,7 +557,7 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
     assert _support([citer.id], store) == ({}, {citer.id: {'cites': 'out'}})
     # Canonical retirement is visible before projection removes the old passage.
     set_exact_record_state(store, [citer, replace(imported, invalid_at=utc_now())])
-    walked = shown_packet(tools['explore_link'](root=citer.id, workspaces='all', direction='outgoing'))
+    walked = shown_packet(tools['explore_link'](root=citer.id, workspaces='all', direction='out'))
     assert walked['ok'] and len(walked['items']) == 1
     flags, hints = _support([citer.id], store)
     assert flags[citer.id]['status'] == 'gone'
@@ -566,7 +566,7 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
         result = tools['fetch_stats'](filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
         counted = rendered(result)
         assert not result.is_error, counted
-        assert counted['links']['citations']['stale'] == 1, counted['links']['citations']
+        assert counted['links']['citations']['gone'] == 1, counted['links']['citations']
     elif surface == 'health':
         result = tools['health']()
         health = rendered(result)
@@ -625,7 +625,7 @@ def test_corpus_link_hints_batch_reads_and_cache_repeated_destinations(served, m
             reference = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
             references.append(reference)
             if number % 4 == 0:
-                expected[reference] = {'links_to': 'out'}
+                expected[reference] = {'points_to': 'out'}
         conn.commit()
     statements = []
     snapshot = links.link_snapshot

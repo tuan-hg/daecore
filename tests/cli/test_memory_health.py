@@ -38,7 +38,7 @@ REPORT = {
     'models': {'state': 'available', 'unknown': 22,
                'counts': [{'name': 'claude-opus-5-5', 'count': 14}, {'name': 'gpt-6-astra', 'count': 4}]},
     'changes': {'state': 'available', 'days': 7,
-                'actions': {'created': 9, 'superseded': 2, 'reaffirmed': 1}},
+                'actions': {'created': 9, 'corrected': 2, 'reaffirmed': 1}},
 }
 
 

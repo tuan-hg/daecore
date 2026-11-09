@@ -66,7 +66,7 @@ ARGUMENT_TEXT = {
     ),
     ('fetch_stats', 'include'): (
         ('names the client); citations',
-         'names the client); classification (current records labeled under the current classifier contract); '
+         'names the client); classification (labeled and unlabeled counts under the current classifier contract); '
          'citations'),
         ('at least one citation); links',
          'at least one citation); labels (loose stored labels, strict current-classifier contract labels and '

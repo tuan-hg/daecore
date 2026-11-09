@@ -44,7 +44,7 @@ from daecore.server.reads.pagination import PageError, decode_cursor, digest, en
 
 DEPTH_MAX = 3
 CURSOR_KIND = 'explore_link'
-Direction = Literal['outgoing', 'incoming', 'both']
+Direction = Literal['out', 'in', 'both']
 Status = Literal['partial', 'complete', 'limit_reached']
 
 
@@ -87,8 +87,8 @@ class WalkRequest:
     def __post_init__(self) -> None:
         if not isinstance(self.root, str) or not self.root.strip():
             raise ValueError('a walk starts from one id or workspace path')
-        if self.direction not in ('outgoing', 'incoming', 'both'):
-            raise ValueError('direction must be outgoing, incoming or both')
+        if self.direction not in ('out', 'in', 'both'):
+            raise ValueError('direction must be out, in or both')
         if type(self.depth) is not int or not 1 <= self.depth <= DEPTH_MAX:
             raise ValueError(f'depth must be 1 to {DEPTH_MAX}')
 

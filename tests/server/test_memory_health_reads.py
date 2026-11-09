@@ -132,7 +132,7 @@ def test_a_memory_citing_a_retired_memory_is_on_the_worklist(served):
     # The opening ends on a whole word and says it was cut.
     assert item['opening'] == 'the cache sizes its worker pool from the…'
     # Saving with a citation records the citation too.
-    assert report['changes']['actions'] == {'created': 2, 'cited': 1, 'superseded': 1}
+    assert report['changes']['actions'] == {'created': 2, 'cited': 1, 'corrected': 1}
 
 
 def test_memory_a_due_forget_will_erase_is_never_read(served):
@@ -176,5 +176,5 @@ def test_recent_changes_and_ages_count_only_their_own_days(served):
 
     report = build_memory_health(store=served.store)
     # Saved two months ago and retired today: only the retirement changed this week.
-    assert report['changes']['actions'] == {'superseded': 1}
+    assert report['changes']['actions'] == {'corrected': 1}
     assert [bucket['count'] for bucket in report['age']['buckets']] == [0, 0, 1, 0]

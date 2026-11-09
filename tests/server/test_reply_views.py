@@ -461,7 +461,7 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
     source = {'complete': True, 'unit': 'records', 'totals': {'records': 0},
               'groups': {'dimensions': ['creator_model'], 'buckets': [{'key': {'creator_model': None}, 'records': 0}]},
               'attribution': {'creator_model': {'known': 0, 'unknown': None}, 'note': 'explanation'},
-              'classification': {'complete': 0, 'incomplete': 0, 'unit': 'owned'},
+              'classification': {'labeled': 0, 'unlabeled': 0, 'unit': 'owned'},
               'citations': {'cited': 0, 'population': 0, 'unit': 'current'},
               'labels': {'strict': {}, 'unscored': 0, 'unit': 'labels'},
               'links': {'counts': {}, 'note': 'explanation'}, 'snapshot': {'index_revision': None},

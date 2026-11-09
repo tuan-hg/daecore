@@ -79,7 +79,7 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
         (filters['tier'], filtering.TIERS),
         (filters['match'], filtering.MATCH_MODES),
         (contribution['action'], filtering.CONTRIBUTION_ACTIONS),
-        (links['type'], filtering.LINK_TYPES),
+        (links['kind'], filtering.LINK_KINDS),
         (links['direction'], filtering.LINK_DIRECTIONS),
         (links['status'], filtering.CITATION_STATUSES),
     ):

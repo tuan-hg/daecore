@@ -168,10 +168,10 @@ filter with `contains`, request `totals` first, and follow `cursor` until
 none returns; past about 60, narrow by date or workspace first.
 Other wording needs another search. For how a decision changed, use order
 `oldest_first` with filters {"contains": "retry limit", "state": "all"};
-retired items show `current: false`, `retired_at` and `replaced_by`. For
-one author's work use `created_by`; for stale citations, `links`
-{"type": "cites", "status": "stale"}; for memory citing nothing, `links`
-{"type": "cites", "absent": true}. Read a `shortened` preview with
+retired items show `state: "retired"`, `retired_at` and `replaced_by`. For
+one author's work use `created_by`; for gone citations, `links`
+{"kind": "cites", "status": "gone"}; for memory citing nothing, `links`
+{"kind": "cites", "absent": true}. Read a `shortened` preview with
 `inspect` or `full_text`.
 
 Arguments: `filters` (default none): a closed object of the keys below.
@@ -231,7 +231,7 @@ shortly. Empty listings' `next` suggests filter changes.
     },
     "filters": {
       "additionalProperties": false,
-      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event, or for `annotated` one current note by its last writer and write time. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link.",
+      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event, or for `annotated` one current note by its last writer and write time. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `kind` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, including moved and pending; `absent: true` lists memory without such a link.",
       "properties": {
         "contains": {
           "type": "string"
@@ -246,7 +246,7 @@ shortly. Empty listings' `next` suggests filter changes.
                 "readopted",
                 "reinforced",
                 "annotated",
-                "superseded",
+                "corrected",
                 "reverted",
                 "cited"
               ],
@@ -339,25 +339,24 @@ shortly. Empty listings' `next` suggests filter changes.
               ],
               "type": "string"
             },
-            "moved": {
-              "const": true,
-              "type": "boolean"
+            "kind": {
+              "enum": [
+                "cites",
+                "points_to",
+                "mentions",
+                "replaces",
+                "any"
+              ],
+              "type": "string"
             },
             "status": {
               "enum": [
                 "current",
-                "modified",
-                "stale",
+                "changed",
+                "gone",
+                "moved",
+                "pending",
                 "unresolved"
-              ],
-              "type": "string"
-            },
-            "type": {
-              "enum": [
-                "cites",
-                "links_to",
-                "replaced_by",
-                "any"
               ],
               "type": "string"
             }
@@ -659,18 +658,18 @@ inspect(id, links=true) lists its citations and written links, including
 unresolved ones a walk does not follow.
 
 Effective use: to find what relies on a file before editing it, use its
-path as `root` with direction `incoming`; to trace a memory's evidence,
-its id with `outgoing` and depth 2; to follow a decision through its
+path as `root` with direction `in`; to trace a memory's evidence,
+its id with `out` and depth 2; to follow a decision through its
 replacements, add history=true; to read a passage's whole section, add
 structure=true and inspect the `doc_` it reaches.
 
 Arguments: `root` (required): one id a read tool returned (`mem_`, `imp_`,
 `corp_` or `doc_`; the short form or a unique prefix of at least 8
 characters after the underscore), or an indexed workspace-relative file
-path, optionally `path#heading`. `direction` (default `both`): `outgoing`,
-`incoming` or `both`. `depth` (default 1): hops from the root, 1 to 3.
+path, optionally `path#heading`. `direction` (default `both`): `out`,
+`in` or `both`. `depth` (default 1): hops from the root, 1 to 3.
 `mentions` (default false): also follow file paths written in inline code
-and section references. `history` (default false): follow replacement links (`replaced_by`), including retained decisions
+and section references. `history` (default false): follow replacement links (`replaces`), including retained decisions
 whose successor routes are unavailable. Retired roots and targets are ordinary items. `structure` (default false): also follow child headings,
 the enclosing heading or file, and adjacent headings; from a passage, only
 the enclosing heading or file. `workspaces`
@@ -687,7 +686,7 @@ one shortest path, with a short `id`, `kind`, `depth`, `recorded_at` and
 that reached it). A memory with notes carries `annotations`: their
 `total`, the dated notes shown in `items` and, while some are not shown,
 a `hint`; no `annotations` means no notes. A citation carries its
-`status` (`current`, `modified` or `stale`) and `moved_to` when its file
+`status` (`current`, `changed`, `gone` or `moved`) and `moved_to` when its file
 probably moved. Stale citations,
 mentions, links that do not resolve or await the index, and items too
 large for a page (`oversized`) are counted in `skipped`, not followed; outside files and web addresses are counted as `outside`. Unknown paths
@@ -725,22 +724,22 @@ shortly.
     },
     "direction": {
       "default": "both",
-      "description": "`both` (default), `outgoing` or `incoming`.",
+      "description": "`both` (default), `out` or `in`.",
       "enum": [
-        "outgoing",
-        "incoming",
+        "out",
+        "in",
         "both"
       ],
       "type": "string"
     },
     "history": {
       "default": false,
-      "description": "Also reach noncurrent memories and follow replacement links (`replaced_by`). Each replacement link states how it was formed.",
+      "description": "Follow replacement links (`replaces`), from newer to older memory. Retired roots and targets are visible without this option.",
       "type": "boolean"
     },
     "mentions": {
       "default": false,
-      "description": "Also follow resolvable file paths written in inline code and section references.",
+      "description": "Also follow resolvable id mentions, file paths written in inline code and section references.",
       "type": "boolean"
     },
     "root": {
@@ -749,7 +748,7 @@ shortly.
     },
     "structure": {
       "default": false,
-      "description": "Also follow child headings (`contains`), the enclosing heading or file (`part_of`) and adjacent headings in file order (`next`, `previous`), with bounded outlines. From a passage, only the enclosing heading or file.",
+      "description": "Follow parent-to-child `contains` and earlier-to-later `next` links in the selected direction, with bounded outlines. A passage has only an incoming link from its enclosing heading or file.",
       "type": "boolean"
     },
     "workspaces": {
@@ -869,7 +868,7 @@ lifecycle credit.
                 "readopted",
                 "reinforced",
                 "annotated",
-                "superseded",
+                "corrected",
                 "reverted",
                 "cited"
               ],
@@ -962,25 +961,24 @@ lifecycle credit.
               ],
               "type": "string"
             },
-            "moved": {
-              "const": true,
-              "type": "boolean"
+            "kind": {
+              "enum": [
+                "cites",
+                "points_to",
+                "mentions",
+                "replaces",
+                "any"
+              ],
+              "type": "string"
             },
             "status": {
               "enum": [
                 "current",
-                "modified",
-                "stale",
+                "changed",
+                "gone",
+                "moved",
+                "pending",
                 "unresolved"
-              ],
-              "type": "string"
-            },
-            "type": {
-              "enum": [
-                "cites",
-                "links_to",
-                "replaced_by",
-                "any"
               ],
               "type": "string"
             }
@@ -1360,7 +1358,7 @@ with notes): `total`, dated `items` shown, `hint` if some are cut.
 repair the citation or correct the claim. This never changes ranking or
 proves the claim wrong; check current code before correcting.
 `links` names a memory's
-`cites` and `links_to`, `file_links` the links in a passage's file.
+`cites`, `points_to` and `mentions`, `file_links` the links in a passage's file.
 `workspace` and `origin_workspaces` name origins, not where an item
 applies. `relevance` or `below_relevance_threshold` marks a weak match;
 `next` names an exact `browse` search after a weak match or a full 20.
@@ -1473,7 +1471,7 @@ A document or imported file appears once however much of it changed;
 unchanged rebuilds and recall activity are not changes, and deleted, held
 or disabled material is left out. Each item has a short `id`,
 `activity_at` and an `activity_kind` such as `source_changed`, `created`,
-`imported`, `annotated`, `corrected`, `merged` or `retired`. A memory
+`imported`, `annotated`, `replaced`, `merged` or `retired_outright`. A memory
 change carries a bounded `content` excerpt (`shortened` when cut); an
 `annotated` memory, whose note was added or edited, carries that note
 instead of its own words, and a withdrawn note leaves no entry. A

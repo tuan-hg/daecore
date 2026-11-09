@@ -166,8 +166,8 @@ def _attribution(count):
 def _classification(facts):
     current = [fact for fact in facts if fact['current']]
     return {
-        'complete': sum(1 for fact in current if fact['labeled']),
-        'incomplete': sum(1 for fact in current if not fact['labeled']),
+        'labeled': sum(1 for fact in current if fact['labeled']),
+        'unlabeled': sum(1 for fact in current if not fact['labeled']),
         'population': len(current),
         'unit': 'current records whose text is labeled under the current classifier',
     }
