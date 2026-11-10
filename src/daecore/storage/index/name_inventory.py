@@ -136,36 +136,56 @@ def inventory_paths(conn, scan: NameScan):
         yield path, json.loads(signature)[1]
 
 
-def completed_file_scan(conn, workspace_id: str) -> str | None:
-    """The finished inventory identity in this read snapshot, if available."""
-    row = conn.execute('SELECT scan_id FROM name_scans WHERE workspace_id=? AND complete=1',
-                       (workspace_id,)).fetchone()
-    return str(row[0]) if row is not None else None
+class ScannedFiles:
+    """Which files completed scans saw, within one read snapshot.
 
-
-def scanned_file_exists(conn, workspace_id: str, scan_id: str, path: str) -> bool:
-    """Seek the requested path; stream a budgeted case fallback only on a miss.
-
-    No code tokens or workspace-sized Python collection are loaded. The
-    caller obtained scan_id through completed_file_scan in the same snapshot.
+    A path is sought as written. Only a path the scan does not hold under that
+    spelling falls back to a comparison without case, and the first such miss
+    in a workspace reads that scan's paths once for every later one. No code
+    tokens are loaded, and a stopped read keeps no partial answer.
     """
-    from contextlib import closing
 
-    from daecore.documents.resolution import fold_path
-    from daecore.request_deadline import check_read_budget
+    _BATCH = 1024
 
-    exact = conn.execute('SELECT 1 FROM name_files WHERE workspace_id=? AND path=? AND scan_id=?',
-                         (workspace_id, path, scan_id)).fetchone()
-    if exact is not None:
-        return True
-    wanted = fold_path(path)
-    with closing(conn.execute('SELECT path FROM name_files WHERE workspace_id=? AND scan_id=? ORDER BY path',
-                               (workspace_id, scan_id))) as rows:
-        for row in rows:
-            check_read_budget()
-            if fold_path(str(row[0])) == wanted:
-                return True
-    return False
+    def __init__(self, conn) -> None:
+        self._conn = conn
+        self._scans: dict[str, str | None] = {}
+        self._present: dict[tuple[str, str], bool] = {}
+        self._folded: dict[str, frozenset[str]] = {}
+
+    def present(self, workspace_id: str, path: str) -> bool | None:
+        """Whether the workspace's completed scan saw ``path``; None while it has none."""
+        from daecore.documents.resolution import fold_path
+
+        if workspace_id not in self._scans:
+            row = self._conn.execute('SELECT scan_id FROM name_scans WHERE workspace_id=? AND complete=1',
+                                     (workspace_id,)).fetchone()
+            self._scans[workspace_id] = str(row[0]) if row is not None else None
+        scan_id = self._scans[workspace_id]
+        if scan_id is None:
+            return None
+        key = workspace_id, path
+        if key not in self._present:
+            exact = self._conn.execute('SELECT 1 FROM name_files WHERE workspace_id=? AND path=? AND scan_id=?',
+                                       (workspace_id, path, scan_id)).fetchone()
+            self._present[key] = exact is not None or fold_path(path) in self._folded_paths(workspace_id, scan_id)
+        return self._present[key]
+
+    def _folded_paths(self, workspace_id: str, scan_id: str) -> frozenset[str]:
+        from contextlib import closing
+
+        from daecore.documents.resolution import fold_path
+        from daecore.request_deadline import check_read_budget
+
+        if workspace_id not in self._folded:
+            folded: set[str] = set()
+            with closing(self._conn.execute('SELECT path FROM name_files WHERE workspace_id=? AND scan_id=?',
+                                            (workspace_id, scan_id))) as rows:
+                while batch := rows.fetchmany(self._BATCH):
+                    check_read_budget()
+                    folded.update(fold_path(str(row[0])) for row in batch)
+            self._folded[workspace_id] = frozenset(folded)
+        return self._folded[workspace_id]
 
 
 class InventoryWriter:
@@ -248,4 +268,4 @@ class InventoryWriter:
 
 __all__ = ['init_name_inventory', 'name_inventory_faults', 'encode_tokens', 'decode_tokens', 'inventory_paths',
            'InventoryFile', 'NameScan', 'read_scan', 'inventory_files', 'InventoryWriter', 'remove_workspace_inventory',
-           'completed_file_scan', 'scanned_file_exists']
+           'ScannedFiles']

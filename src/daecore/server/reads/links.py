@@ -472,7 +472,7 @@ def recall_support(
             repair = memory_support(observation_for(memory_id), view, record_for, access.admit)
             if repair is not None:
                 flags[memory_id] = repair
-            if any(read_citation(entry, view, record_for, access.admit, need_target=True).target_held
+            if any(read_citation(entry, view, record_for, access.admit, need_target=True).followable
                    for entry in citations_for(record)):
                 connect(memory_id, 'cites', 'out')
         written = LinkFilterRead(conn, None if isinstance(snapshot, _NoMemory) else snapshot.database,

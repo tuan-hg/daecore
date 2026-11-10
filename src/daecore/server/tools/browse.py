@@ -143,7 +143,7 @@ def browse(
         '`source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / '
         '`recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was '
         'written, passages by document date (undated ones fall outside). `lifecycle` (`dormant`: outside the '
-        'active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a '
+        'active working set, not wrong or erased) and `tier`: current owned memory only. `origin_workspace`: a '
         'workspace name, meaning memory '
         "attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 "
         'characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` '
@@ -293,8 +293,8 @@ def fetch_stats(
     ))] = None,
     include: Annotated[list[StatsSection] | None, Field(description=(
         'Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic '
-        'host-agent fallback is unknown unless a retained event names the client); citations (current '
-        'owned bodies with at least one citation); links (body citations '
+        'host-agent fallback is unknown unless a retained event names the client); citations (owned '
+        'bodies of the population with at least one citation); links (body citations '
         'by indexed status, including pending and probable moves, and written links in owned bodies, active '
         'notes and selected source files by what they resolve to for this reader); snapshot (the memory and '
         'index revisions read). Each report\'s `population` field is its denominator; `more` names omitted reports. '

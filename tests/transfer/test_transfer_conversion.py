@@ -1487,11 +1487,14 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
             assert view.read(checked['target_binding'], quote=checked['target_quote']).status == 'current'
             assert carried['target_binding']['scope'] != checked['target_binding']['scope']
             flags, connections = recall_support([citing_id], searcher=searcher, get_store=lambda: store, access=access)
-            # The carried citation does not resolve here: its support cannot be
-            # checked, and it is no connection to follow.
-            assert flags == {citing_id: {'status': 'unavailable'}} and connections == {}
+            # The carried citation does not resolve here: recall asks an agent to
+            # check the file and cite it again, and it is no connection to follow.
+            assert flags.keys() == {citing_id} and connections == {}
+            assert {key: flags[citing_id][key] for key in ('status', 'memory_id', 'edge_id', 'target_id')} == {
+                'status': 'unresolved', 'memory_id': citing_id, 'edge_id': carried['edge_id'], 'target_id': native_id,
+            }
             page = explore_page(
-                WalkRequest(citing_id, direction='outgoing'), cursor=None, searcher=searcher,
+                WalkRequest(citing_id, direction='out'), cursor=None, searcher=searcher,
                 store=store, access=access, cache=ContinuationCache(),
             )
             assert page.status == 'complete' and page.cursor is None

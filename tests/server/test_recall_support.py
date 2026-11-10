@@ -503,7 +503,7 @@ def _support(references, store):
 
 
 @pytest.mark.parametrize('surface', ['links', 'stats', 'health'])
-def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_still_matches(served, tmp_path, surface):
+def test_imported_citation_keeps_its_retired_target_and_marks_support_gone(served, tmp_path, surface):
     from dataclasses import replace
     from types import SimpleNamespace
 
@@ -558,7 +558,8 @@ def test_imported_citation_does_not_advertise_a_retired_target_while_its_file_st
     # Canonical retirement is visible before projection removes the old passage.
     set_exact_record_state(store, [citer, replace(imported, invalid_at=utc_now())])
     walked = shown_packet(tools['explore_link'](root=citer.id, workspaces='all', direction='out'))
-    assert walked['ok'] and len(walked['items']) == 1
+    assert walked['ok'] and {item['id'] for item in walked['items']} == {shown(citer.id), shown(imported.id)}
+    assert next(item for item in walked['items'] if item['id'] == shown(imported.id))['state'] == 'retired'
     flags, hints = _support([citer.id], store)
     assert flags[citer.id]['status'] == 'gone'
     assert hints == {citer.id: {'cites': 'out'}}

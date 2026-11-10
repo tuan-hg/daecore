@@ -28,7 +28,7 @@ def outgoing_links(record, conn, snapshot, access):
     def rows():
         for owner, entry in record_citations(record):
             judgment = read_citation(entry, citations, snapshot.get, access.admit, fresh=True)
-            if not judgment.target_held:
+            if not judgment.followable:
                 continue
             yield {'kind': 'cites', 'target_id': entry['target_id'], 'owner': owner, 'edge_id': entry['edge_id']}
         for owner, _, links in memory_link_owners(record):

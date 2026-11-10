@@ -21,6 +21,16 @@ from tests.server._link_fixture import served as served
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
+def _scan_files(conn, paths):
+    """Publish one completed scan of ``paths`` for the fixture workspace."""
+    from daecore.storage.index.name_inventory import InventoryFile, InventoryWriter, encode_tokens
+
+    writer = InventoryWriter(conn, WS, started_at=0, boot_id='cost-fixture', policy_hash='policy', root_identity='root')
+    for path in paths:
+        writer.put(InventoryFile(path, 'observed', 'not_code', None, encode_tokens(())))
+    assert writer.finish(finished_at=1, coverage_hash='coverage', error=None, files_read=0).complete
+
+
 @pytest.mark.parametrize('lane', ['memory', 'document'])
 def test_prefix_work_does_not_scan_a_long_link_tail(served, lane):
     costs = []
@@ -103,7 +113,6 @@ def test_link_resolution_does_not_scan_unrelated_inventory_paths(served, classif
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from daecore.storage.index.link_view import IndexLinkView
-    from daecore.storage.index.name_inventory import InventoryFile, InventoryWriter, encode_tokens
 
     access, _ = reader_access('all', cwd=None)
     named = 'src/target.py' if classify_unheld else 'src/missing.py'
@@ -111,11 +120,7 @@ def test_link_resolution_does_not_scan_unrelated_inventory_paths(served, classif
     costs = []
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL), closing(connections.open_db(served.base)) as conn:
         for count in (32, 2048):
-            writer = InventoryWriter(conn, WS, started_at=0, boot_id='cost-fixture',
-                                     policy_hash='policy', root_identity='root')
-            for path in ['src/target.py', *(f'src/file-{number}.py' for number in range(count))]:
-                writer.put(InventoryFile(path, 'observed', 'not_code', None, encode_tokens(())))
-            assert writer.finish(finished_at=1, coverage_hash='coverage', error=None, files_read=0).complete
+            _scan_files(conn, ['src/target.py', *(f'src/file-{number}.py' for number in range(count))])
             conn.execute('BEGIN')
             view = IndexLinkView(conn, (WS,), roots=access.roots)
             steps = 0
@@ -136,3 +141,50 @@ def test_link_resolution_does_not_scan_unrelated_inventory_paths(served, classif
     # Target-only readers never need the inventory; a full read of an exact
     # outside path uses its index. Neither cost follows unrelated file count.
     assert costs[1] <= costs[0] + 200, costs
+
+
+def test_paths_missing_from_a_scan_share_one_pass_over_its_files(served):
+    """A path the scan does not hold is compared without case against every
+    scanned file. One read naming many such paths makes that pass once."""
+    from daecore.documents.links import written_links
+    from daecore.documents.resolution import LinkSource
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.storage.index.link_view import IndexLinkView
+
+    access, _ = reader_access('all', cwd=None)
+
+    def resolved(conn, text):
+        """Resolve every link of ``text`` in one fresh view; its SQLite work and results."""
+        steps = 0
+
+        def tick():
+            nonlocal steps
+            steps += 1
+
+        conn.execute('BEGIN')
+        view = IndexLinkView(conn, (WS,), roots=access.roots)
+        conn.set_progress_handler(tick, 1)
+        try:
+            resolutions = [view.resolve(link, LinkSource()) for link in written_links(text, markdown_text=True)]
+        finally:
+            conn.set_progress_handler(None, 0)
+            conn.rollback()
+        return steps, resolutions
+
+    further = {}
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL), closing(connections.open_db(served.base)) as conn:
+        for count in (32, 2048):
+            _scan_files(conn, ['src/Target.py', *(f'src/file-{number}.py' for number in range(count))])
+            costs = []
+            for missing in (1, 9):
+                text = ' '.join(f'[absent](src/absent-{number}.py)' for number in range(missing))
+                steps, resolutions = resolved(conn, text)
+                assert len(resolutions) == missing
+                assert not any(resolution.resolved or resolution.outside for resolution in resolutions)
+                costs.append(steps)
+            further[count] = costs[1] - costs[0]
+            _, (other_case,) = resolved(conn, '[implementation](src/target.py)')
+            assert other_case.outside
+    # Eight more missing paths cost eight seeks, whatever the scan holds, never eight more passes over it.
+    assert 0 < further[2048] <= further[32] + 200, further

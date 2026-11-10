@@ -382,6 +382,9 @@ def id_keys(reference: str) -> tuple[str, ...]:
 def fold_path(path: str) -> str:
     """A path as a case-folding filesystem compares it. A character whose lower
     case is longer stays as written, so every offset is the written one."""
+    if path.isascii():
+        # Every ASCII character lowers alone to one character, so the whole string does too.
+        return path.lower()
     return ''.join(lower if len(lower := character.lower()) == 1 else character for character in path)
 
 

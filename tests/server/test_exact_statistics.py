@@ -74,7 +74,7 @@ def test_requested_citation_report_includes_uncited_records(exact_population):
     result = fetch_stats(compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value),
                          **deps, include=frozenset({'citations'}))
     assert result['complete'] and result['citations'] == {
-        'cited': 0, 'population': 1, 'unit': 'owned current records with at least one citation',
+        'cited': 0, 'population': 1, 'unit': 'owned records of the population with at least one citation',
     }
 
 

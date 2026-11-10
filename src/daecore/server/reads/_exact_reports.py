@@ -182,10 +182,10 @@ def _classification(facts):
 
 
 def _citations(facts):
-    owned_current = [fact for fact in facts if fact['type'] == 'owned' and fact['current']]
+    owned = [fact for fact in facts if fact['type'] == 'owned']
     return {
-        'cited': sum(1 for fact in owned_current if fact['cited']), 'population': len(owned_current),
-        'unit': 'owned current records with at least one citation',
+        'cited': sum(1 for fact in owned if fact['cited']), 'population': len(owned),
+        'unit': 'owned records of the population with at least one citation',
     }
 
 

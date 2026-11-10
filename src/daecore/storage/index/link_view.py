@@ -33,6 +33,7 @@ from daecore.evidence_identity import (
 from daecore.request_deadline import check_read_budget
 from daecore.storage.index.document_reads import LINK_COLUMNS, entry_from_row, link_from_row
 from daecore.storage.index.document_visibility import DocumentVisibility
+from daecore.storage.index.name_inventory import ScannedFiles
 
 # Roots compare the way the platform's default filesystem does: Windows and
 # macOS fold case, other systems do not.
@@ -83,8 +84,7 @@ class IndexLinkView:
             workspace_id: self._compared(root) for workspace_id, root in self._roots.items()
         }
         self._documents: dict[tuple[str, str], VisibleDocument | None] = {}
-        self._file_scans: dict[str, str | None] = {}
-        self._file_presence: dict[tuple[str, str], bool | None] = {}
+        self._scanned_files = ScannedFiles(conn)
         self.names_pending = False
         self._case_documents: dict[tuple[str, str], tuple[VisibleDocument, ...]] = {}
         self._named_documents: dict[tuple[str, str, str, tuple[str, ...], bool], tuple[VisibleDocument, ...]] = {}
@@ -113,20 +113,9 @@ class IndexLinkView:
         return resolution
 
     def file_exists(self, workspace_id: str, path: str) -> bool | None:
-        """Seek only the requested path in a completed scan, without reading disk."""
-        from daecore.storage.index.name_inventory import completed_file_scan, scanned_file_exists
-
+        """Whether a completed scan saw the path, without reading disk."""
         owned = self._owner(workspace_id, path)
-        if owned is None:
-            return False
-        if owned not in self._file_presence:
-            workspace, relative = owned
-            if workspace not in self._file_scans:
-                self._file_scans[workspace] = completed_file_scan(self._conn, workspace)
-            scan = self._file_scans[workspace]
-            self._file_presence[owned] = (None if scan is None else
-                                         scanned_file_exists(self._conn, workspace, scan, relative))
-        return self._file_presence[owned]
+        return False if owned is None else self._scanned_files.present(*owned)
 
     def _owner(self, workspace_id: str, path: str) -> tuple[str, str] | None:
         """The selected workspace owning a workspace-relative path, and the path

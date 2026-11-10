@@ -33,6 +33,12 @@ class CitationJudgment:
     reading: CitationReading | None = None
     target_held: bool | None = None
 
+    @property
+    def followable(self) -> bool:
+        """Whether a reader can follow the citation: its target is held and its
+        condition is known. Walks, recall's hint and post-write summaries agree."""
+        return bool(self.target_held) and self.status not in ('unresolved', 'unavailable', 'pending')
+
 
 class CitationRepair(TypedDict):
     status: LinkProblem

@@ -508,3 +508,23 @@ def test_a_nested_registered_workspace_owns_its_paths_however_they_are_written(
     index, written, selected, expected,
 ):
     assert _where(_resolve(index, written, README, view=_view(index, selected))) == expected
+
+
+def test_fold_path_lowers_each_character_alone_and_keeps_every_offset():
+    from daecore.documents.resolution import fold_path
+
+    def one_by_one(path):
+        return ''.join(lower if len(lower := character.lower()) == 1 else character for character in path)
+
+    kelvin, dotted_capital_i, sharp_s = chr(0x212A), chr(0x0130), chr(0x1E9E)
+    samples = (''.join(map(chr, range(128))), 'Docs/Guide/README.md', f'{dotted_capital_i}stanbul/Notes.md',
+               f'Units/{kelvin}.md', f'Stra{sharp_s}e/ΟΔΟΣ.TXT')
+    for sample in samples:
+        assert fold_path(sample) == one_by_one(sample)
+        assert len(fold_path(sample)) == len(sample)
+    assert fold_path('Docs/Guide/README.md') == 'docs/guide/readme.md'
+    # No word-final form: a whole-string lower case would end this name differently.
+    assert fold_path('ΟΔΟΣ') == 'οδοσ' != 'ΟΔΟΣ'.lower()
+    # Its lower case is two characters, so it stays as written.
+    assert fold_path(dotted_capital_i) == dotted_capital_i
+    assert fold_path(kelvin) == 'k'

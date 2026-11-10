@@ -341,8 +341,8 @@ def test_revoked_population_is_scanned_once_and_does_not_hide_later_matches(chro
     original = database.query_snapshot
 
     @contextmanager
-    def traced():
-        with original() as reader:
+    def traced(**options):
+        with original(**options) as reader:
             conn = reader._connection()
             conn.set_trace_callback(statements.append)
             try:

@@ -482,6 +482,10 @@ def label_filter_sql(filters: Filters, *, input_expr: str, contract: str | None,
     return clauses, params
 
 
+# The SQL form of ``revision_is_current`` over the compact projection ``r``.
+_CURRENT_SQL = 'r.invalid_at IS NULL AND r.superseded_by IS NULL AND r.pending_winner_for IS NULL'
+
+
 def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main',
                       contract: str | None = None) -> tuple[str, list[Any]]:
     """Match a captured view's metadata; the caller supplies visibility or erasure eligibility.
@@ -502,9 +506,9 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
     clauses.append('r.origin IN (' + ','.join('?' for _ in prefixes) + ')')
     params.extend(origins[prefix] for prefix in prefixes)
     if filters.state == 'current':
-        clauses.append('r.invalid_at IS NULL AND r.superseded_by IS NULL AND r.pending_winner_for IS NULL')
+        clauses.append(_CURRENT_SQL)
     elif filters.state == 'retired':
-        clauses.append('NOT (r.invalid_at IS NULL AND r.superseded_by IS NULL AND r.pending_winner_for IS NULL)')
+        clauses.append(f'NOT ({_CURRENT_SQL})')
     if filters.recorded is not None:
         # A memory's timeline is always an instant, so its spans alone decide.
         clause, clause_params = filters.recorded.sql('r.timeline_at')
@@ -523,19 +527,20 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
         params.extend((filters.origin_workspace, filters.origin_workspace))
     if filters.lifecycle is not None:
         # Attention is derived from the stored deadline; mirrored records have
-        # none and are inapplicable rather than active or dormant. Deadlines
-        # are stored times, so they compare through the same fixed-precision
-        # key as the read instant.
+        # none and a retired memory keeps one it no longer follows, so both are
+        # inapplicable rather than active or dormant. Deadlines are stored
+        # times, so they compare through the same fixed-precision key as the
+        # read instant.
         dormant_key = padded_time_sql('rec.dormant_at')
-        clauses.append("rec.origin = 'authored' AND rec.dormant_at IS NOT NULL")
+        clauses.append(f"rec.origin = 'authored' AND rec.dormant_at IS NOT NULL AND {_CURRENT_SQL}")
         clauses.append(f'{dormant_key} > ?' if filters.lifecycle == 'active' else f'{dormant_key} <= ?')
         params.append(now_text)
     if filters.tier is not None:
         # Tier is derived the way the lifecycle derivation does: long while
         # an automatic long period is still running at the instant of the
-        # read. Mirrored records have no tier, and a stored tier mode this
-        # build cannot interpret has none either.
-        clauses.append("rec.origin = 'authored' AND rec.tier_mode = 'auto'")
+        # read. Mirrored and retired records have no tier, and a stored tier
+        # mode this build cannot interpret has none either.
+        clauses.append(f"rec.origin = 'authored' AND rec.tier_mode = 'auto' AND {_CURRENT_SQL}")
         long_now = ("(rec.auto_long_until IS NOT NULL AND "
                     f"{padded_time_sql('rec.auto_long_until')} > ?)")
         clauses.append(long_now if filters.tier == 'long' else 'NOT ' + long_now)

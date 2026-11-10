@@ -292,11 +292,15 @@ def lifecycle_and_tier(row, *, owned: bool, now_text: str) -> tuple[str, str]:
     """The derived attention and tier labels of one row at the read instant.
 
     Both are derived from stored deadlines by the lifecycle engine's own
-    rule; mirrored records carry neither and are inapplicable.
+    rule. Mirrored records carry neither, and a retired memory keeps deadlines
+    it no longer follows, so both are inapplicable.
     """
     from daecore.memory.records.lifecycle import tier_for_mode
+    from daecore.memory.records.schema import revision_is_current
 
-    if not owned or row['dormant_at'] is None or row['tier_mode'] is None:
+    current = revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
+                                  pending_winner_for=row['pending_winner_for'])
+    if not owned or not current or row['dormant_at'] is None or row['tier_mode'] is None:
         return _INAPPLICABLE, _INAPPLICABLE
     lifecycle = 'active' if str(row['dormant_at']) > now_text else 'dormant'
     auto_long = row['auto_long_until'] is not None and str(row['auto_long_until']) > now_text

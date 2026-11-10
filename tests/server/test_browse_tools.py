@@ -643,7 +643,7 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert packet['totals'] == {'records': 4, 'mem_': 3, 'imp_': 1, 'corp_': 0}
     assert packet['attribution']['creator_model'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
     assert packet['attribution']['creator_client'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
-    assert packet['citations'] == {'cited': 1, 'population': 3, 'unit': 'owned current records with at least one citation'}
+    assert packet['citations'] == {'cited': 1, 'population': 3, 'unit': 'owned records of the population with at least one citation'}
     assert packet['classification'] == {
         'labeled': 0, 'unlabeled': 4, 'population': 4,
         'unit': 'current records whose text is labeled under the current classifier'}

@@ -83,6 +83,26 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
     assert plan.direct_match_count == len(expected_ids) and plan.historical_count == 0
 
 
+@pytest.mark.parametrize('filters', [{'lifecycle': 'active'}, {'tier': 'short'}])
+def test_a_lifecycle_or_tier_filter_selects_current_memories_in_any_state(population, filters):
+    """A retired memory keeps deadlines it no longer follows; browse, statistics and forget read them alike."""
+    config, store = population
+    current = make_record('current wording', created_at=_NOW, updated_at=_NOW, dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
+    retired = make_record('older wording', created_at=_NOW, updated_at=_NOW, successor=current, invalid_at=_NOW,
+                          dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
+    commit_test_records(store.database, [current, retired])
+    filters = {'state': 'all', **filters}
+    compiled = compile_filters({'id_prefix': ['mem_'], **filters}, resolve_workspace=lambda value: value)
+    deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
+                policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
+    assert {match.id for match in read_exact_page(browse_request(compiled), **deps).matches} == {current.id}
+    assert fetch_stats(compiled, **deps)['totals']['mem_'] == 1
+    plan = plan_forget(config, filters=filters, now=_NOW)
+    # The retired wording goes as history of the memory that matched, never as a match of its own.
+    assert (plan.direct_match_count, plan.historical_count) == (1, 1)
+    assert set(plan.record_ids) == {current.id, retired.id}
+
+
 def test_a_forget_date_filter_selects_local_days_as_browse_does(population, monkeypatch):
     from datetime import timezone
 
@@ -264,6 +284,7 @@ def test_scheduling_freezes_matches_and_does_not_erase_a_later_replacement(popul
 
 @pytest.mark.parametrize('column,value,filters', [
     ('invalid_at', 'not-a-time', {'state': 'current'}),
+    ('invalid_at', 'not-a-time', {'state': 'all', 'tier': 'short'}),
     ('created_at', '2026-08-29T00:30:00+02:00', {'recorded_from': '2026-08-28', 'recorded_to': '2026-08-28'}),
     ('dormant_at', '2026-08-29T13:00:00+02:00', {'lifecycle': 'active'}),
     ('auto_long_until', '2026-08-29T13:00:00+02:00', {'tier': 'short'}),

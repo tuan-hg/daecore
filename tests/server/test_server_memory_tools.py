@@ -426,7 +426,8 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertNotIn('code', json.loads(body))
         self.assertNotIn('items', json.loads(body))
         self.assertEqual(set(json.loads(body)['pending'][0]),
-                         {'id', 'memory_revision', 'content', 'current', 'recorded_at', 'time_basis'})
+                         {'id', 'memory_revision', 'content', 'state', 'recorded_at', 'time_basis'})
+        self.assertEqual(json.loads(body)['pending'][0]['state'], 'current')
         self.assertEqual(json.loads(body)['evidence_policy'], EVIDENCE_LINE)
 
     def test_recall_logs_delivered_count_and_focus_to_query_log(self):

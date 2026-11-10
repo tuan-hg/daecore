@@ -3,10 +3,6 @@
 .env
 .env.*
 
-# Local agent review state.
-.claude/integrity-gate
-.agent/integrity-gate/
-
 # Python caches and test output.
 __pycache__/
 *.py[cod]

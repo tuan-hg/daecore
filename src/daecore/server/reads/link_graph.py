@@ -173,7 +173,7 @@ class IndexGraph:
         detail = _read(detail, reading) if reading is not None else {**detail, 'status': status}
         revision = (citations_revision_for(self._items.record(memory_id)) if owner == 'body' else entry['edge_id'])
         link = Link('cites', memory_id, landed or target, detail, (owner, revision, entry['edge_id']))
-        if landed is None or status in ('unresolved', 'unavailable', 'pending'):
+        if landed is None or not judgment.followable:
             return _unfollowed(status or 'unresolved', link, position)
         return Step(position, link, landed)
 

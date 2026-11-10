@@ -147,7 +147,9 @@ def _held_membership_known(row, filters):
     # Reference columns are constrained by the admitted SQLite schema. The
     # optional retirement time is text, so a malformed value is not proof of
     # retirement and must not quietly exclude a held row from current-state filters.
-    if filters.state != 'all' and row['invalid_at'] is not None and not _sql_time_known(row['invalid_at']):
+    # Lifecycle and tier belong to current memories only, so they read it whatever the state filter.
+    reads_retirement = filters.state != 'all' or filters.lifecycle or filters.tier
+    if reads_retirement and row['invalid_at'] is not None and not _sql_time_known(row['invalid_at']):
         return False
     if filters.recorded is not None and not _sql_time_known(row['created_at']):
         return False
