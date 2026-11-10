@@ -611,7 +611,8 @@ class MemoryStore:
                     extracted.update(found)
             values = tuple(targets.values())
             histories = reader.name_histories(target.record_id for target in values)
-            return NameCapture(values, histories, generation, history_revision, frozenset(extracted))
+            counts = reader.name_file_counts(target.record_id for target in values)
+            return NameCapture(values, histories, generation, history_revision, frozenset(extracted), counts)
 
     def name_histories(self, record_ids):
         with self._observation_snapshot() as reader:
@@ -627,14 +628,14 @@ class MemoryStore:
             raise InterruptedError('name history publication cancelled')
         return self._locked()
 
-    def _finish_name_round(self, changed: int, guards, position: int) -> int | None:
+    def _finish_name_round(self, changed: int, guards, position: int, *, completed=()) -> int | None:
         with self._observation_snapshot() as reader:
             unused = reader.unused_name_coverage() if changed else ()
         with self._name_turn(position, None):
-            return self._database.finish_name_round(changed, unused=unused, **guards)
+            return self._database.finish_name_round(changed, unused=unused, completed=completed, **guards)
 
     @_canonical_store_mutation
-    def commit_name_observations(self, capture, observations, *, cancelled=None) -> int | None:
+    def commit_name_observations(self, capture, observations, *, cancelled=None, completed=()) -> int | None:
         """Publish one round in short transactions, so other writers pass between them.
 
         Each transaction rechecks the round's erasure and history guards. ``None``
@@ -648,7 +649,7 @@ class MemoryStore:
         guards = {'erasure_generation': capture.erasure_generation,
                   'history_revision': capture.history_revision}
         changed = 0
-        batches = name_state.round_batches(capture.targets, observations)
+        batches = name_state.round_batches(capture.targets, observations, file_counts=capture.file_counts)
         try:
             for position, targets in enumerate(batches):
                 with self._name_turn(position, cancelled):
@@ -658,7 +659,7 @@ class MemoryStore:
                 if written is None:
                     return None
                 changed += written
-            return self._finish_name_round(changed, guards, len(batches))
+            return self._finish_name_round(changed, guards, len(batches), completed=completed)
         except (StoreAccessBusyError, MemoryStoreLockTimeout):
             return None
 

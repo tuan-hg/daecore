@@ -1,0 +1,149 @@
+"""File filters distinguish clear and possible evidence without guessing intent."""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from daecore.memory import name_state
+from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.name_files import NameFileError, NameFileRead
+from daecore.memory.name_state import FinishedNameScan, NameObservation
+from daecore.memory.records.authorship import MemoryAuthor
+from tests._helpers.memory_revisions import reviewed_revisions
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+NOW = datetime(2026, 11, 1, tzinfo=UTC)
+ROOTS = {'workspace': '/workspace', 'other': '/other'}
+
+
+def _scan(store):
+    capture = store.capture_name_targets()
+    at = NOW.timestamp() + 10
+    observations = {}
+    for target in capture.targets:
+        paths = ('/workspace/server/config.py',) if target.reference.value == 'server/config.py' else (
+            '/workspace/server/config.py', '/workspace/website/config.py')
+        observations[target] = (NameObservation('workspace', 'scan', 'boot', at, at + 1, 'a' * 64, True,
+                                               witness_path='server/config.py' if len(paths) == 1 else None, file_paths=paths),)
+    store.commit_name_observations(capture, observations, completed=(FinishedNameScan('workspace', 'scan', at + 1),))
+
+
+def _view(reader, **options):
+    return NameFileRead(reader, workspaces=('workspace',), roots=ROOTS, consent={}, **options)
+
+
+def test_clear_and_possible_records_are_both_listable_and_can_be_separated(store):
+    author = MemoryAuthor(workspace_id='workspace')
+    clear = store.remember('Read `server/config.py`.', author=author, now=NOW).record
+    possible = store.remember('Read `config.py`.', author=author, now=NOW).record
+    other = store.remember('Elsewhere, read `config.py`.', author=MemoryAuthor(workspace_id='other'), now=NOW).record
+    unscoped = store.remember('Read `config.py` without a workspace.', now=NOW).record
+    _scan(store)
+    with store.database.query_snapshot() as reader:
+        view = _view(reader).select('server/config.py')
+        assert set(view.matching_ids()) == {clear.id, possible.id}
+        assert view.files(clear.id) == {'/workspace/server/config.py': 'clear'}
+        assert view.files(possible.id) == {'/workspace/server/config.py': 'possible'}
+        assert not view.matches(other.id) and not view.matches(unscoped.id)
+        assert set(view.select('server/config.py', 'possible').matching_ids()) == {possible.id}
+        assert set(view.select('server/config.py', 'clear').matching_ids()) == {clear.id}
+        assert view.metadata()['names_unchecked'] == 0
+
+
+def test_a_bare_query_lists_its_candidate_paths_instead_of_choosing_one(store):
+    store.remember('Read `config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW)
+    _scan(store)
+    with store.database.query_snapshot() as reader, pytest.raises(NameFileError) as failure:
+        _view(reader).select('config.py')
+    assert failure.value.code == 'ambiguous_name'
+    assert '/workspace/server/config.py' in str(failure.value)
+    assert '/workspace/website/config.py' in str(failure.value)
+
+
+def test_a_new_assertion_is_unchecked_until_it_gets_its_own_observation(store):
+    author = MemoryAuthor(workspace_id='workspace')
+    record = store.remember('Read `server/config.py`.', author=author, now=NOW).record
+    _scan(store)
+    store.remember(record.content, author=author, now=NOW + timedelta(minutes=1))
+    with store.database.query_snapshot() as reader:
+        view = _view(reader)
+        assert view.files(record.id) == {}
+        assert view.metadata()['names_unchecked'] == 1
+        assert view.metadata()['names_as_of'] == '2026-11-01T00:00:11Z'
+
+
+def test_undo_restores_a_reused_winners_prior_file_evidence(store):
+    author = MemoryAuthor(workspace_id='workspace')
+    winner = store.remember('Read `server/config.py`.', author=author, now=NOW).record
+    loser = store.remember('Use the old configuration.', now=NOW).record
+    _scan(store)
+    at = NOW + timedelta(minutes=1)
+    correction = supersede_record(store, loser.id, CorrectionRequest(
+        reason='Use the existing instructions.', now=at,
+        expected_revisions=reviewed_revisions(store, loser.id, winner=winner),
+    ), replacement=Replacement(winner))
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).files(winner.id) == {}
+        assert _view(reader).metadata()['names_unchecked'] == 1
+    revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).files(winner.id) == {'/workspace/server/config.py': 'clear'}
+        assert _view(reader).metadata()['names_unchecked'] == 0
+
+
+def test_clear_occurrence_wins_when_the_same_record_also_names_the_file_ambiguously(store):
+    record = store.remember('Compare `server/config.py` with `config.py`.',
+                            author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    _scan(store)
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).files(record.id) == {
+            '/workspace/server/config.py': 'clear', '/workspace/website/config.py': 'possible',
+        }
+
+
+def test_unselected_unscanned_workspace_does_not_refuse_a_ready_selection(store):
+    _scan(store)
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).metadata()['names_unchecked'] == 0
+        with pytest.raises(NameFileError) as failure:
+            NameFileRead(reader, workspaces=('workspace', 'other'), roots=ROOTS, consent={})
+        assert failure.value.code == 'names_unavailable'
+
+
+def test_partial_name_publication_cannot_hide_an_unchecked_file_later_in_the_body(store, monkeypatch):
+    _scan(store)
+    record = store.remember('Call `aaa_function` before reading `z/file.py`.', now=NOW).record
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    capture = store.capture_name_targets()
+    at = NOW.timestamp() + 20
+    observation = NameObservation('workspace', 'partial', 'boot', at, at + 1, 'a' * 64, True)
+    checks = iter((False, True))
+    with pytest.raises(InterruptedError):
+        store.commit_name_observations(capture, {target: (observation,) for target in capture.targets},
+                                      cancelled=lambda: next(checks))
+    with store.database.query_snapshot() as reader:
+        view = _view(reader)
+        assert view.files(record.id) == {}
+        assert view.metadata()['names_unchecked'] == 1
+
+
+def test_older_mixed_code_and_file_evidence_without_saved_paths_is_disclosed(store):
+    record = store.remember('Call `Type.method`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    capture = store.capture_name_targets()
+    target, = capture.targets
+    assert target.reference.kinds >= {'filename', 'identifier'}
+    at = NOW.timestamp() + 10
+    observation = NameObservation('workspace', 'older', 'boot', at, at + 1, 'a' * 64, True)
+    store.commit_name_observations(capture, {target: (observation,)},
+                                   completed=(FinishedNameScan('workspace', 'older', at + 1),))
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).metadata()['names_unchecked'] == 0
+    store.commit_name_observations(store.capture_name_targets(), {},
+                                   completed=(FinishedNameScan('workspace', 'newer', at + 2),))
+    with store.database.query_snapshot() as reader:
+        view = _view(reader)
+        assert view.files(record.id) == {}
+        assert view.metadata()['names_unchecked'] == 1

@@ -122,6 +122,52 @@ def test_scheduler_callbacks_in_one_process_share_its_proved_epoch(installed_wor
     assert identities == [current_observation_epoch()] * 2
 
 
+def test_completed_scan_is_published_even_when_no_memory_names_a_file(installed_workspace, canonical_store_authority):
+    from daecore.retrieval.name_history import reconcile_name_history
+    from daecore.workspace.registry import load_registry
+
+    config, _, entry = installed_workspace
+    with closing(MemoryStore(config)) as store:
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+            registry = load_registry()
+            scans = name_observation.observe_names(config, boot_id='empty-store', registry=registry)
+            assert scans[0].complete
+            assert reconcile_name_history(store, config, scans, registry=registry, boot_id='empty-store') == 0
+        marker = store.database.name_observation_markers((entry.workspace_id,))[entry.workspace_id]
+        assert marker.scan_id == scans[0].scan_id
+        assert marker.finished_at == scans[0].finished_at
+        assert store.database.name_targets() == ()
+
+
+def test_scan_keeps_multiple_files_and_separates_a_file_from_code_name_evidence(
+    installed_workspace, canonical_store_authority,
+):
+    from daecore.retrieval.name_history import reconcile_name_history
+    from daecore.workspace.registry import load_registry
+
+    config, _, entry = installed_workspace
+    root = Path(entry.root_path)
+    for path in ('alpha/config.py', 'beta/config.py', 'Type.method'):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text('setting = True\n', encoding='utf-8')
+    (root / 'code.py').write_text('Type.method()\n', encoding='utf-8')
+    with closing(MemoryStore(config)) as store:
+        at = datetime(2026, 10, 20, tzinfo=UTC)
+        ambiguous = store.remember('Read `config.py`.', now=at).record
+        mixed = store.remember('Review `Type.method`.', now=at).record
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+            registry = load_registry()
+            scans = name_observation.observe_names(config, boot_id='possible-files', registry=registry)
+            assert scans[0].complete
+            reconcile_name_history(store, config, scans, registry=registry, boot_id='possible-files')
+        assert list(store.database.name_file_matches((ambiguous.id,)).values()) == [
+            tuple((root / path).resolve().as_posix() for path in ('alpha/config.py', 'beta/config.py'))]
+        assert list(store.database.name_file_matches((mixed.id,)).values()) == [((root / 'Type.method').resolve().as_posix(),)]
+        for record in (ambiguous, mixed):
+            history = next(iter(store.name_histories((record.id,)).values()))[entry.workspace_id]
+            assert history.state == 'present' and history.witness_path is None
+
+
 @pytest.mark.parametrize('change', ['delete', 'exact_move'])
 def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(installed_workspace, canonical_store_authority, change):
     from daecore.retrieval.name_history import reconcile_name_history
@@ -184,6 +230,7 @@ def test_long_name_scan_runs_after_startup_on_the_worker(monkeypatch, tmp_path):
             done.set()
 
     monkeypatch.setattr(name_observation, 'name_observation_task', lambda *_a, **_k: callback)
+    monkeypatch.setattr(name_observation, 'NAME_SCAN_STARTUP_DELAY', 0)
     monkeypatch.setattr(resource_observation, 'resource_observation_task', lambda *_a, **_k: lambda: None)
     try:
         services.start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop)

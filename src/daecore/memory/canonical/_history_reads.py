@@ -195,7 +195,7 @@ class HistoryReads:
         return (int(row[0]), MemoryEvent.from_dict(json.loads(row[1]))) if row is not None else None
 
     def subject_events_for_records(
-        self, record_ids: Iterable[str],
+        self, record_ids: Iterable[str], *, event_types=None,
     ) -> dict[str, list[MemoryEvent]]:
         """Events whose SUBJECT is any of ``record_ids``, grouped by record.
 
@@ -210,10 +210,15 @@ class HistoryReads:
             return events
         conn = self._connection()
         placeholders = ','.join('?' * len(ids))
+        selection, parameters = '', ids
+        if event_types is not None:
+            kinds = tuple(kind.value for kind in event_types)
+            selection = f' AND event_type IN ({",".join("?" for _ in kinds)})'
+            parameters = [*ids, *kinds]
         for row in conn.execute(
             'SELECT record_id, payload FROM events '
-            f'WHERE record_id IN ({placeholders}) ORDER BY rowid ASC',
-            ids,
+            f'WHERE record_id IN ({placeholders}){selection} ORDER BY rowid ASC',
+            parameters,
         ).fetchall():
             try:
                 event = MemoryEvent.from_dict(json.loads(row['payload']))

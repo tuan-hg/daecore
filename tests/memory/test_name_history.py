@@ -249,7 +249,8 @@ def test_batches_split_a_long_record_by_the_rows_it_writes(monkeypatch):
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 4)
     targets = _targets(*'pqrst')
     # Every workspace that observed a name costs one more row.
-    observations = {target: ('one', 'two') for target in targets}
+    observations = {target: tuple(NameObservation(workspace, 'scan', 'boot', 1, 2, 'a' * 64, True)
+                                 for workspace in ('one', 'two')) for target in targets}
 
     batches = name_state.round_batches(targets, observations)
 
@@ -263,6 +264,16 @@ def test_a_record_that_fits_a_batch_stays_whole(monkeypatch):
     targets = (*_targets(*'pqr', record='a'), *_targets(*'stu', record='b'))
 
     assert [len(batch) for batch in name_state.round_batches(targets, {})] == [3, 3]
+
+
+def test_batch_cost_includes_file_candidates_added_and_removed(monkeypatch):
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 12)
+    targets = _targets(*'pqr')
+    observation = NameObservation('workspace', 'scan', 'boot', 1, 2, 'a' * 64, True,
+                                  file_paths=('a/file.py', 'b/file.py', 'c/file.py'))
+    old = {(target.record_id, target.assertion_id, target.key, 'workspace'): 2 for target in targets}
+    assert [len(batch) for batch in name_state.round_batches(
+        targets, dict.fromkeys(targets, (observation,)), file_counts=old)] == [2, 1]
 
 
 def test_each_record_costs_its_batch_the_reread_that_confirms_it():
@@ -674,6 +685,8 @@ def test_cancellation_stops_capture_and_the_batches_still_to_come(store, monkeyp
         store.commit_name_observations(capture, {target: (observed,) for target in capture.targets}, cancelled=cancelled)
     # The second batch never ran, and the round never closed.
     assert len(store.database.name_targets()) == 1 and store.database.name_history_revision() == 0
+    marker = store.database.name_observation_markers(('workspace',))['workspace']
+    assert marker.revision == 1 and marker.scan_id is None and marker.finished_at is None
 
 
 @pytest.mark.parametrize('change', ['unchanged', 'body', 'revoked'])

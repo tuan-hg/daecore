@@ -77,8 +77,9 @@ def test_upkeep_views_share_one_flag_and_recall_carries_none(served, monkeypatch
     supports = []
     for name, item in _views(tools, record.id):
         assert item['recorded_at'] and item['time_basis'] == 'recorded', (name, item)
-        if name == 'recall':
-            # Recall carries no name-change signal; the upkeep views show it.
+        if name in {'recall', 'explore_link'}:
+            # Recall and the compact link map omit name-warning details;
+            # inspection, browsing and recent context retain the upkeep view.
             assert 'names' not in item.get('support', {}), item
             continue
         support = item['support']['names']
@@ -126,7 +127,11 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
     flag(served)
     before = rendered(tools['recall'](query='installer', workspaces='all'))
     revisions = (store.database.query_revision(), store.observe(first.id).memory_revision)
-    assert all(item['support']['names'] for name, item in _views(tools, first.id) if name != 'recall')
+    for name, item in _views(tools, first.id):
+        if name in {'recall', 'explore_link'}:
+            assert 'names' not in item.get('support', {}), name
+        else:
+            assert item['support']['names'], name
     observe(served, present=True)
     after = rendered(tools['recall'](query='installer', workspaces='all'))
     assert [(item['id'], item['rank']) for item in before['items']] == [

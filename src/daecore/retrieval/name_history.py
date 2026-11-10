@@ -11,7 +11,7 @@ from pathlib import Path
 
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.file_read import lexical_path
-from daecore.memory.name_state import NameObservation
+from daecore.memory.name_state import FinishedNameScan, NameObservation
 from daecore.memory.name_support import NamesHealth
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.name_presence import NameMatcher
@@ -36,8 +36,6 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
 
     capture = capture or store.capture_name_targets(cancelled=cancelled)
     references = frozenset(target.reference for target in capture.targets)
-    if not references:
-        return 0
     matcher = NameMatcher(references)
     observations = {target: [] for target in capture.targets}
     now = time.time()
@@ -65,7 +63,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
             scan, entry = by_workspace.get(workspace_id), entries.get(workspace_id)
             eligible = (same_registry and scan is not None and scan.complete and scan.boot_id == boot_id and entry is not None
                         and not entry.disabled and entry.availability == 'available')
-            matched, eligible_paths = {}, set()
+            matched, eligible_paths, file_matches = {}, set(), {}
             if eligible:
                 try:
                     eligible = (resolve_workspace_policy(authority, workspace_id).policy_hash == scan.policy_hash
@@ -74,7 +72,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                     if eligible:
                         root = lexical_path(entry.root_path)
                         resolved_root = lexical_path(root.resolve())
-                        for item in inventory_files(connection, scan):
+                        for item in inventory_files(connection, scan) if references else ():
                             check_cancelled()
                             physical = lexical_path(json.loads(item.signature)[1])
                             # Inventory producer already checked containment;
@@ -83,6 +81,8 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                             eligible_paths.add(actual)
                             path = (root / item.path).as_posix()
                             path_matches = matcher.matching_references(path)
+                            for reference in path_matches:
+                                file_matches.setdefault(reference, set()).add(physical.as_posix())
                             all_matches = matcher.matching_references(path, decode_tokens(item.tokens))
                             for reference in all_matches:
                                 # None means present as code, or several distinct
@@ -115,6 +115,7 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                     reference in matched if eligible else None,
                     witness_path=matched.get(reference) if eligible else None,
                     git_witness=witness, moved_to=moved_to, coverage=scan.coverage if eligible else None,
+                    file_paths=tuple(sorted(file_matches.get(reference, ()))) if eligible else (),
                 ))
         connection.rollback()
     check_cancelled()
@@ -127,7 +128,9 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
         valid = False
     if not valid:
         return store.invalidate_name_observations(capture, cancelled=cancelled)
-    return store.commit_name_observations(capture, observations, cancelled=cancelled)
+    completed = tuple(FinishedNameScan(scan.workspace_id, scan.scan_id, scan.finished_at)
+                      for _entry, scan in validated)
+    return store.commit_name_observations(capture, observations, cancelled=cancelled, completed=completed)
 
 
 def observation_epoch(pid: int, start_token: str | None) -> str | None:

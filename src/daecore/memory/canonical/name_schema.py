@@ -65,6 +65,14 @@ NAME_HISTORY_TABLES = {
                                         AND (last_seen IS NULL OR missing_since >= last_seen))),
         PRIMARY KEY (record_id, assertion_id, name_key, workspace_id)
     ) WITHOUT ROWID""",
+    'name_file_matches': f"""CREATE TABLE IF NOT EXISTS name_file_matches (
+        record_id TEXT NOT NULL CHECK ({_RECORD_CHECK}),
+        assertion_id TEXT NOT NULL CHECK ({_digest('assertion_id')}),
+        name_key TEXT NOT NULL CHECK ({_digest('name_key')}),
+        workspace_id TEXT NOT NULL,
+        path TEXT NOT NULL CHECK (length(path)>0 AND (substr(path,1,1)='/' OR substr(path,2,2)=':/')),
+        PRIMARY KEY (record_id, assertion_id, name_key, workspace_id, path)
+    ) WITHOUT ROWID""",
     # A reader's acknowledgment that a memory stays valid although one written
     # name disappeared. It covers that disappearance only: the name's latest
     # sighting before it went missing, under this exact assertion.
@@ -81,4 +89,8 @@ NAME_HISTORY_TABLES = {
     ) WITHOUT ROWID""",
 }
 
-__all__ = ['NAME_HISTORY_TABLES']
+NAME_HISTORY_INDEXES = (
+    'CREATE INDEX IF NOT EXISTS idx_name_files_path ON name_file_matches(workspace_id,path)',
+)
+
+__all__ = ['NAME_HISTORY_TABLES', 'NAME_HISTORY_INDEXES']

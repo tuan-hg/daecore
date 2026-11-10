@@ -256,7 +256,7 @@ def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(p
     ({'contributed_by': {'client': 'claude-code', 'model': 'claude-test'}}, {'b'}),
     ({'contributed_by': {'client': 'claude-code', 'model': 'gpt-test'}}, set()),
     ({'contributed_by': {'action': 'annotated'}}, {'b'}),
-    ({'contributed_by': {'action': 'superseded'}, 'state': 'all'}, {'c'}),
+    ({'contributed_by': {'action': 'corrected'}, 'state': 'all'}, {'c'}),
     ({'contributed_by': {'action': 'cited'}}, {'d'}),
     ({'recorded_from': '2999-01-01'}, set()),
     ({'recorded_to': '2999-01-01'}, {'a', 'b', 'd', 'e'}),
@@ -426,7 +426,7 @@ def test_stats_and_browse_agree_on_current_contract_membership(population):
     sound = remember_labeled(population.store, 'the queue depth is forty', content_types=['decision']).record
     stats = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all', include=['classification'])
     assert stats['classification'] == {
-        'complete': 1, 'incomplete': 5, 'population': 6,
+        'labeled': 1, 'unlabeled': 5, 'population': 6,
         'unit': 'current records whose text is labeled under the current classifier'}
     by_id = {item['id']: item for item in _call(population.tools['browse'], workspaces='all')['items']}
     assert (by_id[shown(older.id)]['classification'], by_id[shown(sound.id)]['classification']) == (
@@ -645,7 +645,7 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert packet['attribution']['creator_client'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
     assert packet['citations'] == {'cited': 1, 'population': 3, 'unit': 'owned current records with at least one citation'}
     assert packet['classification'] == {
-        'complete': 0, 'incomplete': 4, 'population': 4,
+        'labeled': 0, 'unlabeled': 4, 'population': 4,
         'unit': 'current records whose text is labeled under the current classifier'}
     assert packet['labels'] == {'loose': {}, 'strict': {}, 'unscored': 4,
                                 'unit': 'records carrying the label under each cut; a record can carry several'}

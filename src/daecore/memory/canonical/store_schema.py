@@ -19,7 +19,7 @@ from daecore.evidence_identity import (
     sql_reference_check,
 )
 from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL
-from daecore.memory.canonical.name_schema import NAME_HISTORY_TABLES
+from daecore.memory.canonical.name_schema import NAME_HISTORY_INDEXES, NAME_HISTORY_TABLES
 from daecore.memory.canonical.query_projection import (
     EVENT_ACTIVITY_DDL,
     QUERY_DDL,
@@ -53,7 +53,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 31 separates retained coverage from the latest checked scan's coverage.
 # Store 32 accepts every nonempty canonical set of supported name kinds.
 # Store 33 retains readers' acknowledgments of disappeared names.
-ENCRYPTED_SCHEMA_VERSION = 33
+# Store 34 retains every physical file candidate for a name observation.
+ENCRYPTED_SCHEMA_VERSION = 34
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -488,6 +489,7 @@ CURRENT_DDL = (
 INDEX_DDL = (
     *QUERY_INDEX_DDL,
     *INVOCATION_INDEX_DDL,
+    *NAME_HISTORY_INDEXES,
     "CREATE INDEX IF NOT EXISTS idx_records_origin ON records(origin, origin_subtype)",
     "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by, id)",
     "CREATE INDEX IF NOT EXISTS idx_records_classifier_input ON records(classifier_input_digest)",

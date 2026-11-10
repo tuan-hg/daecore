@@ -44,6 +44,19 @@ def test_checkpoint_keeps_history_and_still_requires_the_new_process_check(tmp_p
                                                  history_revision=database.name_history_revision(), erasure_generation=0)
             before = database.name_histories((record_id,))
             assert before
+            named = make_record('Read `config.py`.')
+            database.commit_remember(named, make_created_event(named.id, at=named.created_at))
+            named_targets = current_targets(named, database.subject_events_for_record(named.id))
+            named_at = named.created_at.timestamp() + 1
+            observed = NameObservation('workspace', 'candidate-scan', 'previous-process', named_at, named_at + 1,
+                                       'a' * 64, True, file_paths=('/workspace/alpha/config.py', '/workspace/beta/config.py'))
+            database.commit_name_observations(
+                named_targets, {target: (observed,) for target in named_targets},
+                extracted=frozenset((target.record_id, target.assertion_id, target.key) for target in named_targets),
+                history_revision=database.name_history_revision(), erasure_generation=0,
+            )
+            files_before = database.name_file_matches((named.id,))
+            assert list(files_before.values()) == [('/workspace/alpha/config.py', '/workspace/beta/config.py')]
         CanonicalCheckpointEngine(home, master.key).create_explicit(checkpoint)
         with closing(project(home)) as database:
             database.clear_name_evidence(database.name_evidence_keys(('', '', '', ''), limit=1024),
@@ -54,6 +67,7 @@ def test_checkpoint_keeps_history_and_still_requires_the_new_process_check(tmp_p
     _restore(CanonicalCheckpointEngine(home, master.key), _config(home), checkpoint)
     with closing(project(home, mode='recovery-ro')) as database:
         assert database.name_histories((record_id,)) == before
+        assert database.name_file_matches((named.id,)) == files_before
         for rows in before.values():
             assert missing_workspaces(rows.values(), workspace_ids=('workspace',),
                                       boot_id='previous-process', recheck_after=at)

@@ -104,16 +104,18 @@ class _MemoryFactProjection:
 
 
 def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float,
-                  include: frozenset[str], dimensions: tuple[str, ...], link_read=None, clock=time.monotonic,
+                  include: frozenset[str], dimensions: tuple[str, ...], link_read=None, name_read=None, clock=time.monotonic,
                   contract: str | None = None):
     """Confirm the memory population and gather facts, or explain why it is incomplete."""
     facts: list[dict[str, Any]] = []
     projection = _MemoryFactProjection(include, dimensions, now_text)
+    if name_read is not None:
+        name_read.prepare()
     with closing(memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
                               after=None, limit=None,
                               include_body=filters.query is not None, include_citations='citations' in include,
                               include_payload=filters.links is not None,
-                              link_read=link_read, contract=contract)) as cursor, (
+                              link_read=link_read, name_read=name_read, contract=contract)) as cursor, (
             TextMatcher() if filters.query else nullcontext()
     ) as matcher:
         for batch in iter(lambda: cursor.fetchmany(500), []):
@@ -142,6 +144,8 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                 fact = projection.project(row)
                 if fact is None:
                     return facts, False, 'a memory record could not be read'
+                if name_read is not None:
+                    fact['named_files'] = name_read.files(fact['id'])
                 facts.append(fact)
             if clock() >= budget_deadline:
                 return facts, False, 'the aggregate exceeded its time budget'
@@ -400,6 +404,7 @@ class _PopulationCounter:
             snapshot.reader, self.filters, consent=snapshot.policy['consent'], now_text=self.now_text,
             budget_deadline=self.deadline, include=self.include, dimensions=self.group_by,
             link_read=snapshot.link_read(self.filters, self.selection), clock=self.clock,
+            name_read=snapshot.name_read(self.filters, grouped='named_file' in self.group_by),
             contract=snapshot.label_contract,
         )
 
@@ -425,9 +430,12 @@ class _PopulationCounter:
                 clock=self.clock, contract=snapshot.label_contract,
             )
         count.corpus = _corpus_facts(
-            snapshot.searcher, self.selection, self.filters, self.group_by, include=self.include,
+            snapshot.searcher, self.selection, self.filters,
+            () if 'named_file' in self.group_by else self.group_by, include=self.include,
             confirmed_ids=count.confirmed_ids, contract=snapshot.label_contract,
         )
+        if 'named_file' in self.group_by and count.corpus is not None:
+            count.corpus['groups'] = []
 
     def read(self):
         snapshot, count = self.snapshot, self.count
@@ -489,6 +497,8 @@ def _stats_result(snapshot, filters, selection, count, *, group_by, include, dea
         'complete': count.complete,
         'degradations': snapshot.degradations,
     }
+    if metadata := snapshot.name_metadata():
+        result.update(metadata)
     if not count.complete:
         # A partial count would be an estimate in disguise: report why the
         # aggregate stopped, and nothing it did not finish.
@@ -534,7 +544,8 @@ def fetch_stats(filters: Filters, *, sources: Sources,
     needs = Needs(corpus=filters.wants_corpus, memory=filters.wants_memory, links=filters.links is not None,
                   labels=requires_labels(filters) or bool(set(include) & {'classification', 'labels'})
                          or bool(set(group_by) & {'label', 'strict_label'}),
-                  support='links' in include, withdrawals_only=True)
+                  support='links' in include, withdrawals_only=True,
+                  names=filters.wants_memory and (filters.named_file is not None or 'named_file' in group_by))
     budget = current_read_budget()
     deadline = budget.stop
 

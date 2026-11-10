@@ -23,6 +23,7 @@ from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
 from daecore.link_contract import DEFAULT_LINK_KINDS
 from daecore.link_contract import CitationStatus as CitationStatus
 from daecore.link_contract import LinkDirection as LinkDirection
+from daecore.memory.name_state import FileNameMatch
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 from daecore.server import reply_contracts
 from daecore.server.reply_contracts import BrowseSection
@@ -45,7 +46,7 @@ LinkKind = Literal[*DEFAULT_LINK_KINDS, 'any']
 Order = Literal['newest_first', 'oldest_first']
 GroupDimension = Literal[
     'id_prefix', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
-    'contributor_action', 'source_provider', 'lifecycle', 'tier', 'origin_workspace',
+    'contributor_action', 'source_provider', 'lifecycle', 'tier', 'origin_workspace', 'named_file',
 ]
 AnnotationOperation = Literal['add', 'edit', 'withdraw', 'acknowledge']
 CorrectionOperation = Literal['replace', 'retire', 'merge']
@@ -108,6 +109,8 @@ class Filters(TypedDict, total=False):
     contains: str | None
     match: MatchMode
     links: LinksFilter
+    named_file: str
+    named_file_match: FileNameMatch
 
 
 def _without_json_quotes(choice):

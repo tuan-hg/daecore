@@ -11,6 +11,7 @@ from daecore.classifier.facets import CLASSIFIER_LABELS
 from daecore.classifier.labels import label_expressions, scored_sql, strong_facet_sql
 from daecore.link_contract import CITATION_STATUSES, DEFAULT_LINK_KINDS, LINK_DIRECTIONS
 from daecore.memory.canonical.query_projection import padded_time_sql
+from daecore.memory.name_files import NAME_MATCHES
 from daecore.memory.records.authoring import model_key, model_key_sql
 from daecore.storage.index.text_match import CompiledQuery, QueryError, QueryLimits, compile_query
 from daecore.time_utils import UTC_CALENDAR, Calendar, DateSelection, civil_date
@@ -57,7 +58,7 @@ CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', NOTE
 _FILTER_KEYS = frozenset({
     'id_prefix', 'state', 'created_by', 'contributed_by', 'source_provider',
     'recorded_from', 'recorded_to', 'label', 'strict', 'scored', 'lifecycle', 'tier', 'origin_workspace',
-    'contains', 'match', 'links',
+    'contains', 'match', 'links', 'named_file', 'named_file_match',
 })
 
 _ATTRIBUTION_KEYS = frozenset({'client', 'model'})
@@ -125,6 +126,8 @@ class Filters:
     # The compiled links filter (see compile_links): memory whose
     # citations, written links or corrections match, or with ``absent`` none.
     links: dict[str, Any] | None = None
+    named_file: str | None = None
+    named_file_match: str | None = None
     public: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -144,7 +147,7 @@ class Filters:
     @property
     def needs_confirmation(self) -> bool:
         """Whether SQL selects candidates that a reader must still confirm."""
-        return self.query is not None or self.links is not None
+        return self.query is not None or self.links is not None or self.named_file is not None
 
     @property
     def lanes(self) -> tuple[str, ...]:
@@ -173,6 +176,7 @@ class Filters:
             ('lifecycle', self.lifecycle is not None),
             ('tier', self.tier is not None),
             ('links', self.links is not None),
+            ('named_file', self.named_file is not None),
         ):
             if excludes:
                 return name
@@ -329,6 +333,12 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
         except ValueError as exc:
             raise FilterError('invalid_filter', f'links: {exc}') from exc
         public['links'] = dict(values['links'])
+    if 'named_file' in raw:
+        values['named_file'] = public['named_file'] = _text(raw['named_file'], 'named_file', limit=4096)
+    if 'named_file_match' in raw:
+        if raw['named_file_match'] not in NAME_MATCHES or 'named_file' not in values:
+            raise FilterError('invalid_filter', 'named_file_match must be clear or possible and requires named_file')
+        values['named_file_match'] = public['named_file_match'] = raw['named_file_match']
     compiled = Filters(public=public, **values)
     if not compiled.wants_memory and not compiled.wants_corpus:
         raise FilterError(

@@ -5,6 +5,7 @@ import json
 from collections import Counter
 from typing import Any
 
+from daecore.memory.name_files import NAME_MATCHES
 from daecore.memory.records.authoring import model_key
 from daecore.request_deadline import check_read_budget
 
@@ -67,6 +68,8 @@ def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[
         return [fact['tier']]
     if dimension == 'origin_workspace':
         return list(fact['workspace_ids'])
+    if dimension == 'named_file':
+        return list(fact.get('named_files', {}))
     if dimension in ('creator_client', 'creator_model'):
         creators = [item for item in contributions if item['creator']]
         if not creators:
@@ -101,6 +104,7 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
     contributor_dims = [dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS]
     plain_dims = [dimension for dimension in dimensions if dimension not in _CONTRIBUTOR_DIMENSIONS]
     buckets: Counter[tuple] = Counter()
+    name_matches: Counter[tuple] = Counter()
     for fact in facts:
         check_read_budget()
         items = contributions.get(fact['id'], [])
@@ -115,10 +119,14 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
         for contributor_value in contributor_values:
             _combine(keys, plain_values, contributor_value, plain_dims, contributor_dims, dimensions)
         buckets.update(keys)
-    overlapping = bool(contributor_dims) or bool({'label', 'strict_label', 'origin_workspace'} & set(dimensions))
+        if 'named_file' in dimensions:
+            for key in keys:
+                name_matches[key, fact['named_files'][key[dimensions.index('named_file')]]] += 1
+    overlapping = bool(contributor_dims) or bool({'label', 'strict_label', 'origin_workspace', 'named_file'} & set(dimensions))
     merged: dict[str, dict[str, Any]] = {}
     for bucket in [
-        {'key': dict(zip(dimensions, key, strict=True)), 'records': count}
+        {'key': dict(zip(dimensions, key, strict=True)), 'records': count,
+         **({'matches': {match: name_matches[key, match] for match in NAME_MATCHES}} if 'named_file' in dimensions else {})}
         for key, count in buckets.items()
     ] + (corpus['groups'] if corpus is not None else []):
         # Both lanes can carry one key; one bucket per key counts them together.

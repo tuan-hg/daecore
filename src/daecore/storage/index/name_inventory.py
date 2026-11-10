@@ -115,15 +115,25 @@ def remove_workspace_inventory(conn, workspace_id: str) -> None:
     conn.execute('DELETE FROM name_scans WHERE workspace_id=?', (workspace_id,))
 
 
-def inventory_files(conn, scan: NameScan):
-    """Read files from a completed scan in the caller's single read snapshot."""
+def _inventory_rows(conn, scan, columns):
     if not conn.in_transaction:
         raise ValueError('name inventory reads require one transaction snapshot')
     if not scan.complete or read_scan(conn, scan.workspace_id) != scan:
         raise ValueError('name inventory scan is incomplete or changed')
-    for row in conn.execute('SELECT path,signature,code_state,content_digest,tokens FROM name_files '
-                            'WHERE workspace_id=? AND scan_id=? ORDER BY path', (scan.workspace_id, scan.scan_id)):
+    return conn.execute(f'SELECT {columns} FROM name_files '
+                        'WHERE workspace_id=? AND scan_id=? ORDER BY path', (scan.workspace_id, scan.scan_id))
+
+
+def inventory_files(conn, scan: NameScan):
+    """Read files from a completed scan in the caller's single read snapshot."""
+    for row in _inventory_rows(conn, scan, 'path,signature,code_state,content_digest,tokens'):
         yield InventoryFile(*row)
+
+
+def inventory_paths(conn, scan: NameScan):
+    """Logical and physical paths only, without loading compressed code tokens."""
+    for path, signature in _inventory_rows(conn, scan, 'path,signature'):
+        yield path, json.loads(signature)[1]
 
 
 def completed_file_scan(conn, workspace_id: str) -> str | None:
@@ -236,6 +246,6 @@ class InventoryWriter:
         return read_scan(self.conn, self.workspace_id)
 
 
-__all__ = ['init_name_inventory', 'name_inventory_faults', 'encode_tokens', 'decode_tokens',
+__all__ = ['init_name_inventory', 'name_inventory_faults', 'encode_tokens', 'decode_tokens', 'inventory_paths',
            'InventoryFile', 'NameScan', 'read_scan', 'inventory_files', 'InventoryWriter', 'remove_workspace_inventory',
            'completed_file_scan', 'scanned_file_exists']

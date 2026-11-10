@@ -4,6 +4,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 from daecore.evidence_dates import ContentDate
 from daecore.link_contract import CitationStatus, LinkKind, LinkProblem, LinkSide
 from daecore.memory.citation_upkeep import CitationBacklog, CitationRepair
+from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails, NamesHealth
 from daecore.memory.read_facts import MemoryReadFacts
 from daecore.memory.records.annotations import NoteDisclosure
@@ -47,7 +48,7 @@ REQUEST_CODES = frozenset({
     # A walk that must restart without its cursor.
     'path_changed', 'scope_changed', 'generation_retired',
     # A walk's starting item that cannot be walked as asked.
-    'ambiguous_root', 'not_indexed', 'not_available',
+    'ambiguous_root', 'ambiguous_name', 'not_indexed', 'not_available',
 })
 
 
@@ -168,6 +169,8 @@ class BrowseItem(MemoryReadFacts, total=False):
     citations: int
     lifecycle: str
     tier: str
+    named_file: str
+    named_file_match: FileNameMatch
 
 
 class BrowseFullText(TypedDict):
@@ -187,6 +190,7 @@ class BrowsePacket(ToolPacket):
     totals: NotRequired[dict[str, Any]]
     next: NotRequired[str]
     notices: NotRequired[list[Notice]]
+    names_as_of: NotRequired[str]
 
 
 class StatsPacket(ToolPacket):
@@ -204,6 +208,7 @@ class StatsPacket(ToolPacket):
     links: NotRequired[dict[str, Any]]
     groups: NotRequired[dict[str, Any]]
     notices: NotRequired[list[Notice]]
+    names_as_of: NotRequired[str]
 
 
 # Bytes of the rendered browse reply, full text included; full text can be

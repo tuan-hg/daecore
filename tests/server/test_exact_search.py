@@ -59,7 +59,8 @@ def test_sparse_confirmed_links_keep_every_match_across_short_pages(exact_popula
     records = [target]
     for number in range(25):
         hit = number in (9, 23)
-        reference = target.id if hit != absent else '[evidence](missing.md)'
+        # Both candidates are mentions; only the held id resolves.
+        reference = target.id if hit != absent else '`missing.md`'
         record = make_record(f'Record {number}: {reference}.',
                              created_at=start + timedelta(seconds=number + 1))
         records.append(record)
@@ -69,7 +70,7 @@ def test_sparse_confirmed_links_keep_every_match_across_short_pages(exact_popula
     for record in records:
         project_record(searcher.conn, record, [1., 0., 0.])
     searcher.conn.commit()
-    filters = words({'links': {'kind': 'points_to', 'absent': absent}})
+    filters = words({'links': {'kind': 'mentions', 'absent': absent}})
     request = browse_request(filters, order='oldest_first')
     cursor, seen, empty = None, [], False
     for _ in range(20):
@@ -130,6 +131,46 @@ def test_a_deadline_before_the_shared_frontier_can_resume_without_losing_rows(ex
     else:
         pytest.fail('a deadline continuation did not finish')
     assert len(seen) == len(set(seen)) and set(seen) == {*(record.id for record in records), *passages}
+
+
+def test_a_native_sql_stop_after_a_match_preserves_the_prefix_and_continuation(exact_population, monkeypatch):
+    from daecore.storage.index.text_match import TextMatcher
+
+    _searcher, database, deps = exact_population
+    records = [make_record(f'anchor memory {index}') for index in range(7)]
+    commit_test_records(database, records)
+    now, reads, connections = [0.0], [], []
+    original_snapshot, original_span = database.query_snapshot, TextMatcher.first_span
+
+    @contextmanager
+    def observed(**kwargs):
+        with original_snapshot(**kwargs) as reader:
+            connections.append(reader._connection())
+            yield reader
+
+    def expensive_span(matcher, query, body):
+        reads.append(body)
+        if len(reads) == 2:
+            # Real SQLite work, stopped by the installed progress handler
+            # after one result was confirmed. The matcher itself stays real.
+            now[0] = 28.0
+            connections[-1].execute('WITH RECURSIVE work(n) AS (VALUES(1) UNION ALL '
+                                    'SELECT n+1 FROM work WHERE n<1000000) SELECT sum(n) FROM work').fetchone()
+            pytest.fail('the native SQL progress handler did not interrupt')
+        return original_span(matcher, query, body)
+
+    monkeypatch.setattr(database, 'query_snapshot', observed)
+    monkeypatch.setattr(TextMatcher, 'first_span', expensive_span)
+    request = browse_request(words({'contains': 'anchor', 'id_prefix': ['mem_']}))
+    with read_budget(clock=lambda: now[0]):
+        first = read_exact_page(request, **deps)
+    assert first.work.budget_exhausted and len(first.matches) == 1
+    cursor = continuation_for(first.prefix())
+    assert cursor
+    second = read_exact_page(request, **deps, cursor=cursor)
+    seen = [match.id for page in (first, second) for match in page.matches]
+    assert len(seen) == len(set(seen)) and set(seen) == {record.id for record in records}
+    assert continuation_for(second.prefix()) is None
 
 
 @pytest.mark.parametrize('direction', ['oldest_first', 'newest_first'])

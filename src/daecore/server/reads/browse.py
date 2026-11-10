@@ -84,6 +84,8 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
             if not facts.current:
                 item.update(invalid_at=shown_time(facts.invalid_at, 'instant', calendar),
                             replaced_by=((facts.memory_facts or {}).get('correction') or {}).get('replaced_by'))
+        if facts.named_file is not None:
+            item.update(named_file=facts.named_file, named_file_match=facts.named_file_match)
         items.append(show_note_times(item, calendar))
     page: BrowseReadPage = {
         'items': items, 'full_text': [{'id': match.id, 'content': match.body} for match in prefix.matches],
@@ -92,6 +94,9 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
     }
     if prefix.totals is not None:
         page['totals'] = dict(prefix.totals)
+    if prefix.name_metadata is not None:
+        page.update(prefix.name_metadata)
     if not items:
-        page['next'] = _empty_next(prefix.request.population, cursor=page['cursor'], degraded=bool(prefix.degradations))
+        page['next'] = _empty_next(prefix.request.population, cursor=page['cursor'],
+                                  degraded=bool(prefix.degradations) or bool((prefix.name_metadata or {}).get('names_unchecked')))
     return page

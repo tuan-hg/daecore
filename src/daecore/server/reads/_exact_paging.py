@@ -46,6 +46,7 @@ class _MemorySource:
             names=current_name_support(snapshot.reader, snapshot.searcher.conn if snapshot.searcher is not None else None),
             admit=lambda record: record_is_consented(record, snapshot.policy['consent']))
         self.link_read = snapshot.link_read(request.population, selection)
+        self.name_read = snapshot.name_read(request.population)
 
     def fetch(self, after, size):
         snapshot = self.snapshot
@@ -53,7 +54,7 @@ class _MemorySource:
             snapshot.reader, self.request.population, consent=snapshot.policy['consent'],
             now_text=self.now_text, order=self.request.order,
             after=(after.sort_at, after.id) if after else None, limit=size,
-            link_read=self.link_read, contract=snapshot.label_contract,
+            link_read=self.link_read, name_read=self.name_read, contract=snapshot.label_contract,
         ).fetchall()
 
     def project(self, rows):
@@ -69,7 +70,7 @@ class _MemorySource:
                     row, reader=snapshot.reader, creators=creators, contract=snapshot.contract,
                     labels_readable=snapshot.labels_readable, now_text=self.now_text,
                     matcher=self.matcher, query=self.request.population.query, memory_read=self.memory_read,
-                    link_read=self.link_read,
+                    link_read=self.link_read, name_read=self.name_read,
                 )
 
 
@@ -201,10 +202,12 @@ class _PageRead:
             raise PageError('cursor_stale', 'data or access changed; restart without a cursor')
         self.now_text = self.decoded['now'] if self.decoded else read_instant()
         matcher = stack.enter_context(TextMatcher()) if self.query else None
-        self._open_lanes(snapshot, matcher)
+        connections = (snapshot.reader._connection() if snapshot.reader else None,
+                       snapshot.searcher.conn if snapshot.searcher else None)
+        with sql_read_budget(connections):
+            self._open_lanes(snapshot, matcher)
         try:
-            with sql_read_budget((snapshot.reader._connection() if snapshot.reader else None,
-                                  snapshot.searcher.conn if snapshot.searcher else None)):
+            with sql_read_budget(connections):
                 for index, lane in enumerate(self.lanes):
                     allowance = self.remaining // (len(self.lanes) - index) if self.confirming else self.positions
                     self._scan_lane(lane, allowance)
@@ -252,7 +255,7 @@ class _PageRead:
             tuple(entry.position for entry in shown),
             tuple(entry for entry in shown if isinstance(entry, Omission)),
             tuple(snapshot.degradations), work,
-            Continuation(self.binding, snapshot.state, 'browse', self.now_text, resume), totals,
+            Continuation(self.binding, snapshot.state, 'browse', self.now_text, resume), totals, snapshot.name_metadata(),
         )
 
 
@@ -272,7 +275,7 @@ def read_exact_page(request: ExactRequest, *, sources: Sources,
     read = _PageRead(request, sources.selection, cursor, limits, calendar)
     filters = request.population
     needs = Needs(memory=filters.wants_memory, corpus=filters.wants_corpus, links=filters.links is not None,
-                  labels=requires_labels(filters), support=True)
+                  labels=requires_labels(filters), support=True, names=filters.named_file is not None)
     def scan(snapshot, stack):
         read.scan(snapshot, stack)
         totals = None

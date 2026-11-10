@@ -205,7 +205,7 @@ def _compile(connection, raw):
     blank = words is None or (isinstance(words, str) and not words.strip())
     if not set(raw) - {'strict', 'match', 'id_prefix'} - ({'contains'} if blank else set()):
         raise ForgetError('filter needs a memory predicate; use state: all or --all for an unrestricted selection')
-    unsupported = set(raw) & {'links', 'source_provider'}
+    unsupported = set(raw) & {'links', 'source_provider', 'named_file', 'named_file_match'}
     if unsupported:
         raise ForgetError('forget does not support these filters: ' + ', '.join(sorted(unsupported)))
     if 'id_prefix' in raw and raw['id_prefix'] != ['mem_']:

@@ -153,69 +153,65 @@ them in `names`; inspect with include ["names"] again.
 Description:
 
 ```text
-List saved memory and document passages that exactly match words, author,
-date, origin, lifecycle or links, 20 per page in date order, with ids,
-`memory_revision` tokens and, on request, exact totals. No relevance ranking.
+List saved memory and document passages that exactly match filters,
+20 per page in date order. Use for exhaustive lists, authorship or history.
+Use recall for relevant answers, fetch_stats for counts, and inspect for
+one item in full.
 
-Use for questions about all, which, when, who or how something changed:
-every record naming an identifier, what a host or model recorded on a day,
-a topic's history, or when `recall` misses exact terms or returns a full 20.
-Not for the best few answers (`recall`), counts alone (`fetch_stats`,
-same filters) or one record in full (`inspect`).
+Arguments: filters defaults to none and accepts only the keys below.
+workspaces defaults to current; use all or enabled workspace names to
+select document and named-file evidence. Memory itself comes from every
+workspace. order is newest_first (default) or oldest_first by recorded_at;
+equal times sort by id and undated passages come last. include accepts
+record_facts (citation count, lifecycle, tier), full_text (whole bodies;
+fewer items per page), and totals (exact counts or why unavailable).
+cursor continues a page with the same filters, order and workspaces;
+include may change. Omit cursor to start.
 
-Effective use: for every record holding given words or an identifier,
-filter with `contains`, request `totals` first, and follow `cursor` until
-none returns; past about 60, narrow by date or workspace first.
-Other wording needs another search. For how a decision changed, use order
-`oldest_first` with filters {"contains": "retry limit", "state": "all"};
-retired items show `state: "retired"`, `retired_at` and `replaced_by`. For
-one author's work use `created_by`; for gone citations, `links`
-{"kind": "cites", "status": "gone"}; for memory citing nothing, `links`
-{"kind": "cites", "absent": true}. Read a `shortened` preview with
-`inspect` or `full_text`.
+Filters: id_prefix selects mem_, imp_, corp_; state is current (default),
+retired or all. created_by accepts client and/or model; null matches unknown
+attribution. contributed_by also takes action and from/to dates, all
+matching one retained event, or one current note for annotated. Actions:
+created, reaffirmed, readopted, reinforced, annotated, corrected, reverted,
+cited. source_provider names an imported provider. origin_workspace names
+memory attribution or corpus membership. lifecycle (active, dormant) and
+tier (short, long) apply to owned memory; dormant means outside the working
+set, not wrong or erased.
 
-Arguments: `filters` (default none): a closed object of the keys below.
-Without filters it lists current memory and the selected workspaces'
-passages.
-`workspaces` (default `current`): `current`, `all` or enabled workspace
-names, for documents; memory comes from every workspace. `order` (default
-`newest_first`, or `oldest_first`): by `recorded_at`, undated passages
-last. `include` (default none): `record_facts` (citation count, lifecycle,
-tier), `full_text` (whole bodies; fewer items per page) and `totals`.
-`cursor` (default none): the previous page's, with the same filters,
-workspaces and order; `include` may change.
+contains matches the body's words, ignoring case, accents and punctuation:
+up to 2,000 characters and 32 distinct words. An identifier containing _,
+., / or - matches only as a whole. match is all (default), any or phrase;
+blank contains adds no restriction. recorded_from/to are inclusive local
+days: memory save time, imported text's write time or document date;
+undated passages fall outside. links is memory-only: kind (cites,
+points_to, mentions, replaces, any), direction (out by default, in or both),
+status for outgoing cites (current, changed, gone, moved, pending,
+unresolved), or absent:true to find records without that relationship.
 
-Filter keys, detailed in the argument: `contains`, the
-words a record's own text holds, with `match` `all` (default), `any` or
-`phrase`; `state` `current` (default), `retired` or `all`; `created_by` and
-`contributed_by` by `client` or `model`, where null matches unknown;
-`source_provider`; `recorded_from` and `recorded_to`, inclusive local days;
-`lifecycle` (`active` or `dormant`) and `tier` (`short` or `long`);
-`origin_workspace`; `links` by `type`, `direction`, `status`, `moved` or
-`absent`; `id_prefix`.
+named_file is a path or filename in the selected workspaces, including code
+files; a name is not a link. Bare names in memory apply only to its own
+workspace; unscoped memory needs a path. Results include clear and possible
+matches. With named_file, named_file_match selects clear or possible.
 
-Reading the reply: items carry a short `id`, `memory_revision` for edits,
-a content preview and `recorded_at` with its `time_basis`: memory
-save time, imported text's write time, document date, or first indexed,
-which sorts last and falls outside date filters. Passages name
-`source_path` and `section_path`; owned memory names `created_by`, imports
-their `source_provider`. Short bodies may arrive whole; `more` names
-`record_facts` and `full_text`; a full body too large for a page is
-`shortened` with `original_chars`. `correction` separates recorded
-decisions from the current replacement; `support` gives citation problems
-with repair handles; `annotations` gives a memory's notes as in recall.
-Workspaces name origins, not where items apply.
-A `cursor` means more may remain, even after a short or empty page. No
-cursor ends the scan; its notices name what it could not read, and nothing
-outside the selection was searched.
+Replies: items carry id, memory_revision for edits, content, recorded_at
+and time_basis. Passages name source_path and section_path; owned memories
+name created_by, imports source_provider. Retired items show state:retired,
+retired_at and replaced_by. correction shows recorded decisions separately
+from the current replacement; support offers citation repair handles;
+annotations holds notes. inspect or full_text opens shortened text;
+oversized bodies show original_chars.
+File matches show named_file and named_file_match; use the memory's context
+to judge possible matches. names_as_of is the oldest finished scan used;
+a notice counts unchecked memories, whose missing matches remain unknown.
 
-Refusals: invalid keys, values, order or sections (`invalid_arguments`),
-broken filter rules (`invalid_filter`) or repeated sections
-(`invalid_request`): fix what the message names. A mismatched or stale
-cursor (`invalid_cursor`, `cursor_stale`): restart without it. First-page
-data conflicts retry within the original deadline and confirmation limit;
-access changes refuse. A retired reader (`retrieval_changed`): retry
-shortly. Empty listings' `next` suggests filter changes.
+A `cursor` means more may remain, even after a short or empty page.
+No cursor ends the scan; its notices name what it could not read, and
+nothing outside the selection was searched. Request totals before a long
+listing. Refusals name invalid arguments/filters/sections to fix.
+ambiguous_name needs a longer path or one workspace. names_unavailable needs
+a finished background scan, usually a few minutes after startup. Restart
+without a stale or mismatched cursor. Unavailable data is disclosed; an empty
+page with notices is not proof of absence.
 ```
 
 <details>
@@ -231,7 +227,7 @@ shortly. Empty listings' `next` suggests filter changes.
     },
     "filters": {
       "additionalProperties": false,
-      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event, or for `annotated` one current note by its last writer and write time. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `kind` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, including moved and pending; `absent: true` lists memory without such a link.",
+      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event, or for `annotated` one current note by its last writer and write time. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `kind` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, including moved and pending; `absent: true` lists memory without such a link. `named_file`: a file path or filename in the selected workspaces; matches may be clear or possible. With it, `named_file_match` selects `clear` or `possible`.",
       "properties": {
         "contains": {
           "type": "string"
@@ -368,6 +364,16 @@ shortly. Empty listings' `next` suggests filter changes.
             "all",
             "any",
             "phrase"
+          ],
+          "type": "string"
+        },
+        "named_file": {
+          "type": "string"
+        },
+        "named_file_match": {
+          "enum": [
+            "clear",
+            "possible"
           ],
           "type": "string"
         },
@@ -794,58 +800,63 @@ Description:
 
 ```text
 Count matching memory and document passages exactly, optionally grouped
-by up to two dimensions such as author, model, provider, lifecycle,
-tier or workspace: how many records hold given words, how many memories a
-model wrote, how records split.
+by up to two dimensions. Use for how many, who recorded it, or how records
+split; use browse with the same filters to list them. For relevant answers
+use recall instead.
 
-Use when a question needs exact numbers rather than the best matches, or
-to size a population before listing it. Not for relevance (`recall`) or
-the items themselves (`browse`, which takes the same filters); counts say
-nothing about one query's relevance.
+Arguments: filters defaults to none and takes the same closed keys as
+browse. state defaults to current; retired revisions require retired or
+all. workspaces defaults to current, or use all/enabled workspace names
+for document and named-file evidence; memory comes from every workspace.
+group_by defaults to none and accepts up to two distinct dimensions:
+id_prefix, creator_client, creator_model, contributor_client,
+contributor_model, contributor_action, source_provider, lifecycle, tier,
+origin_workspace, named_file. include defaults to none; choose attribution,
+citations, links or snapshot. cursor continues a group page with every
+other argument unchanged; omit it to start.
 
-Effective use: count before an exhaustive browse to learn its size; group
-by creator_model or contributor_client to see who wrote what; request
-`links` to size citation upkeep; pass the same filters to `browse` to list
-the records behind a count.
+Filters include id_prefix (mem_, imp_, corp_), created_by and contributed_by
+(client/model, null for unknown; contributions also take action and from/to
+dates), source_provider, origin_workspace, lifecycle (active/dormant),
+tier (short/long), contains, match, recorded_from/to, links, named_file and
+named_file_match. contains matches body words case/accent/punctuation
+insensitively; identifiers containing _, ., / or - match only whole.
+match is all (default), any or phrase. Date bounds are inclusive local days
+by memory save time, imported text's write time or document date; undated
+passages fall outside. links selects memory by kind, direction, outgoing
+citation status or absence. named_file is a path or filename; with it,
+named_file_match selects clear or possible matches.
 
-Arguments: `filters` (default none): the closed filter object `browse`
-takes, where `state` defaults to `current`, so retired revisions count
-only under `retired` or `all`. `workspaces` (default `current`): whose
-project documents count: `current`, `all` or a list of enabled workspace
-names; memory counts from every workspace. `group_by` (default none): at
-most two distinct dimensions from id_prefix, creator_client,
-creator_model, contributor_client, contributor_model, contributor_action,
-source_provider, lifecycle, tier and
-origin_workspace. `include` (default none): extra reports, any of
-attribution, citations, links and snapshot.
-Filters mean what they mean in `browse`: `contains` matches words in a
-record's own text, ignoring case, accents and punctuation, and a word
-with `_`, `.`, `/` or `-` only as that whole identifier, with `match`
-`all`, `any` or `phrase`; `recorded_from` and `recorded_to` are
-inclusive local days by save time for memory, source write time for
-imports and document date for passages, undated passages outside.
+Reading the reply: totals counts records by id prefix. Each group bucket
+counts records once; overlapping dimensions may sum above the total.
+Contributor dimensions refer to the same event or note. Unknown attribution
+is null; inapplicable means the record kind cannot carry that fact. Model
+names ignore case/separators; the most frequent spelling is shown.
+Named-file buckets count memory only and separate clear from possible
+matches. Use a bucket's path with named_file_match in browse to list either
+set. A possible match needs investigation, not a guessed destination.
+Files with no matching memory form no bucket. names_as_of gives the oldest
+finished scan used; a notice counts unchecked memories rather than calling
+their names absent.
 
-Reading the reply: `totals` by id prefix and any `groups`; `population`
-lanes appear only when filters leave out a requested lane. Counts are
-exact for the read snapshot: an aggregate that could not finish reports
-`complete: false` with its `reason`, never an estimate. Unknown counts and
-null buckets stay distinct from zero; `inapplicable` means that kind of
-record cannot carry the value. Overlapping contributions need not
-sum to the totals. Groups are largest first, at most 100 per page;
-`cursor` continues them with every other argument unchanged. A change
-between pages retires the cursor. `more` names reports not included;
-an oversized optional report is omitted with a notice.
+Reports state their population. attribution separates known, unknown and
+inapplicable creators; a generic host-agent fallback is unknown without an
+explicit retained author. citations counts current owned bodies with a
+citation. links counts citation conditions and written references, including
+outside references; pending means no cached judgment yet. snapshot names
+the memory/index revisions read. more names available optional reports.
 
-Refusals: an unknown dimension or report fails argument validation
-(`invalid_arguments`), which names the accepted values. A repeated
-dimension (`invalid_group`) or more than two (`group_cardinality`): fix
-`group_by`; a repeated report
-(`invalid_request`) or a broken filter rule (`invalid_filter`): fix what
-the message names. Reads share the request deadline and reserve time for
-the reply; there is no separate count timer or record cap. Data conflicts
-retry within that deadline; if `snapshot_changed` or `retrieval_changed` remains,
-retry. Read-only: no
-lifecycle credit.
+Counts are exact for the reported population and snapshot. complete:false
+means the aggregate could not finish and returns no partial total. A large
+report may be omitted with a notice. Group pages hold at most 100 buckets,
+largest first, and a cursor reaches every remaining bucket. A change between
+pages makes that cursor stale. No cursor means the group listing is complete.
+
+Refusals name invalid arguments, filters or groups to fix. ambiguous_name
+needs a longer file path or one workspace; names_unavailable needs a finished
+background scan. Restart stale/mismatched cursors without the cursor.
+Changing data retries within the original deadline; if snapshot_changed or
+retrieval_changed remains, retry. Other notices state unavailable evidence.
 ```
 
 <details>
@@ -1001,6 +1012,16 @@ lifecycle credit.
           ],
           "type": "string"
         },
+        "named_file": {
+          "type": "string"
+        },
+        "named_file_match": {
+          "enum": [
+            "clear",
+            "possible"
+          ],
+          "type": "string"
+        },
         "origin_workspace": {
           "type": "string"
         },
@@ -1032,7 +1053,7 @@ lifecycle credit.
       "type": "object"
     },
     "group_by": {
-      "description": "At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, lifecycle, tier, origin_workspace. Contributor dimensions keep same-event or same-note correlation and can overlap, so their buckets need not sum to the total. Unknown attribution is an explicit null bucket; a value a record kind cannot carry is `inapplicable`.",
+      "description": "At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, lifecycle, tier, origin_workspace, named_file. File buckets separate clear and possible memory matches. Contributor dimensions keep same-event or same-note correlation and can overlap, so their buckets need not sum to the total. Unknown attribution is an explicit null bucket; a value a record kind cannot carry is `inapplicable`.",
       "items": {
         "enum": [
           "id_prefix",
@@ -1044,7 +1065,8 @@ lifecycle credit.
           "source_provider",
           "lifecycle",
           "tier",
-          "origin_workspace"
+          "origin_workspace",
+          "named_file"
         ],
         "type": "string"
       },

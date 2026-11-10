@@ -37,6 +37,16 @@ def _browse_excess(packet: dict, view: ReplyView | None) -> int:
     return len(reply_body({**packet, 'duration_ms': 0}, view, automatic=False).encode('utf-8')) + 32 - limits.BROWSE_BUDGET_BYTES
 
 
+def _name_metadata(packet, source):
+    """Publish the same freshness and counted uncertainty on both exact tools."""
+    if source.get('names_as_of') is not None:
+        packet['names_as_of'] = source['names_as_of']
+    if count := source.get('names_unchecked'):
+        notices = [notice for notice in packet.get('notices', ()) if notice['code'] != 'names_unchecked']
+        packet['notices'] = [*notices, tool_notice('names_unchecked', count=count)]
+        packet['outcome'] = 'degraded'
+
+
 def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
                   retryable: bool = False) -> BrowsePacket:
     page = dict(page or {})
@@ -60,6 +70,7 @@ def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = N
         packet['next'] = page['next']
     if page.get('degradations'):
         packet['notices'] = tool_notices(page['degradations'])
+    _name_metadata(packet, page)
     return packet
 
 
@@ -127,6 +138,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
             packet[key] = result[key]
     if result.get('degradations'):
         packet['notices'] = tool_notices(result['degradations'])
+    _name_metadata(packet, result)
     omitted = []
     optional = ('attribution', 'classification', 'citations', 'labels', 'links', 'snapshot')
     while not _metadata_packet_fits(packet, 16_000, view):

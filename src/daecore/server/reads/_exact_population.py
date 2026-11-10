@@ -70,7 +70,7 @@ def _fts_query(query: CompiledQuery) -> str:
 
 
 def memory_match(row, *, reader, creators, contract, labels_readable, now_text, matcher, query, memory_read,
-                 link_read=None):
+                 link_read=None, name_read=None):
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.records.origin_rights import mirrored_header_length
     from daecore.memory.records.schema import revision_is_current
@@ -89,6 +89,8 @@ def memory_match(row, *, reader, creators, contract, labels_readable, now_text, 
     if query is not None and span is None:
         return None
     if link_read is not None and not link_read.matches(record):
+        return None
+    if name_read is not None and not name_read.matches(record.id):
         return None
     owned = str(row['origin']) == 'authored'
     roles = evidence_roles({'facet_posteriors': json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None,
@@ -112,6 +114,8 @@ def memory_match(row, *, reader, creators, contract, labels_readable, now_text, 
         invalid_at=format_time(record.invalid_at) if record.invalid_at else None,
         memory_revision=observation.memory_revision,
         memory_facts=memory_read.facts(observation),
+        named_file=next(iter(name_read.files(record.id)), None) if name_read else None,
+        named_file_match=next(iter(name_read.files(record.id).values()), None) if name_read else None,
     )
     return ExactMatch(position.id, position, body, span, facts)
 
@@ -193,13 +197,19 @@ def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
 
 def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order: str,
                  after: tuple[str, str] | None, limit: int | None, include_payload: bool = False,
-                 include_body: bool = False, include_citations: bool = True, link_read=None, contract: str | None = None):
+                 include_body: bool = False, include_citations: bool = True, link_read=None, name_read=None,
+                 contract: str | None = None):
     if filters.links is not None and link_read is None:
         raise ValueError('a links filter requires the paired index and canonical snapshot')
     conn = link_read.conn if link_read is not None else reader._connection()
     database = 'canonical_memory' if link_read is not None else 'main'
     predicate, params = _memory_predicate(filters, consent=consent, now_text=now_text,
                                           database=database, contract=contract)
+    if filters.named_file is not None:
+        if name_read is None:
+            raise ValueError('a named-file filter requires its canonical presence read')
+        predicate += ' AND r.id IN (SELECT value FROM json_each(?))'
+        params.append(json.dumps(name_read.matching_ids()))
     direction = 'DESC' if order == 'newest_first' else 'ASC'
     if after is not None:
         comparison = '<' if direction == 'DESC' else '>'

@@ -9,10 +9,14 @@ import pytest
 
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.memory.records.authorship import MemoryAuthor
+from daecore.operations.contract import Initiator
+from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+from daecore.operations.runtime import operation_scope
 from daecore.retrieval.name_history import reconcile_name_history
 from daecore.retrieval.name_scan import scan_workspace
 from daecore.server.lifecycle import get_context
 from daecore.storage.index.connections import open_db
+from daecore.storage.index.name_inventory import InventoryWriter, read_scan
 from daecore.workspace.registry import load_registry
 from tests._authority_fixtures import write_authority
 from tests._helpers.evidence_ids import shown
@@ -22,6 +26,20 @@ from tests.server._link_fixture import OTHER, TEXTS, WS
 from tests.server._link_fixture import served as served
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority', 'generation_publication_authority')
+
+
+def _finish_scans(served):
+    registry = load_registry()
+    roots = {entry.workspace_id: Path(entry.root_path) for entry in registry.workspaces}
+    capture = served.store.capture_name_targets()
+    authority = load_authority('ordinary')
+    with closing(open_db(served.base)) as conn:
+        scans = [scan_workspace(conn, root=roots[entry.workspace_id], workspace_id=entry.workspace_id,
+                                policy_hash=resolve_workspace_policy(authority, entry.workspace_id).policy_hash,
+                                boot_id='finished-name-fixture') for entry in registry.workspaces]
+    assert all(scan.complete for scan in scans)
+    assert reconcile_name_history(served.store, get_context().config(), scans,
+                                  registry=registry, boot_id='finished-name-fixture', capture=capture) > 0
 
 
 @pytest.fixture
@@ -43,15 +61,7 @@ def named_files(served):
     )
     ids = {name: served.store.remember(text, author=MemoryAuthor(workspace_id=workspace)).record.id
            for name, text, workspace in texts}
-    capture = served.store.capture_name_targets()
-    authority = load_authority('ordinary')
-    with closing(open_db(served.base)) as conn:
-        scans = [scan_workspace(conn, root=roots[entry.workspace_id], workspace_id=entry.workspace_id,
-                                policy_hash=resolve_workspace_policy(authority, entry.workspace_id).policy_hash,
-                                boot_id='finished-name-fixture') for entry in registry.workspaces]
-    assert all(scan.complete for scan in scans)
-    assert reconcile_name_history(served.store, get_context().config(), scans,
-                                  registry=registry, boot_id='finished-name-fixture', capture=capture) > 0
+    _finish_scans(served)
     histories = served.store.name_histories(tuple(ids.values()))
     # Prove the alias fixture actually observed one physical file; the search
     # expectations below come from the written samples, not from these rows.
@@ -71,6 +81,8 @@ def test_each_spelling_finds_the_same_file_without_other_workspaces_bare_names(s
         shown(named_files[name]) for name in ('qualified', 'alias', 'bare')
     }
     assert packet.get('names_as_of') is not None
+    assert {item['named_file_match'] for item in packet['items']} == {'clear'}
+    assert all(item['named_file'].endswith('/src/worker.py') for item in packet['items'])
 
 
 def test_a_bare_document_name_is_searchable_even_when_it_forms_no_link(served, named_files):
@@ -85,3 +97,87 @@ def test_an_ambiguous_name_reports_the_files_instead_of_combining_them(served, n
     packet = rendered(result)
     assert result.is_error
     assert packet['error']['code'] == 'ambiguous_name', packet
+
+
+def test_an_alias_cannot_silently_select_a_colliding_physical_suffix(served, named_files):
+    root = Path(load_registry().get(WS).root_path)
+    target = root / 'vendor/alias/worker.py'
+    target.parent.mkdir(parents=True)
+    target.write_text('vendor = True\n', encoding='utf-8')
+    served.store.remember('Vendor code lives in `vendor/alias/worker.py`.', author=MemoryAuthor(workspace_id=WS))
+    _finish_scans(served)
+    for tool in (served.browse, served.stats):
+        result = tool(filters={'named_file': 'alias/worker.py'}, workspaces=['test'])
+        packet = rendered(result)
+        assert result.is_error and packet['error']['code'] == 'ambiguous_name', packet
+
+
+def test_grouped_clear_and_possible_counts_have_exact_browse_memberships(served, named_files):
+    root = Path(load_registry().get(WS).root_path)
+    (root / 'extra').mkdir()
+    (root / 'extra/worker.py').write_text('other = True\n', encoding='utf-8')
+    _finish_scans(served)
+    filters = {'named_file': 'src/worker.py'}
+    result = served.stats(filters=filters, group_by=['named_file'], workspaces=['test'])
+    packet = rendered(result)
+    assert not result.is_error, packet
+    assert packet['totals']['records'] == 3
+    bucket, = packet['groups']['buckets']
+    assert bucket['records'] == 3 and bucket['matches'] == {'clear': 2, 'possible': 1}
+    assert packet.get('names_as_of') is not None
+    expected = {'clear': {shown(named_files['qualified']), shown(named_files['alias'])},
+                'possible': {shown(named_files['bare'])}}
+    for match, ids in expected.items():
+        selected = {'named_file': bucket['key']['named_file'], 'named_file_match': match}
+        listing = rendered(served.browse(filters=selected, workspaces=['test'], include=['totals']))
+        counted = rendered(served.stats(filters=selected, workspaces=['test']))
+        assert {item['id'] for item in listing['items']} == ids
+        assert listing['totals']['records'] == counted['totals']['records'] == bucket['matches'][match]
+        assert {item['named_file_match'] for item in listing['items']} == {match}
+
+
+def test_new_memories_are_counted_as_unchecked_without_claiming_absence(served, named_files):
+    fresh = served.store.remember('A fresh assertion names `src/worker.py`.', author=MemoryAuthor(workspace_id=WS)).record
+    for tool in (served.browse, served.stats):
+        result = tool(filters={'named_file': 'src/worker.py'}, workspaces=['test'])
+        packet = rendered(result)
+        assert not result.is_error, packet
+        notice, = [notice for notice in packet['notices'] if notice['code'] == 'names_unchecked']
+        assert notice['count'] == 1
+        if tool is served.browse:
+            assert shown(fresh.id) not in {item['id'] for item in packet['items']}
+
+
+def test_physical_names_remain_readable_while_alias_resolution_waits_for_a_scan(served, named_files):
+    with closing(open_db(served.base)) as conn:
+        scan = read_scan(conn, WS)
+        InventoryWriter(conn, WS, started_at=scan.finished_at + 1, boot_id='running',
+                        policy_hash=scan.policy_hash, root_identity=scan.root_identity)
+    physical = served.browse(filters={'named_file': 'src/worker.py'}, workspaces=['test'])
+    assert not physical.is_error and len(rendered(physical)['items']) == 3
+    alias = served.browse(filters={'named_file': 'alias/worker.py'}, workspaces=['test'])
+    assert alias.is_error and rendered(alias)['error']['code'] == 'names_unavailable'
+
+
+@pytest.mark.parametrize('changed_workspace', [WS, OTHER])
+def test_cursor_binds_each_observation_batch_in_its_selected_workspaces(served, named_files, changed_workspace):
+    for index in range(23):
+        served.store.remember(f'File `src/worker.py` needs review number {index}.', author=MemoryAuthor(workspace_id=WS))
+    _finish_scans(served)
+    arguments = {'filters': {'named_file': 'src/worker.py'}, 'workspaces': ['test']}
+    first = rendered(served.browse(**arguments))
+    assert first.get('cursor') and len(first['items']) == 20
+    database = served.store.database
+    revisions = database.record_revision(), database.query_revision()
+    keys = [key for key in database.name_evidence_keys(('', '', '', ''), limit=1000) if key[3] == changed_workspace]
+    assert keys
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+        assert database.clear_name_evidence(keys, erasure_generation=database.erasure_generation_floor(),
+                                            history_revision=database.name_history_revision()) > 0
+    assert (database.record_revision(), database.query_revision()) == revisions
+    second = served.browse(**arguments, cursor=first['cursor'])
+    if changed_workspace == WS:
+        assert second.is_error and rendered(second)['error']['code'] == 'cursor_stale'
+    else:
+        assert not second.is_error, rendered(second)
+        assert not ({item['id'] for item in first['items']} & {item['id'] for item in rendered(second)['items']})

@@ -67,6 +67,9 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=
         from daecore.workspace.scope import unresolved_notice
 
         message = unresolved_notice(reason, display_name, _enabled_workspace_names())
+    elif code == 'names_unchecked' and count is not None:
+        message = (f'{count} visible memory record(s) have file names not yet checked in the selected workspaces. '
+                   'Their missing matches are unknown; retry after a completed name scan.')
     elif code == 'recall_limit_reached':
         from daecore.retrieval.prefix_selection import MAX_SELECTED
 

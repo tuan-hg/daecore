@@ -102,26 +102,25 @@ class RecordReads:
             records.append(record)
         return records
 
-    def iter_record_batches(self, *, batch_size: int = 256):
-        """Read bounded keyset pages without pinning a cursor during inference."""
+    def iter_record_batches(self, *, batch_size: int = 256, consent=None, current_only=False):
+        """Read bounded keyset pages, applying supplied access before decoding bodies."""
         if batch_size < 1:
             raise ValueError("record batch size must be positive")
+        relation, payload = 'records r', 'r.payload'
+        predicate, parameters = 'r.id NOT IN (SELECT record_id FROM record_holds)', []
+        if consent is not None:
+            from daecore.memory.policy import canonical_selection_sql
+
+            relation, payload = 'record_queries r JOIN records rec ON rec.id=r.id', 'rec.payload'
+            predicate, parameters = canonical_selection_sql(consent, current=current_only)
         last_id: str | None = None
         while True:
-            if last_id is None:
-                rows = self._connection().execute(
-                    "SELECT id, payload FROM records "
-                    "WHERE id NOT IN (SELECT record_id FROM record_holds) "
-                    "ORDER BY id LIMIT ?",
-                    (batch_size,),
-                ).fetchall()
-            else:
-                rows = self._connection().execute(
-                    "SELECT id, payload FROM records WHERE id > ? "
-                    "AND id NOT IN (SELECT record_id FROM record_holds) "
-                    "ORDER BY id LIMIT ?",
-                    (last_id, batch_size),
-                ).fetchall()
+            seek = '' if last_id is None else ' AND r.id>?'
+            values = [*parameters, *(() if last_id is None else (last_id,)), batch_size]
+            rows = self._connection().execute(
+                f'SELECT r.id,{payload} AS payload FROM {relation} WHERE {predicate}{seek} ORDER BY r.id LIMIT ?',
+                values,
+            ).fetchall()
             if not rows:
                 break
             last_id = str(rows[-1]["id"])
@@ -341,8 +340,8 @@ class RecordReads:
     def name_targets(self, *, cancelled=None):
         return tuple(_name_history.read_targets(self._connection(), cancelled=cancelled))
 
-    def name_assertion_targets(self, record_ids):
-        return _name_history.assertion_targets(self._connection(), record_ids)
+    def name_assertion_targets(self, record_ids, *, assertion_ids=None):
+        return _name_history.assertion_targets(self._connection(), record_ids, assertion_ids=assertion_ids)
 
     def name_histories(self, record_ids):
         return _name_history.histories(self._connection(), record_ids)
@@ -355,6 +354,19 @@ class RecordReads:
 
     def name_history_revision(self):
         return _name_history.revision(self._connection())
+
+    def name_observation_markers(self, workspace_ids):
+        return _name_history.observation_markers(self._connection(), workspace_ids)
+
+    def name_file_matches(self, record_ids, *, workspace_ids=None, assertion_ids=None):
+        return _name_history.read_file_matches(self._connection(), record_ids, workspace_ids=workspace_ids,
+                                               assertion_ids=assertion_ids)
+
+    def name_file_observations(self, record_ids, workspace_ids, *, assertion_ids=None):
+        return _name_history.file_observations(self._connection(), record_ids, workspace_ids, assertion_ids=assertion_ids)
+
+    def name_file_counts(self, record_ids):
+        return _name_history.file_counts(self._connection(), record_ids)
 
     def name_reviews(self, record_ids):
         return _name_history.reviews(self._connection(), record_ids)

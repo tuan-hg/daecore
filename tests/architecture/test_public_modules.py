@@ -211,6 +211,7 @@ PUBLIC_MODULES = {
         'daecore.memory.exclusion_recovery',
         'daecore.memory.filtering',
         'daecore.memory.name_state',
+        'daecore.memory.name_files',
         'daecore.memory.name_support',
         'daecore.memory.forget',
         'daecore.memory.index_projection',

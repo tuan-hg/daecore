@@ -295,11 +295,14 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
                    PassageInspectionView)
 
 
-def _population(packet: dict) -> dict:
+def _exact_metadata(packet: dict) -> dict:
     population = packet.get('population') or {}
     requested = (population.get('filters') or {}).get('id_prefix', ['mem_', 'imp_', 'corp_'])
     lanes = population.get('id_prefix')
-    return {'id_prefix': lanes} if lanes is not None and set(lanes) != set(requested) else {}
+    result = {'population': {'id_prefix': lanes}} if lanes is not None and set(lanes) != set(requested) else {}
+    if packet.get('names_as_of') is not None:
+        result['names_as_of'] = packet['names_as_of']
+    return result
 
 
 def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mapping[str, str]) -> dict:
@@ -319,8 +322,7 @@ def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mappin
     if packet.get('complete') is False:
         view['complete'] = False
         view.update(_non_null(packet, ('reason',)))
-    if population := _population(packet):
-        view['population'] = population
+    view.update(_exact_metadata(packet))
     # Explanatory strings have known locations. Bucket keys and retained data
     # are opaque; a field called "note" inside a grouping key is still data.
     sections = {key: {field: value for field, value in packet[key].items() if field not in {'unit', 'note'}}
@@ -350,7 +352,7 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
                 shown['shortened'] = True
         if 'annotations' in item:
             shown['annotations'] = deepcopy(item['annotations'])
-        shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider')))
+        shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider', 'named_file', 'named_file_match')))
         if 'workspace_id' in item:
             # The rendering names it, or leaves it out for the reply's own workspace.
             shown['workspace_id'] = item['workspace_id']
@@ -372,8 +374,7 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
         view['next'] = packet['next']
     if packet.get('cursor') is not None:
         view['cursor'] = packet['cursor']
-    if population := _population(packet):
-        view['population'] = population
+    view.update(_exact_metadata(packet))
     # Totals exist only when asked for, so they never count as more to ask for.
     select_details(BROWSE_DETAIL, view, {'record_facts': facts, 'full_text': packet.get('full_text'), 'totals': packet.get('totals')},
                    include, availability={'full_text': any(

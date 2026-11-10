@@ -163,10 +163,15 @@ def start_scheduler(
     scheduler.register('resource_observation', REFRESH_SECONDS,
                        _admitted_task('daemon-scheduler', resource_observation_task(config, checkpoint_observer=observe_managed)))
 
-    from daecore.daemon.name_observation import NAME_SCAN_INTERVAL, name_observation_task
+    from daecore.daemon.name_observation import (
+        NAME_SCAN_INTERVAL,
+        NAME_SCAN_STARTUP_DELAY,
+        name_observation_task,
+    )
 
     scheduler.register('name_observation', NAME_SCAN_INTERVAL,
-                       _admitted_task('name-observation', name_observation_task(config, stop_event=stop_event)))
+                       _admitted_task('name-observation', name_observation_task(config, stop_event=stop_event)),
+                       startup_delay_sec=NAME_SCAN_STARTUP_DELAY)
 
     _loop_cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
 

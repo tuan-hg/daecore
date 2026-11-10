@@ -9,6 +9,7 @@ from daecore import exception_text
 from daecore.retrieval.name_history import current_observation_epoch
 
 NAME_SCAN_INTERVAL = 3600.0
+NAME_SCAN_STARTUP_DELAY = 120.0
 
 
 def name_observation_task(config, *, stop_event=None):

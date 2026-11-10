@@ -38,6 +38,7 @@ class Needs:
     labels: bool = False
     support: bool = False
     withdrawals_only: bool = False
+    names: bool = False
 
 
 def read_snapshot(sources: Sources, needs: Needs, read, *, retry=True, may_retry=None):
@@ -87,7 +88,12 @@ class Snapshot:
         # Record revisions bind annotations/attribution; labels bind separately,
         # including for a population that reads corpus passages alone.
         self.memory_store_revision = self.reader.record_revision() if self.reader and needs.memory else None
-        self.state = digest([index_state, self.memory_store_revision, self.contract, self.label_revision, self._access])
+        self.name_markers = self.reader.name_observation_markers(sources.selection.workspace_ids) if needs.names and self.reader else None
+        self._name_read = None
+        from dataclasses import asdict
+
+        self.state = digest([index_state, self.memory_store_revision, self.contract, self.label_revision, self._access,
+                             {key: asdict(value) for key, value in self.name_markers.items()} if self.name_markers is not None else None])
         self.index_revision = index_state[2] if index_state else None
         self._memory_database = database if reads_store else None
         self._policy_snapshot = sources.policy_snapshot
@@ -112,7 +118,7 @@ class Snapshot:
         # on it. Required corpus/link reads still propagate acquisition errors.
         # Link reads need the index whatever lanes the population reads: the
         # status cache and memory's written links live there.
-        reads_index = (needs.corpus and selection.workspace_ids) or needs.links or (needs.support and needs.memory)
+        reads_index = (needs.corpus and selection.workspace_ids) or needs.links or ((needs.support or needs.names) and needs.memory)
         self.searcher = sources.searcher if reads_index and sources.searcher is not None else None
         self.links_readable = self.searcher is not None
         # An unreadable corpus lane only degrades a population that reads it.
@@ -193,6 +199,26 @@ class Snapshot:
     def link_roots(self) -> dict[str, str]:
         return {entry['workspace_id']: entry['root_path'] for entry in self.policy['registry']['workspaces']
                 if entry.get('root_path')}
+
+    def name_read(self, filters, *, grouped=False):
+        from daecore.memory.name_files import NameFileRead
+
+        if filters.named_file is None and not grouped:
+            return None
+        if self._name_read is None:
+            if self.sources.selection.state == 'unresolved':
+                raise PageError('names_unavailable', 'Choose a workspace whose file names can be checked.')
+            self._name_read = NameFileRead(
+                self.reader, workspaces=self.sources.selection.workspace_ids, roots=self.link_roots(),
+                consent=self.policy['consent'], state=filters.state,
+                index=self.searcher.conn if self.searcher else None, markers=self.name_markers,
+            )
+            if filters.named_file is not None:
+                self._name_read.select(filters.named_file, filters.named_file_match)
+        return self._name_read
+
+    def name_metadata(self):
+        return self._name_read.metadata() if self._name_read is not None and self._name_read.ready else None
 
     def recheck(self, *, binding=None) -> None:
         from daecore.classifier.labels import current_contract

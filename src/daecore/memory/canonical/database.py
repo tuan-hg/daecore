@@ -574,12 +574,12 @@ class CanonicalDatabase(StoreConnections):
 
     @_requires_store_effect(Effect.MUTATE)
     def finish_name_round(self, changed: int, *, unused=(), erasure_generation: int,
-                          history_revision: int) -> int | None:
+                          history_revision: int, completed=()) -> int | None:
         with self._worker_transaction() as conn:
             if not self._name_round_stands(conn, erasure_generation=erasure_generation,
                                            history_revision=history_revision):
                 return None
-            _name_history.finish_round(conn, changed, unused)
+            _name_history.finish_round(conn, changed, unused, completed=completed)
             return changed
 
     # ------------------------------------------------------------------

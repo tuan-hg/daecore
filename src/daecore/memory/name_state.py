@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from typing import Literal
 
 from daecore.memory.records.continuity_provenance import is_native_absorption
 from daecore.memory.records.contracts import (
@@ -18,6 +19,10 @@ from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference, extract_names
 
 ABSENCE_SECONDS = 24 * 60 * 60
+FileNameMatch = Literal['clear', 'possible']
+ASSERTION_BASIS_EVENT_TYPES = ASSERTION_EVENT_TYPES | {
+    MemoryEventType.ARRIVED, MemoryEventType.CORRECTION_REVERTED, MemoryEventType.HOLD_RELEASED,
+}
 # One transaction's share of a round, in rows written. Every writer in the
 # installation waits on the store lease, so a round stays short enough that a
 # waiting write never gives up, however many workspaces saw a name or names one
@@ -88,17 +93,27 @@ class NameTarget:
     asserted_at: float
     content_digest: str
     reference: NamedReference
+    key: str = field(init=False)
 
-    @property
-    def key(self) -> str:
-        return hashlib.sha256(json.dumps((self.reference.value, sorted(self.reference.kinds)),
-                                         ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    def __post_init__(self):
+        object.__setattr__(self, 'key', hashlib.sha256(json.dumps(
+            (self.reference.value, sorted(self.reference.kinds)),
+            ensure_ascii=False, separators=(',', ':')).encode()).hexdigest())
+
+
+def _targets(record, basis) -> tuple[NameTarget, ...]:
+    return tuple(NameTarget(record.id, record.incarnation_id, basis.identity, basis.asserted_at,
+                            basis.content_digest, reference) for reference in extract_names(record.content))
 
 
 def current_targets(record, events) -> tuple[NameTarget, ...]:
-    basis = assertion_basis(record, events)
-    return tuple(NameTarget(record.id, record.incarnation_id, basis.identity, basis.asserted_at,
-                            basis.content_digest, reference) for reference in extract_names(record.content))
+    return _targets(record, assertion_basis(record, events))
+
+
+def read_assertion_targets(record, events, stored, *, basis=None):
+    """Reuse names bound to the current assertion; extract only when none were saved."""
+    basis = assertion_basis(record, events) if basis is None else basis
+    return basis, stored.get((record.id, basis.identity)) or _targets(record, basis)
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +130,32 @@ class NameObservation:
     moved_to: str | None = None
     provenance: str = 'scan'
     coverage: NameCoverage | None = None
+    file_paths: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class FinishedNameScan:
+    """A validated workspace scan whose reconciliation reached its end."""
+    workspace_id: str
+    scan_id: str
+    finished_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class NameObservationMarker:
+    """A workspace's paging revision and last completely reconciled scan."""
+    revision: int | None = None
+    scan_id: str | None = None
+    finished_at: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FileObservation:
+    """The finished name check used by file presence, independent of warning coverage."""
+    state: str
+    finished_at: float
+    scan_id: str
+    witness_path: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,9 +190,10 @@ class NameCapture:
     # assertion binds a record's instance and text, so while it stands this
     # answer stands too, and committing need not extract names again.
     extracted: frozenset[tuple[str, str, str]]
+    file_counts: dict[tuple[str, str, str, str], int] = field(default_factory=dict)
 
 
-def _round_units(targets, observations):
+def _round_units(targets, observations, file_counts):
     """What one transaction must keep together, with its cost in rows.
 
     A record stays whole, because a read trusts the names stored for it. One too
@@ -163,7 +205,9 @@ def _round_units(targets, observations):
     for target in targets:
         records.setdefault(target.record_id, []).append(target)
     for names in records.values():
-        costs = [max(1, len(observations.get(name, ()))) for name in names]
+        costs = [max(1, sum(1 + len(observation.file_paths)
+                           + file_counts.get((name.record_id, name.assertion_id, name.key, observation.workspace_id), 0)
+                           for observation in observations.get(name, ()))) for name in names]
         whole = sum(costs) + ROUND_RECORD_ROWS
         if whole <= ROUND_BATCH_ROWS:
             yield names, whole
@@ -171,10 +215,10 @@ def _round_units(targets, observations):
             yield from zip(([name] for name in names), costs, strict=True)
 
 
-def round_batches(targets, observations) -> tuple[tuple[NameTarget, ...], ...]:
+def round_batches(targets, observations, *, file_counts=None) -> tuple[tuple[NameTarget, ...], ...]:
     """Split a round for short transactions by what each one reads and writes."""
     batches, batch, rows = [], [], 0
-    for names, cost in _round_units(targets, observations):
+    for names, cost in _round_units(targets, observations, file_counts or {}):
         if batch and rows + cost > ROUND_BATCH_ROWS:
             batches.append(tuple(batch))
             batch, rows = [], 0
@@ -197,10 +241,17 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
     first_basis = None if previous is None else previous.first_seen_basis
     missing, moved = None, None
     missing_basis = None
+    # Retrying one finished scan is the same evidence. Its start naturally
+    # precedes its own last-seen finish; that does not make it an older scan.
+    same_scan = (previous is not None and previous.scan_id == observation.scan_id
+                 and previous.boot_id == observation.boot_id
+                 and previous.checked_start == observation.started_at
+                 and previous.checked_finish == observation.finished_at
+                 and previous.checked_coverage_hash == observation.coverage_hash)
     known = (observation.present is not None and observation.coverage_hash is not None
              and observation.started_at > asserted_at and observation.finished_at >= observation.started_at
              and (previous is None or observation.started_at >= previous.checked_start)
-             and (last is None or observation.started_at >= last))
+             and (last is None or observation.started_at >= last or same_scan))
     state = 'unknown'
     if known and observation.present:
         state, coverage = 'present', observation.coverage_hash
@@ -278,6 +329,7 @@ class NameReview:
     model: str | None
 
 
-__all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis',
-           'assertion_basis', 'NameTarget', 'current_targets', 'round_batches',
-           'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'advance_history', 'advance_round', 'missing_workspaces']
+__all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis', 'FileNameMatch',
+           'assertion_basis', 'NameTarget', 'current_targets', 'read_assertion_targets', 'round_batches',
+           'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'FinishedNameScan', 'NameObservationMarker', 'FileObservation',
+           'advance_history', 'advance_round', 'missing_workspaces']

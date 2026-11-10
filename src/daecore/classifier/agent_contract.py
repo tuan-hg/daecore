@@ -81,20 +81,23 @@ ARGUMENT_TEXT = {
 # Per tool description: (exact core clause, installed clause).
 TOOL_TEXT = {
     'browse': (
-        ('origin, lifecycle or links', 'origin, labels, lifecycle or links'),
-        ('inclusive local days;\n`lifecycle`', 'inclusive local days;\n`label` with `strict`, and `scored`;\n`lifecycle`'),
-        ('a content preview and', 'a content preview, labels, and'),
-        ('not where items apply.\n', 'not where items apply.\n'
-                                     'Labels come from the classifier, strongest first: `observation` when none\n'
-                                     'clears the cut, null when unscored.\n'),
+        ('Filters: id_prefix', 'Filters: label selects a facet; strict (default true) uses the current\n'
+                              "classifier's cut; false uses stored labels. scored selects whether this\n"
+                              'classifier scored the record; scored:false with label requires strict:false.\n'
+                              'id_prefix'),
+        ('and time_basis. Passages', 'and time_basis. Labels are strongest first: observation when none clears\n'
+                                    'the cut, null when unscored. Passages'),
+        ('record_facts (citation count, lifecycle, tier)', 'record_facts (classification, citation count, lifecycle, tier)'),
     ),
     'fetch_stats': (
-        ('model, provider, lifecycle,', 'model, provider, label, lifecycle,'),
-        ('source_provider, lifecycle, tier', 'source_provider, label, strict_label, lifecycle, tier'),
-        ('attribution, citations, links and snapshot', 'attribution, classification, citations, labels, links and snapshot'),
-        ('Overlapping contributions', 'Overlapping labels or contributions'),
-        ('undated passages outside.\n', "undated passages outside.\n"
-                                        "`label` with `strict` (default true) counts the classifier's contract cut.\n"),
+        ('source_provider, lifecycle, tier,\norigin_workspace, named_file.',
+         'source_provider, label, strict_label, lifecycle, tier,\norigin_workspace, named_file.'),
+        ('choose attribution,\ncitations, links or snapshot.', 'choose attribution,\nclassification, citations, labels, links or snapshot.'),
+        ('Filters include id_prefix', "Filters also accept label, strict (default true: the current classifier's\n"
+                                     'cut; false: stored labels), and scored; scored:false with label needs\n'
+                                     'strict:false. Filters include id_prefix'),
+        ('Reports state their population.', 'Reports state their population. classification counts labeled/unlabeled;\n'
+                                           'labels counts loose and strict labels plus unscored records.'),
     ),
     'inspect': (
         ('events, delivered_queries, lineage', 'events, delivered_queries, scores, lineage'),

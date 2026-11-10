@@ -54,6 +54,19 @@ as many as fit the reply. An unfinished count reports `complete: false` and
 its reason instead of partial totals. If an optional report cannot fit, a
 notice names it so you can request it separately.
 
+`named_file` searches the files named in memory, using the last completed
+scan. Results distinguish `clear` matches from `possible` matches, so an agent
+can investigate an ambiguous name without treating it as certain. Add
+`named_file_match: clear` or `possible` to list either part of a file count.
+Grouped file counts include both numbers; a memory naming the same file
+several times counts once, with a clear match taking precedence.
+
+`names_as_of` gives the oldest observation used. A `names_unchecked` notice
+counts memories that need a completed check, including fresh saves. These
+memories are not proof that a file is absent. Without a completed scan,
+the request returns retryable `names_unavailable`. A file name matching
+several paths returns `ambiguous_name` with paths to choose from.
+
 Each evidence item keeps `recorded_at` and `time_basis`, even when a reply is
 full. Owned memory uses its save date; an imported section uses its source-written
 date, or a labelled local recording date when that is unavailable. A passage uses

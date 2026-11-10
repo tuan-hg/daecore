@@ -8,9 +8,8 @@ from typing import Literal, NotRequired, TypedDict
 from daecore.documents.excerpts import bounded_prefix
 from daecore.memory.name_state import (
     NameHistory,
-    assertion_basis,
-    current_targets,
     missing_workspaces,
+    read_assertion_targets,
 )
 from daecore.named_references import extract_names
 from daecore.storage.database import DB_ERRORS
@@ -182,10 +181,10 @@ class NameSupportRead:
             return (), bool(extract_names(record.content))
         self.prefetch((record,))
         events = self.events[record.id]
-        basis = assertion_basis(record, events)
+        basis, targets = read_assertion_targets(record, events, self.targets)
         result, unknown, acknowledged = [], False, []
         # No stored row means no names or none scanned yet; only extraction can tell.
-        for target in self.targets.get((record.id, basis.identity)) or current_targets(record, events):
+        for target in targets:
             check_read_budget()
             rows = self.histories.get((record.id, basis.identity, target.key), {})
             if any(key in rows and self._matches(rows[key], scan) and rows[key].state == 'present'

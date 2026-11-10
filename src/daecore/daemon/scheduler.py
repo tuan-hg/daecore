@@ -30,6 +30,10 @@ State file format (`~/.daecore/scheduler_state.json`):
       }
     }
 
+A task may request one delayed startup run, replacing any overdue interval
+run for this boot. Polling, wake times and reservation use the same due rule;
+after reservation, the usual interval and retry rules apply.
+
 Existing version-1 files may omit failures. A successful retry clears the
 failure only if it still owns the recorded attempt. A task that returns
 ``DEFERRED`` did not run, so it is due again after the retry delay and neither
@@ -146,6 +150,7 @@ class Scheduler:
     def __init__(self, state_path: Path) -> None:
         self._state_path = state_path
         self._registered: dict[str, tuple[float, Callable[[], float | None]]] = {}
+        self._startup_due: dict[str, float] = {}
         self._lock = threading.Lock()
 
     def register(
@@ -153,10 +158,31 @@ class Scheduler:
         task_name: str,
         interval_sec: float,
         callback: Callable[[], float | None],
+        *,
+        startup_delay_sec: float | None = None,
     ) -> None:
-        """Register a task; later registrations with the same name overwrite."""
+        """Register a task, optionally scheduling one delayed run this boot.
+
+        The first run replaces any already-due hourly run, then follows the
+        persisted interval and ordinary retry rules. Nothing new is persisted.
+        """
+        if startup_delay_sec is not None and (
+            isinstance(startup_delay_sec, bool) or not isinstance(startup_delay_sec, int | float)
+            or not math.isfinite(startup_delay_sec) or startup_delay_sec < 0
+        ):
+            raise ValueError('startup delay must be a finite nonnegative number')
         with self._lock:
             self._registered[task_name] = (interval_sec, callback)
+            self._startup_due.pop(task_name, None)
+            if startup_delay_sec is not None:
+                self._startup_due[task_name] = time.time() + startup_delay_sec
+
+    def _wait(self, name, tasks_state, now):
+        """One due rule for polling, wake times and the reservation itself."""
+        if name in self._startup_due:
+            return self._startup_due[name] - now
+        last = tasks_state.get(name)
+        return 0.0 if last is None else self._registered[name][0] - (now - float(last))
 
     def has_overdue(self, now: float | None = None) -> bool:
         """Return whether at least one registered task is due.
@@ -170,11 +196,7 @@ class Scheduler:
         with self._lock:
             state = self._read_state_locked()
             tasks_state = state.get('tasks', {})
-            return any(
-                tasks_state.get(name) is None
-                or (now - float(tasks_state[name])) >= interval
-                for name, (interval, _callback) in self._registered.items()
-            )
+            return any(self._wait(name, tasks_state, now) <= 0 for name in self._registered)
 
     def seconds_until_due(self, now: float | None = None) -> float | None:
         """Seconds until the earliest registered task falls due.
@@ -186,10 +208,7 @@ class Scheduler:
         now = now if now is not None else time.time()
         with self._lock:
             tasks_state = self._read_state_locked().get('tasks', {})
-            waits = [
-                0.0 if tasks_state.get(name) is None else float(tasks_state[name]) + interval - now
-                for name, (interval, _callback) in self._registered.items()
-            ]
+            waits = [self._wait(name, tasks_state, now) for name in self._registered]
         return max(0.0, min(waits)) if waits else None
 
     def replay_overdue(self, now: float | None = None) -> list[str]:
@@ -206,16 +225,17 @@ class Scheduler:
         with self._lock:
             state = self._read_state_locked()
             tasks_state = state.setdefault('tasks', {})
-            for name, (interval, callback) in self._registered.items():
-                last = tasks_state.get(name)
+            for name, (_interval, callback) in self._registered.items():
                 # No persisted last_run means the task has never fired in
                 # any prior daemon lifecycle — treat as guaranteed overdue
                 # so a newly registered task fires once on first install.
-                if last is None or (now - float(last)) >= interval:
+                if self._wait(name, tasks_state, now) <= 0:
                     tasks_state[name] = now
                     to_fire.append((name, callback, name in state['failures']))
             if to_fire:
                 self._write_state(state)
+                for name, _callback, _was_failed in to_fire:
+                    self._startup_due.pop(name, None)
         fired: list[str] = []
         write_error: Exception | None = None
         for name, callback, was_failed in to_fire:

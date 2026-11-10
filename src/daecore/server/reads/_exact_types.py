@@ -8,6 +8,7 @@ from daecore.memory.filtering import (
     Filters,
     plain_filter,
 )
+from daecore.memory.name_state import FileNameMatch
 from daecore.server.reads.pagination import (
     PageError,
     encode_cursor,
@@ -21,7 +22,7 @@ ORDERS = ('newest_first', 'oldest_first')
 GROUP_DIMENSIONS = (
     'id_prefix', 'creator_client', 'creator_model', 'contributor_client',
     'contributor_model', 'contributor_action', 'source_provider', 'label',
-    'strict_label', 'lifecycle', 'tier', 'origin_workspace',
+    'strict_label', 'lifecycle', 'tier', 'origin_workspace', 'named_file',
 )
 GROUP_DIMENSIONS_MAX = 2
 _CONTRIBUTOR_DIMENSIONS = frozenset({'contributor_client', 'contributor_model', 'contributor_action'})
@@ -102,6 +103,8 @@ class RecordFacts:
     invalid_at: str | None = None
     memory_revision: str | None = None
     memory_facts: dict | None = None
+    named_file: str | None = None
+    named_file_match: FileNameMatch | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +135,7 @@ class ExactPrefix:
     degradations: tuple[str, ...]
     _continuation: Continuation = field(repr=False)
     totals: dict | None = None
+    name_metadata: dict | None = None
 
     def population(self) -> dict:
         filters = self.request.population
@@ -151,6 +155,7 @@ class ExactPage:
     _continuation: Continuation = field(repr=False)
     # The whole population's exact counts from this page's snapshot, when asked.
     totals: dict | None = None
+    name_metadata: dict | None = None
 
     def prefix(self, count: int | None = None) -> ExactPrefix:
         count = len(self.matches) if count is None else count
@@ -165,7 +170,7 @@ class ExactPage:
         omissions = tuple(item for item in self.omissions if item.position in positions)
         codes = tuple(dict.fromkeys((*self.degradations, *(item.code for item in omissions))))
         return ExactPrefix(self.request, self.workspace_ids, self.matches[:count], positions, omissions,
-                           codes, replace(self._continuation, resume=resume), self.totals)
+                           codes, replace(self._continuation, resume=resume), self.totals, self.name_metadata)
 
 
 @dataclass(frozen=True)

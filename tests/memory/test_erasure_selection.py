@@ -430,6 +430,7 @@ def test_json_input_refuses_ambiguous_or_empty_filters(raw):
 
 
 @pytest.mark.parametrize('filters', [{}, {'links': {}}, {'source_provider': 'codex'}, {'archived': True},
+                                    {'named_file': 'config.py'}, {'named_file_match': 'possible'},
                                     {'id_prefix': ['imp_']}, {'id_prefix': ['corp_']}, {'unknown': True},
                                     {'strict': False}, {'id_prefix': ['mem_']},
                                     # Words that filter nothing are no predicate either.

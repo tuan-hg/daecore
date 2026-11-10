@@ -15,6 +15,7 @@ from typing import Any, Literal, TypedDict, get_args
 from daecore.agent_use.features import AgentFeatures, current_features
 from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
 from daecore.evidence_dates import ContentDate
+from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryDecisionFacts
 from daecore.memory.records.annotations import NoteDisclosure
@@ -402,6 +403,8 @@ class BrowseItemView(MemoryDecisionFacts, total=False):
     origin_workspace_ids: list[str]
     invalid_at: str
     replaced_by: str
+    named_file: str
+    named_file_match: FileNameMatch
 
 
 class BrowseFullTextView(TypedDict, total=False):
@@ -421,6 +424,7 @@ class BrowseView(TypedDict, total=False):
     totals: dict[str, Any]
     more: list[str]
     next: str
+    names_as_of: str
 
 
 class StatsView(TypedDict, total=False):
@@ -437,3 +441,4 @@ class StatsView(TypedDict, total=False):
     links: dict[str, Any]
     snapshot: dict[str, Any]
     more: list[str]
+    names_as_of: str
