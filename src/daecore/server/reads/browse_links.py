@@ -3,9 +3,14 @@
 Every reader of links in ``browse`` and ``fetch_stats`` takes the same rows:
 the links filter asks whether any row matches, and the counts fold the rows.
 SQL narrows candidates; canonical assertion ownership, citation conditions,
-written-link resolution and correction history each retain one owner. Cached
-document conditions are pending until judged. Hidden or absent targets are
-unresolved; a moved citation has its own exclusive condition.
+written-link resolution and correction history each retain one owner. A
+memory's written links come from the index where it holds the memory's text
+at its current revision, and from the saved text otherwise: a retired memory,
+or text saved since the index last caught up. A current memory's document
+citations read the index's last judgment, pending until it has one; a retired
+memory's, which the index keeps no judgment for, are judged as they are read.
+Hidden or absent targets are unresolved; a moved citation has its own
+exclusive condition.
 """
 
 from __future__ import annotations
@@ -18,13 +23,11 @@ from dataclasses import dataclass
 from itertools import batched
 from typing import Any
 
-from daecore.link_contract import CITATION_STATUSES
+from daecore.link_contract import CITATION_STATUSES, LINK_RESOLUTIONS
 from daecore.storage.index.memory_links import current_link_owner_sql, incoming_memory_mentions_sql
 
 _CHUNK = 500
 _DEADLINE_EVERY = 256
-# The written links a reader counts, by what each resolves to here.
-_RESOLUTIONS = ('resolved', 'not available here', 'ambiguous', 'outside')
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,10 +52,23 @@ class LinkRow:
 
 
 def written_resolution(resolution) -> str | None:
-    """What a resolved written link reaches for this reader, or None for a form that is not a link."""
+    """What a resolved written link reaches for this reader, in the words of
+    ``LINK_RESOLUTIONS``, or None for a form that is not a link. A target that
+    is absent and one hidden from this reader read alike."""
     if not resolution.counted:
         return None
-    return 'resolved' if resolution.resolved else 'outside' if resolution.outside else str(resolution.reason)
+    if resolution.resolved:
+        return 'held'
+    return 'outside' if resolution.outside else 'ambiguous' if resolution.reason == 'ambiguous' else 'unresolved'
+
+
+def citation_condition(entry, view, record_for, *, holder_current: bool) -> str:
+    """A citation's condition for this reader: the index's last judgment when
+    a current memory makes it, and a judgment made now when a retired one
+    does, since the index keeps none for retired memories."""
+    from daecore.memory.citation_upkeep import read_citation
+
+    return read_citation(entry, view, record_for, lambda _record: True, fresh=not holder_current).status
 
 
 def link_candidates_sql(links: Mapping[str, Any], *, consent: dict) -> tuple[str, list[Any]]:
@@ -142,15 +158,15 @@ class LinkFilterRead:
 
     def citations_out(self, record, *, judge: bool = True) -> Iterator[LinkRow]:
         """The citations the memory makes in its body and standing reasons; with ``judge``, each with
-        its cached condition."""
+        its condition."""
         from daecore.memory.citation_lookup import read_assertions
-        from daecore.memory.citation_upkeep import citation_state
         from daecore.memory.policy import canonical_selection_sql
 
         with closing(read_assertions(self.database._connection(), [record.id],
                                       selection=canonical_selection_sql(self.consent))) as assertions:
             for _reference, owner, entry in assertions:
-                status = citation_state(entry, self.citations, self.get, lambda _record: True) if judge else None
+                status = (citation_condition(entry, self.citations, self.get, holder_current=record.is_current)
+                          if judge else None)
                 yield LinkRow('cites', 'out', record.id, None, owner=owner, status=status)
 
     def citations_in(self, record) -> Iterator[LinkRow]:
@@ -191,7 +207,7 @@ class LinkFilterRead:
                 if link is None or link.relationship not in kinds:
                     continue
                 resolution = self.documents.resolve(link, LinkSource(), classify_unheld=classify)
-                reached = written_resolution(resolution) if classify else 'resolved' if resolution.resolved else None
+                reached = written_resolution(resolution) if classify else 'held' if resolution.resolved else None
                 yield LinkRow(link.relationship, 'out', record.id, resolution.target,
                               owner=owner, resolution=reached, written=link.written)
             if after is None:
@@ -211,7 +227,7 @@ class LinkFilterRead:
                 if (row.owner is None or (source := self.get(row.source_id)) is not None
                         and source.is_current and link_revisions(source).get(row.owner) == row.revision):
                     yield LinkRow(row.link.relationship, 'in', row.source_id, record.id, owner=row.owner,
-                                  resolution='resolved', written=row.link.written)
+                                  resolution='held', written=row.link.written)
             if after is None:
                 return
 
@@ -244,7 +260,7 @@ class LinkFilterRead:
                    *((self.written_in(record, kinds=kinds),) if into else ()))
         for source in sources:
             for row in source:
-                if row.resolution == 'resolved':
+                if row.resolution == 'held':
                     return row.kind
         return False
 
@@ -308,13 +324,13 @@ def _chunks(values: Sequence[Any]):
 
 def citation_rows(
     store_conn, index_conn, memory_ids: Sequence[str], *, scopes: Collection[str], consent: dict, deadline: float,
-    roots: Mapping[str, str], clock=time.monotonic,
+    roots: Mapping[str, str], retired: Collection[str] = frozenset(), clock=time.monotonic,
 ) -> Iterator[LinkRow]:
     """The citations ``memory_ids`` make, each with its condition as this
-    reader sees it, read in batches. Raises :class:`LinkCountDeadline` past
-    ``deadline``."""
+    reader sees it, read in batches; ``retired`` names those of them that are
+    retired. Raises :class:`LinkCountDeadline` past ``deadline``."""
     from daecore.memory.citation_lookup import read_assertions
-    from daecore.memory.citation_upkeep import citation_record_reader, citation_state
+    from daecore.memory.citation_upkeep import citation_record_reader
     from daecore.memory.policy import canonical_selection_sql
     from daecore.storage.index.citation_reading import IndexCitationView
 
@@ -333,21 +349,20 @@ def citation_rows(
                 for reference, owner, entry in batch:
                     if clock() >= deadline:
                         raise LinkCountDeadline
-                    yield LinkRow('cites', 'out', str(reference), None, owner=owner,
-                                  status=citation_state(entry, view, record_for, lambda _target: True))
+                    yield LinkRow('cites', 'out', str(reference), None, owner=owner, status=citation_condition(
+                        entry, view, record_for, holder_current=reference not in retired))
 
 
 def citation_counts(
     store_conn, index_conn, memory_ids: Sequence[str], *, scopes: Collection[str], consent: dict, deadline: float,
-    roots: Mapping[str, str], clock=time.monotonic,
+    roots: Mapping[str, str], retired: Collection[str] = frozenset(), clock=time.monotonic,
 ) -> dict[str, Any]:
-    """The citations ``memory_ids`` make, by status as this reader sees it,
-    with how many probably moved. ``pending`` counts document citations the
-    index has not judged yet. Raises :class:`LinkCountDeadline` past
-    ``deadline``."""
+    """The citations ``memory_ids`` make, by status as this reader sees it.
+    ``pending`` counts a current memory's document citations the index has
+    not judged yet. Raises :class:`LinkCountDeadline` past ``deadline``."""
     statuses = dict.fromkeys(CITATION_STATUSES, 0)
     for row in citation_rows(store_conn, index_conn, memory_ids, scopes=scopes, consent=consent,
-                             deadline=deadline, roots=roots, clock=clock):
+                             deadline=deadline, roots=roots, retired=retired, clock=clock):
         statuses[row.status] += 1
     return statuses
 
@@ -357,15 +372,20 @@ def written_rows(
     imports: Sequence[str], roots: Mapping[str, str], deadline: float, clock=time.monotonic,
     consent: Mapping | None = None, degradations: list[str] | None = None,
 ) -> Iterator[LinkRow]:
-    """The written links of visible ``memory_ids`` and of ``files`` (workspace,
-    path), each with what it resolves to for this reader. Forms that are not
-    links, such as unqualified prose paths, are left out. Raises
+    """The written links of visible ``memory_ids``, current or retired, and of
+    ``files`` (workspace, path), each with what it resolves to for this
+    reader. A memory's links come from the index where it holds the memory's
+    text at its present revision and from the saved text otherwise. Forms
+    that are not links, such as unqualified prose paths, are left out. Raises
     :class:`LinkCountDeadline` past ``deadline``."""
     from daecore.documents.identity import document_id
     from daecore.documents.resolution import LinkSource
+    from daecore.memory.index_projection import saved_links
     from daecore.memory.policy import indexed_memory_selection
+    from daecore.memory.records.schema import MemoryRecord
     from daecore.storage.index.document_reads import document_links_of
     from daecore.storage.index.link_view import IndexLinkView
+    from daecore.storage.index.memory_links import read_unindexed_link_owners
 
     view = IndexLinkView(index_conn, selected, roots=roots, imports=imports,
                          memory_selection=indexed_memory_selection(dict(consent or {}), current=True),
@@ -386,6 +406,10 @@ def written_rows(
             )) as rows:
                 for row in rows:
                     yield str(row[11]), str(row[12]), LinkSource(), link_from_row(row[:11])
+            with closing(read_unindexed_link_owners(index_conn, chunk)) as unindexed:
+                for memory_id, payload, owners in unindexed:
+                    for owner, link in saved_links(MemoryRecord.from_dict(json.loads(payload)), owners):
+                        yield memory_id, owner, LinkSource(), link
         for chunk in _chunks(sorted(sources)):
             with closing(document_links_of(index_conn, chunk)) as links:
                 for doc_id, link in links:
@@ -414,10 +438,11 @@ def written_link_counts(
     consent: Mapping | None = None, degradations: list[str] | None = None,
 ) -> dict[str, int]:
     """The written links of visible ``memory_ids`` and of ``files`` (workspace,
-    path) by what each resolves to for this reader: ``resolved``, or the
-    reason it does not. Forms that are not links, such as unqualified prose paths, are not
-    counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
-    counts = dict.fromkeys(_RESOLUTIONS, 0)
+    path) by what each resolves to for this reader, in the words of
+    ``LINK_RESOLUTIONS``. Forms that are not links, such as unqualified prose
+    paths, are not counted. Raises :class:`LinkCountDeadline` past
+    ``deadline``."""
+    counts = dict.fromkeys(LINK_RESOLUTIONS, 0)
     for row in written_rows(index_conn, memory_ids=memory_ids, files=files, selected=selected, imports=imports,
                             roots=roots, deadline=deadline, clock=clock, consent=consent, degradations=degradations):
         counts[row.resolution] += 1

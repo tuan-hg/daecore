@@ -588,10 +588,11 @@ def test_an_oversized_optional_report_is_omitted_without_losing_totals():
     from daecore.server.rendering import ReplyView
 
     packet = stats_packet({'complete': True, 'totals': {'records': 42},
-                           'links': {'counts': {'a' * 20_000: 42}}, 'attribution': {'known': 42}},
+                           'links': {'counts': {'a' * 20_000: 42}, 'population': 42},
+                           'attribution': {'known': 42, 'population': 42}},
                           duration_ms=0, view=ReplyView(include=frozenset({'links', 'attribution'})))
     assert packet['ok'] and packet['totals'] == {'records': 42}
-    assert 'links' not in packet and packet['attribution'] == {'known': 42}
+    assert 'links' not in packet and packet['attribution'] == {'known': 42, 'population': 42}
     assert any(notice['code'] == 'reports_omitted' and notice['reason'] == 'links' for notice in packet['notices'])
 
 
@@ -646,7 +647,7 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert packet['classification'] == {
         'labeled': 0, 'unlabeled': 4, 'population': 4,
         'unit': 'current records whose text is labeled under the current classifier'}
-    assert packet['labels'] == {'loose': {}, 'strict': {}, 'unscored': 4,
+    assert packet['labels'] == {'loose': {}, 'strict': {}, 'unscored': 4, 'population': 4,
                                 'unit': 'records carrying the label under each cut; a record can carry several'}
     assert isinstance(packet['snapshot']['memory_store_revision'], int) and 'groups' not in packet
 

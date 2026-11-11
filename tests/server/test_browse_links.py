@@ -25,6 +25,7 @@ from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 from tests.server._link_fixture import (
+    OTHER,
     QUOTES,
     TEXTS,
     WS,
@@ -202,7 +203,7 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
     )
     assert _listed(served, {'kind': 'cites', 'status': 'current'}) == set()
     assert _listed(served, {'kind': 'points_to'}) == set()
-    assert _call(served.stats, query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']}, workspaces='all')['links']['written']['resolved'] == 0
+    assert _call(served.stats, query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']}, workspaces='all')['links']['written']['held'] == 0
 
 
 @pytest.mark.parametrize('absent', [False, True])
@@ -289,12 +290,80 @@ def test_stats_count_citations_by_status_and_written_links_by_resolution(served,
     assert links['citations'] == {
         'current': 3, 'changed': 0, 'gone': 2, 'unresolved': 0, 'pending': 0, 'moved': 1,
     }
-    assert links['written'] == {'resolved': 1, 'not available here': 0, 'ambiguous': 0, 'outside': 1}
+    assert links['written'] == {'held': 1, 'unresolved': 0, 'ambiguous': 0, 'outside': 1}
     narrowed = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['citations', 'links']}, workspaces=['test'])['links']
     assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 2
     everything = _call(served.stats, workspaces=['test'], query={'reports': ['citations', 'links']})['links']
     # The guide's link to the notes, which are gone, beside the memories' links.
-    assert everything['written'] == {'resolved': 1, 'not available here': 1, 'ambiguous': 0, 'outside': 1}
+    assert everything['written'] == {'held': 1, 'unresolved': 1, 'ambiguous': 0, 'outside': 1}
+
+
+def test_the_links_report_reads_retired_memories_and_judges_their_citations_as_read(served):
+    retired = _remember(served, 'Retiredword: read [the guide](docs/guide.md).', (WS, 'docs/guide.md'))
+    supersede_record(served.store, retired, CorrectionRequest(
+        reason='No longer needed.', expected_revisions=reviewed_revisions(served.store, retired),
+    ))
+    # Projecting a retired memory drops its links and citation judgments from the index.
+    _project(served, retired)
+    where = {'id_prefix': ['mem_'], 'contains': 'Retiredword', 'state': 'all'}
+    links = _call(served.stats, query={'where': where, 'reports': ['links']}, workspaces='all')['links']
+    assert links['citations']['current'] == 1 and links['citations']['pending'] == 0, links
+    assert links['written']['held'] == 1 and links['population'] == 1, links
+    # Without the retired memory nothing is left to measure: both reports are left out, not shown as zeros.
+    current = _call(served.stats, query={'where': {**where, 'state': 'current'}, 'reports': ['citations', 'links']},
+                    workspaces='all')
+    assert current['ok'] and current['totals']['records'] == 0
+    assert 'links' not in current and 'citations' not in current
+    assert [(notice['code'], notice.get('reason')) for notice in current['notices']] == [
+        ('reports_empty', 'citations, links')]
+
+
+def test_the_links_report_reads_text_saved_since_the_index_last_caught_up(served):
+    from daecore.memory.annotation_writes import edit_annotation
+
+    memory = _remember(served, 'Latenote: read [the guide](docs/guide.md); a note comes later.')
+    annotate_record(served.store, memory, content='Then read [the notes](docs/notes.md).',
+                    expected_revisions=reviewed_revisions(served.store, memory))
+    query = {'where': {'id_prefix': ['mem_'], 'contains': 'Latenote'}, 'reports': ['links']}
+    written = {'held': 2, 'unresolved': 0, 'ambiguous': 0, 'outside': 0}
+    # The index holds the body but not the note yet: the body's link comes from the index, the note's from
+    # the saved text, and neither twice.
+    assert _call(served.stats, query=query, workspaces='all')['links']['written'] == written
+    _project(served, memory)
+    assert _call(served.stats, query=query, workspaces='all')['links']['written'] == written
+    # An edit leaves the index holding the note's earlier revision, which no longer counts.
+    note = served.store.get(memory).metadata['annotations'][0]
+    edit_annotation(served.store, memory, note_id=note['note_id'], note_revision=note['revision'],
+                    content='Then read [the moving note](docs/moving.md).',
+                    expected_revisions=reviewed_revisions(served.store, memory))
+    assert _call(served.stats, query=query, workspaces='all')['links']['written'] == written
+
+
+def test_every_report_states_the_records_it_measured(served, monkeypatch):
+    from tests._helpers.labels import CONTRACT
+
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
+    _remember(served, 'A memory beside the guide passage.')
+    packet = _call(served.stats, query={'reports': ['attribution', 'labels', 'citations', 'links']},
+                   workspaces=['test'])
+    assert packet['ok'] and packet['totals']['records'] == 2, packet
+    # The memory and the guide's passage; citations measure owned memory alone.
+    assert packet['attribution']['population'] == packet['labels']['population'] == 2
+    assert packet['citations']['population'] == 1
+    # Links read the memory and the file that holds the passage.
+    assert packet['links']['population'] == 2
+
+
+def test_a_written_link_two_selected_workspaces_could_mean_counts_as_ambiguous(served):
+    _remember(served, 'Twinword: read [the guide](docs/guide.md).')
+    with closing(connections.open_db(served.base)) as conn:
+        _write(conn, OTHER, 'docs/guide.md', TEXTS[(WS, 'docs/guide.md')])
+        conn.commit()
+    query = {'where': {'id_prefix': ['mem_'], 'contains': 'Twinword'}, 'reports': ['links']}
+    assert _call(served.stats, query=query, workspaces='all')['links']['written'] == {
+        'held': 0, 'unresolved': 0, 'ambiguous': 1, 'outside': 0}
+    assert _call(served.stats, query=query, workspaces=['test'])['links']['written'] == {
+        'held': 1, 'unresolved': 0, 'ambiguous': 0, 'outside': 0}
 
 
 def test_citation_counts_batch_distinct_target_reads(served):
@@ -344,7 +413,7 @@ def test_stats_include_local_annotation_links_on_consented_imported_memories(ser
     assert _listed(served, {'kind': 'points_to'}) == {record.id}
     packet = _call(served.stats, query={'where': {'id_prefix': ['imp_']}, 'reports': ['links']}, workspaces='all')
     assert packet['ok'] and packet['complete']
-    assert packet['links']['written']['resolved'] == 1
+    assert packet['links']['written']['held'] == 1
 
 
 def test_a_citation_status_filter_works_once_an_imported_source_is_consented(served, graph):

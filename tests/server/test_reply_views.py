@@ -458,19 +458,19 @@ def test_include_validation_lists_the_correct_lane(tool, reference):
 
 
 def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
-    source = {'complete': True, 'unit': 'records', 'totals': {'records': 0},
-              'groups': {'dimensions': ['creator_model'], 'buckets': [{'key': {'creator_model': None}, 'records': 0}]},
-              'attribution': {'creator_model': {'known': 0, 'unknown': None}, 'note': 'explanation'},
-              'classification': {'labeled': 0, 'unlabeled': 0, 'unit': 'owned'},
-              'citations': {'cited': 0, 'population': 0, 'unit': 'current'},
-              'labels': {'strict': {}, 'unscored': 0, 'unit': 'labels'},
-              'links': {'counts': {}, 'note': 'explanation'}, 'snapshot': {'index_revision': None},
+    source = {'complete': True, 'unit': 'records', 'totals': {'records': 1},
+              'groups': {'dimensions': ['creator_model'], 'buckets': [{'key': {'creator_model': None}, 'records': 1}]},
+              'attribution': {'creator_model': {'known': 0, 'unknown': None}, 'population': 1, 'note': 'explanation'},
+              'classification': {'labeled': 0, 'unlabeled': 1, 'population': 1, 'unit': 'owned'},
+              'citations': {'cited': 0, 'population': 1, 'unit': 'current'},
+              'labels': {'strict': {}, 'unscored': 1, 'population': 1, 'unit': 'labels'},
+              'links': {'counts': {}, 'population': 1, 'note': 'explanation'}, 'snapshot': {'index_revision': None},
               'population': {'id_prefix': ['mem_', 'imp_'], 'where': {'created_by': {'client': 'Codex'}}}}
     packet = stats_packet(source, duration_ms=1)
     before = copy.deepcopy(packet)
     hidden = stats_view(packet, include=frozenset(), workspace_names={})
     full = stats_view(packet, include=frozenset(include_sections('fetch_stats')), workspace_names={})
-    assert 'complete' not in hidden and hidden['totals']['records'] == 0
+    assert 'complete' not in hidden and hidden['totals']['records'] == 1
     assert hidden['population'] == {'id_prefix': ['mem_', 'imp_']}
     assert full['groups'] == source['groups']
     assert full['attribution']['creator_model'] == {'known': 0, 'unknown': None}
@@ -481,6 +481,19 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
     packet.update(complete=False, reason='The count could not finish.')
     result = stats_view(packet, include=frozenset(), workspace_names={})
     assert result['complete'] is False and result['reason'] == packet['reason']
+
+
+def test_a_report_with_no_records_to_measure_is_left_out_with_a_notice_naming_it():
+    source = {'complete': True, 'totals': {'records': 2},
+              'citations': {'cited': 0, 'population': 0}, 'classification': {'labeled': 0, 'population': 0},
+              'links': {'citations': {'current': 1}, 'written': {'held': 0}, 'population': 2}}
+    packet = stats_packet(source, duration_ms=1)
+    assert 'citations' not in packet and 'classification' not in packet
+    assert packet['links'] == source['links']
+    # Nothing failed or was cut short, so the read stays served.
+    assert packet['outcome'] == 'served'
+    assert [(notice['code'], notice['reason']) for notice in packet['notices']] == [
+        ('reports_empty', 'classification, citations')]
 
 
 def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():

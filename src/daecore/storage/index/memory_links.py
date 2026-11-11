@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from contextlib import closing
 
 from daecore.documents.links import WrittenLink
 from daecore.documents.resolution import LinkSource, link_keys
@@ -107,6 +108,21 @@ def read_memory_links(conn, memory_id: str, owner: str, *, after: int, limit: in
     return tuple(link_from_row(row) for row in rows)
 
 
+# Each selected memory's link owners at the revision its canonical payload has now: an owned body, then
+# notes in their stored order, as ``memory_link_owners`` lists them. The canonical record is attached as
+# ``canonical_memory`` and ``:ids`` names the memories.
+_PAYLOAD_OWNERS = (
+    'WITH selected AS MATERIALIZED ('
+    'SELECT id,origin,payload FROM canonical_memory.records WHERE id IN (SELECT value FROM json_each(:ids))), '
+    'owners AS MATERIALIZED ('
+    "SELECT id,0 AS position,'body' AS owner,json_extract(payload,'$.correction_revision_identity') AS revision "
+    "FROM selected WHERE origin<>'imported' UNION ALL "
+    "SELECT rec.id,CAST(note.key AS INTEGER)+(CASE WHEN rec.origin='imported' THEN 0 ELSE 1 END),"
+    "json_extract(note.value,'$.note_id'),json_extract(note.value,'$.revision') "
+    "FROM selected rec,json_each(rec.payload,'$.metadata.annotations') note) "
+)
+
+
 def read_memory_link_prefixes(conn, memory_ids: Sequence[str], *, limit: int):
     """Read a bounded prefix per memory in one paired-snapshot query.
 
@@ -119,14 +135,7 @@ def read_memory_link_prefixes(conn, memory_ids: Sequence[str], *, limit: int):
     if not memory_ids:
         return {}
     rows = conn.execute(
-        'WITH selected AS MATERIALIZED ('
-        'SELECT id,origin,payload FROM canonical_memory.records WHERE id IN (SELECT value FROM json_each(:ids))), '
-        'owners AS MATERIALIZED ('
-        "SELECT id,0 AS position,'body' AS owner,json_extract(payload,'$.correction_revision_identity') AS revision "
-        "FROM selected WHERE origin<>'imported' UNION ALL "
-        "SELECT rec.id,CAST(note.key AS INTEGER)+(CASE WHEN rec.origin='imported' THEN 0 ELSE 1 END),"
-        "json_extract(note.value,'$.note_id'),json_extract(note.value,'$.revision') "
-        "FROM selected rec,json_each(rec.payload,'$.metadata.annotations') note) "
+        _PAYLOAD_OWNERS +
         'SELECT wanted.value, (SELECT json_group_array(json_array('
         'owner_position, owner, ordinal, 0, start_byte, end_byte, form, kind, written, '
         'target_kind, target, fragment, section)) FROM ('
@@ -139,6 +148,27 @@ def read_memory_link_prefixes(conn, memory_ids: Sequence[str], *, limit: int):
     )
     return {str(memory_id): tuple(((int(row[0]), int(row[2])), str(row[1]), link_from_row(row[2:]))
                                  for row in json.loads(encoded or '[]')) for memory_id, encoded in rows}
+
+
+def read_unindexed_link_owners(conn, memory_ids: Sequence[str]):
+    """Yield ``(memory_id, payload, owners)`` for each of ``memory_ids`` with a
+    link owner the index holds no links for at the revision its payload has
+    now: every owner of a retired memory, whose links leave the index, and a
+    current memory's owners saved since the index last caught up. The
+    canonical record is attached as ``canonical_memory``; ``payload`` is its
+    stored JSON, for the caller to parse those owners' text."""
+    if not memory_ids:
+        return
+    with closing(conn.execute(
+        _PAYLOAD_OWNERS +
+        'SELECT rec.id, rec.payload, json_group_array(w.owner) FROM owners w JOIN selected rec ON rec.id=w.id '
+        'WHERE NOT EXISTS (SELECT 1 FROM memory_link_owners o '
+        'WHERE o.memory_id=w.id AND o.owner=w.owner AND o.revision=w.revision) '
+        'GROUP BY rec.id ORDER BY rec.id',
+        {'ids': json.dumps(list(dict.fromkeys(memory_ids)))},
+    )) as rows:
+        for memory_id, payload, owners in rows:
+            yield str(memory_id), str(payload), frozenset(json.loads(owners))
 
 
 def read_memory_link_revisions(conn) -> dict[str, dict[str, str]]:
@@ -201,5 +231,6 @@ __all__ = [
     'read_memory_link_revisions',
     'read_memory_link_prefixes',
     'read_memory_links',
+    'read_unindexed_link_owners',
     'write_memory_links',
 ]

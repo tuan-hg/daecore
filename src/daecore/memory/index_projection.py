@@ -19,7 +19,7 @@ import hashlib
 import json
 import time
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterator
 from typing import Any
 
 from daecore.classifier.inputs import input_digest, memory_input
@@ -141,6 +141,14 @@ def _link_texts(record: MemoryRecord) -> tuple[tuple[str, str, str], ...]:
 def memory_link_owners(record: MemoryRecord) -> tuple[tuple[str, str, tuple[WrittenLink, ...]], ...]:
     """Each link owner of the record with its revision and the links written in it."""
     return tuple((owner, revision, _stored_links(text)) for owner, revision, text in _link_texts(record))
+
+
+def saved_links(record: MemoryRecord, owners: Collection[str]) -> Iterator[tuple[str, WrittenLink]]:
+    """``(owner, link)`` for each link the saved text of ``owners`` writes,
+    parsed as projecting the record would: for text the index does not hold."""
+    for owner, _revision, links in memory_link_owners(record):
+        if owner in owners:
+            yield from ((owner, link) for link in links)
 
 
 def link_revisions(record: MemoryRecord) -> dict[str, str]:
@@ -547,4 +555,5 @@ __all__ = [
     'project_record',
     'record_to_chunk',
     'remove_record',
+    'saved_links',
 ]

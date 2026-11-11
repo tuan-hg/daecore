@@ -24,6 +24,9 @@ from .packet_contracts import (
     failure_outcome,
 )
 
+# The fetch_stats reports, each stating how many records it measured.
+_REPORTS = ('attribution', 'classification', 'citations', 'labels', 'links')
+
 
 def _metadata_packet_fits(packet: dict, budget: int, view: ReplyView | None) -> bool:
     # UTF-8 bytes of the rendered body, as browse measures: characters would
@@ -139,8 +142,13 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
     if result.get('degradations'):
         packet['notices'] = tool_notices(result['degradations'])
     _name_metadata(packet, result)
+    # A report that measured no record is left out with a notice naming it, never shown as zeros.
+    if empty := [name for name in _REPORTS if name in packet and not packet[name]['population']]:
+        for name in empty:
+            del packet[name]
+        packet['notices'] = [*packet.get('notices', []), tool_notice('reports_empty', reason=', '.join(empty))]
     omitted = []
-    optional = ('attribution', 'classification', 'citations', 'labels', 'links', 'snapshot')
+    optional = (*_REPORTS, 'snapshot')
     while not _metadata_packet_fits(packet, 16_000, view):
         if result.get('_group_page') and 'groups' in packet:
             groups = packet['groups']

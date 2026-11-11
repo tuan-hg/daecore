@@ -301,7 +301,8 @@ def fetch_stats(
     Reading the reply: totals counts records by kind. Group pages hold at
     most 100 buckets, largest first, and a cursor reaches the rest. complete
     false means the count could not finish, and no partial total is given. A
-    notice names a report left out for size.
+    notice names a report left out for size or for having no records to
+    measure.
 
     Refusals name the key, value or rule to fix. Restart a stale or mismatched
     cursor without it. If snapshot_changed or retrieval_changed remains after

@@ -311,12 +311,12 @@ def test_absent_inspection_and_stats_omit_classifier_sections_without_changing_p
     assert installed['content'] == absent['content']
     from daecore.server.packets import stats_packet
 
-    stats = stats_packet({'totals': {'records': 7}, 'classification': {'scored': 4},
-                          'labels': {'decision': 2}}, duration_ms=0)
+    stats = stats_packet({'totals': {'records': 7}, 'classification': {'scored': 4, 'population': 7},
+                          'labels': {'decision': 2, 'population': 7}}, duration_ms=0)
     full_stats = render(stats, ReplyView(features=AgentFeatures(True),
                                         include=frozenset({'classification', 'labels'})))
     absent_stats = render(stats, ReplyView(features=AgentFeatures(False)))
-    assert full_stats['classification'] == {'scored': 4}
+    assert full_stats['classification'] == {'scored': 4, 'population': 7}
     assert absent_stats['totals'] == full_stats['totals'] == {'records': 7}
     assert not {'classification', 'labels'} & absent_stats.keys()
     assert not {'classification', 'labels'} & set(absent_stats.get('more', ()))

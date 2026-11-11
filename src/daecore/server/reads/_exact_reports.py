@@ -81,6 +81,7 @@ def _label_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) ->
                 strict[label] = strict.get(label, 0) + count
     return {
         'loose': dict(sorted(loose.items())), 'strict': dict(sorted(strict.items())), 'unscored': unscored,
+        'population': len(facts) + (corpus['total'] if corpus else 0),
         'unit': 'records carrying the label under each cut; a record can carry several',
     }
 
@@ -237,6 +238,7 @@ def _attribution(count):
     return {
         'creator_model': {'known': known_model, 'unknown': len(owned) - known_model, 'inapplicable': inapplicable},
         'creator_client': {'known': known_client, 'unknown': len(owned) - known_client, 'inapplicable': inapplicable},
+        'population': len(facts) + count.source_total,
         'note': ('the generic host-agent producer fallback counts as unknown client unless a retained '
                  'event names the actual client'),
     }

@@ -305,13 +305,15 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
 def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[str, Any]], *,
                  deadline: float, confirmed_ids=None, documents=None, clock=time.monotonic) -> dict[str, Any]:
     """Citations by status and written links by what they resolve to, over
-    the population, reading the index through ``conn``; raises
-    LinkCountDeadline past ``deadline``. A file counts once, whether its
-    passages or the whole document selected it."""
+    the population's memories, current and retired alike, and its files,
+    reading the index through ``conn``; raises LinkCountDeadline past
+    ``deadline``. A file counts once, whether its passages or the whole
+    document selected it."""
     from daecore.memory.policy import consented_source_ids
     from daecore.server.reads.browse_links import citation_counts, written_link_counts
 
-    current = [fact['id'] for fact in facts if fact['current']]
+    memories = [fact['id'] for fact in facts]
+    retired = frozenset(fact['id'] for fact in facts if not fact['current'])
     consent = snapshot.policy['consent']
     files: list[tuple[str, str]] = []
     if snapshot.searcher is not None and filters.wants_corpus and selection.workspace_ids:
@@ -329,21 +331,23 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
     return {
         'citations': citation_counts(
             snapshot.reader._connection() if snapshot.reader is not None else None, conn,
-            current if snapshot.reader is not None else [], scopes=snapshot.link_scopes(selection),
-            consent=consent, deadline=deadline, clock=clock,
-            roots=snapshot.link_roots(),
+            memories if snapshot.reader is not None else [], scopes=snapshot.link_scopes(selection),
+            consent=consent, deadline=deadline, clock=clock, roots=snapshot.link_roots(), retired=retired,
         ),
         'written': written_link_counts(
-            conn, memory_ids=current,
+            conn, memory_ids=memories,
             files=files, selected=selection.workspace_ids, imports=consented_source_ids(consent),
             roots=snapshot.link_roots(),
             consent=consent, degradations=snapshot.degradations,
             deadline=deadline, clock=clock,
         ),
-        'unit': ('citations the current memories of the population make in their bodies and standing reasons, by status '
-                 'as the index last judged them for this reader (pending: not judged yet; moved: judged where '
-                 'the cited file probably moved); written links in owned bodies, local notes and the files holding '
-                 'its source passages or selected as whole documents, by what each resolves to here'),
+        'population': len(memories) + len(files),
+        'unit': ('citations the memories of the population make in their bodies and standing reasons, by status: '
+                 'for a current memory as the index last judged it for this reader (pending: not judged yet; '
+                 'moved: judged where the cited file probably moved), for a retired one as judged when read; '
+                 'written links in the bodies and notes of those memories, current or retired, and in the files '
+                 'holding the population\'s passages or selected as whole documents, by what each resolves to '
+                 'here; population: the memories and files read'),
     }
 
 
