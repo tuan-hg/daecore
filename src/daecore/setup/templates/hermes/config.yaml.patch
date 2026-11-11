@@ -1,0 +1,20 @@
+{
+  "patches": [
+    {
+      "op": "upsert-by-key",
+      "path": "/mcp_servers/daecore",
+      "sentinel": "hermes.mcp.daecore@1",
+      "value": {
+        "_daecore_owned": "hermes.mcp.daecore@1",
+        "command": "{{mcp_command}}",
+        "args": {{mcp_json_args}},
+        "env": {
+          "DAECORE_CLI": "{{daecore_command}}",
+          "DAECORE_DAEMON_PORT": "{{daemon_port}}",
+          "DAECORE_HOME": "{{daecore_home}}",
+          "DAECORE_SPAWN_TIMEOUT": "60"
+        }
+      }
+    }
+  ]
+}

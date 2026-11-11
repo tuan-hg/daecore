@@ -21,7 +21,7 @@ from urllib.parse import unquote, urlparse
 from daecore.agent_use.constitution import render_constitution
 from daecore.agent_use.features import CORE_FEATURES, AgentFeatures
 from daecore.config import SetupConfig
-from daecore.paths import relay_script_path
+from daecore.paths import home, relay_script_path
 from daecore.relay_support.spawn_broker import find_executable
 
 
@@ -40,6 +40,9 @@ class RenderParams:
     mcp_json_args: str
     daecore_command: str
     features: AgentFeatures = CORE_FEATURES
+    daecore_home: str = ''
+    """The home a host entry names when its host passes no `DAECORE_HOME`
+    through to the relay; blank means the current home."""
 
     @cached_property
     def _mapping(self) -> dict[str, str]:
@@ -64,6 +67,7 @@ class RenderParams:
                                           'args': json.loads(self.mcp_json_args)},
                                          ensure_ascii=False, indent=2),
             'daecore_command': _fwd(self.daecore_command),
+            'daecore_home': _fwd(self.daecore_home or str(home())),
             'continuity_constitution': render_constitution(),
             'constitution_json': json.dumps(
                 render_constitution(), ensure_ascii=False,
@@ -103,6 +107,7 @@ def build_render_params(
         mcp_json_args=mcp_json_args,
         daecore_command=_daecore_cli_command(),
         features=features,
+        daecore_home=str(home()),
     )
 
 

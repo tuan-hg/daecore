@@ -17,6 +17,7 @@ from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.setup.merge._publish import publish_text, remove_file, render_diff
 from daecore.setup.merge.json_patch import JsonPatchEngine
 from daecore.setup.merge.markdown_section import MarkdownSectionEngine
+from daecore.setup.merge.syntax import syntax_of
 from daecore.setup.merge.toml_block import TomlBlockEngine
 from daecore.setup.merge.types import (
     MergeAction,
@@ -95,10 +96,9 @@ def _read_target_snapshot(path: Path) -> _TargetSnapshot:
 def _engine_for(artifact: ArtifactSpec) -> MergeEngine:
     if artifact.kind == 'markdown-section':
         return MarkdownSectionEngine(CONSTITUTION_SECTION)
-    if artifact.kind == 'json-patch':
-        return JsonPatchEngine()
-    if artifact.kind == 'jsonc-patch':
-        return JsonPatchEngine(comments=True)
+    syntax = syntax_of(artifact.kind)
+    if syntax is not None and artifact.kind.endswith('-patch'):
+        return JsonPatchEngine(syntax)
     if artifact.kind == 'toml-block':
         from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
 
@@ -292,12 +292,23 @@ def _plan_artifact(
     template_hash = compute_content_hash(normalise_newlines(raw_template))
     engine = _engine_for(artifact)
     snapshot = _read_target_snapshot(target)
-    merge_plan = engine.plan(
-        snapshot.text,
-        rendered,
-        params.daecore_version,
-        template_hash=template_hash,
-    )
+    if artifact.host_creates and not snapshot.exists:
+        merge_plan = MergePlan(
+            action=MergeAction.AWAITS_HOST_FILE,
+            target_path=target,
+            rationale=(
+                f'{integration.title} has not created {target.name} yet, and creating it here '
+                f'would replace the defaults {integration.title} writes; start {integration.title} '
+                'once, then run daecore setup again.'
+            ),
+        )
+    else:
+        merge_plan = engine.plan(
+            snapshot.text,
+            rendered,
+            params.daecore_version,
+            template_hash=template_hash,
+        )
     merge_plan.target_path = target
     return PlanItem(
         target_path=target,

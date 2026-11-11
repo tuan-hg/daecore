@@ -80,7 +80,7 @@ Prepare and verify Daecore for this user account, then connect your AI agents. U
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `--host HOST` | Configure one or more exact host names; repeatable. Use `detected` for the same detected defaults the interactive picker offers. Choices: `claude`, `cursor`, `codex`, `copilot`, `opencode`, `antigravity`, `devin`, `detected`. |
+| `--host HOST` | Configure one or more exact host names; repeatable. Use `detected` for the same detected defaults the interactive picker offers. Choices: `claude`, `cursor`, `codex`, `copilot`, `opencode`, `antigravity`, `devin`, `hermes`, `detected`. |
 | `--plan FILE` | Path to a YAML plan file (`-` for stdin) |
 | `--guide` | Print the agent skill and its connection, maintenance and diagnosis references |
 | `--skip STAGE` | Skip a setup stage and leave readiness incomplete; repeatable. Choices: `models`, `setup`, `refresh`, `doctor`. |

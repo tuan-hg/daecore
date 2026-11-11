@@ -202,6 +202,8 @@ def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
     ))
     expected.update((fake_home / '.devin/rules/daecore-continuity.md',
                      host_integration('devin').root() / 'mcp_config.json'))
+    # Hermes has created no files here, so its skill copy is not declared.
+    expected.update(host_integration('hermes').root() / name for name in ('SOUL.md', 'config.yaml'))
     expected.update(fake_home / '.gemini/config/skills/daecore-management' / relative
                     for relative in ('SKILL.md', 'references/connect-any-host.md',
                                      'references/maintain.md', 'references/diagnose.md'))
@@ -212,7 +214,7 @@ def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
 
     plan = build_uninstall_plan()
 
-    assert len(plan) == 31
+    assert len(plan) == 33
     assert {item.target_path for item in plan} == expected
 
 

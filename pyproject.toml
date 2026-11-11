@@ -96,6 +96,9 @@ dependencies = [
     # drives the interactive TUI (falls back to plain stdin if absent).
     "tomlkit>=0.13",
     "pyyaml>=6.0",
+    # Reads where each entry of a host's YAML configuration sits, so setup
+    # can change its own lines and leave the rest of the file as written.
+    "ruamel.yaml>=0.19.1",
     "questionary>=2.0",
     # Shared interactive styling imports prompt_toolkit directly rather than
     # only through questionary.

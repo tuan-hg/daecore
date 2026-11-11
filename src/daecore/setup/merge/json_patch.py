@@ -34,7 +34,6 @@ Patch file shape:
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +65,7 @@ from ._json_patch_values import (
     unescape_pointer,
 )
 from ._publish import publish_text, render_diff
+from .syntax import JSON, DocumentSyntax
 from .types import MergeAction, MergePlan, SetupError, require_setup_write_authority
 
 
@@ -79,8 +79,8 @@ class JsonPatchEngine:
 
     name = 'json-patch'
 
-    def __init__(self, *, comments: bool = False):
-        self.comments = comments
+    def __init__(self, syntax: DocumentSyntax = JSON):
+        self.syntax = syntax
 
     def plan(
         self,
@@ -91,7 +91,7 @@ class JsonPatchEngine:
         template_hash: str,
     ) -> MergePlan:
         return _JsonPlan(
-            existing, template, version, template_hash=template_hash, comments=self.comments,
+            existing, template, version, template_hash=template_hash, syntax=self.syntax,
         ).build()
 
     def apply(self, path: Path, plan: MergePlan, *, preimage: str | None) -> None:
@@ -104,12 +104,12 @@ class JsonPatchEngine:
 class _JsonPlan:
     """Judge ownership before applying or rendering a proposed host update."""
 
-    def __init__(self, existing, template, version, *, template_hash, comments):
+    def __init__(self, existing, template, version, *, template_hash, syntax):
         self.existing = existing
         self.template = template
         self.version = version
         self.template_hash = template_hash
-        self.comments = comments
+        self.syntax = syntax
 
     def build(self) -> MergePlan:
         self._decode()
@@ -142,16 +142,13 @@ class _JsonPlan:
             self.base: dict[str, Any] = {}
         else:
             try:
-                if self.comments:
-                    from . import jsonc
-
-                    self.base = jsonc.loads(self.existing)
-                else:
-                    self.base = json.loads(self.existing)
-            except json.JSONDecodeError as exc:
-                raise SetupError(f'Existing settings.json is not valid JSON: {exc.msg}') from exc
+                self.base = self.syntax.loads(self.existing)
+            except ValueError as exc:
+                raise SetupError(
+                    f'Existing host file is not valid {self.syntax.label}: {getattr(exc, "msg", exc)}'
+                ) from exc
             if not isinstance(self.base, dict):
-                raise SetupError('Existing settings.json must be a JSON object at root.')
+                raise SetupError(f'Existing host {self.syntax.label} must be an object at root.')
 
     def _inspect_ownership(self) -> None:
         # Judge the CURRENT on-disk owned surface before re-applying the
@@ -237,11 +234,7 @@ class _JsonPlan:
         self.installed_hash = recorded_content_hash(self.new_doc, self.patches)
         self.new_doc[SETUP_CONTENT_HASH_KEY] = self.installed_hash
 
-        self.new_text = canonical_json(self.new_doc, indent=2) + '\n'
-        if self.comments and self.existing is not None:
-            from . import jsonc
-
-            self.new_text = jsonc.rewrite(self.existing, self.new_doc)
+        self.new_text = self.syntax.dumps(self.new_doc, existing=self.existing)
         self.existing_text = '' if self.existing is None else self.existing
 
     def _unchanged_plan(self) -> MergePlan | None:

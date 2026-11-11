@@ -193,7 +193,7 @@ class _InstallApplication:
                 note='degraded: a documented model fallback is in effect',
             )
         if name == 'setup' and outcome.rc == 0:
-            preserved, refused = planning._install_setup_unmet_postconditions(self.plan.setup)
+            preserved, refused, awaited = planning._install_setup_unmet_postconditions(self.plan.setup)
             if refused:
                 return StepResult(
                     name=name,
@@ -204,16 +204,19 @@ class _InstallApplication:
                         f'could not be proven: {", ".join(refused)}'
                     ),
                 )
+            unmet = []
             if preserved:
-                return StepResult(
-                    name=name,
-                    status='skipped',
-                    rc=4,
-                    note=(
-                        'approved preservation of customized host content: '
-                        f'{", ".join(preserved)}; rerun with --refresh-templates'
-                    ),
+                unmet.append(
+                    'approved preservation of customized host content: '
+                    f'{", ".join(preserved)}; rerun with --refresh-templates'
                 )
+            if awaited:
+                unmet.append(
+                    f'the host has not created {", ".join(awaited)}; '
+                    'start the host once, then run daecore setup again'
+                )
+            if unmet:
+                return StepResult(name=name, status='skipped', rc=4, note='. '.join(unmet))
         return StepResult(
             name=name,
             status='ok' if outcome.rc == 0 else 'failed',

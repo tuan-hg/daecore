@@ -19,6 +19,7 @@ from .config import load_setup_config
 from .execute import validate_plan_preimages
 from .hosts import HOST_KEYS
 from .interaction import pick_hosts, print_dependency_plan, print_plan_summary
+from .merge.types import UNPLACED_ACTIONS
 from .plan import HostPlan, build_plan
 from .plan_file import load_plan_file
 
@@ -224,7 +225,9 @@ class _PlanResolution:
             for host_plan in plans
             if host_plan.enabled
             for item in host_plan.items
-            if render.references_stable_relay(item.template_text)
+            # A target setup will not write launches nothing through the relay.
+            if item.merge_plan.action not in UNPLACED_ACTIONS
+            and render.references_stable_relay(item.template_text)
         ]
         if relay_dependent_items:
             relay_plan = _build_stable_relay_plan()

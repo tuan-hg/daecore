@@ -9,7 +9,7 @@ from daecore import term
 
 from ._contracts import ResolvedSetupPlan, StableRelayPlan, has_writes
 from .hosts import HOST_INTEGRATIONS, HOST_KEYS
-from .merge.types import MergeAction
+from .merge.types import UNPLACED_ACTIONS, MergeAction
 from .plan import HostPlan, PlanItem
 
 ACTION_SYMBOL = {
@@ -20,6 +20,7 @@ ACTION_SYMBOL = {
     MergeAction.CUSTOMIZED: 'CUSTOM',
     MergeAction.NOOP: 'NOOP',
     MergeAction.ORPHAN_FILE_NO_MARKER: 'ORPHAN',
+    MergeAction.AWAITS_HOST_FILE: 'WAIT',
 }
 
 # A resolved plan has not applied anything yet: pending writes are neutral,
@@ -33,6 +34,7 @@ _PLAN_ACTION_STATUS = {
     MergeAction.CUSTOMIZED: 'warn',
     MergeAction.NOOP: 'skip',
     MergeAction.ORPHAN_FILE_NO_MARKER: 'warn',
+    MergeAction.AWAITS_HOST_FILE: 'warn',
 }
 
 _CHECK_ACTION_STATUS = {
@@ -164,7 +166,7 @@ def approve_replacements(plans: list[HostPlan]) -> None:
             continue
         for item in host_plan.items:
             # A refused target writes nothing, so there is nothing to approve.
-            if item.merge_plan.action in (MergeAction.NOOP, MergeAction.ORPHAN_FILE_NO_MARKER):
+            if item.merge_plan.action in (MergeAction.NOOP, *UNPLACED_ACTIONS):
                 continue
             if accept_all:
                 continue
@@ -371,11 +373,11 @@ def report_check(plans: list[HostPlan]) -> int:
             continue
         for item in host_plan.items:
             action = item.merge_plan.action
-            # A refused target is unresolved too: Daecore's entry is missing
-            # until the conflicting content is resolved by hand.
+            # An unplaced target is unresolved too: Daecore's entry is missing
+            # until the user resolves what kept it out.
             if action in (MergeAction.CREATE, MergeAction.STALE_REFRESH,
                           MergeAction.MERGE_SECTION, MergeAction.MERGE_KEYS,
-                          MergeAction.CUSTOMIZED, MergeAction.ORPHAN_FILE_NO_MARKER):
+                          MergeAction.CUSTOMIZED, *UNPLACED_ACTIONS):
                 stale += 1
                 rows.append((
                     _CHECK_ACTION_STATUS.get(action, 'warn'),

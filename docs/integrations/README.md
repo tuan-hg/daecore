@@ -17,6 +17,7 @@ install the host applications.
 | OpenCode | `--host opencode` | [User configuration, instructions and JSONC](opencode.md) |
 | Antigravity CLI | `--host antigravity` | [CLI rules and shared MCP configuration](antigravity.md) |
 | Devin CLI | `--host devin` | [Global rule, MCP configuration and imported connections](devin.md) |
+| Hermes Agent | `--host hermes` | [Persona-file section, MCP configuration and profiles](hermes.md) |
 
 You can select an undetected host to prepare its files. For scripted host
 selection and memory consent, use [setup approvals](../reference/approvals.md#setup-and-unattended-runs).
@@ -55,6 +56,7 @@ directly.
 | Cursor | Cursor's servers | No. There is no local copy |
 | Devin CLI | Devin's cloud agent only | No. There is no local copy or documented way to read it |
 | Antigravity CLI | Knowledge Items, in an undocumented local format | Not yet |
+| Hermes Agent | Local files | Not yet |
 | OpenCode | None built in | Nothing to import |
 
 Connecting a host never imports its memory by itself; see

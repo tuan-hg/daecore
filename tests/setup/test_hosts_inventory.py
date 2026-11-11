@@ -30,7 +30,8 @@ from daecore.setup.hosts import (
     host_integration,
 )
 
-_ARTIFACT_KINDS = {'markdown-section', 'json-patch', 'jsonc-patch', 'toml-block', 'whole-file-js', 'skill-file'}
+_ARTIFACT_KINDS = {'markdown-section', 'json-patch', 'jsonc-patch', 'yaml-patch', 'toml-block', 'whole-file-js',
+                   'skill-file'}
 
 # Two spellings reach a sentinel into a template: the JSON patch `sentinel`
 # field and the in-band `_daecore_owned` marker (JSON value, TOML comment, or
@@ -60,7 +61,7 @@ def _parsed(raw: str) -> SentinelKey:
 
 
 def test_host_keys_are_the_supported_integrations_in_order():
-    assert HOST_KEYS == ('claude', 'cursor', 'codex', 'copilot', 'opencode', 'antigravity', 'devin')
+    assert HOST_KEYS == ('claude', 'cursor', 'codex', 'copilot', 'opencode', 'antigravity', 'devin', 'hermes')
     assert tuple(entry.key for entry in HOST_INTEGRATIONS) == HOST_KEYS
     for key in HOST_KEYS:
         assert host_integration(key).key == key
@@ -97,10 +98,12 @@ def test_every_removal_spec_matches_the_engine_that_installed_it():
             label = f'{integration.key}:{artifact.relpath}'
             removal = artifact.removal
             if artifact.kind == 'markdown-section':
-                assert removal.kind == 'markdown-remove-section', label
+                # A file the host created is never deleted with its section.
+                assert removal.kind == ('markdown-remove-section-keep-file' if artifact.host_creates
+                                        else 'markdown-remove-section'), label
                 assert removal.md_section == CONSTITUTION_SECTION, label
-            elif artifact.kind in {'json-patch', 'jsonc-patch'}:
-                assert removal.kind.startswith(('json-remove-by-', 'jsonc-remove-by-')), label
+            elif artifact.kind in {'json-patch', 'jsonc-patch', 'yaml-patch'}:
+                assert removal.kind.startswith(artifact.kind.removesuffix('patch') + 'remove-by-'), label
                 assert removal.sentinels, label
                 assert removal.json_paths, label
                 assert len(removal.sentinels) == len(removal.json_paths), label
@@ -159,7 +162,7 @@ def test_every_json_removal_path_is_one_its_template_patches():
     marker, so a row that drifts from its template strands the entry."""
     for integration in MANAGED_INTEGRATIONS:
         for artifact in integration.artifacts:
-            if artifact.kind not in {'json-patch', 'jsonc-patch'}:
+            if artifact.kind not in {'json-patch', 'jsonc-patch', 'yaml-patch'}:
                 continue
             template = template_root().joinpath(
                 *artifact.template.split('/')
@@ -211,6 +214,7 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
     monkeypatch.setenv('APPDATA', str(tmp_path / 'appdata-elsewhere'))
     monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'codex-elsewhere'))
     monkeypatch.setenv('COPILOT_HOME', str(tmp_path / 'copilot-elsewhere'))
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'hermes-elsewhere'))
 
     targets = [
         target
@@ -220,7 +224,8 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
     ]
 
     # Every row, Copilot's own skill copy for its relocated home included.
-    assert len(targets) == 32
+    # Hermes's skill copy waits for a Hermes that has created its own files.
+    assert len(targets) == 34
     for target in targets:
         assert target.is_relative_to(tmp_path), target
 
@@ -369,6 +374,8 @@ def test_detection_probes_read_each_host_root_and_never_write(
     (home / '.gemini' / 'antigravity-cli').mkdir(parents=True)
     host_integration('devin').root().mkdir(parents=True)
     (host_integration('devin').root() / 'config.json').write_text('{}')
+    host_integration('hermes').root().mkdir(parents=True)
+    (host_integration('hermes').root() / 'config.yaml').write_text('{}')
 
     populated = detect_all()
 

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .hosts import HOST_KEYS
-from .merge.types import MergeAction
+from .merge.types import UNPLACED_ACTIONS, MergeAction
 from .plan import HostPlan, PlanItem
 
 # Hosts are selected by exact name, so the hint lists every accepted one.
@@ -82,6 +82,6 @@ def has_writes(plans: list[HostPlan]) -> bool:
         if not hp.enabled:
             continue
         for item in hp.items:
-            if item.merge_plan.action not in (MergeAction.NOOP, MergeAction.ORPHAN_FILE_NO_MARKER):
+            if item.merge_plan.action not in (MergeAction.NOOP, *UNPLACED_ACTIONS):
                 return True
     return False

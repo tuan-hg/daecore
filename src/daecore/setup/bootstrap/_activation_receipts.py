@@ -48,6 +48,8 @@ def build_receipts(
     """
     if setup_plan is None:
         return ()
+    from daecore.setup.merge.types import MergeAction
+
     setup_result = next(
         (result for result in results if result.name == 'setup'),
         None,
@@ -61,6 +63,18 @@ def build_receipts(
             host,
             f'start a new {host} session',
         )
+        if setup_result is not None and setup_result.status == 'skipped' and any(
+            item.merge_plan.action is MergeAction.AWAITS_HOST_FILE for item in host_plan.items
+        ):
+            receipts.append(HostActivationReceipt(
+                host=host,
+                activation='unknown',
+                evidence_class='host_files_awaited',
+                next_action=(
+                    f'start {_HOST_ACTIVATION_LABELS[host]} once, then rerun `daecore setup --host {host}`'
+                ),
+            ))
+            continue
         if setup_result is None or setup_result.status != 'ok':
             customized_preserved = bool(
                 setup_result is not None

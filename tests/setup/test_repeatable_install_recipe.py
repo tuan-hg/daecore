@@ -56,7 +56,7 @@ def test_guides_state_processing_and_sharing_boundaries(relative):
     'docs/integrations/README.md', 'docs/integrations/claude-code.md',
     'docs/integrations/codex.md', 'docs/integrations/copilot.md', 'docs/integrations/cursor.md',
     'docs/integrations/opencode.md', 'docs/integrations/antigravity.md',
-    'docs/integrations/devin.md',
+    'docs/integrations/devin.md', 'docs/integrations/hermes.md',
     'docs/troubleshooting.md', 'docs/erasure.md',
 ])
 def test_documented_command_examples_parse_without_running_them(relative):

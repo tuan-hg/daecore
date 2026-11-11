@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.setup.hosts import MANAGED_INTEGRATIONS, REMOVAL_KINDS, RemovalSpec
+from daecore.setup.merge.syntax import syntax_of
 from daecore.setup.merge.types import SetupError
 
 RECORD_FILENAME = 'setup-targets.json'
@@ -191,7 +192,7 @@ def _target(entry: object) -> RecordedTarget:
         raise ValueError(f'target path {entry["path"]!r} is not absolute')
     if entry['kind'] not in REMOVAL_KINDS:
         raise ValueError(f'unknown removal kind {entry["kind"]!r}')
-    if entry['kind'].startswith(('json-', 'jsonc-')) and (
+    if syntax_of(entry['kind']) is not None and (
         not entry['sentinels'] or len(entry['sentinels']) != len(entry['json_paths'])
     ):
         raise ValueError('a JSON removal pairs each sentinel with one JSON path')

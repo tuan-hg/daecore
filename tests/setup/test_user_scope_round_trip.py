@@ -30,6 +30,9 @@ from daecore.setup.plan import build_plan
 from daecore.setup.render import build_render_params
 from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan
 
+HERMES_CONFIG = b'# Hermes configuration\nmodel:\n  default: example/model\n  \n  context_length: null\n'
+HERMES_SOUL = b'# Persona\n\nBe direct.\n'
+
 
 @pytest.fixture
 def user_env(tmp_path, monkeypatch, relay_renderer) -> dict[str, Path]:
@@ -38,13 +41,19 @@ def user_env(tmp_path, monkeypatch, relay_renderer) -> dict[str, Path]:
     claude_home = tmp_path / 'claude'
     codex_home = tmp_path / 'codex'
     copilot_home = tmp_path / 'copilot'
+    hermes_home = tmp_path / 'hermes'
     home.mkdir()
+    # Hermes creates these two files itself; setup only ever edits them.
+    hermes_home.mkdir()
+    (hermes_home / 'config.yaml').write_bytes(HERMES_CONFIG)
+    (hermes_home / 'SOUL.md').write_bytes(HERMES_SOUL)
     monkeypatch.setenv('HOME', str(home))
     monkeypatch.setenv('USERPROFILE', str(home))
     monkeypatch.setenv('APPDATA', str(home / 'AppData' / 'Roaming'))
     monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(claude_home))
     monkeypatch.setenv('CODEX_HOME', str(codex_home))
     monkeypatch.setenv('COPILOT_HOME', str(copilot_home))
+    monkeypatch.setenv('HERMES_HOME', str(hermes_home))
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'daecore-home'))
     # The relay fixture pins the base interpreter independently of this venv.
     monkeypatch.setattr(render_mod, 'find_executable', lambda name: f'C:/bin/{name}.exe')
@@ -53,6 +62,7 @@ def user_env(tmp_path, monkeypatch, relay_renderer) -> dict[str, Path]:
         'claude': claude_home,
         'codex': codex_home,
         'copilot': copilot_home,
+        'hermes': hermes_home,
     }
 
 
@@ -88,6 +98,10 @@ def _expected_targets(env: dict[str, Path]) -> set[Path]:
         claude / 'skills/daecore-management/references/connect-any-host.md',
         claude / 'skills/daecore-management/references/maintain.md',
         claude / 'skills/daecore-management/references/diagnose.md',
+        env['hermes'] / 'SOUL.md',
+        env['hermes'] / 'config.yaml',
+        *(env['hermes'] / 'skills/daecore-management' / relative
+          for relative in ('SKILL.md', 'references/connect-any-host.md', 'references/maintain.md', 'references/diagnose.md')),
     }
 
 
@@ -324,6 +338,9 @@ def test_uninstall_unwinds_every_target_and_keeps_seeded_user_prose(user_env):
     # `_daecore_setup_*` keys would make every health surface read the file
     # as still managed and report drift after a clean uninstall.
     assert not [key for key in doc if key.startswith('_daecore_setup_')]
+    # Hermes's own files stay, as Hermes and the user wrote them.
+    assert (user_env['hermes'] / 'config.yaml').read_bytes() == HERMES_CONFIG
+    assert (user_env['hermes'] / 'SOUL.md').read_bytes().rstrip() == HERMES_SOUL.rstrip()
 
 
 def test_uninstall_deletes_wholly_owned_surfaces_instead_of_empty_husks(user_env):

@@ -57,14 +57,15 @@ def _blocked_install_dependencies(
 
 def _install_setup_unmet_postconditions(
     setup_plan: Any | None,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return (approved_preserves, unsafe_refusals) for selected host files."""
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Return (approved_preserves, unsafe_refusals, awaited_host_files) for selected host files."""
     if setup_plan is None:
-        return (), ()
+        return (), (), ()
     from daecore.setup.merge.types import MergeAction
 
     preserved: list[str] = []
     refused: list[str] = []
+    awaited: list[str] = []
     for host_plan in setup_plan.host_plans:
         if not host_plan.enabled:
             continue
@@ -77,6 +78,8 @@ def _install_setup_unmet_postconditions(
             ))
             if action is MergeAction.ORPHAN_FILE_NO_MARKER:
                 refused.append(target)
+            elif action is MergeAction.AWAITS_HOST_FILE:
+                awaited.append(target)
             elif (
                 action is MergeAction.CUSTOMIZED
                 and not (
@@ -85,7 +88,7 @@ def _install_setup_unmet_postconditions(
                 )
             ):
                 preserved.append(target)
-    return tuple(preserved), tuple(refused)
+    return tuple(preserved), tuple(refused), tuple(awaited)
 
 
 def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any | None, str | None]:

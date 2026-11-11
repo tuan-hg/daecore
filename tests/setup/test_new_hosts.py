@@ -8,6 +8,7 @@ from daecore.setup.detection import detect_all
 from daecore.setup.hosts import devin_config_home, host_integration, opencode_config_path
 from daecore.setup.merge import jsonc
 from daecore.setup.merge.json_patch import JsonPatchEngine
+from daecore.setup.merge.syntax import JSONC
 from daecore.setup.merge.types import MergeAction
 from daecore.setup.plan import build_plan
 from daecore.setup.render import RenderParams
@@ -161,7 +162,7 @@ def test_opencode_custom_directory_refuses_an_existing_global_layer(tmp_path, mo
 def test_changed_instruction_reference_requires_review():
     template = json.dumps({'patches': [{'op': 'upsert-string', 'path': '/instructions',
         'sentinel': 'opencode.instructions.continuity@1', 'value': 'owned.md'}]})
-    engine = JsonPatchEngine(comments=True)
+    engine = JsonPatchEngine(JSONC)
     first = engine.plan('{"instructions":["user.md"]}', template, '1', template_hash='hash')
     changed = first.payload.replace('["user.md",', '["changed.md",')
     assert engine.plan(changed, template, '1', template_hash='hash').action == MergeAction.NOOP
@@ -185,7 +186,7 @@ def test_opencode_existing_nested_server_is_never_shadowed(tmp_path, params):
 def test_uninstall_keeps_a_users_comment_when_settings_become_empty(tmp_path):
     template = json.dumps({'patches': [{'op': 'upsert-by-key', 'path': '/mcp/daecore',
         'sentinel': 'opencode.mcp.daecore@1', 'value': {'_daecore_owned': 'opencode.mcp.daecore@1', 'type': 'local'}}]})
-    payload = JsonPatchEngine(comments=True).plan('{// Personal configuration\n}', template, '1', template_hash='hash').payload
+    payload = JsonPatchEngine(JSONC).plan('{// Personal configuration\n}', template, '1', template_hash='hash').payload
     path = tmp_path / 'config.jsonc'
     path.write_text(payload)
     [removed] = resolve_uninstall_plan([UninstallItem(target_path=path, kind='jsonc-remove-by-key',
@@ -197,7 +198,7 @@ def test_uninstall_keeps_a_users_comment_when_settings_become_empty(tmp_path):
 def test_instruction_reference_refresh_preserves_neighbor_comments():
     template = {'patches': [{'op': 'upsert-string', 'path': '/instructions',
         'sentinel': 'opencode.instructions.continuity@1', 'value': 'old-root/owned.md'}]}
-    engine = JsonPatchEngine(comments=True)
+    engine = JsonPatchEngine(JSONC)
     first = engine.plan('{"instructions":[/* personal rules */ "user.md"]}',
                         json.dumps(template), '1', template_hash='old')
     template['patches'][0]['value'] = 'new-root/owned.md'

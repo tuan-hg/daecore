@@ -52,11 +52,11 @@ from daecore.setup.merge.json_patch import (
     SETUP_TEMPLATE_HASH_KEY,
     SETUP_VERSION_KEY,
     apply_document_patches,
-    canonical_json,
     proven_markerless_key_values,
     prune_owned_entries,
 )
 from daecore.setup.merge.markdown_section import MarkdownSectionEngine
+from daecore.setup.merge.syntax import syntax_of
 from daecore.setup.merge.toml_block import TomlBlockEngine
 from daecore.setup.merge.types import SetupError
 from daecore.setup.merge.whole_file_sentinel import SUFFIX_COMMENT_PREFIX
@@ -203,7 +203,7 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
                 preimage_hash=preimage_hash,
                 unlink=True,
             )
-        if item.kind in ('json-remove-by-sentinel', 'json-remove-by-key', 'jsonc-remove-by-key'):
+        if syntax_of(item.kind) is not None:
             payload, removed, detail, husk = _plan_json_remove(
                 item,
                 existing,
@@ -219,12 +219,12 @@ def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
                     preimage_exists=True,
                     preimage_hash=preimage_hash,
                 )
-        elif item.kind == 'markdown-remove-section':
+        elif item.kind in ('markdown-remove-section', 'markdown-remove-section-keep-file'):
             eng = MarkdownSectionEngine(
                 section=item.md_section or 'daecore-continuity',
             )
             new_text, removed = eng.remove(existing)
-            if removed and not new_text.strip():
+            if removed and not new_text.strip() and item.kind == 'markdown-remove-section':
                 # Nothing but the Daecore section lived here — the file was
                 # created by setup, so removal deletes it instead of leaving
                 # an empty husk behind. Any user content, however small,
@@ -293,24 +293,20 @@ def _plan_json_remove(
     post-removal document carries no content at all, so the caller deletes
     the file instead of writing back an empty shell.
     """
+    syntax = syntax_of(item.kind)
     try:
-        if item.kind == 'jsonc-remove-by-key':
-            from daecore.setup.merge import jsonc
-
-            before_doc = jsonc.loads(existing)
-        else:
-            before_doc = json.loads(existing)
+        before_doc = syntax.loads(existing)
     except ValueError as exc:
-        raise SetupError(f'Existing host file is not valid JSON: {exc}') from exc
+        raise SetupError(f'Existing host file is not valid {syntax.label}: {exc}') from exc
     if not isinstance(before_doc, dict):
-        raise SetupError('Existing host JSON must be an object at root.')
+        raise SetupError(f'Existing host {syntax.label} must be an object at root.')
 
     markerless_values = (
         proven_markerless_key_values(
             before_doc,
             list(zip(item.json_paths, item.sentinels, strict=True)),
         )
-        if item.kind in ('json-remove-by-key', 'jsonc-remove-by-key')
+        if item.kind.endswith('-remove-by-key')
         else {}
     )
     result = copy.deepcopy(before_doc)
@@ -333,6 +329,7 @@ def _plan_json_remove(
     # Metadata alone is still owned residue. Do not stamp removal results.
     for key in setup_stamp_keys:
         result.pop(key, None)
+    result = syntax.forget(result)
     if before_doc == result:
         return None, False, 'no daecore entries found', False
     before_entries = {
@@ -343,13 +340,8 @@ def _plan_json_remove(
         'removed Daecore-owned entries' if before_entries != result
         else 'removed Daecore setup metadata'
     )
-    payload = (canonical_json(result, indent=2) + '\n').encode('utf-8')
-    husk = _json_contentless(result, before_doc)
-    if item.kind == 'jsonc-remove-by-key':
-        from daecore.setup.merge import jsonc
-
-        payload = jsonc.rewrite(existing, result).encode('utf-8')
-        husk = husk and not jsonc.has_comments(existing)
+    payload = syntax.dumps(result, existing=existing).encode('utf-8')
+    husk = _json_contentless(result, before_doc) and not syntax.keeps_file(existing)
     return payload, True, detail, husk
 
 

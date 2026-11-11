@@ -97,6 +97,7 @@ def inspect_host_integrations() -> HostInspection:
         MergeAction.MERGE_KEYS,
         MergeAction.MERGE_SECTION,
         MergeAction.ORPHAN_FILE_NO_MARKER,
+        MergeAction.AWAITS_HOST_FILE,
         MergeAction.STALE_REFRESH,
     }
     target_facts: dict[str, dict[str, object]] = {}

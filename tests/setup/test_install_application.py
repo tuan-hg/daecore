@@ -567,6 +567,19 @@ def test_customized_host_content_is_preserved_and_withholds_readiness(corpus, in
     assert "--refresh-templates" in result.host_activations[0].next_action
 
 
+def test_a_host_that_has_not_created_its_files_leaves_install_incomplete(corpus, install_commands, tmp_path, monkeypatch):
+    hermes = tmp_path / 'hermes-home'
+    monkeypatch.setenv('HERMES_HOME', str(hermes))
+    _, result = apply(corpus, install_commands["commands"], host=("codex", "hermes"))
+    setup = next(step for step in result.steps if step.name == "setup")
+    assert (result.exit_code, setup.status) == (4, "skipped")
+    assert "SOUL.md" in setup.note and "start the host once" in setup.note
+    assert not hermes.exists()
+    waiting = next(receipt for receipt in result.host_activations if receipt.host == "hermes")
+    assert waiting.evidence_class == "host_files_awaited"
+    assert waiting.next_action == "start Hermes Agent once, then rerun `daecore setup --host hermes`"
+
+
 def test_cli_completion_gives_one_agent_agnostic_next_action(
     corpus, install_commands, capsys
 ):

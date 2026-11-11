@@ -337,7 +337,8 @@ class InstallWizard:
                    MergeAction.MERGE_KEYS: 'Configure', MergeAction.STALE_REFRESH: 'Update',
                    MergeAction.CUSTOMIZED: ('Replace customized content' if plan.options.force or plan.options.refresh_templates
                                             else 'Keep customized content'), MergeAction.NOOP: 'Already current',
-                   MergeAction.ORPHAN_FILE_NO_MARKER: 'Refuse: ownership is unproven'}
+                   MergeAction.ORPHAN_FILE_NO_MARKER: 'Refuse: ownership is unproven',
+                   MergeAction.AWAITS_HOST_FILE: 'Wait: the host has not created this file'}
         self.plan = plan
         details = ['Review the exact changes below. Enter starts installation; Esc returns to your selections.']
         details.append(f'Models: {plan.runtime_config.config.embedder_model}\nReranker: {plan.runtime_config.config.reranker_model}')

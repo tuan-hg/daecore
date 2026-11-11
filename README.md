@@ -137,6 +137,7 @@ while preserving unrelated configuration.
 | OpenCode | `daecore setup --host opencode` | [OpenCode](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/opencode.md) |
 | Antigravity CLI | `daecore setup --host antigravity` | [Antigravity CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/antigravity.md) |
 | Devin CLI | `daecore setup --host devin` | [Devin CLI](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/devin.md) |
+| Hermes Agent | `daecore setup --host hermes` | [Hermes Agent](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/hermes.md) |
 | Other MCP agents | `daecore setup --guide` | [Manual connection](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md#setup-skill-and-other-mcp-hosts) |
 
 The helpers configure applications already installed. Other compatible clients

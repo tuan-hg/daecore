@@ -67,6 +67,19 @@ class MergeAction(str, enum.Enum):
     required `_daecore_owned` comment line. `apply` is a no-op.
     """
 
+    AWAITS_HOST_FILE = 'awaits-host-file'
+    """The host creates this file itself and has not yet; setup never does.
+
+    A host that writes its own defaults only while a file is absent would
+    lose them to a file setup created first. Per-item skip like the refusal
+    above, so sibling targets still install; resolution is starting the host
+    once, then re-running setup. `apply` is a no-op.
+    """
+
+
+UNPLACED_ACTIONS = frozenset({MergeAction.ORPHAN_FILE_NO_MARKER, MergeAction.AWAITS_HOST_FILE})
+"""Targets setup declined to write for a reason only the user can resolve."""
+
 
 @dataclass
 class MergePlan:
@@ -89,11 +102,7 @@ class MergePlan:
     @property
     def is_writable(self) -> bool:
         """A plan is safe to apply unconditionally unless it needs user resolution."""
-        return self.action not in (
-            MergeAction.NOOP,
-            MergeAction.CUSTOMIZED,
-            MergeAction.ORPHAN_FILE_NO_MARKER,
-        )
+        return self.action not in (MergeAction.NOOP, MergeAction.CUSTOMIZED, *UNPLACED_ACTIONS)
 
 
 class MergeEngine(Protocol):

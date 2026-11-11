@@ -544,6 +544,25 @@ def test_mcp_registration_depends_on_the_stable_relay(wired, monkeypatch):
                          Path.home() / '.claude/skills/daecore-management/references/connect-any-host.md'}
 
 
+def test_a_file_setup_is_waiting_for_depends_on_no_relay(wired, monkeypatch, tmp_path):
+    """Hermes has created nothing here, so its entry is not written and launches nothing."""
+    relay_source = wired.home / 'fake-relay' / 'mcp_relay.py'
+    relay_source.parent.mkdir(parents=True)
+    relay_source.write_text('# fake relay\n', encoding='utf-8')
+    from daecore.daemon import runtime
+
+    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: relay_source)
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'hermes'))
+
+    resolved = cli.resolve_setup_plan(_options(hosts=('hermes',)), connected=True)
+
+    assert not isinstance(resolved, int)
+    waiting = {item.target_path.name for host in resolved.host_plans if host.host == 'hermes' for item in host.items}
+    assert waiting == {'SOUL.md', 'config.yaml'}
+    assert not any(item.target_path.is_relative_to(tmp_path / 'hermes')
+                   for _host_plan, item in resolved.relay_dependent_items)
+
+
 def _relay_plan(source: Path, destination: Path) -> cli.ResolvedSetupPlan:
     return cli.ResolvedSetupPlan(
         options=_options(),
@@ -737,7 +756,8 @@ def test_interactive_picker_offers_one_user_scope_group(wired, monkeypatch, caps
     selected = {host.host: host.enabled for host in plan.host_plans}
 
     assert selected == {'claude': False, 'cursor': False, 'codex': True, 'copilot': False,
-                        'opencode': False, 'antigravity': False, 'devin': False, 'shared': True}
+                        'opencode': False, 'antigravity': False, 'devin': False, 'hermes': False,
+                        'shared': True}
     assert captured['message'] == 'Select hosts to set up:'
     assert captured['instruction'] == '↑↓ move  ·  space toggle  ·  enter confirm'
     choices = captured['choices']

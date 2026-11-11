@@ -38,9 +38,10 @@ _CONSTITUTION_TEMPLATE = 'constitution-section.md.tmpl'
 
 REMOVAL_KINDS = frozenset({
     'delete-file', 'json-remove-by-key', 'json-remove-by-sentinel', 'markdown-remove-section', 'toml-remove-blocks',
-    'jsonc-remove-by-key',
+    'jsonc-remove-by-key', 'yaml-remove-by-key', 'markdown-remove-section-keep-file',
 })
-"""The removal recipes uninstall implements."""
+"""The removal recipes uninstall implements. The keep-file recipe and the YAML
+one never delete an emptied file: both serve files a host created."""
 
 
 @dataclass(frozen=True)
@@ -65,8 +66,8 @@ class ArtifactSpec:
     """Installed path relative to the host root, POSIX-separated. With `target`
     set this is only the row's label."""
     kind: str
-    """Merge engine selector: `markdown-section`, `json-patch`,
-    `toml-block`, or `whole-file-js`."""
+    """Merge engine selector: `markdown-section`, a `<syntax>-patch` for JSON,
+    JSONC or YAML, `toml-block`, `whole-file-js`, or `skill-file`."""
     template: str
     """Packaged template path relative to the setup template root."""
     removal: RemovalSpec
@@ -79,6 +80,9 @@ class ArtifactSpec:
     applies: Callable[[], bool] | None = None
     """Whether the artifact exists in the current environment. One that does
     not declares no target, so a recorded copy of it is retired."""
+    host_creates: bool = False
+    """The host writes this file with its own defaults while it is absent, so
+    setup edits an existing one and never creates it."""
 
 
 @dataclass(frozen=True)
@@ -221,6 +225,31 @@ def _detect_devin() -> tuple[bool, str]:
     root = devin_config_home()
     # Devin writes config.json on first run; setup can create the folder itself.
     return file_probe.path_is_file(root / 'config.json'), f'Devin user configuration: `{root}`.'
+
+
+def hermes_home() -> Path:
+    """Hermes's user data home. `HERMES_HOME` selects it, which is also how
+    Hermes selects a profile, so setup manages the one home that names."""
+    override = os.environ.get('HERMES_HOME', '').strip()
+    if override:
+        return Path(os.path.expandvars(override)).expanduser()
+    if os.name == 'nt':
+        local = os.environ.get('LOCALAPPDATA', '').strip()
+        return (Path(local) if local else _home() / 'AppData' / 'Local') / 'hermes'
+    return _home() / '.hermes'
+
+
+def _hermes_initialized() -> bool:
+    # Hermes's installer writes config.yaml. The folder alone proves nothing:
+    # setup's own skill copy would create it.
+    return file_probe.path_is_file(hermes_home() / 'config.yaml')
+
+
+def _detect_hermes() -> tuple[bool, str]:
+    root = hermes_home()
+    if _hermes_initialized():
+        return True, f'Detected `{root}` — continuity section in SOUL.md and MCP server in config.yaml.'
+    return False, f'No Hermes configuration in `{root}`; start Hermes once first.'
 
 
 def _detect_claude() -> tuple[bool, str]:
@@ -529,6 +558,41 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
             ),
         ),
     ),
+    HostIntegration(
+        key='hermes', title='Hermes Agent',
+        summary='continuity section in SOUL.md + MCP server in config.yaml',
+        root=hermes_home, detect=_detect_hermes,
+        artifacts=(
+            # SOUL.md is the one file Hermes loads into every session whatever
+            # the working directory, and Hermes has no rules folder beside it,
+            # so the continuity text is a bounded section in the user's file.
+            # Hermes writes its default persona only while SOUL.md is absent.
+            ArtifactSpec(
+                relpath='SOUL.md', kind='markdown-section', template=_CONSTITUTION_TEMPLATE,
+                removal=RemovalSpec(kind='markdown-remove-section-keep-file', md_section=CONSTITUTION_SECTION),
+                rationale='Daecore continuity section in Hermes SOUL.md',
+                host_creates=True,
+            ),
+            ArtifactSpec(
+                relpath='config.yaml', kind='yaml-patch', template='hermes/config.yaml.patch',
+                removal=RemovalSpec(kind='yaml-remove-by-key',
+                                    sentinels=('hermes.mcp.daecore@1',),
+                                    json_paths=('/mcp_servers/daecore',)),
+                rationale='Daecore MCP server entry in Hermes config.yaml',
+                host_creates=True,
+            ),
+            # Hermes reads its own skills folder and not the shared
+            # ~/.agents/skills copy. The copy waits for Hermes's own files, so
+            # setup never makes a Hermes home for someone who has none.
+            *(ArtifactSpec(
+                relpath=f'skills/daecore-management/{relative}', kind='skill-file',
+                template=f'skill/{relative}',
+                removal=RemovalSpec(kind='delete-file', sentinels=('shared.skill.daecore-management@1',)),
+                rationale='Daecore setup guidance for Hermes Agent',
+                applies=_hermes_initialized,
+            ) for relative in SKILL_DOCUMENTS),
+        ),
+    ),
 )
 
 HOST_KEYS: tuple[str, ...] = tuple(entry.key for entry in HOST_INTEGRATIONS)
@@ -592,6 +656,7 @@ __all__ = [
     'HostIntegration',
     'HostSandbox',
     'RemovalSpec',
+    'hermes_home',
     'host_integration',
     'host_sandboxes',
 ]

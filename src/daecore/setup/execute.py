@@ -14,7 +14,7 @@ from pathlib import Path
 from daecore import file_probe
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
-from daecore.setup.merge.types import MergeAction, SetupError
+from daecore.setup.merge.types import UNPLACED_ACTIONS, MergeAction, SetupError
 
 from .hosts import validate_opencode_configuration
 from .plan import HostPlan, PlanItem
@@ -96,7 +96,7 @@ def apply_plans(
                     continue
                 report.outcomes.append(ApplyOutcome(item=item, status='noop'))
                 continue
-            if action == MergeAction.ORPHAN_FILE_NO_MARKER:
+            if action in UNPLACED_ACTIONS:
                 report.outcomes.append(
                     ApplyOutcome(
                         item=item,
@@ -188,7 +188,7 @@ def validate_plan_preimages(
                 )
             seen_targets[target_key] = item.target_path
             action = item.merge_plan.action
-            if action == MergeAction.ORPHAN_FILE_NO_MARKER:
+            if action in UNPLACED_ACTIONS:
                 continue
             if action == MergeAction.CUSTOMIZED and not include_customized:
                 continue

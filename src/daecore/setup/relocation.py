@@ -39,12 +39,14 @@ def _text_mentions(text: str, root: Path) -> bool:
 
 def _mentions(body: bytes, root: Path, *, path: Path) -> bool:
     text = body.decode('utf-8')
-    if path.suffix not in {'.json', '.jsonc', '.toml'}:
+    from daecore.setup.merge.syntax import syntax_for_suffix
+
+    syntax = syntax_for_suffix(path.suffix)
+    if syntax is None and path.suffix != '.toml':
         return _text_mentions(text, root)
     from daecore.relay_support.identity import resolve_home_override
-    from daecore.setup.merge import jsonc
 
-    document = tomllib.loads(text) if path.suffix == '.toml' else jsonc.loads(text)
+    document = tomllib.loads(text) if syntax is None else syntax.loads(text)
     resolved_root = root.resolve()
     pending = [('', document)]
     while pending:
@@ -107,7 +109,8 @@ def plan_host_path_changes(source: Path, target: Path) -> tuple[HostPathChange, 
     # A seed/base interpreter cannot be made portable by editing a host file.
     if any(moved(value) != value for value in (params.mcp_command, params.daecore_command)):
         raise SetupError('the stable host launcher is inside the home; move it outside before relocation')
-    changed = replace(params, mcp_json_args=json.dumps([moved(value) for value in json.loads(params.mcp_json_args)]))
+    changed = replace(params, mcp_json_args=json.dumps([moved(value) for value in json.loads(params.mcp_json_args)]),
+                      daecore_home=moved(params.daecore_home))
     if changed == params:
         return ()
     enabled = dict.fromkeys(HOST_KEYS, True)

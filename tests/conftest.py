@@ -538,6 +538,7 @@ def _daecore_env_isolation(tmp_path):
         'CODEX_HOME',
         'COPILOT_HOME',
         'CLAUDE_CONFIG_DIR',
+        'HERMES_HOME',
         'APPDATA',
         'LOCALAPPDATA',
         'XDG_CONFIG_HOME',
@@ -572,6 +573,7 @@ def _daecore_env_isolation(tmp_path):
         'CODEX_HOME',
         'COPILOT_HOME',
         'CLAUDE_CONFIG_DIR',
+        'HERMES_HOME',
     ):
         os.environ.pop(key, None)
     os.environ.update({

@@ -25,8 +25,13 @@ def _setup_operation():
         yield
 
 
-@pytest.mark.parametrize('host', ['codex', 'claude', 'cursor', 'copilot'])
-def test_owned_launch_paths_move_and_restore_exactly(wired, tmp_path, host, _setup_operation):
+@pytest.mark.parametrize('host', ['codex', 'claude', 'cursor', 'copilot', 'hermes'])
+def test_owned_launch_paths_move_and_restore_exactly(wired, tmp_path, host, _setup_operation, monkeypatch):
+    # Hermes's entry also names the home itself, and setup edits only files Hermes created.
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'hermes'))
+    (tmp_path / 'hermes').mkdir()
+    (tmp_path / 'hermes' / 'config.yaml').write_text('model:\n  default: example/model\n')
+    (tmp_path / 'hermes' / 'SOUL.md').write_text('# Persona\n')
     assert run_host_setup(['--host', host, '--yes']) == 0
     source, target = Path(os.environ['DAECORE_HOME']), tmp_path / 'moved'
     changes = plan_host_path_changes(source, target)
