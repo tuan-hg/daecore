@@ -1,4 +1,4 @@
-"""The one list of what exact reads select and group by.
+"""The one list of what exact reads select and group by, and of how a request is written.
 
 Each row names a field, its shape, the kinds of record that carry it and,
 where its values are closed, what they are. The selection compiler, the
@@ -87,6 +87,15 @@ GROUP: tuple[str, ...] = (
     'id_prefix', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
     'contributor_action', 'source_provider', 'lifecycle', 'tier', 'origin_workspace', 'named_file',
 )
+GROUP_MAX = 2
+
+ORDERS = ('newest_first', 'oldest_first')
+
+# The keys of a request, by the read that takes it: a list is ordered and a count is grouped.
+REQUEST: dict[str, tuple[str, ...]] = {
+    'browse': ('where', 'order', 'include'),
+    'fetch_stats': ('where', 'group', 'reports'),
+}
 
 
 def placed(rows: Iterable, added: Iterable, *, after: str) -> tuple:
@@ -108,5 +117,5 @@ def field(rows: Iterable[Field], name: str) -> Field:
     return next(row for row in rows if row.name == name)
 
 
-__all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'GROUP', 'LINK', 'MEMORY', 'NAME_MATCHES', 'RECORDS', 'WHERE', 'Field', 'Shape',
-           'field', 'placed']
+__all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'GROUP', 'GROUP_MAX', 'LINK', 'MEMORY', 'NAME_MATCHES',
+           'ORDERS', 'RECORDS', 'REQUEST', 'WHERE', 'Field', 'Shape', 'field', 'placed']

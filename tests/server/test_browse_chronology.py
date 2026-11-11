@@ -153,7 +153,7 @@ def _gap_dependencies(chronology):
 
 
 def test_a_date_selection_of_several_spans_holds_in_both_lanes_and_their_totals(chronology):
-    from daecore.server.reads.exact import fetch_stats
+    from daecore.server.reads.exact import Request, fetch_stats
 
     searcher = chronology[0]
     _dated(searcher, 'day.md', 'anchor day-only source', '2026-09-02')
@@ -166,7 +166,7 @@ def test_a_date_selection_of_several_spans_holds_in_both_lanes_and_their_totals(
     items = read_browse(filters, order='oldest_first', **dependencies)['items']
     assert sorted(item['recorded_at'] for item in items) == [
         '2026-09-02', '2026-09-02T01:00:00Z', '2026-09-02T01:00:00Z', '2026-09-02T09:00:00Z', '2026-09-02T09:00:00Z']
-    totals = fetch_stats(filters, group_by=None, **dependencies)['totals']
+    totals = fetch_stats(Request(filters), **dependencies)['totals']
     assert (totals['corp_'], totals['mem_']) == (3, 2)
 
 
@@ -424,12 +424,6 @@ def test_invalid_date_bounds_are_explicit(chronology, kwargs):
     with pytest.raises(FilterError) as exc:
         chronology[3](**kwargs)
     assert exc.value.code == 'invalid_filter'
-
-
-def test_an_unknown_order_is_refused(chronology):
-    with pytest.raises(PageError) as exc:
-        chronology[3](order='desc')
-    assert exc.value.code == 'invalid_request'
 
 
 def _modes(searcher, database, policy, query, match):

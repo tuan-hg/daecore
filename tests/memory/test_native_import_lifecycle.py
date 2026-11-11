@@ -825,9 +825,9 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
             inspect_evidence(record.id, store=store)
         from daecore.memory.consent import consent_state
         from daecore.memory.filtering import compile_filters
-        from daecore.server.reads.browse import browse_request
+        from daecore.server.reads.exact import Request
 
-        request = browse_request(compile_filters({'contains': 'revoked'}, resolve_workspace=lambda value: value))
+        request = Request(compile_filters({'contains': 'revoked'}, resolve_workspace=lambda value: value))
         page = read_exact_page(request, searcher=None, memory_database=store.database,
                                selection=CorpusWorkspaceSelection.pinned(),
                                policy_snapshot=lambda: {'consent': consent_state()})

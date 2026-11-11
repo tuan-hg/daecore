@@ -20,8 +20,7 @@ from daecore.memory.forget import (
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.store import MemoryStore
-from daecore.server.reads.browse import browse_request
-from daecore.server.reads.exact import fetch_stats, read_exact_page
+from daecore.server.reads.exact import Request, fetch_stats, read_exact_page
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.records import commit_test_records, make_record
@@ -75,8 +74,8 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
     deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
     expected_ids = {records[key].id for key in expected}
-    assert {match.id for match in read_exact_page(browse_request(compiled), **deps).matches} == expected_ids
-    stats = fetch_stats(compiled, **deps)
+    assert {match.id for match in read_exact_page(Request(compiled), **deps).matches} == expected_ids
+    stats = fetch_stats(Request(compiled), **deps)
     assert stats['complete'] and stats['totals']['mem_'] == len(expected_ids)
     plan = plan_forget(config, filters=filters, now=_NOW)
     assert set(plan.record_ids) == expected_ids
@@ -95,8 +94,8 @@ def test_a_lifecycle_or_tier_filter_selects_current_memories_in_any_state(popula
     compiled = compile_filters({'id_prefix': ['mem_'], **filters}, resolve_workspace=lambda value: value)
     deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
-    assert {match.id for match in read_exact_page(browse_request(compiled), **deps).matches} == {current.id}
-    assert fetch_stats(compiled, **deps)['totals']['mem_'] == 1
+    assert {match.id for match in read_exact_page(Request(compiled), **deps).matches} == {current.id}
+    assert fetch_stats(Request(compiled), **deps)['totals']['mem_'] == 1
     plan = plan_forget(config, filters=filters, now=_NOW)
     # The retired wording goes as history of the memory that matched, never as a match of its own.
     assert (plan.direct_match_count, plan.historical_count) == (1, 1)
@@ -123,7 +122,7 @@ def test_a_forget_date_filter_selects_local_days_as_browse_does(population, monk
                                calendar=local)
     deps = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
-    assert {match.id for match in read_exact_page(browse_request(compiled), **deps).matches} == {evening.id}
+    assert {match.id for match in read_exact_page(Request(compiled), **deps).matches} == {evening.id}
     assert set(plan_forget(config, filters=filters, now=_NOW).record_ids) == {evening.id}
     with pytest.raises(ForgetError, match='no owned memory matches'):
         plan_forget(config, filters={'recorded_from': '2026-08-29', 'recorded_to': '2026-08-29'}, now=_NOW)
@@ -142,12 +141,12 @@ def test_a_stored_tier_this_version_cannot_read_belongs_to_neither_tier(populati
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
     for tier, expected in (('short', {ordinary.id}), ('long', set())):
         compiled = compile_filters({'id_prefix': ['mem_'], 'tier': tier}, resolve_workspace=lambda value: value)
-        assert {match.id for match in read_exact_page(browse_request(compiled), **deps).matches} == expected
+        assert {match.id for match in read_exact_page(Request(compiled), **deps).matches} == expected
         with pytest.raises(ForgetError, match='tier membership is unknown for 1 record'):
             plan_forget(config, filters={'tier': tier}, now=_NOW)
     assert plan_forget(config, reference=pinned.id, now=_NOW).record_ids == (pinned.id,)
     # Statistics say they could not read a record instead of failing outright.
-    stats = fetch_stats(compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value), **deps)
+    stats = fetch_stats(Request(compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value)), **deps)
     assert not stats['complete'] and stats['reason'] == 'a memory record could not be read'
 
 

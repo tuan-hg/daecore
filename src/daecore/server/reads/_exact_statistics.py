@@ -48,6 +48,7 @@ from ._exact_population import (
     passage_body,
     stored_body,
 )
+from ._exact_request import Request
 from ._exact_snapshot import (
     Needs,
     Sources,
@@ -516,23 +517,22 @@ def _stats_result(snapshot, filters, selection, count, *, group_by, include, dea
     return result
 
 
-def fetch_stats(filters: Filters, *, sources: Sources,
-                group_by: tuple[str, ...] | None = (), include: frozenset[str] = frozenset(),
+def fetch_stats(request: Request, *, sources: Sources,
                 cursor: str | None = None,
                 limits: StatsLimits = DEFAULT_STATS_LIMITS,
                 clock: Callable[[], float] = time.monotonic) -> CompleteStatsRead | IncompleteStatsRead:
-    """Exact counts over the eligible population, plus optional breakdowns."""
+    """Exact counts over the eligible population, plus its groups and reports."""
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.database import ReadPoolRetired
 
     selection = sources.selection
-    group_by = group_by or ()
+    filters, group_by, include = request.where, request.group, request.reports
     decoded = decode_cursor(cursor, kind='stats_groups', frozen_time=True)
-    request = digest([plain_filter(filters.public), list(group_by), sorted(include), list(selection.workspace_ids)])
+    binding = digest([plain_filter(filters.public), list(group_by), sorted(include), list(selection.workspace_ids)])
     offset = 0
     if decoded is not None:
-        if not group_by or decoded['request'] != request:
+        if not group_by or decoded['request'] != binding:
             raise PageError('invalid_cursor', 'the cursor belongs to different filters, reports or grouping')
         position = decoded['after']
         if position[1] != 'groups' or not position[0].isascii() or not position[0].isdecimal():
@@ -572,7 +572,7 @@ def fetch_stats(filters: Filters, *, sources: Sources,
             total = len(groups['buckets'])
             if offset > total:
                 raise PageError('cursor_stale', 'the group population changed; restart without a cursor')
-            result['_group_page'] = {'request': request, 'state': snapshot.state, 'now': now_text,
+            result['_group_page'] = {'request': binding, 'state': snapshot.state, 'now': now_text,
                                      'offset': offset, 'total': total}
             groups['buckets'] = groups['buckets'][offset:offset + limits.groups]
             if continuation := group_cursor(result['_group_page'], len(groups['buckets'])):

@@ -45,7 +45,10 @@ The `read_vocabulary` module is the one list of what exact reads select and
 group by: each field with its shape, the kinds of record that carry it and its
 allowed values. The filter compiler, the grouping dimensions and the argument
 types served to agents are built from those rows, and the optional classifier
-adds its own rows at a stated place, so a field is declared once.
+adds its own rows at a stated place, so a field is declared once. It also names
+the keys of a request. One compiler under `server/reads` turns a written
+request into the selection, order, grouping and optional parts that a list or
+a count reads, for agents and for programs such as memory health alike.
 
 ## A shared serving lifetime
 

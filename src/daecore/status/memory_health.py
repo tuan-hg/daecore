@@ -134,7 +134,8 @@ def _composition(store, now) -> dict:
     counts = (store.database.inventory_counts(consent=consent_state(), now=now)
               if store is not None else empty_inventory_counts())
     saved = counts['saved']
-    cited = _stats(store, {'id_prefix': ['mem_']}, include=('citations',))['citations']['cited'] if store else 0
+    cited = (_stats(store, {'where': {'id_prefix': ['mem_']}, 'reports': ['citations']})['citations']['cited']
+             if store else 0)
     return {
         'saved': {key: saved[key] for key in ('current', 'long_term', 'short_term', 'active', 'dormant')},
         'imported': counts['imported']['usable'],
@@ -158,7 +159,7 @@ def _age(store, today) -> dict:
         days = {'recorded_from': (today - timedelta(days=high - 1)).isoformat()} if high is not None else {}
         if low:
             days['recorded_to'] = (today - timedelta(days=low)).isoformat()
-        return _stats(store, {'id_prefix': ['mem_'], **days})['totals']['records']
+        return _stats(store, {'where': {'id_prefix': ['mem_'], **days}})['totals']['records']
 
     return {'buckets': [{'from_days': low, 'to_days': high, 'count': count(low, high)}
                         for low, high in zip((0, *AGE_BOUNDS), (*AGE_BOUNDS, None), strict=True)]}
@@ -169,7 +170,7 @@ def _creators(store, dimension: str) -> dict:
     wrote them, as recorded; memories with none recorded stay apart."""
     if store is None:
         return {'counts': [], 'unknown': 0}
-    buckets = _stats(store, {'id_prefix': ['mem_']}, group_by=(dimension,))['groups']['buckets']
+    buckets = _stats(store, {'where': {'id_prefix': ['mem_']}, 'group': [dimension]})['groups']['buckets']
     return {'counts': [{'name': bucket['key'][dimension], 'count': bucket['records']}
                        for bucket in buckets if bucket['key'][dimension] is not None],
             'unknown': sum(bucket['records'] for bucket in buckets if bucket['key'][dimension] is None)}
@@ -187,19 +188,18 @@ def _changes(store, today) -> dict:
     if store is None:
         return {'days': CHANGE_DAYS, 'actions': {}}
     window = {'from': (today - timedelta(days=CHANGE_DAYS - 1)).isoformat(), 'to': today.isoformat()}
-    counts = {action: _stats(store, {'id_prefix': ['mem_'], 'state': 'all',
-                                     'contributed_by': {**window, 'action': action}})['totals']['records']
+    counts = {action: _stats(store, {'where': {'id_prefix': ['mem_'], 'state': 'all',
+                                               'contributed_by': {**window, 'action': action}}})['totals']['records']
               for action in CONTRIBUTION_ACTIONS}
     return {'days': CHANGE_DAYS, 'actions': {action: count for action, count in counts.items() if count}}
 
 
-def _stats(store, raw_filters, *, group_by=(), include=()) -> dict:
-    """One exact count over saved memory, as ``fetch_stats`` reads it for agents."""
+def _stats(store, query) -> dict:
+    """One exact count over saved memory, asked as an agent asks ``fetch_stats``."""
     import dataclasses
 
     from daecore.memory.consent import consent_state
-    from daecore.memory.filtering import compile_filters
-    from daecore.server.reads.exact import compile_group_by, fetch_stats
+    from daecore.server.reads.exact import compile_request, fetch_stats
     from daecore.server.scoping import CorpusWorkspaceSelection
     from daecore.time_utils import calendar
     from daecore.workspace.registry import load_registry_cached
@@ -210,14 +210,13 @@ def _stats(store, raw_filters, *, group_by=(), include=()) -> dict:
     def no_workspace(name):
         raise ValueError(f'memory health names no workspace: {name}')
 
-    filters = compile_filters(raw_filters, resolve_workspace=no_workspace, calendar=calendar())
+    request = compile_request('fetch_stats', query, resolve_workspace=no_workspace, calendar=calendar())
     options = dict(searcher=None, memory_database=store.database, selection=CorpusWorkspaceSelection.pinned(),
-                   policy_snapshot=policy_snapshot, group_by=compile_group_by(list(group_by)) if group_by else (),
-                   include=frozenset(include))
+                   policy_snapshot=policy_snapshot)
     result, cursor = None, None
     while True:
         check_read_budget()
-        page = fetch_stats(filters, **options, cursor=cursor)
+        page = fetch_stats(request, **options, cursor=cursor)
         if not page['complete']:
             raise RuntimeError(page.get('reason') or 'the count did not finish')
         if result is None:

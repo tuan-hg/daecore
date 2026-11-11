@@ -1,41 +1,19 @@
-"""Exact-read result contracts, cursor positions and grouping vocabulary."""
+"""Exact-read result contracts and cursor positions."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
-from daecore import read_vocabulary as vocabulary
-from daecore.classifier import agent_contract as classifier
-from daecore.memory.filtering import (
-    Filters,
-    plain_filter,
-)
+from daecore.memory.filtering import plain_filter
 from daecore.memory.name_state import FileNameMatch
-from daecore.server.reads.pagination import (
-    PageError,
-    encode_cursor,
-)
-from daecore.storage.index.text_match import (
-    MatchSpan,
-)
+from daecore.server.reads.pagination import encode_cursor
+from daecore.storage.index.text_match import MatchSpan
 
-ORDERS = ('newest_first', 'oldest_first')
-# Contribution actions name the retained event types they stand for.
-GROUP_DIMENSIONS = vocabulary.placed(vocabulary.GROUP, classifier.GROUP_DIMENSIONS,
-                                     after=classifier.GROUP_DIMENSIONS_FOLLOW)
-GROUP_DIMENSIONS_MAX = 2
+from ._exact_request import Request
+
+# The contributor dimensions keep one retained event's client, model and action together.
 _CONTRIBUTOR_DIMENSIONS = frozenset({'contributor_client', 'contributor_model', 'contributor_action'})
 _INAPPLICABLE = 'inapplicable'
-
-
-@dataclass(frozen=True)
-class ExactRequest:
-    population: Filters
-    order: Literal['newest_first', 'oldest_first']
-
-    def __post_init__(self):
-        if self.order not in ORDERS:
-            raise PageError('invalid_request', 'order must be newest_first or oldest_first')
 
 
 @dataclass(frozen=True)
@@ -126,7 +104,7 @@ class Continuation:
 
 @dataclass(frozen=True)
 class ExactPrefix:
-    request: ExactRequest
+    request: Request
     workspace_ids: tuple[str, ...]
     matches: tuple[ExactMatch, ...]
     positions: tuple[Position, ...]
@@ -137,14 +115,14 @@ class ExactPrefix:
     name_metadata: dict | None = None
 
     def population(self) -> dict:
-        filters = self.request.population
+        filters = self.request.where
         return {'state': filters.state, 'id_prefix': list(filters.lanes),
                 'workspaces': list(self.workspace_ids), 'filters': plain_filter(filters.public)}
 
 
 @dataclass(frozen=True)
 class ExactPage:
-    request: ExactRequest
+    request: Request
     workspace_ids: tuple[str, ...]
     matches: tuple[ExactMatch, ...]
     positions: tuple[Position, ...]
@@ -205,22 +183,6 @@ class CompleteStatsRead(_StatsRead):
 class IncompleteStatsRead(_StatsRead):
     complete: Literal[False]
     reason: str
-
-
-def compile_group_by(raw: Any) -> tuple[str, ...]:
-    if raw is None:
-        return ()
-    if isinstance(raw, str):
-        raw = [raw]
-    if (
-        not isinstance(raw, list) or not raw
-        or any(dimension not in GROUP_DIMENSIONS for dimension in raw)
-        or len(set(raw)) != len(raw)
-    ):
-        raise PageError('invalid_group', 'group_by must name distinct dimensions from ' + ', '.join(GROUP_DIMENSIONS))
-    if len(raw) > GROUP_DIMENSIONS_MAX:
-        raise PageError('group_cardinality', f'group_by accepts at most {GROUP_DIMENSIONS_MAX} dimensions')
-    return tuple(raw)
 
 
 def continuation_for(prefix: ExactPrefix) -> str | None:

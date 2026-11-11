@@ -37,7 +37,7 @@ InspectSection = Literal[tuple(section for section in get_args(reply_contracts.I
                                if section not in CLASSIFIER_ONLY_SECTIONS)]
 IdPrefix = Literal[vocabulary.RECORDS]
 ContributionAction = Literal[vocabulary.CONTRIBUTION_ACTIONS]
-Order = Literal['newest_first', 'oldest_first']
+Order = Literal[vocabulary.ORDERS]
 GroupDimension = Literal[vocabulary.GROUP]
 AnnotationOperation = Literal['add', 'edit', 'withdraw', 'acknowledge']
 CorrectionOperation = Literal['replace', 'retire', 'merge']

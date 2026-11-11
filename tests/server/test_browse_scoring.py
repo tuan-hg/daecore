@@ -10,7 +10,7 @@ from daecore.classifier.labels import strong_facets
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.filtering import compile_filters
-from daecore.server.reads.exact import fetch_stats
+from daecore.server.reads.exact import Request, fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.labels import CONTRACT
 from tests._helpers.records import commit_test_records, make_record
@@ -71,14 +71,14 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
         scored = read_browse(filters(scored=True), **args)
         assert {item['id'] for item in scored['items']} == qualified_ids
         assert {item['id'] for item in read_browse(filters(label='decision'), **args)['items']} == {ids['one']}
-        report = fetch_stats(filters(), **args, include=frozenset(['labels']))
+        report = fetch_stats(Request(filters(), reports=frozenset(['labels'])), **args)
         assert report['complete'] and report['totals']['records'] == len(cases)
         assert report['labels']['unscored'] == len(cases) - len(qualified_ids)
-        unscored = fetch_stats(filters(scored=False), **args, include=frozenset(['labels']))
+        unscored = fetch_stats(Request(filters(scored=False), reports=frozenset(['labels'])), **args)
         assert unscored['complete']
         assert unscored['totals']['records'] == unscored['labels']['unscored'] == report['labels']['unscored']
         assert unscored['labels']['strict'] == {}
-        assert fetch_stats(filters(scored=True), **args, include=frozenset(['labels']))['labels']['unscored'] == 0
+        assert fetch_stats(Request(filters(scored=True), reports=frozenset(['labels'])), **args)['labels']['unscored'] == 0
         assert {item['id'] for item in read_browse(filters(scored=False), **args)['items']} == set(ids.values()) - qualified_ids
     finally:
         database.close()

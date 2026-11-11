@@ -9,8 +9,14 @@ import pytest
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.filtering import FilterError, compile_filters
 from daecore.request_deadline import read_budget
-from daecore.server.reads.browse import browse_projection, browse_request
-from daecore.server.reads.exact import PageLimits, continuation_for, fetch_stats, read_exact_page
+from daecore.server.reads.browse import browse_projection
+from daecore.server.reads.exact import (
+    PageLimits,
+    Request,
+    continuation_for,
+    fetch_stats,
+    read_exact_page,
+)
 from daecore.server.reads.pagination import PageError
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.labels import CONTRACT, label, put_label
@@ -21,7 +27,7 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def read_browse(filters, *, order='newest_first', **dependencies):
-    return browse_projection(read_exact_page(browse_request(filters, order=order), **dependencies).prefix())
+    return browse_projection(read_exact_page(Request(filters, order=order), **dependencies).prefix())
 
 
 def words(raw):
@@ -71,7 +77,7 @@ def test_sparse_confirmed_links_keep_every_match_across_short_pages(exact_popula
         project_record(searcher.conn, record, [1., 0., 0.])
     searcher.conn.commit()
     filters = words({'links': {'kind': 'mentions', 'absent': absent}})
-    request = browse_request(filters, order='oldest_first')
+    request = Request(filters, order='oldest_first')
     cursor, seen, empty = None, [], False
     for _ in range(20):
         page = read_exact_page(request, **deps, cursor=cursor,
@@ -87,7 +93,7 @@ def test_sparse_confirmed_links_keep_every_match_across_short_pages(exact_popula
     else:
         pytest.fail('link confirmation stopped advancing')
     assert empty and len(seen) == len(set(seen)) and set(seen) == expected
-    counted = fetch_stats(filters, **deps)
+    counted = fetch_stats(Request(filters), **deps)
     assert counted['complete'] and counted['totals']['records'] == len(expected)
 
 
@@ -116,7 +122,7 @@ def test_a_deadline_before_the_shared_frontier_can_resume_without_losing_rows(ex
                 conn.set_trace_callback(None)
 
     monkeypatch.setattr(database, 'query_snapshot', observed)
-    request = browse_request(words({'contains': 'anchor'}), order=order)
+    request = Request(words({'contains': 'anchor'}), order=order)
     with read_budget(clock=lambda: now[0]):
         first = read_exact_page(request, **deps, limits=PageLimits(3))
     cursor = continuation_for(first.prefix())
@@ -161,7 +167,7 @@ def test_a_native_sql_stop_after_a_match_preserves_the_prefix_and_continuation(e
 
     monkeypatch.setattr(database, 'query_snapshot', observed)
     monkeypatch.setattr(TextMatcher, 'first_span', expensive_span)
-    request = browse_request(words({'contains': 'anchor', 'id_prefix': ['mem_']}))
+    request = Request(words({'contains': 'anchor', 'id_prefix': ['mem_']}))
     with read_budget(clock=lambda: now[0]):
         first = read_exact_page(request, **deps)
     assert first.work.budget_exhausted and len(first.matches) == 1
@@ -191,7 +197,7 @@ def test_tiny_shared_budgets_and_fitted_prefixes_never_skip_across_lanes(exact_p
         if hit:
             expected.extend((record.id, ident))
     commit_test_records(database, records)
-    request = browse_request(compile_filters({'contains': 'as_of', 'match': mode}, resolve_workspace=lambda x: x),
+    request = Request(compile_filters({'contains': 'as_of', 'match': mode}, resolve_workspace=lambda x: x),
                              order=direction)
     cursor, seen, empty, reduced = None, [], False, False
     for _ in range(100):
@@ -238,7 +244,7 @@ def test_growing_batches_resume_after_the_last_delivered_position(exact_populati
                 connection.set_trace_callback(None)
 
     monkeypatch.setattr(database, 'query_snapshot', traced)
-    request = browse_request(compile_filters({'id_prefix': ['mem_'], 'contains': 'as_of'},
+    request = Request(compile_filters({'id_prefix': ['mem_'], 'contains': 'as_of'},
                                              resolve_workspace=lambda value: value), order=direction)
     cursor, seen = None, []
     for _ in range(20):
@@ -263,13 +269,13 @@ def test_page_and_prefix_are_detached_and_projections_are_fresh(exact_population
     body = 'left ' * 150 + 'as_of' + ' right' * 150
     records = [make_record(body + str(i)) for i in range(3)]
     commit_test_records(database, records)
-    request = browse_request(compile_filters({'contains': 'as_of'}, resolve_workspace=lambda x: x))
+    request = Request(compile_filters({'contains': 'as_of'}, resolve_workspace=lambda x: x))
     page = read_exact_page(request, **deps)
     assert page.matches
     with pytest.raises(FrozenInstanceError):
         page.matches[0].body = 'changed'
     with pytest.raises(TypeError):
-        page.request.population.public['contains'] = 'changed'
+        page.request.where.public['contains'] = 'changed'
     with pytest.raises(ValueError):
         page.prefix(0)
     with pytest.raises(ValueError):
@@ -292,7 +298,7 @@ def test_framing_is_not_searchable_and_spans_address_the_body(exact_population, 
     frame = 'Generated anchor title\n\n'
     add_passage(searcher, 'header.md', frame + 'other content', '2026-09-01', header_length=len(frame))
     wanted = add_passage(searcher, 'body.md', frame + 'é 😀 anchor body', '2026-09-02', header_length=len(frame))
-    page = read_exact_page(browse_request(words({'contains': 'anchor', 'match': mode})), **deps)
+    page = read_exact_page(Request(words({'contains': 'anchor', 'match': mode})), **deps)
     assert [m.id for m in page.matches] == [wanted]
     assert page.matches[0].body[page.matches[0].first_span.start:page.matches[0].first_span.end] == 'anchor'
     assert 'Generated' not in browse_projection(page.prefix())['items'][0]['content']
@@ -309,13 +315,13 @@ def test_mirrored_framing_is_neither_matched_nor_projected(exact_population, mod
     deps['policy_snapshot']()['consent'] = {
         'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     filters = compile_filters({'contains': 'anchor', 'match': mode}, resolve_workspace=lambda value: value)
-    page = read_exact_page(browse_request(filters), **deps)
+    page = read_exact_page(Request(filters), **deps)
     assert [m.id for m in page.matches] == [records[1].id]
     projected = browse_projection(page.prefix())
     assert projected['full_text'] == [{'id': records[1].id, 'content': 'é 😀 anchor body'}]
     assert projected['items'][0]['content'] == 'é 😀 anchor body'
-    counted = fetch_stats(compile_filters({'id_prefix': ['imp_'], 'contains': 'anchor', 'match': mode},
-                                          resolve_workspace=lambda value: value), **deps)
+    counted = fetch_stats(Request(compile_filters({'id_prefix': ['imp_'], 'contains': 'anchor', 'match': mode},
+                                          resolve_workspace=lambda value: value)), **deps)
     assert counted['complete'] and counted['totals']['imp_'] == 1, 'the count reads the same own words'
 
 
@@ -337,7 +343,7 @@ def test_unicode_literal_candidates_never_exclude_confirmed_bodies(exact_populat
     commit_test_records(database, [record])
     passage = add_passage(searcher, 'unicode.md', body, '2026-09-01')
     filters = compile_filters({'contains': query, 'match': mode}, resolve_workspace=lambda value: value)
-    page = read_exact_page(browse_request(filters), **deps)
+    page = read_exact_page(Request(filters), **deps)
     assert {match.id for match in page.matches} == {record.id, passage}
 
 
@@ -349,7 +355,7 @@ def test_unrestricted_literal_candidates_still_have_bounded_progress(exact_popul
     for index, record in enumerate(records):
         add_passage(searcher, f'{index}.md', record.content, '2026-09-01')
     # A joiner makes a whole identifier whose only component is unsafe to narrow.
-    request = browse_request(compile_filters({'contains': 'ffi_'}, resolve_workspace=lambda value: value), order=order)
+    request = Request(compile_filters({'contains': 'ffi_'}, resolve_workspace=lambda value: value), order=order)
     cursor, seen, empty = None, [], False
     for _ in range(30):
         page = read_exact_page(request, **deps, cursor=cursor,
@@ -369,7 +375,7 @@ def test_a_new_label_restarts_the_cursor_but_a_longer_page_does_not(exact_popula
     _, database, deps = exact_population
     records = [make_record(f'anchor item {index}') for index in range(3)]
     commit_test_records(database, records)
-    browse = browse_request(words({'contains': 'anchor'}))
+    browse = Request(words({'contains': 'anchor'}))
     first = read_exact_page(browse, **deps, limits=PageLimits(1))
     # A cursor binds the population, not the length of the page that issued it.
     rest = read_exact_page(browse, **deps, cursor=continuation_for(first.prefix()), limits=PageLimits(2))
@@ -401,5 +407,5 @@ def test_access_recheck_compares_to_the_original_binding(exact_population, monke
 
     monkeypatch.setattr(TextMatcher, 'first_span', changed)
     with pytest.raises(PageError) as error:
-        read_exact_page(browse_request(words({'contains': 'anchor'})), **deps)
+        read_exact_page(Request(words({'contains': 'anchor'})), **deps)
     assert error.value.code == 'cursor_stale'

@@ -1,4 +1,4 @@
-"""The exact-search request and its detached browse projection."""
+"""The detached browse projection of an exact page."""
 from __future__ import annotations
 
 from typing import NotRequired, TypedDict
@@ -6,7 +6,7 @@ from typing import NotRequired, TypedDict
 from daecore.evidence_dates import shown_time
 from daecore.memory.filtering import Filters
 from daecore.memory.read_facts import show_note_times
-from daecore.server.reads.exact import ExactPrefix, ExactRequest, continuation_for
+from daecore.server.reads.exact import ExactPrefix, continuation_for
 from daecore.storage.index.text_match import excerpt
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
@@ -25,10 +25,6 @@ class BrowseReadPage(TypedDict):
     degradations: list[str]
     totals: NotRequired[dict]
     next: NotRequired[str]
-
-
-def browse_request(filters: Filters, *, order: str = 'newest_first') -> ExactRequest:
-    return ExactRequest(filters, order)
 
 
 def _empty_next(filters: Filters, *, cursor: str | None, degraded: bool) -> str:
@@ -97,6 +93,6 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
     if prefix.name_metadata is not None:
         page.update(prefix.name_metadata)
     if not items:
-        page['next'] = _empty_next(prefix.request.population, cursor=page['cursor'],
+        page['next'] = _empty_next(prefix.request.where, cursor=page['cursor'],
                                   degraded=bool(prefix.degradations) or bool((prefix.name_metadata or {}).get('names_unchecked')))
     return page

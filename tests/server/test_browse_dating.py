@@ -6,7 +6,7 @@ import json
 import pytest
 
 from daecore.memory.filtering import compile_filters
-from daecore.server.reads.exact import fetch_stats
+from daecore.server.reads.exact import Request, fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests.server.test_exact_search import read_browse
@@ -60,9 +60,9 @@ def test_date_filters_admit_only_dated_passages(dated):
     # The undated passage was first indexed inside the window, yet has no date.
     window = {'recorded_from': '2026-09-02', 'recorded_to': '2026-09-02'}
     assert [item['source_path'] for item in _page(dated, window)['items']] == ['committed.md']
-    counted = fetch_stats(compile_filters({'id_prefix': ['corp_'], **window}, resolve_workspace=lambda v: v),
+    counted = fetch_stats(Request(compile_filters({'id_prefix': ['corp_'], **window}, resolve_workspace=lambda v: v)),
                           searcher=dated, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
-                          policy_snapshot=lambda: json.loads(json.dumps(POLICY)), group_by=None)
+                          policy_snapshot=lambda: json.loads(json.dumps(POLICY)))
     assert counted['totals']['corp_'] == 1
 
 
@@ -75,9 +75,9 @@ def test_date_filters_admit_only_dated_passages(dated):
 ])
 def test_a_day_only_passage_matches_by_its_written_date(dated, window, expected):
     assert [item['source_path'] for item in _page(dated, window)['items']] == expected
-    counted = fetch_stats(compile_filters({'id_prefix': ['corp_'], **window}, resolve_workspace=lambda v: v),
+    counted = fetch_stats(Request(compile_filters({'id_prefix': ['corp_'], **window}, resolve_workspace=lambda v: v)),
                           searcher=dated, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
-                          policy_snapshot=lambda: json.loads(json.dumps(POLICY)), group_by=None)
+                          policy_snapshot=lambda: json.loads(json.dumps(POLICY)))
     assert counted['totals']['corp_'] == len(expected)
 
 
@@ -96,7 +96,7 @@ def test_a_selection_open_at_both_ends_still_bounds_day_only_dates(dated):
                         policy_snapshot=lambda: json.loads(json.dumps(POLICY)))
     items = read_browse(filters, order='newest_first', **dependencies)['items']
     assert [item['source_path'] for item in items] == ['authored.md', 'committed.md']
-    assert fetch_stats(filters, group_by=None, **dependencies)['totals']['corp_'] == 2
+    assert fetch_stats(Request(filters), **dependencies)['totals']['corp_'] == 2
 
 
 def test_a_filter_compiled_without_a_request_calendar_selects_utc_days(monkeypatch):
@@ -164,10 +164,10 @@ def test_a_day_only_date_sorts_at_its_local_midnight_across_pages(evening, order
         if (cursor := page['cursor']) is None:
             break
     assert seen == (oldest_first if order == 'oldest_first' else oldest_first[::-1])
-    from daecore.server.reads.browse import browse_projection, browse_request
+    from daecore.server.reads.browse import browse_projection
     from daecore.server.reads.exact import read_exact_page
 
-    page = read_exact_page(browse_request(filters, order=order), **dependencies)
+    page = read_exact_page(Request(filters, order=order), **dependencies)
     shown = {item['source_path']: item['recorded_at'] for item in browse_projection(page.prefix(), calendar=local)['items']}
     # The day shows as written; an instant shows in the request's local time.
     assert (shown['day.md'], shown['evening.md']) == ('2026-09-03', '2026-09-02T22:00:00-05:00')

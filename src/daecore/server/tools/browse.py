@@ -229,11 +229,10 @@ def browse(
     without a stale or mismatched cursor. Unavailable data is disclosed; an empty
     page with notices is not proof of absence.
     """
-    from daecore.memory.filtering import FilterError, compile_filters
-    from daecore.server.reads.browse import browse_projection, browse_request
-    from daecore.server.reads.exact import read_exact_page
+    from daecore.memory.filtering import FilterError
+    from daecore.server.reads.browse import browse_projection
+    from daecore.server.reads.exact import compile_request, read_exact_page
     from daecore.server.reads.pagination import PageError
-    from daecore.server.reply_contracts import IncludeError, validate_include
     from daecore.time_utils import calendar as process_calendar
 
     started = time.perf_counter()
@@ -245,18 +244,13 @@ def browse(
                                               code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
     try:
-        sections = validate_include('browse', include)
-    except IncludeError as exc:
-        return failed('invalid_request', str(exc))
-    try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
-        compiled = compile_filters(filters, resolve_workspace=resolve_workspace, calendar=calendar)
-        request = browse_request(compiled, order=order)
-        store, searcher = _lanes(compiled, links=compiled.links is not None, support=True)
+        request = compile_request('browse', {'where': filters, 'order': order, 'include': include},
+                                  resolve_workspace=resolve_workspace, calendar=calendar)
+        store, searcher = _lanes(request.where, links=request.where.links is not None, support=True)
         page = read_exact_page(
             request, searcher=searcher, memory_database=store.database if store else None,
-            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
-            count_totals='totals' in sections, calendar=calendar,
+            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor, calendar=calendar,
         )
     except (PageError, FilterError, NameFileError) as exc:
         return failed(exc.code, str(exc))
@@ -268,7 +262,7 @@ def browse(
         if not read_posture.active():
             logger.exception('browse metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    view = reply_view(workspaces, selection.workspace_ids, include=sections)
+    view = reply_view(workspaces, selection.workspace_ids, include=request.include)
     packet = fitted_browse_packet(lambda count: browse_projection(page.prefix(count), calendar=calendar),
                                   len(page.matches), duration_ms=(time.perf_counter() - started) * 1000, view=view)
     return PendingToolResult(packet, audit={'records_read': packet['count']}, view=view)
@@ -361,11 +355,11 @@ def fetch_stats(
     Changing data retries within the original deadline; if snapshot_changed or
     retrieval_changed remains, retry. Other notices state unavailable evidence.
     """
-    from daecore.memory.filtering import FilterError, compile_filters
-    from daecore.server.reads.exact import compile_group_by
+    from daecore.memory.filtering import FilterError
+    from daecore.server.reads.exact import compile_request
     from daecore.server.reads.exact import fetch_stats as _fetch_stats
     from daecore.server.reads.pagination import PageError
-    from daecore.server.reply_contracts import IncludeError, validate_include
+    from daecore.time_utils import calendar as process_calendar
 
     started = time.perf_counter()
 
@@ -374,21 +368,15 @@ def fetch_stats(
                                              code=code, error=message, retryable=code in _RETRYABLE_CODES))
 
     try:
-        sections = validate_include('fetch_stats', include)
-    except IncludeError as exc:
-        return failed('invalid_request', str(exc))
-    try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
-        from daecore.time_utils import calendar as process_calendar
-
-        compiled = compile_filters(filters, resolve_workspace=resolve_workspace, calendar=process_calendar())
-        dimensions = compile_group_by(group_by)
-        store, searcher = _lanes(compiled, links=compiled.links is not None or 'links' in sections,
-                                 names=compiled.named_file is not None or 'named_file' in dimensions)
+        request = compile_request('fetch_stats', {'where': filters, 'group': group_by, 'reports': include},
+                                  resolve_workspace=resolve_workspace, calendar=process_calendar())
+        selected = request.where
+        store, searcher = _lanes(selected, links=selected.links is not None or 'links' in request.reports,
+                                 names=selected.named_file is not None or 'named_file' in request.group)
         result = _fetch_stats(
-            compiled, searcher=searcher, memory_database=store.database if store else None,
-            selection=selection, policy_snapshot=policy_snapshot, group_by=dimensions, include=sections,
-            cursor=cursor,
+            request, searcher=searcher, memory_database=store.database if store else None,
+            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
         )
     except (PageError, FilterError, NameFileError) as exc:
         return failed(exc.code, str(exc))
@@ -400,7 +388,7 @@ def fetch_stats(
         if not read_posture.active():
             logger.exception('fetch_stats metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    view = reply_view(workspaces, selection.workspace_ids, include=sections)
+    view = reply_view(workspaces, selection.workspace_ids, include=request.reports)
     return PendingToolResult(stats_packet(result, duration_ms=(time.perf_counter() - started) * 1000, view=view),
                              audit={'records_read': int((result.get('totals') or {}).get('records', 0))}, view=view)
 

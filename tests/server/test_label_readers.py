@@ -12,8 +12,13 @@ from daecore.classifier.labels import attach_label, classification_state, eviden
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.filtering import FilterError, compile_filters, label_filter_sql
 from daecore.retrieval.context_composer import compose_context_bundle
-from daecore.server.reads.browse import browse_request
-from daecore.server.reads.exact import PageLimits, continuation_for, fetch_stats, read_exact_page
+from daecore.server.reads.exact import (
+    PageLimits,
+    Request,
+    continuation_for,
+    fetch_stats,
+    read_exact_page,
+)
 from daecore.server.reads.pagination import PageError
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.evidence_ids import corp_ref
@@ -77,23 +82,23 @@ def test_explicit_label_filters_refuse_without_a_staged_classifier(monkeypatch, 
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
     with pytest.raises(PageError, match='no classifier is staged') as error:
         if surface == 'browse':
-            read_exact_page(browse_request(filters(**selectors)), **args)
+            read_exact_page(Request(filters(**selectors)), **args)
         else:
-            fetch_stats(filters(**selectors), **args)
+            fetch_stats(Request(filters(**selectors)), **args)
     assert error.value.code == 'labels_unavailable'
     with pytest.raises(FilterError, match='no classifier is staged'):
         label_filter_sql(filters(**selectors), input_expr='rec.classifier_input_digest', contract=None)
 
 
-@pytest.mark.parametrize('requested', [{'include': frozenset({'classification'})},
-                                     {'include': frozenset({'labels'})}, {'group_by': ('label',)},
-                                     {'group_by': ('strict_label',)}])
+@pytest.mark.parametrize('requested', [{'reports': frozenset({'classification'})},
+                                     {'reports': frozenset({'labels'})}, {'group': ('label',)},
+                                     {'group': ('strict_label',)}])
 def test_label_counts_refuse_without_a_staged_classifier(monkeypatch, requested):
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: None)
     with pytest.raises(PageError, match='no classifier is staged'):
-        fetch_stats(filters(), searcher=None, memory_database=None,
+        fetch_stats(Request(filters(), **requested), searcher=None, memory_database=None,
                     selection=CorpusWorkspaceSelection.pinned('a'),
-                    policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}}, **requested)
+                    policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
 
 
 @pytest.mark.parametrize('lane', ['mem_', 'corp_'])
@@ -101,7 +106,7 @@ def test_label_counts_refuse_without_a_staged_classifier(monkeypatch, requested)
     ({'label': 'decision', 'strict': False}, {0}), ({'scored': True}, {0}), ({'scored': False}, {1, 2})])
 def test_only_current_contract_labels_filter_and_display(rows, lane, selectors, indices):
     chosen = filters(id_prefix=[lane], **selectors)
-    page = read_exact_page(browse_request(chosen), searcher=rows.searcher, memory_database=rows.database,
+    page = read_exact_page(Request(chosen), searcher=rows.searcher, memory_database=rows.database,
                            selection=rows.selection, policy_snapshot=policy)
     ids = [record.id for record in rows.records] if lane == 'mem_' else rows.passages
     assert {match.id for match in page.matches} == {ids[index] for index in indices}
@@ -112,18 +117,20 @@ def test_only_current_contract_labels_filter_and_display(rows, lane, selectors, 
 
 
 def test_current_contract_counts_match_filters_and_ignore_older_labels(rows):
-    result = fetch_stats(filters(id_prefix=['corp_']), searcher=rows.searcher, memory_database=rows.database,
-                         selection=rows.selection, policy_snapshot=policy,
-                         group_by=('label', 'strict_label'), include=frozenset({'labels'}))
+    result = fetch_stats(Request(filters(id_prefix=['corp_']), group=('label', 'strict_label'),
+                                 reports=frozenset({'labels'})),
+                         searcher=rows.searcher, memory_database=rows.database,
+                         selection=rows.selection, policy_snapshot=policy)
     assert result['complete'] and result['totals']['records'] == 3
     assert result['labels']['loose'] == {'decision': 1}
     assert result['labels']['strict'] == {'decision': 1} and result['labels']['unscored'] == 2
     assert {tuple(group['key'].values()): group['records'] for group in result['groups']['buckets']} == {
         ('decision', 'decision'): 1, (None, None): 2,
     }
-    report = fetch_stats(filters(id_prefix=['mem_']), searcher=None, memory_database=rows.database,
-                         selection=rows.selection, policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}},
-                         include=frozenset({'classification', 'labels'}), group_by=('label',))
+    report = fetch_stats(Request(filters(id_prefix=['mem_']), group=('label',),
+                                 reports=frozenset({'classification', 'labels'})),
+                         searcher=None, memory_database=rows.database, selection=rows.selection,
+                         policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
     assert report['complete'] and report['totals']['records'] == 3
     assert report['classification'] == {'labeled': 1, 'unlabeled': 2, 'population': 3,
         'unit': 'current records whose text is labeled under the current classifier'}
@@ -140,8 +147,9 @@ def test_classification_counts_only_current_records_even_in_a_history_population
     supersede_record(rows.store, retired, CorrectionRequest(
         reason='This wording was retired.', expected_revisions=reviewed_revisions(rows.store, retired),
     ))
-    report = fetch_stats(filters(id_prefix=['mem_'], state='all'), searcher=None, memory_database=rows.database,
-                         selection=rows.selection, policy_snapshot=policy, include=frozenset({'classification'}))
+    report = fetch_stats(Request(filters(id_prefix=['mem_'], state='all'), reports=frozenset({'classification'})),
+                         searcher=None, memory_database=rows.database,
+                         selection=rows.selection, policy_snapshot=policy)
     assert report['complete'] and report['totals']['records'] == 3
     assert report['classification'] == {'labeled': 0, 'unlabeled': 2, 'population': 2,
         'unit': 'current records whose text is labeled under the current classifier'}
@@ -149,7 +157,7 @@ def test_classification_counts_only_current_records_even_in_a_history_population
 
 @pytest.mark.parametrize('changed', ['contract', 'labels'])
 def test_browse_cursor_binds_contract_and_label_revision(rows, monkeypatch, changed):
-    request = browse_request(filters(id_prefix=['mem_']))
+    request = Request(filters(id_prefix=['mem_']))
     args = dict(searcher=None, memory_database=rows.database, selection=rows.selection, policy_snapshot=policy)
     first = read_exact_page(request, **args, limits=PageLimits(1))
     cursor = continuation_for(first.prefix())
@@ -181,7 +189,7 @@ def test_unavailable_label_store_refuses_instead_of_returning_empty(rows, monkey
         searcher = SimpleNamespace(conn=rows.conn, read_snapshot=lambda **kwargs: nullcontext(1),
                                    resolved_db_path='fixture')
     with pytest.raises(PageError, match='labels could not be read'):
-        fetch_stats(filters(label='decision'), searcher=searcher, memory_database=database,
+        fetch_stats(Request(filters(label='decision')), searcher=searcher, memory_database=database,
                     selection=rows.selection, policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
 
 

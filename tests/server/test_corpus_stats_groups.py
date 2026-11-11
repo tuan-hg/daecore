@@ -7,7 +7,7 @@ import pytest
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.memory.filtering import compile_filters
-from daecore.server.reads.exact import fetch_stats
+from daecore.server.reads.exact import Request, fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.labels import CONTRACT, label, put_label
@@ -69,8 +69,8 @@ def test_corpus_pairs_count_real_values_and_preserve_their_correlation(corpus, d
                   'creator_model': ['inapplicable']}
         for key in product(*(values[dimension] for dimension in dimensions)):
             expected[key] = expected.get(key, 0) + 1
-    result = fetch_stats(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value),
-                         **_deps(searcher, database), group_by=dimensions)
+    result = fetch_stats(Request(compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value),
+                                 group=dimensions), **_deps(searcher, database))
     assert result['complete'] and result['totals']['corp_'] == len(facts)
     assert {tuple(bucket['key'][dimension] for dimension in dimensions): bucket['records']
             for bucket in result['groups']['buckets']} == expected

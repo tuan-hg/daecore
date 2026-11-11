@@ -68,7 +68,7 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
     for schema, owner in (
         (served['recall']['properties']['focus'], FOCUS_VALUES),
         (served['recall']['properties']['id_prefix'], vocabulary.RECORDS),
-        (served['browse']['properties']['order'], exact.ORDERS),
+        (served['browse']['properties']['order'], vocabulary.ORDERS),
         (served['browse']['properties']['include'], reply_contracts.include_sections('browse')),
         (served['fetch_stats']['properties']['include'], reply_contracts.include_sections('fetch_stats')),
         (served['fetch_stats']['properties']['group_by'], exact.GROUP_DIMENSIONS),

@@ -13,13 +13,13 @@ from daecore.time_utils import UTC_CALENDAR, Calendar
 
 from . import _exact_statistics as statistics
 from ._exact_population import corpus_match, corpus_rows, memory_match, memory_rows
+from ._exact_request import Request
 from ._exact_snapshot import Needs, Sources, read_instant, read_snapshot
 from ._exact_types import (
     DEFAULT_PAGE_LIMITS,
     Continuation,
     ExactMatch,
     ExactPage,
-    ExactRequest,
     Omission,
     PageLimits,
     Position,
@@ -45,13 +45,13 @@ class _MemorySource:
             selection.workspace_ids, snapshot.policy),
             names=current_name_support(snapshot.reader, snapshot.searcher.conn if snapshot.searcher is not None else None),
             admit=lambda record: record_is_consented(record, snapshot.policy['consent']))
-        self.link_read = snapshot.link_read(request.population, selection)
-        self.name_read = snapshot.name_read(request.population)
+        self.link_read = snapshot.link_read(request.where, selection)
+        self.name_read = snapshot.name_read(request.where)
 
     def fetch(self, after, size):
         snapshot = self.snapshot
         return memory_rows(
-            snapshot.reader, self.request.population, consent=snapshot.policy['consent'],
+            snapshot.reader, self.request.where, consent=snapshot.policy['consent'],
             now_text=self.now_text, order=self.request.order,
             after=(after.sort_at, after.id) if after else None, limit=size,
             link_read=self.link_read, name_read=self.name_read, contract=snapshot.label_contract,
@@ -69,7 +69,7 @@ class _MemorySource:
                 yield row, memory_match(
                     row, reader=snapshot.reader, creators=creators, contract=snapshot.contract,
                     labels_readable=snapshot.labels_readable, now_text=self.now_text,
-                    matcher=self.matcher, query=self.request.population.query, memory_read=self.memory_read,
+                    matcher=self.matcher, query=self.request.where.query, memory_read=self.memory_read,
                     link_read=self.link_read, name_read=self.name_read,
                 )
 
@@ -80,12 +80,12 @@ class _CorpusSource:
     def __init__(self, snapshot, request, selection, *, matcher, calendar, positions):
         self.snapshot, self.request, self.selection = snapshot, request, selection
         self.matcher, self.calendar, self.positions = matcher, calendar, positions
-        query = request.population.query
+        query = request.where.query
         self.membership = snapshot.searcher.exact_membership(query) if query else None
 
     def fetch(self, after, size):
         return corpus_rows(
-            self.snapshot.searcher, self.selection, self.request.population, order=self.request.order,
+            self.snapshot.searcher, self.selection, self.request.where, order=self.request.order,
             after=(after.sort_at, after.id) if after else None, limit=size,
             membership=self.membership, calendar=self.calendar, contract=self.snapshot.label_contract,
         )
@@ -101,7 +101,7 @@ class _CorpusSource:
                 check_read_budget()
                 yield row, corpus_match(
                     row, contract=snapshot.contract, labels_readable=snapshot.labels_readable,
-                    matcher=self.matcher, query=self.request.population.query,
+                    matcher=self.matcher, query=self.request.where.query,
                 )
 
 
@@ -148,7 +148,7 @@ class _Lane:
 
 
 def _request_binding(request, selection):
-    filters = request.population
+    filters = request.where
     predicates = {item.name: plain_filter(getattr(filters, item.name)) for item in fields(filters)
                   if item.name not in ('public', 'query', 'recorded', 'contributed')}
     predicates['query'] = [filters.query.text, filters.query.mode] if filters.query else None
@@ -173,8 +173,8 @@ class _PageRead:
             raise PageError('invalid_cursor',
                             'the cursor belongs to a different query, filters, order or workspace; restart without it')
         self.after = Position(*self.decoded['after']) if self.decoded else None
-        self.query = request.population.query
-        self.confirming = request.population.needs_confirmation
+        self.query = request.where.query
+        self.confirming = request.where.needs_confirmation
         self.deadline_exhausted = False
         self.remaining = limits.identifier_confirmations if self.query and self.query.has_identifiers else limits.ordinary_confirmations
         # One position past the page shows whether another page follows.
@@ -218,7 +218,7 @@ class _PageRead:
             self.deadline_exhausted = True
 
     def _open_lanes(self, snapshot, matcher):
-        filters = self.request.population
+        filters = self.request.where
         sources = []
         if snapshot.reader is not None and filters.wants_memory:
             sources.append(_MemorySource(
@@ -259,27 +259,28 @@ class _PageRead:
         )
 
 
-def read_exact_page(request: ExactRequest, *, sources: Sources,
+def read_exact_page(request: Request, *, sources: Sources,
                     cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS,
-                    count_totals: bool = False, calendar: Calendar = UTC_CALENDAR) -> ExactPage:
+                    calendar: Calendar = UTC_CALENDAR) -> ExactPage:
     """One detached page at the common confirmed frontier of all active lanes.
 
-    count_totals also counts the whole population in the same snapshot and
-    clock, with fetch_stats' engine: exact counts, or why there are none. A
-    passage dated only by its day sorts at its midnight in calendar.
+    A request that includes totals also counts the whole population in the
+    same snapshot and clock, with fetch_stats' engine: exact counts, or why
+    there are none. A passage dated only by its day sorts at its midnight in
+    calendar.
     """
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.database import ReadPoolRetired
 
     read = _PageRead(request, sources.selection, cursor, limits, calendar)
-    filters = request.population
+    filters = request.where
     needs = Needs(memory=filters.wants_memory, corpus=filters.wants_corpus, links=filters.links is not None,
                   labels=requires_labels(filters), support=True, names=filters.named_file is not None)
     def scan(snapshot, stack):
         read.scan(snapshot, stack)
         totals = None
-        if count_totals:
+        if 'totals' in request.include:
             counted = statistics.count_population(
                 snapshot, filters, sources.selection, now_text=read.now_text,
                 deadline=current_read_budget().stop, clock=current_read_budget().clock,

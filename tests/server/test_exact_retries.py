@@ -6,9 +6,9 @@ import pytest
 
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
-from daecore.server.reads.browse import browse_request
 from daecore.server.reads.exact import (
     PageLimits,
+    Request,
     continuation_for,
     fetch_stats,
     read_exact_page,
@@ -56,11 +56,11 @@ def test_additions_preserve_counts_but_not_pages_or_mixed_attachments(exact_popu
         monkeypatch.setattr(CanonicalDatabase, 'query_snapshot', snapshot)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)):
         if surface == 'page':
-            result = read_exact_page(browse_request(words(None)), **deps, count_totals=True)
+            result = read_exact_page(Request(words(None), include=frozenset({'totals'})), **deps)
             assert {match.id for match in result.matches} == {first.id, added.id, corpus}
             assert result.totals == {'records': 3, 'mem_': 2, 'imp_': 0, 'corp_': 1}
         else:
-            result = fetch_stats(words(None), **deps)
+            result = fetch_stats(Request(words(None)), **deps)
             memories = 1 if boundary == 'close' else 2
             assert result['complete'] and result['totals'] == {
                 'records': memories + 1, 'mem_': memories, 'imp_': 0, 'corp_': 1,
@@ -71,7 +71,7 @@ def test_additions_preserve_counts_but_not_pages_or_mixed_attachments(exact_popu
 def test_a_real_continuation_stays_stale_under_a_request_deadline(exact_population):
     _, database, deps = exact_population
     commit_test_records(database, [make_record('anchor one'), make_record('anchor two')])
-    request = browse_request(words({'contains': 'anchor'}))
+    request = Request(words({'contains': 'anchor'}))
     first = read_exact_page(request, **deps, limits=PageLimits(1))
     cursor = continuation_for(first.prefix())
     assert cursor is not None
@@ -97,9 +97,9 @@ def test_access_changes_are_not_retried_with_an_old_selection(exact_population, 
     deps = {**deps, 'policy_snapshot': current_policy}
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
         if surface == 'page':
-            read_exact_page(browse_request(words(None)), **deps)
+            read_exact_page(Request(words(None)), **deps)
         else:
-            fetch_stats(words(None), **deps)
+            fetch_stats(Request(words(None)), **deps)
     assert error.value.code == 'cursor_stale'
 
 
@@ -127,9 +127,9 @@ def test_retries_do_not_adopt_changed_access_or_classifier(exact_population, mon
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
         if surface == 'page':
-            read_exact_page(browse_request(words(None)), **deps)
+            read_exact_page(Request(words(None)), **deps)
         else:
-            fetch_stats(words(None), **deps)
+            fetch_stats(Request(words(None)), **deps)
     assert error.value.code == 'cursor_stale'
 
 
@@ -157,12 +157,12 @@ def test_retries_release_leases_and_observe_the_original_deadline(exact_populati
     deadline = CallerDeadline(time.perf_counter(), 5)
     with bind_deadline(deadline), pytest.raises(RequestDeadlineExceeded):
         if surface == 'page':
-            read_exact_page(browse_request(words(None)), **deps)
+            read_exact_page(Request(words(None)), **deps)
         else:
-            fetch_stats(words(None), **deps)
+            fetch_stats(Request(words(None)), **deps)
     assert len(writes) == 12
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', original)
-    assert fetch_stats(words(None), **deps)['totals']['records'] == 14
+    assert fetch_stats(Request(words(None)), **deps)['totals']['records'] == 14
 
 
 def test_stats_retries_share_the_aggregate_time_budget(exact_population, monkeypatch):
@@ -181,7 +181,7 @@ def test_stats_retries_share_the_aggregate_time_budget(exact_population, monkeyp
 
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
-        fetch_stats(words(None), **deps, clock=lambda: now[0])
+        fetch_stats(Request(words(None)), **deps, clock=lambda: now[0])
     assert error.value.code == 'snapshot_changed'
     assert len(writes) == 5
 
@@ -204,7 +204,7 @@ def test_invalidated_pages_do_not_replenish_confirmation_work(exact_population, 
 
     monkeypatch.setattr(CanonicalDatabase, 'query_snapshot', snapshot)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
-        read_exact_page(browse_request(words({'contains': 'anchor'})), **deps,
+        read_exact_page(Request(words({'contains': 'anchor'})), **deps,
                         limits=PageLimits(1, ordinary_confirmations=2))
     assert error.value.code == 'cursor_stale'
     assert len(writes) == 1
@@ -237,11 +237,11 @@ def test_data_withdrawal_retries_but_retired_searchers_refuse(exact_population, 
 
     def read():
         if surface == 'page':
-            result = read_exact_page(browse_request(words(None)), **deps, count_totals=True)
+            result = read_exact_page(Request(words(None), include=frozenset({'totals'})), **deps)
             assert {match.id for match in result.matches} == {record.id}
             assert result.totals['records'] == 1
         else:
-            result = fetch_stats(words(None), **deps)
+            result = fetch_stats(Request(words(None)), **deps)
             assert result['complete'] and result['totals']['records'] == 1
 
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)):

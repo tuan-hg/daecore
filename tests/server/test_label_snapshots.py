@@ -6,7 +6,7 @@ import pytest
 
 from daecore.memory.canonical.database import CanonicalDatabase
 from daecore.request_deadline import RequestDeadline, bind_deadline
-from daecore.server.reads.exact import fetch_stats
+from daecore.server.reads.exact import Request, fetch_stats
 from daecore.server.reads.pagination import PageError
 from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label, put_label
 from tests._helpers.records import commit_test_records, make_record
@@ -30,7 +30,7 @@ def test_corpus_display_filter_and_count_hide_older_contracts(exact_population):
     by_id = {item['id']: item for item in page['items']}
     assert by_id[ids['current']]['roles'] == ['decision']
     assert by_id[ids['older']]['roles'] is None and by_id[ids['older']]['content_types'] is None
-    report = fetch_stats(filters, **deps, include=frozenset({'labels'}), group_by=('label',))
+    report = fetch_stats(Request(filters, group=('label',), reports=frozenset({'labels'})), **deps)
     assert report['complete'] and report['labels']['loose'] == {'decision': 1}
     assert report['labels']['unscored'] == 1
     selected = read_browse(words({'id_prefix': ['corp_'], 'label': 'decision', 'strict': False}), **deps)
@@ -56,12 +56,12 @@ def test_label_write_between_snapshots_never_mixes_counts(exact_population, monk
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', race)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)) if timed else nullcontext():
         if timed:
-            result = fetch_stats(words(None), **deps, include=frozenset({'labels'}))
-            stable = fetch_stats(words(None), **deps, include=frozenset({'labels'}))
+            result = fetch_stats(Request(words(None), reports=frozenset({'labels'})), **deps)
+            stable = fetch_stats(Request(words(None), reports=frozenset({'labels'})), **deps)
             assert result['complete'] and result['totals'] == stable['totals']
             assert result['labels'] == stable['labels']
         else:
             with pytest.raises(PageError) as failure:
-                fetch_stats(words(None), **deps, include=frozenset({'labels'}))
+                fetch_stats(Request(words(None), reports=frozenset({'labels'})), **deps)
             assert failure.value.code == 'snapshot_changed'
     assert database.query_revision() == query_revision and database.record_revision() == record_revision
