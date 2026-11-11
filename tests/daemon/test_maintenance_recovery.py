@@ -388,6 +388,38 @@ def test_operator_recovery_aborts_exact_pre_frozen_entry(
     assert read_maintenance_manifest() is None
 
 
+def test_entry_abort_leaves_service_start_to_a_caller_that_owns_it(
+    isolated_control: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lease = maintenance_lease()
+    intent = begin_maintenance_intent(lease=lease)
+    begin_maintenance_manifest(
+        lease=lease,
+        intent=intent,
+        operation_journal_kind="store-restore",
+        operation_journal_id="restore-provisional",
+        daemon_was_running=True,
+        operation_binding=policy_binding_for(RESTORE_OPERATION),
+    )
+    lease.release()
+    restarted: list[bool] = []
+    monkeypatch.setattr(
+        fence_module,
+        "restart_daemon",
+        lambda: restarted.append(True) or True,
+    )
+
+    # A booting `serve` passes False: it is the service, so a restart here
+    # would wait on itself behind its spawner's spawn.lock.
+    decision = recover_offline_maintenance(SimpleNamespace(), apply=True, restart_daemon=False)
+
+    assert decision.kind is RecoveryDecisionKind.ABORT_PROVISIONAL_ENTRY
+    assert restarted == []
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+
+
 def test_recovery_refuses_identity_not_sealed_by_the_manifest(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,

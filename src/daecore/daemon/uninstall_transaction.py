@@ -453,6 +453,9 @@ def _publish_transition(
     completed_steps: tuple[str, ...] | None = None,
 ) -> UninstallTransaction:
     current = _load_matching(transaction_id)
+    if current.phase == 'complete':
+        # A verified terminal disposition is final; a late report cannot reopen it.
+        raise UninstallTransactionError('a finished uninstall transaction cannot change')
     updated = replace(
         current,
         phase=phase if phase is not None else current.phase,
@@ -838,7 +841,8 @@ def recover_uninstall_transaction(
     except Exception as exc:  # noqa: BLE001 - recovery must stay structured
         reason = exception_text.reason(exc)
         try:
-            if record.phase != 'prepared':
+            # Only the lifecycle-lease holder writes; another owner may hold the record.
+            if lifecycle_lease is not None and record.phase != 'prepared':
                 fail_uninstall_transaction(record.transaction_id, reason=reason)
         except Exception:  # noqa: BLE001 - preserve the primary failure
             pass

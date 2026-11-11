@@ -975,6 +975,87 @@ def test_failure_before_maintenance_allows_a_fresh_update(installation, monkeypa
     assert update_artifacts.checkpoint_retention_blockers(item.home)
 
 
+def _die_while_entering(item):
+    """Leave what a coordinator leaves when it stops a running service, then dies before its pause is sealed."""
+    from daecore.daemon.maintenance.intent import begin_maintenance_intent
+    from daecore.daemon.maintenance.manifest import begin_maintenance_manifest
+    from daecore.operations.registry import policy_binding_for
+    from tests.daemon._recovery_support import maintenance_lease
+
+    lease = maintenance_lease(transaction.OPERATION)
+    intent = begin_maintenance_intent(lease=lease)
+    begin_maintenance_manifest(
+        lease=lease, intent=intent,
+        operation_journal_kind=transaction.JOURNAL_KIND, operation_journal_id=item.payload['id'],
+        daemon_was_running=True, operation_binding=policy_binding_for(transaction.OPERATION),
+    )
+    lease.release()
+
+
+def _count_service_starts(monkeypatch):
+    from daecore.daemon import fence as fence_module
+
+    started = []
+    monkeypatch.setattr(fence_module, 'restart_daemon', lambda: started.append(True) or True)
+    return started
+
+
+@pytest.mark.parametrize('restart_service', [True, False])
+def test_an_update_whose_entry_died_restores_the_service_and_retries_cleanly(
+    installation, monkeypatch, restart_service,
+):
+    item = installation
+    _die_while_entering(item)
+    started = _count_service_starts(monkeypatch)
+
+    transaction._execute(item.payload, item.directory, restart_service=restart_service)
+
+    # A caller that is itself the service starting up gets no second start.
+    assert started == ([True] if restart_service else [])
+    result = json.loads((item.directory / 'result.json').read_text())
+    assert result['status'] == 'committed'
+    assert 'interrupted' not in result['detail']
+
+
+def test_an_update_that_died_after_its_entry_was_cleared_starts_again(installation, monkeypatch):
+    item = installation
+    # Recovery had cleared the entry; the run died before it could start again.
+    update_journal.Journal.open(item.payload, item.directory).record(
+        decision='rollback', failure='update preparation was interrupted before mutation',
+        daemon_was_running=True,
+    )
+    started = _count_service_starts(monkeypatch)
+
+    transaction._execute(item.payload, item.directory)
+
+    assert started == [True]
+    state = update_journal.read_state(item.directory)
+    assert state['decision'] == 'forward' and state['data_verified'] is True
+    assert json.loads((item.directory / 'result.json').read_text())['status'] == 'committed'
+
+
+def test_a_refused_pause_after_a_died_entry_leaves_no_pending_update(installation, monkeypatch):
+    from daecore.daemon import fence as fence_module
+
+    item = installation
+    _die_while_entering(item)
+    started = _count_service_starts(monkeypatch)
+
+    def refuse(config, **kwargs):
+        raise RuntimeError('Daecore did not confirm the pause and is accepting work again')
+
+    monkeypatch.setattr(fence_module, 'enter_offline_maintenance', refuse)
+    transaction._execute(item.payload, item.directory)
+
+    # The service the dead entry stopped is back, and the refusal reads as an update that never began.
+    assert started == [True]
+    result = json.loads((item.directory / 'result.json').read_text())
+    assert result['status'] == 'failed' and result['daemon_restarted'] is False
+    assert update_journal.read_state(item.directory) == {'schema': transaction.PROTOCOL_VERSION, 'decision': 'forward'}
+    assert not read_maintenance_status().active
+    assert not update_journal.active_path().exists()
+
+
 def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp_path, monkeypatch):
     import os
     import shutil

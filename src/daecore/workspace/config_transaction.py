@@ -304,8 +304,8 @@ def _run_membership_transaction(
             outcome = _recover_config_transaction_unlocked()
             if outcome.status == 'corrupt':
                 raise OSError(
-                    f'{config_transaction_path()}: a prior intake journal is '
-                    'unreadable; resolve it before absorbing'
+                    f'{config_transaction_path()}: an earlier workspace change could not '
+                    f'be finished ({outcome.detail}); resolve it before absorbing'
                 )
             current = workspace_registry.load_registry()
             if expected_registry is not None and current != expected_registry:
@@ -401,8 +401,8 @@ def provision_authority(payload: bytes) -> None:
             outcome = _recover_config_transaction_unlocked()
             if outcome.status == 'corrupt':
                 raise OSError(
-                    f'{config_transaction_path()}: a prior intake journal is '
-                    'unreadable; resolve it before installing'
+                    f'{config_transaction_path()}: an earlier workspace change could not '
+                    f'be finished ({outcome.detail}); resolve it before installing'
                 )
             active = authority_config_path()
             try:
@@ -601,12 +601,23 @@ def _recover_config_transaction_unlocked() -> RecoveryOutcome:
                 raise ValueError(
                     'registered phase entry differs from the journaled intake entry'
                 )
-            if current_sha != record.get('authority_postimage_sha256'):
-                raise ValueError('registered phase authority does not match postimage')
-            assert current_payload is not None
-            doc = parse_authority_document(current_payload, source=active_path)
-            validate_authority_document(doc, registry)
-            update_recovery_copy(current_payload, recovery_copy_path())
+            if current_sha == record.get('authority_postimage_sha256'):
+                assert current_payload is not None
+                doc = parse_authority_document(current_payload, source=active_path)
+                validate_authority_document(doc, registry)
+                update_recovery_copy(current_payload, recovery_copy_path())
+            elif current_payload is not None:
+                # Both writes landed before the operator edited the authority, so
+                # the edit is newer state, not a conflict. It becomes the recovery
+                # copy only when valid; a broken edit keeps the last good copy.
+                try:
+                    validate_authority_document(
+                        parse_authority_document(current_payload, source=active_path), registry,
+                    )
+                except (AuthorityConfigError, ValueError):
+                    pass
+                else:
+                    update_recovery_copy(current_payload, recovery_copy_path())
         except (AssertionError, AuthorityConfigError, KeyError, OSError, TypeError, ValueError) as exc:
             return RecoveryOutcome('corrupt', str(exc))
         config_transaction_path().unlink(missing_ok=True)

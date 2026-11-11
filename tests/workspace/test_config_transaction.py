@@ -389,6 +389,49 @@ def test_recovery_treats_registry_path_serialization_as_the_same_entry(phase):
     assert not txn.config_transaction_path().exists()
 
 
+def _add_whose_recovery_copy_write_fails(monkeypatch):
+    """Both durable writes land; only the recovery copy and journal release remain."""
+    _seed_installation()
+    entry = _entry()
+
+    def _sharing_violation(_payload, _path):
+        raise OSError('synthetic sharing violation on the recovery copy')
+
+    with monkeypatch.context() as failing:
+        failing.setattr('daecore.config.update_recovery_copy', _sharing_violation)
+        with pytest.raises(OSError, match='sharing violation'):
+            txn.run_intake_transaction(
+                entry, expected_registry=load_registry(), compose_authority=_compose(entry),
+            )
+    assert json.loads(txn.config_transaction_path().read_text(encoding='utf-8'))['phase'] == 'registered'
+    assert load_registry().get('ws-new') is not None
+    return home() / 'daecore.toml', home() / 'daecore.toml.last-valid'
+
+
+def test_registered_journal_left_by_a_failed_recovery_copy_survives_a_later_authority_edit(monkeypatch):
+    active, copy = _add_whose_recovery_copy_write_fails(monkeypatch)
+    active.write_bytes(active.read_bytes() + b'# operator edit after the reported failure\n')
+
+    outcome = txn.recover_config_transaction()
+
+    assert outcome.status == 'released'
+    assert not txn.config_transaction_path().exists()
+    # The operator's valid edit is the newest good state.
+    assert copy.read_bytes() == active.read_bytes()
+
+
+def test_a_broken_edit_after_a_finished_add_keeps_the_last_good_recovery_copy(monkeypatch):
+    active, copy = _add_whose_recovery_copy_write_fails(monkeypatch)
+    before = copy.read_bytes() if copy.exists() else None
+    active.write_bytes(active.read_bytes() + b'\n[broken\n')
+
+    outcome = txn.recover_config_transaction()
+
+    assert outcome.status == 'released'
+    assert not txn.config_transaction_path().exists()
+    assert (copy.read_bytes() if copy.exists() else None) == before
+
+
 def test_registered_phase_requires_the_exact_journaled_entry():
     _seed_installation()
     entry = _entry()
@@ -456,8 +499,8 @@ def test_corrupt_journal_fails_closed():
     outcome = txn.recover_config_transaction()
 
     assert outcome.status == 'corrupt'
-    # A corrupt journal blocks new intakes rather than guessing.
-    with pytest.raises(OSError, match='intake journal'):
+    # A corrupt journal blocks new intakes rather than guessing, and names why.
+    with pytest.raises(OSError, match=r'earlier workspace change could not be finished \(Expecting property name'):
         txn.run_intake_transaction(
             _entry(),
             expected_registry=load_registry(),

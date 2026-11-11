@@ -264,8 +264,13 @@ def abort_provisional_maintenance(
     *,
     operation_context: OperationContext,
     decision: MaintenanceRecoveryDecision,
+    restart_daemon: bool = True,
 ) -> bool:
-    """Clear an exact dead-owner entry that never reached frozen state."""
+    """Clear an exact dead-owner entry that never reached frozen state.
+
+    A caller that owns service startup passes ``restart_daemon=False``: a
+    booting daemon is the service, and an update starts the service itself.
+    """
     with _RecoverySession(
         operation_context,
         context_refusal="provisional-entry recovery requires its admitted recovery context",
@@ -293,7 +298,8 @@ def abort_provisional_maintenance(
             decision=decision,
         )
     should_restart = (
-        session.manifest.daemon_was_running
+        restart_daemon
+        and session.manifest.daemon_was_running
         and not session.intent.preexisting_user_disabled
     )
     if should_restart and not fence.restart_daemon():
@@ -397,6 +403,7 @@ def recover_offline_maintenance(
             abort_provisional_maintenance(
                 operation_context=operation,
                 decision=decision,
+                restart_daemon=restart_daemon,
             )
             return decision
         operation_plan = _sealed_operation_plan(decision)

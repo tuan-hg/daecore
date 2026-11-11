@@ -728,6 +728,7 @@ def _prepare_execution(journal: update_journal.Journal, status):
 def _recover_interrupted(config, journal: update_journal.Journal) -> bool:
     """Resume the existing fence, returning whether an aborted entry needs a fresh attempt."""
     from daecore import term
+    from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.daemon.recovery import recover_offline_maintenance
 
     update_progress.progress_stage("Recovering the interrupted update")
@@ -740,6 +741,13 @@ def _recover_interrupted(config, journal: update_journal.Journal) -> bool:
     if state.get("decision") == "rollback" and state.get("failure"):
         # The interrupted run's cause, told once on this run's screen.
         update_progress.show_failure(RuntimeError(state["failure"]))
+    manifest = read_maintenance_manifest()
+    if (manifest is not None and manifest.operation_journal_id == journal.id
+            and manifest.daemon_was_running and state.get("daemon_was_running") is not True):
+        # Recovery leaves service start to this update. An entry that died
+        # before capturing its predecessor never recorded the service it had
+        # stopped, so record it before recovery removes the manifest.
+        journal.record(daemon_was_running=True)
     # Already inside the selected candidate: call the central adoption
     # owner directly; automatic dispatch must never recursively spawn us.
     try:
@@ -758,12 +766,32 @@ def _recover_interrupted(config, journal: update_journal.Journal) -> bool:
         failed.update(decision="rollback", failure=term.reason(exc))
         update_protocol.write_record(journal.directory / "state.json", failed)
         recover_offline_maintenance(config, apply=True, restart_daemon=False)
-    if not update_journal.read_state(journal.directory).get("decided"):
-        # An interrupted entry may be safely aborted by the central owner
-        # before a domain transaction existed. Start it normally now.
-        journal.record(decision="forward")
-        return True
-    return False
+    # An interrupted entry may be safely aborted by the central owner before a
+    # domain transaction existed; the next pass then starts it again.
+    return not update_journal.read_state(journal.directory).get("decided")
+
+
+def _start_unstarted_again(journal: update_journal.Journal, *, restart_service: bool) -> None:
+    """Return an attempt that changed nothing to the state of a new update.
+
+    With no maintenance active, an undecided journal without a captured
+    predecessor is an entry recovery cleared, in this run or in one that died
+    before starting again. The service that entry stopped comes back first,
+    and the journal forgets it only afterwards, so a run that dies here still
+    owes the start. A caller that is the starting service gets no second one.
+    """
+    from daecore.daemon import fence
+    from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
+
+    state = journal.state
+    unstarted = {"schema": PROTOCOL_VERSION, "decision": "forward"}
+    if state.get("decided") or state.get("preimage_sha256") or state == unstarted:
+        return
+    if (restart_service and state.get("daemon_was_running") is True
+            and not fence.restart_daemon() and user_disabled_spawn_refusal() is None):
+        raise RuntimeError("the interrupted update was cleared, but Daecore did not restart; retry the update")
+    journal.state = unstarted
+    journal.save()
 
 
 def _run_fenced_update(config, journal: update_journal.Journal, configuration_sha256, timings) -> bool:
@@ -856,6 +884,8 @@ def _execute(request, directory, *, restart_service: bool = True):
 
     journal = update_journal.Journal.open(request, directory)
     status = read_maintenance_status()
+    if not status.active:
+        _start_unstarted_again(journal, restart_service=restart_service)
     timings: dict[str, float] = {}
     prepared = _prepare_execution(journal, status)
     if prepared is None:

@@ -166,6 +166,49 @@ def test_a_lock_fault_stops_recovery_and_stays_on_the_result_for_its_operator(
     assert 'fault' not in result.as_dict()
 
 
+def test_recovery_without_the_lifecycle_lease_leaves_the_journal_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import errno
+
+    from daecore._exclusive_lock import LifecycleLockError
+    from daecore.daemon import uninstall_transaction
+
+    committed = commit_uninstall_transaction(begin_uninstall_transaction(_intent(tmp_path)))
+    fault = LifecycleLockError.from_fault('lifecycle lease', OSError(errno.EACCES, 'denied'))
+
+    def denied(*_args, **_kwargs):
+        raise fault
+
+    monkeypatch.setattr(uninstall_transaction, 'acquire_lifecycle_lease', denied)
+    result = recover_uninstall_transaction(
+        executor=lambda *_args, **_kwargs: pytest.fail('nothing runs without the lifecycle lease'),
+    )
+
+    assert result.status is RecoveryStatus.FAILED
+    # Only the lease holder may write: the record stays exactly as its owner left it.
+    assert read_uninstall_transaction() == committed
+
+
+def test_a_finished_uninstall_cannot_be_reopened(tmp_path: Path) -> None:
+    from daecore.daemon.uninstall_transaction import (
+        UninstallTransactionError,
+        fail_uninstall_transaction,
+        mark_uninstall_step,
+    )
+
+    transaction = commit_uninstall_transaction(begin_uninstall_transaction(_intent(tmp_path)))
+    recover_uninstall_transaction(executor=lambda _record, _checkpoint: (0, 'verified'))
+    finished = read_uninstall_transaction()
+    assert finished is not None and finished.phase == 'complete'
+
+    with pytest.raises(UninstallTransactionError, match='finished'):
+        fail_uninstall_transaction(transaction.transaction_id, reason='a late failure report')
+    with pytest.raises(UninstallTransactionError, match='finished'):
+        mark_uninstall_step(transaction.transaction_id, 'a-late-step')
+    assert read_uninstall_transaction() == finished
+
+
 def test_recovery_stays_pending_while_other_operations_keep_admission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
