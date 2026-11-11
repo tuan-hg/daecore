@@ -167,7 +167,7 @@ def _prior_mirrors_for_file(
     source: NativeMemorySource,
     source_path: str,
 ) -> list[Any]:
-    """Current matches and reserved withdrawn identities for one source file."""
+    """The mirrors stored for one source file."""
     return store.database.read_native_file_records(source.consent_key, source_path)
 
 
@@ -284,7 +284,6 @@ def _import_chunk(
     # a periodic sync of stable native memories must stay cheap.
     bytes_unchanged = bool(
         existing
-        and existing.is_current
         and existing.metadata.get('_daecore_chunk_hash') == chunk.chunk_hash
         and existing.content == stored_content
     )
@@ -469,17 +468,17 @@ def assign_native_identities(
     Anything left over is genuinely new and mints a fresh identity; anything
     stored and unclaimed falls to the ordinary withdrawal path.
 
-    Only current mirrors are matched. Withdrawn identities are reserved, so
-    a restored passage cannot reactivate the deleted passage's attachments.
+    A withdrawn mirror is deleted, so the same words returning to the same
+    file mint the identity they had, as a returning file passage does; the
+    notes and history of the deleted mirror do not come back with it.
 
     Ties break on the nearest stored position, so a file that repeats a
     passage keeps its copies in the order they were already in.
     """
     claimed: set[str] = set()
     assigned: dict[int, tuple[str, str]] = {}
-    reserved = {record.id for record in prior}
-    current = [record for record in prior if record.is_current]
-    positions = {record.id: (record.metadata or {}).get('_daecore_chunk_index') for record in current}
+    taken = {record.id for record in prior}
+    positions = {record.id: (record.metadata or {}).get('_daecore_chunk_index') for record in prior}
     positions = {key: value for key, value in positions.items() if type(value) is int and value >= 0}
 
     def _identity(record: Any) -> tuple[str, str]:
@@ -501,7 +500,7 @@ def assign_native_identities(
     by_section: dict[str, list[Any]] = {}
     by_words: dict[str, list[Any]] = {}
     by_body: dict[str, list[Any]] = {}
-    for record in current:
+    for record in prior:
         metadata = record.metadata or {}
         section = metadata.get('_daecore_parser_section_path')
         if isinstance(section, str) and section:
@@ -528,13 +527,13 @@ def assign_native_identities(
             if match is not None:
                 assigned[chunk.index] = _identity(match)
 
-    if len(current) == len(chunks):
+    if len(prior) == len(chunks):
         # The file still has the shape it had. A whole-file parser's chunk
         # carries no heading and its words change with any edit, so position
         # is the only thing tying the new version to the old -- and while the
         # count holds, position is exactly what it used to mean.
         by_position = {
-            positions[record.id]: record for record in current if record.id in positions
+            positions[record.id]: record for record in prior if record.id in positions
         }
         for chunk in chunks:
             if chunk.index in assigned:
@@ -549,11 +548,11 @@ def assign_native_identities(
             continue
         occurrence = minted.get(chunk.chunk_hash, 0)
         record_id = _native_record_id(source, item, chunk, occurrence=occurrence)
-        while record_id in reserved:
+        while record_id in taken:
             occurrence += 1
             record_id = _native_record_id(source, item, chunk, occurrence=occurrence)
         minted[chunk.chunk_hash] = occurrence + 1
-        reserved.add(record_id)
+        taken.add(record_id)
         assigned[chunk.index] = (
             record_id,
             _native_source_uid(source, item, chunk, occurrence=occurrence),
@@ -605,7 +604,7 @@ def _save_native_record(
             store.database.require_write_time([record.id], record.updated_at)
             # The file clock belongs to these section bytes, not to a
             # later edit elsewhere in the file. Use the fresh record.
-            if prior.is_current and prior.content == record.content:
+            if prior.content == record.content:
                 written = prior.metadata.get(SOURCE_WRITTEN_AT_KEY)
                 if written is not None:
                     record.metadata[SOURCE_WRITTEN_AT_KEY] = written

@@ -223,10 +223,8 @@ def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):
     assert retry.records_withdrawn == 0
     assert second_miss.records_withdrawn == 1
     assert second_miss.pending_removal_sources == set()
-    assert len(records) == 1
-    assert not records[0].is_current
-    assert states[records[0].id].missing_readable_epochs == 2
-    assert states[records[0].id].last_missing_epoch_id == 'test-epoch-2'
+    # The confirmed removal leaves nothing: neither the record nor its absence evidence.
+    assert records == [] and states == {}
 
 
 def test_an_unreadable_epoch_neither_confirms_nor_resets_a_pending_removal(tmp_path, monkeypatch):
@@ -269,8 +267,7 @@ def test_an_unreadable_epoch_neither_confirms_nor_resets_a_pending_removal(tmp_p
     assert unavailable.transient_unavailable_sources == 1
     assert unavailable.records_withdrawn == 0
     assert second_miss.records_withdrawn == 1
-    assert [record.is_current for record in records] == [False]
-    assert states[records[0].id].missing_readable_epochs == 2
+    assert records == [] and states == {}
 
 
 def test_a_returning_file_resets_its_pending_removal(tmp_path, monkeypatch):
@@ -359,13 +356,19 @@ def test_positive_file_removal_deletes_notes_and_restoration_starts_without_them
     assert restored.records_imported == 1
     assert restored.records_updated == 0
     assert restored.skipped_unchanged == 0
-    assert len(records) == 2
-    old, = [item for item in records if item.id == record.id]
-    current, = [item for item in records if item.is_current]
-    assert not old.is_current
-    assert current.id != old.id
-    # The withdrawn passage's note described words its source no longer holds.
-    assert active_annotations(current) == [] and active_annotations(old) == []
+    # The same words in the same file are the same identity, imported anew:
+    # the note, events and absence evidence of the deleted record do not return.
+    current, = records
+    assert current.id == record.id and current.is_current
+    assert current.incarnation_id != record.incarnation_id
+    assert active_annotations(current) == []
+    store = MemoryStore(cfg)
+    try:
+        assert [event.reason for event in store.subject_events_for_record(current.id)] == [
+            'native external memory imported']
+        assert store.database.read_mirror_presence_states() == {}
+    finally:
+        store.close()
 
 
 def test_a_missing_source_directory_waits_and_preserves_annotations(
@@ -455,8 +458,7 @@ def test_one_unreadable_file_does_not_block_another_files_withdrawal(
     assert report.records_withdrawn == 1
     assert report.skipped == []
     assert len(report.errors) == 1
-    assert by_path['memory_summary.md'].is_current is True
-    assert by_path['MEMORY.md'].is_current is False
+    assert set(by_path) == {'memory_summary.md'} and by_path['memory_summary.md'].is_current
 
 
 def test_unreadable_directory_preserves_only_its_mirrored_subtree(
@@ -504,8 +506,7 @@ def test_unreadable_directory_preserves_only_its_mirrored_subtree(
         for record in records
     }
     assert report.records_withdrawn == 1
-    assert by_path['user_blocked.md'].is_current is True
-    assert by_path['project_removed.md'].is_current is False
+    assert set(by_path) == {'user_blocked.md'} and by_path['user_blocked.md'].is_current
 
 
 def _registered_claude_memory(fake_home, tmp_path, *, disabled=False):

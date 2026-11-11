@@ -63,9 +63,17 @@ class PreparedErasure:
 
 def scrub_references(
     conn, erased: set[str], *, successions: dict[tuple[str, str], SuccessionEndpoint] | None = None,
+    keep_citations: bool = False,
 ):
-    'Redact references to leaving identities without authoring a new memory action.'
-    redact_invocation_results(conn, erased)
+    """Redact references to leaving identities without authoring a new memory action.
+
+    ``keep_citations`` removes structural links alone: the citations other
+    memories made to the leaving identities, and saved results that name
+    them, stay as written.
+    """
+    if not keep_citations:
+        redact_invocation_results(conn, erased)
+    linked = "AND owner='structure'" if keep_citations else ''
     affected_records: set[str] = set()
     affected_events: set[str] = set()
     excluded = successions or {}
@@ -87,7 +95,7 @@ def scrub_references(
         placeholders = ','.join('?' for _ in batch)
         for row in conn.execute(
             'SELECT owner_kind, owner_id FROM durable_reference_index '
-            f'WHERE target_id IN ({placeholders})',
+            f'WHERE target_id IN ({placeholders}) {linked}',
             batch,
         ).fetchall():
             if row['owner_kind'] == 'record':
@@ -139,7 +147,8 @@ def scrub_references(
                 scrub_input = {**payload, 'created_at': row['created_at'],
                                'pending_winner_for': pending_target}
             bound_erased = bool(succession_instances(payload) & excluded.keys())
-            rewritten, changed = scrub_record_references(scrub_input, erased, excluded_instances=excluded)
+            rewritten, changed = scrub_record_references(scrub_input, erased, excluded_instances=excluded,
+                                                         keep_citations=keep_citations)
             if scrub_input is not payload:
                 if 'created_at' in payload:
                     rewritten['created_at'] = payload['created_at']
@@ -180,11 +189,12 @@ def scrub_references(
                 owner_id=survivor_id,
                 references=indexed_reference_rows(rewritten),
             )
-            conn.execute(
-                "DELETE FROM canonical_citations WHERE owner_kind='record' AND owner_id=? "
-                'AND target_id IN (SELECT value FROM json_each(?))',
-                (survivor_id, json.dumps(sorted(erased))),
-            )
+            if not keep_citations:
+                conn.execute(
+                    "DELETE FROM canonical_citations WHERE owner_kind='record' AND owner_id=? "
+                    'AND target_id IN (SELECT value FROM json_each(?))',
+                    (survivor_id, json.dumps(sorted(erased))),
+                )
             continue
         record, failure = decode_record(survivor_id, row['payload'])
         if failure is not None or record is None:
@@ -193,7 +203,7 @@ def scrub_references(
                 'be decoded for erasure convergence'
             )
         route_changed = record.superseded_by in erased or bool(succession_instances(record.to_dict()) & excluded.keys())
-        if scrub_record_fields(record, erased, successions=successions):
+        if scrub_record_fields(record, erased, successions=successions, keep_citations=keep_citations):
             # Erasure redacts retained evidence; it does not author a new
             # memory action or advance its recorded-action timestamp.
             _rows.upsert_record(conn, record, force_projection=True)
@@ -222,7 +232,7 @@ def scrub_references(
                 f'reference-indexed event {event_id!r} cannot be '
                 'decoded for erasure convergence'
             ) from exc
-        changed = scrub_event_fields(event, erased, excluded_instances=excluded)
+        changed = scrub_event_fields(event, erased, excluded_instances=excluded, keep_citations=keep_citations)
         if event_id in closing_routes:
             changed = annotate_erasure_succession(event, closing_routes[event_id]) or changed
         if changed:

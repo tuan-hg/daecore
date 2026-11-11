@@ -12,11 +12,7 @@ from daecore.memory.native_import.contracts import (
     NativeMemorySource,
     NativeReconciliation,
 )
-from daecore.memory.records.contracts import ANNOTATIONS_KEY, MemoryEventType
-from daecore.memory.records.schema import (
-    MemoryEvent,
-    MemoryRecord,
-)
+from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.store import MemoryStore
 
 
@@ -47,10 +43,11 @@ def _reconcile_native_records(
     source_id: str,
     reproject_unchanged: bool,
 ) -> int:
-    """Apply fail-open per-record mirror evidence in one store transaction."""
+    """Apply fail-open per-record mirror evidence in one store transaction.
 
-    from daecore.memory.records.validation import validate_record
-
+    A record whose removal is confirmed is deleted with everything stored for
+    it; the count returned is of the source's records that remain.
+    """
     if not sources:
         return 0
     source = sources[0]
@@ -65,8 +62,7 @@ def _reconcile_native_records(
     report.transient_unavailable_sources += sum(
         not item.withdrawal_authoritative and item.absence is None for item in sources
     )
-    changed_records: list[MemoryRecord] = []
-    withdrawal_events: list[MemoryEvent] = []
+    withdrawn: set[str] = set()
     state_updates: dict[str, Any | None] = {}
     with store._locked():
         records = store._database.read_records()
@@ -121,56 +117,23 @@ def _reconcile_native_records(
                 ),
                 minimum_epoch_separation=reconciliation.minimum_epoch_separation,
             )
+            if state.disposition in {'withdraw_positive_removal', 'withdraw_confirmed_missing'}:
+                # The mirror goes whole, its absence evidence with it.
+                withdrawn.add(record.id)
+                continue
             state_updates[record.id] = None if present else state
-            should_withdraw = state.disposition in {
-                'withdraw_positive_removal',
-                'withdraw_confirmed_missing',
-            }
-            if (
-                state.disposition == 'retain_pending_confirmation'
-                and record.is_current
-                and not present
-            ):
+            if state.disposition == 'retain_pending_confirmation' and not present:
                 report.records_pending_removal += 1
                 report.pending_removal_sources.add(route.path)
                 if reproject_unchanged:
                     # Reconnect must also restore records retained by the
                     # missing-file grace period, which parsing never visits.
                     store._database.enqueue_projection(record.id)
-            if not should_withdraw or not record.is_current:
-                continue
-            record.invalid_at = reconciliation.observed_at
-            record.updated_at = reconciliation.observed_at
-            # Its notes described words the source no longer holds.
-            record.metadata.pop(ANNOTATIONS_KEY, None)
-            validate_record(record)
-            changed_records.append(record)
-            withdrawal_events.append(MemoryEvent(
-                record_id=record.id,
-                event_type=MemoryEventType.SOURCE_WITHDRAWN,
-                created_at=reconciliation.observed_at,
-                reason='native external memory source record withdrawn',
-                metadata={
-                    'source_path': source_path,
-                    'source_consent_key': source.consent_key,
-                    'provenance': source.provenance,
-                    'reconciliation_epoch_id': reconciliation.epoch_id,
-                    'evidence': (
-                        'positive_record_removal'
-                        if positive_removal
-                        else 'two_readable_epochs'
-                    ),
-                },
-            ))
-        if state_updates or changed_records:
-            store._database.commit_mirror_reconciliation(
-                records=changed_records,
-                events=withdrawal_events,
-                states=state_updates,
-            )
-    report.records_withdrawn += len(changed_records)
+        if state_updates or withdrawn:
+            store._database.commit_mirror_reconciliation(withdrawn=withdrawn, states=state_updates)
+    report.records_withdrawn += len(withdrawn)
     return sum(
-        record.is_current and _record_belongs_to_native_source(record, source)
+        record.id not in withdrawn and _record_belongs_to_native_source(record, source)
         for record in records.values()
     )
 

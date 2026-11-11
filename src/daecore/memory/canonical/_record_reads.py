@@ -78,10 +78,10 @@ class RecordReads:
         )
 
     def read_native_file_records(self, consent_key: str, source_path: str) -> list[MemoryRecord]:
-        """Read a source file's current and withdrawn identities through its index.
+        """Read the mirrors stored for one source file through its index.
 
-        Withdrawn identities remain reserved. An unreadable or held member
-        refuses reconciliation instead of being mistaken for a new passage.
+        An unreadable or held member refuses reconciliation instead of being
+        mistaken for a new passage.
         """
         rows = self._connection().execute(
             'SELECT r.id, r.payload, h.record_id AS held FROM record_queries q '

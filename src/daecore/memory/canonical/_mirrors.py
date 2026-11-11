@@ -83,12 +83,19 @@ def presence_states(conn):
     return out
 
 
-def reconcile(conn, *, records, events, states):
-    'Write mirror state, lifecycle events and projection obligations together.'
-    for record in records:
-        _rows.upsert_record(conn, record, force_projection=True)
-    if events:
-        _rows.insert_events(conn, events)
+def reconcile(conn, *, withdrawn, states):
+    """Write absence evidence and remove the mirrors their source withdrew, together.
+
+    A withdrawn mirror goes the way a deleted file's passages do: nothing of
+    it stays, and the same words returning to the source are imported anew. A
+    citation another memory made to it stays with that memory and reads as
+    unresolved, as one to a deleted passage reads as gone. A structural link
+    to it is removed, since such a link may only name a record the store
+    holds.
+    """
+    if withdrawn:
+        _erasure.scrub_references(conn, set(withdrawn), keep_citations=True)
+        _delete(conn, sorted(withdrawn))
     for record_id, state in states.items():
         if state is None:
             conn.execute(
@@ -124,10 +131,22 @@ def remove(conn, record_ids):
     'Remove revoked mirrors and scrub owned evidence that referred to them.'
     ordered = sorted(record_ids)
     _erasure.scrub_references(conn, record_ids)
+    _delete(conn, ordered)
+    for offset in range(0, len(ordered), 400):
+        batch = ordered[offset:offset + 400]
+        conn.execute(
+            f'DELETE FROM durable_reference_index WHERE target_id IN ({",".join("?" for _ in batch)})',
+            batch,
+        )
+    return len(ordered)
+
+
+def _delete(conn, ordered):
+    'Delete mirrors with everything stored for them, and withdraw them from search.'
     _rows.advance_links_revision(conn, ordered)
-    # Consent revocation removes delivered-query links and any
-    # occurrence made unreachable by those exact removals. The
-    # response-write ledger deliberately survives.
+    # A removed mirror takes its delivered-query links and any occurrence
+    # made unreachable by those exact removals. The response-write ledger
+    # deliberately survives.
     _returns.remove_links(conn, memory_ids=ordered)
     for offset in range(0, len(ordered), 400):
         batch = ordered[offset:offset + 400]
@@ -153,13 +172,7 @@ def remove(conn, record_ids):
             f'DELETE FROM records WHERE id IN ({placeholders})',
             batch,
         )
-        conn.execute(
-            'DELETE FROM durable_reference_index '
-            f'WHERE target_id IN ({placeholders})',
-            batch,
-        )
     _rows.advance_record_revision(conn, withdrawn=True)
     for record_id in ordered:
         _rows.enqueue_projection(conn, record_id, 'delete')
-    return len(ordered)
 

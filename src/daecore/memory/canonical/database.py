@@ -338,16 +338,15 @@ class CanonicalDatabase(StoreConnections):
     def commit_mirror_reconciliation(
         self,
         *,
-        records: list[MemoryRecord],
-        events: list[MemoryEvent],
+        withdrawn: set[str],
         states: dict[str, Any | None],
     ) -> None:
-        """Atomically persist mirror evidence, withdrawals, and projections."""
+        """Atomically persist mirror evidence and remove withdrawn mirrors."""
 
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            _mirrors.reconcile(conn, records=records, events=events, states=states)
+            _mirrors.reconcile(conn, withdrawn=withdrawn, states=states)
             conn.commit()
         except BaseException:
             conn.rollback()

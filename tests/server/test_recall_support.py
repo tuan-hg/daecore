@@ -24,7 +24,7 @@ from tests._helpers.memory_revisions import (
     reviewed_revisions,
     reviewed_targets,
 )
-from tests._helpers.replies import internal_packet, rendered, shown_packet
+from tests._helpers.replies import internal_packet, shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -500,79 +500,6 @@ def _support(references, store):
     access, _notices = reader_access('all', cwd=None)
     return recall_support(references, searcher=serving_context().searcher(allow_build=False),
                           get_store=lambda: store, access=access)
-
-
-@pytest.mark.parametrize('surface', ['links', 'stats', 'health'])
-def test_imported_citation_keeps_its_retired_target_and_marks_support_gone(served, tmp_path, surface):
-    from dataclasses import replace
-    from types import SimpleNamespace
-
-    from daecore.evidence_identity import EvidenceKind, derive
-    from daecore.memory.consent import consent_state
-    from daecore.memory.records.citations import (
-        CitationTarget,
-        DocumentTarget,
-        build_citation_entry,
-    )
-    from daecore.memory.records.coordinates import Origin
-    from daecore.memory.records.origin_rights import (
-        CONTENT_HASH_KEY,
-        IMPORTED_SOURCE_UID_KEY,
-        SOURCE_ID_KEY,
-        SOURCE_PATH_KEY,
-        SOURCE_RELATIVE_PATH_KEY,
-    )
-    from daecore.sync.consent import grant_install_sources
-    from daecore.time_utils import utc_now
-    from tests._helpers.memory_state import set_exact_record_state
-    from tests._helpers.records import make_record
-
-    tools, base, store = served
-    folder = tmp_path / 'notes'
-    folder.mkdir()
-    text = '# Notes\n\nThe installer writes its log beside the binary.\n'
-    (folder / 'MEMORY.md').write_bytes(text.encode())
-    grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
-                                           path=folder, segment_key='', files=())])
-    consent = consent_state()
-    scope = consent['imported:codex']['source_id']
-    digest = hashlib.sha256(text.encode()).hexdigest()
-    uid = 'test-imported-target'
-    imported = make_record(text, id=derive(EvidenceKind.IMPORTED, uid), origin=Origin.IMPORTED,
-                           origin_subtype='codex', metadata={
-        IMPORTED_SOURCE_UID_KEY: uid, SOURCE_ID_KEY: scope,
-        SOURCE_RELATIVE_PATH_KEY: 'MEMORY.md', CONTENT_HASH_KEY: 'sha256:' + digest,
-        SOURCE_PATH_KEY: str(folder / 'MEMORY.md'),
-    })
-    citer = make_record('The installer has a log we can check.')
-    citation = build_citation_entry(source_record=citer, source_quote=None, target_quote=None, now=utc_now(),
-                                    target=CitationTarget(id=imported.id, content=text, document=DocumentTarget(
-                                        scope, 'MEMORY.md', outline_document(text, markdown=True), digest, near=text)))
-    citer = replace(citer, citations=[citation])
-    set_exact_record_state(store, [citer, imported])
-    with closing(connections.open_db(base)) as conn:
-        for record in (imported, citer):
-            index_projection.project_record(conn, record, [1., 0., 0.], consent=consent)
-        conn.commit()
-    assert _support([citer.id], store) == ({}, {citer.id: {'cites': 'out'}})
-    # Canonical retirement is visible before projection removes the old passage.
-    set_exact_record_state(store, [citer, replace(imported, invalid_at=utc_now())])
-    walked = shown_packet(tools['explore_link'](root=citer.id, workspaces='all', direction='out'))
-    assert walked['ok'] and {item['id'] for item in walked['items']} == {shown(citer.id), shown(imported.id)}
-    assert next(item for item in walked['items'] if item['id'] == shown(imported.id))['state'] == 'retired'
-    flags, hints = _support([citer.id], store)
-    assert flags[citer.id]['status'] == 'gone'
-    assert hints == {citer.id: {'cites': 'out'}}
-    if surface == 'stats':
-        result = tools['fetch_stats'](query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']}, workspaces='all')
-        counted = rendered(result)
-        assert not result.is_error, counted
-        assert counted['links']['citations']['gone'] == 1, counted['links']['citations']
-    elif surface == 'health':
-        result = tools['health']()
-        health = rendered(result)
-        assert not result.is_error, health
-        assert health['citations']['gone'] == 1, health['citations']
 
 
 def test_connection_reads_stay_batched_as_more_items_are_returned(served, monkeypatch):

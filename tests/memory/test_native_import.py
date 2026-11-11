@@ -869,8 +869,7 @@ def test_oversized_file_does_not_block_withdrawal_of_another_file(
     }
     assert [item.path for item in report.skipped] == [oversized.resolve()]
     assert report.errors == []
-    assert by_path['feedback_removed.md'].is_current is False
-    assert by_path['user_kept.md'].is_current is True
+    assert set(by_path) == {'user_kept.md'} and by_path['user_kept.md'].is_current
     # The skip is named, not pending: the source's receipt completes.
     entry = consent_state()[source.consent_key]
     assert entry['lifecycle'] == 'current' and entry['imported_count'] == 1
@@ -1268,48 +1267,6 @@ def test_resync_deletes_notes_when_the_body_changed(tmp_path, monkeypatch):
         assert (store.get(rebuilt.id).to_dict(), store.database.event_count()) == before
     if had_authors:
         assert (rebuilt.metadata or {}).get(AUTHORS_KEY)  # lineage carried
-
-
-def test_resync_of_a_withdrawn_record_starts_without_its_old_notes(
-    tmp_path, monkeypatch,
-):
-    """The same body after withdrawal gets a fresh identity without the old notes."""
-    from daecore.memory.annotation_writes import annotate_record
-    from daecore.memory.records.annotations import active_annotations
-
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    codex_memory = fake_home / '.codex' / 'memories'
-    codex_memory.mkdir(parents=True)
-    source_file = codex_memory / 'MEMORY.md'
-    source_file.write_text('First raw memory.', encoding='utf-8')
-    source = discover_native_memory_sources(fake_home)[0]
-    _grant_consent(source)
-    cfg = _config(tmp_path)
-
-    import_native_memory_sources(cfg, [source])
-    store = MemoryStore(cfg)
-    record = store.list_records(include_inactive=True)[0]
-    annotate_record(
-        store, record.id,
-        content='operator verified this note',
-        expected_revisions=reviewed_revisions(store, record.id),
-    )
-
-    # The old occurrence is closed; an identical source starts a fresh one.
-    archived = store.get(record.id)
-    archived.invalid_at = datetime.now(tz=UTC)
-    set_exact_record_state(store, [archived])
-    refreshed = discover_native_memory_sources(fake_home)[0]
-    import_native_memory_sources(cfg, [refreshed])
-
-    records = MemoryStore(cfg).list_records(include_inactive=True)
-    old = next(item for item in records if item.id == record.id)
-    (restored,) = [item for item in records if item.is_current]
-    assert restored.id != old.id
-    assert restored.content == old.content == 'MEMORY\n\nFirst raw memory.'
-    assert not old.is_current
-    assert active_annotations(restored) == []
-    assert [note['content'] for note in active_annotations(old)] == ['operator verified this note']
 
 
 def test_install_style_import_does_not_rewrite_unchanged_scan_receipt(

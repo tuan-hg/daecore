@@ -310,8 +310,10 @@ Daecore has no rule for, such as a new Codex store folder, which can mean the ap
 changed where it keeps memory. Files Daecore leaves out on purpose are not listed.
 
 After consent, changed supported files update the mirror. An unavailable source
-is reported and retained, not treated as deleted. Missing records are withdrawn
-only when removal is confirmed. Imported agent memory is searchable as memory; it is
+is reported and retained, not treated as deleted. A record missing from its source
+is deleted from Daecore only when the removal is confirmed, and then nothing of it
+is kept: its notes go with it, and the same text returning to the source is
+imported again as new. Imported agent memory is searchable as memory; it is
 not a workspace document.
 
 A connected folder that is gone follows the workspace rule. Once Daecore confirms it

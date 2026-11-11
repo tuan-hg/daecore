@@ -327,9 +327,16 @@ Reconciliation distinguishes absence from a failed scan. An unavailable
 directory or an unreadable route is not enough evidence to withdraw everything
 that used to be there. Positive evidence of removal, or repeated readable
 absence with the required separation, can withdraw the corresponding mirrored
-records. A partial scan only reconciles the routes it actually covered. Source
-withdrawal and its history are committed together, preserving the distinction
+records. A partial scan only reconciles the routes it actually covered. The
+evidence of absence is saved with each scan, preserving the distinction
 between a missing source and an empty result caused by a read failure.
+
+A withdrawn mirror is deleted, as the passages of a deleted file are. Its
+notes, its history and the evidence of its absence go with it, and it leaves
+search. If the same text returns to the same source file, it is imported again
+as a new record without the old notes. A citation that another memory made to
+the deleted mirror stays with that memory and is flagged as unresolved, so the
+claim can be re-cited or corrected.
 
 Consent is checked again when imported evidence is selected. Revoking it can
 exclude the source even while older search entries still exist. To change an

@@ -37,12 +37,10 @@ def test_the_change_decides_whether_a_count_snapshot_is_retired(database, change
                 commit_test_records(database, [make_record('Evidence arriving during the count.')])
             elif change == 'metadata':
                 database.commit_correction([replace(record, evidence={'annotation': 'metadata only'})], [])
-            elif change in ('retire', 'import_withdraw'):
-                updated = replace(record, invalid_at=utc_now())
-                if imported:
-                    database.commit_mirror_reconciliation(records=[updated], events=[], states={})
-                else:
-                    commit_test_records(database, [updated])
+            elif change == 'retire':
+                commit_test_records(database, [replace(record, invalid_at=utc_now())])
+            elif change == 'import_withdraw':
+                database.commit_mirror_reconciliation(withdrawn={record.id}, states={})
             elif change == 'hold':
                 conn = database._connection()
                 payload = conn.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0]
@@ -55,9 +53,8 @@ def test_the_change_decides_whether_a_count_snapshot_is_retired(database, change
             elif change == 'import_remove':
                 database.commit_native_mirror_removal('imported:codex', {record.id})
             else:
-                updated = make_record('Rewritten imported evidence.', id=record.id, origin='imported',
-                                      metadata=record.metadata)
-                database.commit_mirror_reconciliation(records=[updated], events=[], states={})
+                database.commit_correction([make_record('Rewritten imported evidence.', id=record.id,
+                                                        origin='imported', metadata=record.metadata)], [])
             # The ongoing transaction remains coherent even before its close
             # check decides whether this view may be published.
             assert reader.get_record(record.id).content == record.content

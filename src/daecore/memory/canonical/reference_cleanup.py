@@ -379,12 +379,15 @@ def _scrub_supersession(
 
 def scrub_record_fields(
     record: Any, erased: set[str], *, successions: dict[tuple[str, str], SuccessionEndpoint] | None = None,
+    keep_citations: bool = False,
 ) -> bool:
     """Scrub one decoded record in place; its bodies are never touched.
 
     This is the one rule for a live ``MemoryRecord``: erasure convergence in
     the store and admission on a transfer destination both apply it, so the
-    body exemption cannot drift between callers.
+    body exemption cannot drift between callers. ``keep_citations`` leaves the
+    citations it makes as written: a source that withdrew a mirror leaves the
+    memory citing it to say so, and only its structural links go.
     """
 
     changed = False
@@ -408,10 +411,11 @@ def scrub_record_fields(
         if field_changed:
             setattr(record, field_name, value)
             changed = True
-    citations, field_changed = scrub_citation_entries(record.citations, erased)
-    if field_changed:
-        record.citations = citations
-        changed = True
+    if not keep_citations:
+        citations, field_changed = scrub_citation_entries(record.citations, erased)
+        if field_changed:
+            record.citations = citations
+            changed = True
     metadata, field_changed = scrub_record_metadata(record.metadata, erased)
     if field_changed:
         record.metadata = metadata
@@ -419,11 +423,13 @@ def scrub_record_fields(
     return changed
 
 
-def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Collection[tuple[str, str]] = ()) -> bool:
+def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Collection[tuple[str, str]] = (),
+                       keep_citations: bool = False) -> bool:
     """Scrub one decoded event in place: its reason text and its metadata.
 
     Erasure convergence in the store, admission on a transfer destination, and
     the source-side withholding of forgotten memory all apply this one rule.
+    ``keep_citations`` leaves the citations an event carries as written.
     """
 
     changed = False
@@ -435,15 +441,21 @@ def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Coll
 
     def _scrub_metadata(value: Any) -> Any:
         nonlocal metadata_changed
+        held: dict[str, Any] = {}
         for key in ('added', 'reason_citations', 'citations'):
             if isinstance(value, dict) and isinstance(value.get(key), list):
+                if keep_citations:
+                    # Held aside whole, so the scrub below cannot empty a kept citation's target.
+                    held[key] = value[key]
+                    value = {name: item for name, item in value.items() if name != key}
+                    continue
                 kept, dropped = scrub_citation_entries(value[key], erased)
                 if dropped:
                     metadata_changed = True
                     value = {**value, key: kept}
         rewritten, changed = scrub_owned_references(value, erased)
         metadata_changed = metadata_changed or changed
-        return rewritten
+        return {**rewritten, **held} if held and isinstance(rewritten, dict) else rewritten
 
     metadata = map_event_metadata_references(
         event.event_type,
@@ -646,9 +658,9 @@ def structural_reference_signatures(payload: dict[str, Any], target_id: str, *, 
 def scrub_record_references(
     payload: dict[str, Any],
     erased: set[str],
-    *, excluded_instances: Collection[tuple[str, str]] = (),
+    *, excluded_instances: Collection[tuple[str, str]] = (), keep_citations: bool = False,
 ) -> tuple[dict[str, Any], bool]:
-    """Scrub structural refs while preserving every body."""
+    """Scrub structural refs while preserving every body, and every citation when asked."""
 
     structural = dict(payload)
     preserved = {
@@ -664,7 +676,7 @@ def scrub_record_references(
     if not isinstance(rewritten, dict):
         return dict(payload), False
     if has_citations:
-        kept, dropped = scrub_citation_entries(citations, erased)
+        kept, dropped = (citations, False) if keep_citations else scrub_citation_entries(citations, erased)
         rewritten['citations'] = kept
         changed = changed or dropped
     try:
