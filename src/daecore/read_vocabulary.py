@@ -14,7 +14,7 @@ from typing import Literal
 
 from daecore.link_contract import CITATION_STATUSES, DEFAULT_LINK_KINDS, LINK_DIRECTIONS
 
-Shape = Literal['choice', 'choices', 'text', 'name', 'workspace', 'day', 'flag', 'words', 'author',
+Shape = Literal['choice', 'choices', 'text', 'name', 'workspace', 'day', 'flag', 'number', 'words', 'author',
                 'contribution', 'links', 'exact']
 
 MEMORY = ('mem_', 'imp_')
@@ -36,6 +36,11 @@ RETIRED_HOW = ('replaced', 'merged', 'retired_outright', 'unknown', INAPPLICABLE
 CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'corrected', 'reverted',
                         'cited')
 NAME_MATCHES = ('clear', 'possible')
+# The buckets a count splits a number into: each label with its first value and the value after its last.
+BUCKETS: dict[str, dict[str, tuple[int, int | None]]] = {
+    'size': {'<500': (0, 500), '500-1999': (500, 2000), '2000-7999': (2000, 8000), '8000+': (8000, None)},
+    'lineage_members': {'1': (1, 2), '2': (2, 3), '3-4': (3, 5), '5-9': (5, 10), '10+': (10, None)},
+}
 # How a whole document was read into the index.
 FORMATS = ('markdown', 'text', 'records')
 # Rolling spans of local days that end today: 7, 30 and 365 days, and the year so far.
@@ -51,7 +56,8 @@ class Field:
     ``carried_by`` names the kinds of record that can hold the fact; a
     condition on a field a kind cannot carry leaves that kind out, unless it
     asks for ``inapplicable``, which selects exactly such records. ``values``
-    closes a choice. ``requires`` names the field that must accompany this
+    closes a choice, and for a number names the buckets a condition may give
+    in place of a range. ``requires`` names the field that must accompany this
     one, and ``part_of`` the field whose condition this one only shapes.
     ``agents`` says whether the schema served to agent hosts shows it.
     """
@@ -82,6 +88,13 @@ WHERE: tuple[Field, ...] = (
     Field('origin_workspace', 'workspace', KINDS),
     Field('contains', 'words', KINDS, limit=2_000),
     Field('match', 'choice', KINDS, values=('all', 'any', 'phrase'), part_of='contains'),
+    # A record's own text in characters, counted from where any frame its parser or source added ends.
+    Field('size', 'number', KINDS, values=tuple(BUCKETS['size'])),
+    # The memories that share a correction history, as the reader may see them.
+    Field('lineage_members', 'number', MEMORY, values=tuple(BUCKETS['lineage_members'])),
+    # The citations an owned memory makes, and the passages a whole document was cut into.
+    Field('citations', 'number', ('mem_',)),
+    Field('passages', 'number', (DOCUMENT,)),
     Field('links', 'links', MEMORY),
     Field('named_file', 'text', MEMORY, limit=4096),
     Field('named_file_match', 'choice', MEMORY, values=NAME_MATCHES, requires='named_file'),
@@ -112,7 +125,7 @@ LINK: tuple[Field, ...] = (
 GROUP: tuple[str, ...] = (
     'id_prefix', 'state', 'retired_how', 'recorded_within', *DATE_GROUPS, 'creator_client', 'creator_model',
     'contributor_client', 'contributor_model', 'contributor_action', 'source_provider', 'lifecycle', 'tier',
-    'origin_workspace', 'named_file', 'document', 'format',
+    'origin_workspace', 'size', 'lineage_members', 'named_file', 'document', 'format',
 )
 GROUP_MAX = 2
 
@@ -139,11 +152,16 @@ def placed(rows: Iterable, added: Iterable, *, after: str) -> tuple:
     return (*rows[:at], *added, *rows[at:])
 
 
+def bucket(name: str, value: int) -> str:
+    """The bucket of the number ``name`` that holds ``value``."""
+    return next(label for label, (first, end) in BUCKETS[name].items() if value >= first and (end is None or value < end))
+
+
 def field(rows: Iterable[Field], name: str) -> Field:
     """The row named ``name``."""
     return next(row for row in rows if row.name == name)
 
 
-__all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GROUPS', 'DOCUMENT', 'GROUP', 'GROUP_MAX',
+__all__ = ['AUTHOR', 'BUCKETS', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GROUPS', 'DOCUMENT', 'GROUP', 'GROUP_MAX',
            'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'MEMORY', 'NAME_MATCHES', 'ORDERS', 'RECORDED_WINDOWS', 'RECORDS',
-           'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape', 'field', 'placed']
+           'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape', 'bucket', 'field', 'placed']

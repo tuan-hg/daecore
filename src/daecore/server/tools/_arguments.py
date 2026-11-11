@@ -61,6 +61,17 @@ class Readopt(TypedDict):
     ))]
 
 
+@with_config(ConfigDict(extra='forbid'))
+class NumberRange(TypedDict, total=False):
+    min: int
+    max: int
+
+
+def _number(row):
+    """A number is asked for by a range, or by one of its buckets when it has them."""
+    return Literal[row.values] | NumberRange if row.values else NumberRange
+
+
 def conditions_type(name: str, rows) -> type:
     """The closed argument type for a set of vocabulary rows that agents see, in their order."""
     return with_config(ConfigDict(extra='forbid'))(TypedDict(name, {
@@ -78,6 +89,7 @@ _ANNOTATIONS = {
     'workspace': lambda row: str,
     'day': lambda row: str,
     'flag': lambda row: bool,
+    'number': _number,
     'words': lambda row: str | None,
     'author': lambda row: AttributionFilter,
     'contribution': lambda row: ContributionFilter,

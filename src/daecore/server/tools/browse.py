@@ -154,10 +154,11 @@ def browse(
     only for a reason in the task; an empty result alone is not one.
 
     What the schema cannot say:
-    - Every key in where must hold.
+    - Every key in where must hold; a kind of record that cannot carry a
+      key is left out.
     - id_prefix names the kinds to read. A whole document (doc_) is read
-      only when named, so a file is listed beside its own passages only if
-      both kinds are named; contains then searches the file's whole text.
+      only when named, beside its own passages only if both are named;
+      contains then searches its whole text.
     - state is current unless given; retired and all reach retired memory,
       and retired_how says how it ended. lifecycle and tier belong to current
       owned memory; dormant means outside the working set, not wrong or
@@ -170,18 +171,18 @@ def browse(
       one current note.
     - recorded_from and recorded_to are inclusive local days, YYYY-MM-DD:
       memory save time, imported text's write time or document date.
-      recorded_within is a span of such days ending today: 7, 30 or 365
-      days, or the year so far. Undated passages and documents fall outside
-      all of these; dated false selects them.
+      recorded_within spans 7, 30 or 365 such days ending today, or the year
+      so far. dated false selects undated passages and documents, which
+      match no date.
+    - size is a record's own text in characters; lineage_members counts the
+      memories sharing its correction history.
     - links selects memory by its links: kind is any and direction out unless
       given. status describes a citation the memory makes (cites, out) as
       the index last judged it; absent true means no such link.
     - named_file is a path or filename in the selected workspaces; a bare
-      name in a memory applies only to its own workspace. named_file_match
-      selects clear or possible matches.
-    - source_path is the exact path of a passage's or document's file.
-      format and heading hold for whole documents only: how the file was
-      read, and the exact title of one of its headings.
+      name in a memory applies only to its own workspace. source_path is a
+      file's exact path; format and heading, an exact heading title, hold
+      for whole documents only.
     - order is by recorded_at; undated passages come last either way.
     - include: record_facts adds citation count, lifecycle and tier;
       full_text gives whole bodies and fewer items per page; totals sizes
@@ -189,11 +190,10 @@ def browse(
 
     Reading the reply: items carry id, memory_revision, a preview, and
     recorded_at with its time_basis. A retired item shows state retired,
-    retired_at and replaced_by. Passages name source_path and section_path;
-    owned memories name created_by, imports source_provider. inspect or
-    full_text opens shortened text. A cursor means more may remain, even
-    after a short or empty page. No cursor ends the listing; its notices name
-    what it could not read, and nothing outside the selection was searched.
+    retired_at and replaced_by. inspect or full_text opens shortened text.
+    A cursor means more may remain, even after a short or empty page. No
+    cursor ends the listing; its notices name what it could not read, and
+    nothing outside the selection was searched.
 
     Refusals name the key, value or rule to fix. Restart a stale or mismatched
     cursor without it. names_unavailable needs a finished background scan;
@@ -272,6 +272,8 @@ def fetch_stats(
     - week, month and year split by local date, a week named by its Monday.
       Undated records form a null bucket, listed with dated false; list any
       other date bucket with recorded_from and recorded_to.
+    - size and lineage_members split into the buckets their where keys take,
+      so a bucket lists by its own name.
     - Contributor dimensions refer to one retained event or note. named_file
       buckets count memory only and keep clear and possible matches apart.
       document splits passages by their file, format whole documents.

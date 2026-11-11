@@ -77,6 +77,8 @@ def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[
         return list(fact.get('named_files', {}))
     if dimension in DATE_DIMENSIONS:
         return fact[dimension]
+    if dimension in ('size', 'lineage_members'):
+        return [fact[dimension]]
     if dimension in ('document', 'format'):
         # Facts of a file: its passages name their document, and a whole document its format.
         return [INAPPLICABLE]

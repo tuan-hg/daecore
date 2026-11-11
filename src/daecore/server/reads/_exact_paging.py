@@ -71,6 +71,7 @@ class _MemorySource:
                     labels_readable=snapshot.labels_readable, now_text=self.now_text,
                     matcher=self.matcher, query=self.request.where.query, memory_read=self.memory_read,
                     link_read=self.link_read, name_read=self.name_read,
+                    lineage=self.request.where.lineage_members,
                 )
 
 
@@ -123,7 +124,7 @@ class _DocumentSource:
         for row in rows:
             check_read_budget()
             yield row, document_match(self.snapshot.searcher.conn, row, matcher=self.matcher,
-                                      query=self.request.where.query)
+                                      query=self.request.where.query, size=self.request.where.size)
 
 
 class _Lane:

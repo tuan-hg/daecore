@@ -27,9 +27,10 @@ from daecore.memory.filtering import (
     note_rows,
     plain_filter,
     requires_labels,
+    within,
 )
 from daecore.memory.records.schema import workspace_origins
-from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE
+from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, bucket
 from daecore.request_deadline import ReadBudgetExceeded, current_read_budget
 from daecore.server.reads.dating import DATE_DIMENSIONS, DateBuckets
 from daecore.server.reads.pagination import (
@@ -47,6 +48,7 @@ from . import _exact_reports as reports
 from ._exact_documents import count_documents
 from ._exact_population import (
     PASSAGE_PATH_SQL,
+    PASSAGE_SIZE_SQL,
     corpus_predicate,
     corpus_relation,
     corpus_rows,
@@ -74,8 +76,11 @@ DEFAULT_STATS_LIMITS = StatsLimits()
 class _MemoryFactProjection:
     """Decode only the fields the requested memory reports will use."""
 
-    def __init__(self, include, dimensions, now_text, dates=None):
+    def __init__(self, include, dimensions, now_text, dates=None, sized=False):
         self.dates = dates
+        self.size = 'size' in dimensions
+        # A size a condition or a split reads. One that cannot be read leaves the count incomplete.
+        self.reads_size = self.size or sized
         self.date_dimensions = tuple(dimension for dimension in dimensions if dimension in DATE_DIMENSIONS)
         self.loose = 'labels' in include or 'classification' in include or 'label' in dimensions
         self.strict = 'labels' in include or 'strict_label' in dimensions
@@ -94,6 +99,9 @@ class _MemoryFactProjection:
             lifecycle, tier = lifecycle_and_tier(row, owned=owned, now_text=self.now_text)
         except ValueError:
             # A stored tier mode this version cannot read; a full read quarantines the record.
+            return None
+        if self.reads_size and row['size'] is None:
+            # A mirrored frame the record's reader refuses: a page omits the record as unreadable.
             return None
         # A memory is always dated, by an instant.
         day = self.dates.day(str(row['recorded_key']), 'instant') if self.date_dimensions else None
@@ -115,6 +123,7 @@ class _MemoryFactProjection:
             'labeled': row['label_input_digest'] is not None if self.classification else None,
             'cited': int(row['citation_count'] or 0) > 0 if self.citations else None,
             **{dimension: self.dates.keys(dimension, day) for dimension in self.date_dimensions},
+            **({'size': bucket('size', int(row['size']))} if self.size else {}),
         }
 
 
@@ -123,13 +132,20 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                   contract: str | None = None, dates: DateBuckets | None = None):
     """Confirm the memory population and gather facts, or explain why it is incomplete."""
     facts: list[dict[str, Any]] = []
-    projection = _MemoryFactProjection(include, dimensions, now_text, dates)
+    projection = _MemoryFactProjection(include, dimensions, now_text, dates, sized=filters.size is not None)
+    # A memory's lineage is read from its correction history, one component at a time.
+    lineage = None
+    if filters.lineage_members is not None or 'lineage_members' in dimensions:
+        from daecore.memory.read_facts import MemoryRead
+
+        lineage = MemoryRead(reader)
     if name_read is not None:
         name_read.prepare()
     with closing(memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
                               after=None, limit=None,
                               include_body=filters.query is not None, include_citations='citations' in include,
                               include_payload=filters.links is not None, include_retirement=projection.retirement,
+                              include_size=projection.reads_size,
                               link_read=link_read, name_read=name_read, contract=contract)) as cursor, (
             TextMatcher() if filters.query else nullcontext()
     ) as matcher:
@@ -156,9 +172,14 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                         return facts, False, 'a candidate memory could not be read for its links'
                     if not link_read.matches(record):
                         continue
+                members = lineage.lineage_members(str(row['id'])) if lineage is not None else None
+                if filters.lineage_members is not None and not within(members, filters.lineage_members):
+                    continue
                 fact = projection.project(row)
                 if fact is None:
                     return facts, False, 'a memory record could not be read'
+                if 'lineage_members' in dimensions:
+                    fact['lineage_members'] = bucket('lineage_members', members)
                 if name_read is not None:
                     fact['named_files'] = name_read.files(fact['id'])
                 facts.append(fact)
@@ -368,12 +389,17 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
             join_params.extend(strong_params)
         joins.append(f"LEFT JOIN json_each(json_array({', '.join(labels)})) strong ON strong.value IS NOT NULL")
         expressions['strict_label'] = 'strong.value'
-    by_date = [dimension in DATE_DIMENSIONS for dimension in dimensions]
-    if any(by_date):
+    # A value SQL groups by as stored and Python then places in its buckets: a day, or a size.
+    folds = {'size': lambda value: [bucket('size', int(value))]}
+    expressions['size'] = PASSAGE_SIZE_SQL
+    by_date = any(dimension in DATE_DIMENSIONS for dimension in dimensions)
+    if by_date:
         expressions.update(dict.fromkeys(DATE_DIMENSIONS, dates.sql('c')))
+        folds.update({dimension: (lambda value, dimension=dimension: dates.keys(
+            dimension, None if value is None else date.fromisoformat(value))) for dimension in DATE_DIMENSIONS})
     selected = [expressions.get(dimension, f"'{INAPPLICABLE}'") for dimension in dimensions]
     columns = ', '.join(str(index + 1) for index in range(len(dimensions)))
-    with dates.reading(conn) if any(by_date) else nullcontext():
+    with dates.reading(conn) if by_date else nullcontext():
         rows = conn.execute(
             f"SELECT {', '.join(selected)}, COUNT(DISTINCT c.id) FROM {relation} "
             f"{' '.join(joins)} WHERE {where} GROUP BY {columns}",
@@ -381,8 +407,8 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
         ).fetchall()
     counted: Counter[tuple] = Counter()
     for row in rows:
-        values = [dates.keys(dimension, None if value is None else date.fromisoformat(value)) if dated else [value]
-                  for dimension, value, dated in zip(dimensions, tuple(row)[:-1], by_date, strict=True)]
+        values = [folds[dimension](value) if dimension in folds else [value]
+                  for dimension, value in zip(dimensions, tuple(row)[:-1], strict=True)]
         for key in product(*values):
             counted[key] += int(row[-1])
     return [{'key': dict(zip(dimensions, key, strict=True)), 'records': records} for key, records in counted.items()]

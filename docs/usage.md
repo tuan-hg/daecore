@@ -84,6 +84,15 @@ files only, so they need `doc_` in `id_prefix`: `format` (`markdown`, `text`
 or `records`, how the file was read) and `heading`, the exact title of one of
 the file's headings.
 
+Four numbers select records too. `size` is a record's own text in characters,
+counted from where any title or heading frame its source added ends;
+`lineage_members` is how many memories share a memory's correction history;
+`citations` is how many citations an owned memory makes; `passages` is how many
+passages a whole file was cut into. Each takes `{"min": ..., "max": ...}` with
+either bound or both. `size` and `lineage_members` also take one of the bucket
+names that statistics report when grouping by them, such as `"500-1999"`, so
+a counted bucket lists by its own name.
+
 Read `recorded_at` together with `time_basis`: owned memory uses when it was
 saved, imported memory its section's source write time (`source_written`), and
 a passage its own or its document's date. A passage known only by

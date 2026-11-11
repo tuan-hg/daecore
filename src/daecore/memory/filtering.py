@@ -119,6 +119,11 @@ class Filters:
     links: dict[str, Any] | None = None
     named_file: str | None = None
     named_file_match: str | None = None
+    # Numbers, each as the inclusive range asked for; an open end is None.
+    size: tuple[int | None, int | None] | None = None
+    lineage_members: tuple[int | None, int | None] | None = None
+    citations: tuple[int | None, int | None] | None = None
+    passages: tuple[int | None, int | None] | None = None
     # The file a passage or a whole document comes from, by its exact path.
     source_path: str | None = None
     # How a whole document was read, and the exact title of a heading it holds.
@@ -151,8 +156,14 @@ class Filters:
 
     @property
     def needs_confirmation(self) -> bool:
-        """Whether SQL selects candidates that a reader must still confirm."""
-        return self.query is not None or self.links is not None or self.named_file is not None
+        """Whether SQL selects candidates that a reader must still confirm.
+
+        Words, links and named files are confirmed in the record. So are two
+        numbers no stored column holds: a memory's lineage, and the size of
+        a whole document, which is the length of its text.
+        """
+        return (self.query is not None or self.links is not None or self.named_file is not None
+                or self.lineage_members is not None or (self.size is not None and self.wants_documents))
 
     @property
     def lanes(self) -> tuple[str, ...]:
@@ -266,6 +277,39 @@ def _attribution(raw: Any, name: str, rows: tuple[vocabulary.Field, ...],
     return out, selection
 
 
+def _number(row: vocabulary.Field, value: Any) -> tuple[int | None, int | None]:
+    """The inclusive range a number condition names: one of the field's buckets, or min, max or both."""
+    if isinstance(value, str) and value in row.values:
+        first, end = vocabulary.BUCKETS[row.name][value]
+        return first, None if end is None else end - 1
+    bounds = {key: bound for key, bound in value.items() if bound is not None} if isinstance(value, dict) else None
+    if (not bounds or set(bounds) - {'min', 'max'}
+            or any(type(bound) is not int or bound < 0 for bound in bounds.values())):
+        raise FilterError('invalid_filter', f'{row.name} must be '
+                          + ('one of ' + ', '.join(row.values) + ', or ' if row.values else '')
+                          + 'an object with min, max or both, each a whole number of 0 or more')
+    low, high = bounds.get('min'), bounds.get('max')
+    if low is not None and high is not None and low > high:
+        raise FilterError('invalid_filter', f'{row.name}.min must not be above {row.name}.max')
+    return low, high
+
+
+def within(value: int, bounds: tuple[int | None, int | None]) -> bool:
+    """Whether ``value`` falls in an inclusive range, either end of which may be open."""
+    low, high = bounds
+    return (low is None or value >= low) and (high is None or value <= high)
+
+
+def range_sql(expression: str, bounds: tuple[int | None, int | None]) -> tuple[str, list[int]]:
+    """SQL testing that ``expression`` falls in an inclusive range, with its parameters."""
+    clauses, params = [], []
+    for operator, bound in (('>=', bounds[0]), ('<=', bounds[1])):
+        if bound is not None:
+            clauses.append(f'{expression} {operator} ?')
+            params.append(bound)
+    return ' AND '.join(clauses), params
+
+
 def _choice(row: vocabulary.Field, value: Any) -> str:
     if not isinstance(value, str) or value not in row.values:
         raise FilterError('invalid_filter', f'{row.name} must be one of ' + ', '.join(row.values))
@@ -326,6 +370,10 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
             if not isinstance(value, bool):
                 raise FilterError('invalid_filter', f'{row.name} must be true or false')
             values[row.name] = public[row.name] = value
+        elif row.shape == 'number':
+            values[row.name] = _number(row, value)
+            public[row.name] = value if isinstance(value, str) else {
+                key: bound for key, bound in zip(('min', 'max'), values[row.name], strict=True) if bound is not None}
         elif row.shape == 'text':
             values[row.name] = public[row.name] = _text(value, row.name, limit=row.limit)
         elif row.shape == 'exact':
@@ -516,6 +564,46 @@ def label_filter_sql(filters: Filters, *, input_expr: str, contract: str | None,
     return clauses, params
 
 
+# A stored JSON constant as Python reads it, so a frame stored as true is never the number 1.
+_JSON_CONSTANTS = {'true': True, 'false': False, 'null': None}
+_MEMORY_SIZE = 'daecore_memory_size'
+
+
+def stored_frame(kind: str | None, value: Any) -> Any:
+    """A mirrored frame as record validation reads it, from its stored JSON type and value; absent is 0."""
+    return 0 if kind is None else _JSON_CONSTANTS.get(kind, value)
+
+
+def memory_size_sql() -> str:
+    """The length in characters of the text of record ``rec`` after any frame its source added.
+
+    It is null when the stored frame is one the record's reader refuses, so no
+    size is guessed for a record that cannot be read. SQLite's own length
+    stops at a NUL character, and so does the text the database driver hands
+    a Python function, so the text goes to :func:`read_memory_size`'s
+    function as its bytes.
+    """
+    from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
+
+    frame = f"'$.metadata.{HEADER_LENGTH_KEY}'"
+    return (f'{_MEMORY_SIZE}(rec.origin, CAST(rec.content AS BLOB), '
+            f'json_type(rec.payload, {frame}), json_extract(rec.payload, {frame}))')
+
+
+def read_memory_size(conn) -> None:
+    """Let ``conn`` run :func:`memory_size_sql`. The function holds no state, so it stays registered."""
+    from daecore.memory.records.origin_rights import frame_length
+
+    def size(origin, stored, frame_type, frame_value):
+        try:
+            content = bytes(stored).decode('utf-8')
+            return len(content) - frame_length(origin, content, stored_frame(frame_type, frame_value))
+        except (TypeError, ValueError):
+            return None
+
+    conn.create_function(_MEMORY_SIZE, 4, size, deterministic=True)
+
+
 # The SQL form of ``revision_is_current`` over the compact projection ``r``.
 _CURRENT_SQL = 'r.invalid_at IS NULL AND r.superseded_by IS NULL AND r.pending_winner_for IS NULL'
 # A memory that follows its lifecycle deadlines: owned and current. Mirrored
@@ -544,7 +632,7 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
     params: list[Any] = []
     # The compact query projection mirrors origin and retirement, so these
     # filters read no record rows; only the page's records are read whole.
-    prefixes = [prefix for prefix in filters.id_prefix if prefix in vocabulary.MEMORY]
+    prefixes = [prefix for prefix in filters.lanes if prefix in vocabulary.MEMORY]
     origins = {'mem_': 'authored', 'imp_': 'imported'}
     clauses.append('r.origin IN (' + ','.join('?' for _ in prefixes) + ')')
     params.extend(origins[prefix] for prefix in prefixes)
@@ -595,6 +683,18 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
                     f"{padded_time_sql('rec.auto_long_until')} > ?)")
         clauses.append(long_now if filters.tier == 'long' else 'NOT ' + long_now)
         params.append(now_text)
+    if filters.size is not None:
+        # A size that cannot be read stays a candidate, so the reader that confirms the record reports it.
+        clause, clause_params = range_sql(memory_size_sql(), filters.size)
+        clauses.append(f'({memory_size_sql()} IS NULL OR {clause})')
+        params.extend(clause_params)
+    if filters.citations is not None:
+        from daecore.memory.citation_lookup import assertion_count_sql
+
+        clause, clause_params = range_sql(
+            assertion_count_sql('rec.id', payload='rec.payload', database=database), filters.citations)
+        clauses.append(clause)
+        params.extend(clause_params)
     if filters.created_by is not None:
         inner, inner_params = _attribution_sql(_EVENT_FIELD, filters.created_by)
         clauses.append(

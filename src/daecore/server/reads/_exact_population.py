@@ -12,7 +12,16 @@ from daecore.memory.canonical.query_projection import (
     records_phrase_query,
     records_word_query,
 )
-from daecore.memory.filtering import Filters, label_filter_sql, retired_how_sql
+from daecore.memory.filtering import (
+    Filters,
+    label_filter_sql,
+    memory_size_sql,
+    range_sql,
+    read_memory_size,
+    retired_how_sql,
+    stored_frame,
+    within,
+)
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY, recorded_time
 from daecore.read_vocabulary import INAPPLICABLE
 from daecore.server.reads.dating import (
@@ -38,6 +47,9 @@ from ._exact_types import (
 _RECORDED_KEY = 'r.timeline_at'
 # The path of the file a passage ``c`` of the search view comes from; the view itself carries no path.
 PASSAGE_PATH_SQL = '(SELECT passage.source_path FROM chunks passage WHERE passage.id = c.id)'
+# The length in characters of a passage's text after the frame its parser prepended.
+PASSAGE_SIZE_SQL = ('(SELECT passage.content_length - passage.header_length FROM chunks passage '
+                    'WHERE passage.id = c.id)')
 
 # A record's stored words, their revision binding and its mirrored frame, read
 # without decoding the whole payload. A payload naming another record or other
@@ -51,8 +63,6 @@ _STORED_BODY = (
     f"json_type(rec.payload, '$.metadata.{HEADER_LENGTH_KEY}') AS frame_type, "
     f"json_extract(rec.payload, '$.metadata.{HEADER_LENGTH_KEY}') AS frame_value, "
 )
-
-_JSON_CONSTANTS = {'true': True, 'false': False, 'null': None}
 
 _MEMORY_COLUMNS = (
     f"rec.id, rec.origin, rec.origin_subtype, rec.created_at, {_RECORDED_KEY} AS recorded_key, "
@@ -72,7 +82,7 @@ def _fts_query(query: CompiledQuery) -> str:
 
 
 def memory_match(row, *, reader, creators, contract, labels_readable, now_text, matcher, query, memory_read,
-                 link_read=None, name_read=None):
+                 link_read=None, name_read=None, lineage=None):
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.records.origin_rights import mirrored_header_length
     from daecore.memory.records.schema import revision_is_current
@@ -93,6 +103,8 @@ def memory_match(row, *, reader, creators, contract, labels_readable, now_text, 
     if link_read is not None and not link_read.matches(record):
         return None
     if name_read is not None and not name_read.matches(record.id):
+        return None
+    if lineage is not None and not within(memory_read.lineage_members(record.id), lineage):
         return None
     owned = str(row['origin']) == 'authored'
     roles = evidence_roles({'facet_posteriors': json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None,
@@ -200,12 +212,15 @@ def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
 def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order: str,
                  after: tuple[str, str] | None, limit: int | None, include_payload: bool = False,
                  include_body: bool = False, include_citations: bool = True, include_retirement: bool = False,
-                 link_read=None, name_read=None, contract: str | None = None):
-    """Ordered memory rows of the selection; ``include_retirement`` adds how each one ended."""
+                 include_size: bool = False, link_read=None, name_read=None, contract: str | None = None):
+    """Ordered memory rows of the selection; ``include_retirement`` adds how each one ended and
+    ``include_size`` the length of its own text."""
     if filters.links is not None and link_read is None:
         raise ValueError('a links filter requires the paired index and canonical snapshot')
     conn = link_read.conn if link_read is not None else reader._connection()
     database = 'canonical_memory' if link_read is not None else 'main'
+    if include_size or filters.size is not None:
+        read_memory_size(conn)
     predicate, params = _memory_predicate(filters, consent=consent, now_text=now_text,
                                           database=database, contract=contract)
     if filters.named_file is not None:
@@ -244,7 +259,8 @@ def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order
         from daecore.memory.citation_lookup import assertion_count_sql
 
         citations = ', ' + assertion_count_sql('rec.id', payload='rec.payload', database=database) + ' AS citation_count'
-    retirement = f', {retired_how_sql(database=database)} AS retired_how' if include_retirement else ''
+    extra = f', {retired_how_sql(database=database)} AS retired_how' if include_retirement else ''
+    extra += f', {memory_size_sql()} AS size' if include_size else ''
     label_join, label_params = _label_join('rec.classifier_input_digest', contract, database=database)
     params.extend(label_params)
     if limit is not None:
@@ -253,7 +269,7 @@ def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order
         f'WITH page AS MATERIALIZED (SELECT r.id, {_RECORDED_KEY} AS recorded_key FROM {relation} '
         f'WHERE {predicate} ORDER BY recorded_key {direction}, r.id {direction}{bound}) '
         f'SELECT {"rec.payload, " if include_payload else ""}{_STORED_BODY if include_body else ""}'
-        f'{_MEMORY_COLUMNS}, {_label_columns(contract)}{citations}{retirement} '
+        f'{_MEMORY_COLUMNS}, {_label_columns(contract)}{citations}{extra} '
         f'FROM page CROSS JOIN {database}.record_queries r ON r.id = page.id '
         f'CROSS JOIN {database}.records rec ON rec.id = page.id {label_join} '
         f'ORDER BY page.recorded_key {direction}, page.id {direction}{bound}'
@@ -277,8 +293,7 @@ def stored_body(row) -> str | None:
     if not row['stored_readable']:
         return None
     record_id, content, origin = str(row['id']), row['stored_content'], str(row['origin'])
-    kind = row['frame_type']
-    stored = 0 if kind is None else _JSON_CONSTANTS.get(kind, row['frame_value'])
+    stored = stored_frame(row['frame_type'], row['frame_value'])
     try:
         if origin == 'authored':
             if memory_id(content) != record_id:
@@ -372,6 +387,10 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
     if filters.source_path is not None:
         clauses.append(f'{PASSAGE_PATH_SQL} = ?')
         params.append(filters.source_path)
+    if filters.size is not None:
+        clause, clause_params = range_sql(PASSAGE_SIZE_SQL, filters.size)
+        clauses.append(clause)
+        params.extend(clause_params)
     return clauses, params
 
 

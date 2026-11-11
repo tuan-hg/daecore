@@ -10,8 +10,8 @@ from __future__ import annotations
 from itertools import product
 from typing import Any
 
-from daecore.memory.filtering import Filters
-from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE
+from daecore.memory.filtering import Filters, range_sql, within
+from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, bucket
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.dating import (
     DATE_DIMENSIONS,
@@ -64,13 +64,21 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
         # The outline's first row is the file itself and has no title.
         clauses.append('EXISTS (SELECT 1 FROM document_outline o WHERE o.document_id = d.id AND o.title = ?)')
         params.append(filters.heading)
+    if filters.passages is not None:
+        clause, clause_params = range_sql('d.passages', filters.passages)
+        clauses.append(clause)
+        params.extend(clause_params)
     descending = order == 'newest_first'
     direction = 'DESC' if descending else 'ASC'
     key = sort_key_sql('d', descending=descending, calendar=calendar)
     if after is not None:
         clauses.append(f'({key}, d.id) {"<" if descending else ">"} (?, ?)')
         params.extend(after)
-    sql = (f'WITH d AS (SELECT documents.id, documents.workspace_id, documents.source_path, documents.format, '
+    # The passages search cut the file into, counted as a passage selection counts them.
+    passages = ("(SELECT COUNT(*) FROM chunks p WHERE p.workspace_id = documents.workspace_id "
+                "AND p.source_path = documents.source_path AND p.memory_id IS NULL AND p.invalid_at IS NULL "
+                "AND p.corpus_state = 'live') AS passages, " if filters.passages is not None else '')
+    sql = (f'WITH d AS (SELECT documents.id, documents.workspace_id, documents.source_path, documents.format, {passages}'
            f'{document_timeline_sql("documents")} FROM documents WHERE documents.id IN ({admitted})) '
            f'SELECT d.*, {key} AS recorded_key FROM d'
            + (' WHERE ' + ' AND '.join(clauses) if clauses else '')
@@ -82,11 +90,14 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
         return conn.execute(sql, params).fetchall()
 
 
-def document_match(conn, row, *, matcher, query) -> ExactMatch | None:
-    """The document as a listed match, or None when its text does not hold the words asked for."""
+def document_match(conn, row, *, matcher, query, size=None) -> ExactMatch | None:
+    """The document as a listed match, or None when its text does not hold the words asked for
+    or is not of the ``size`` asked for."""
     body = read_whole_text(conn, str(row['id']))
     if body is None:
         raise ValueError('a selected document has no readable text')
+    if size is not None and not within(len(body), size):
+        return None
     span = matcher.first_span(query, body) if query else None
     if query is not None and span is None:
         return None
@@ -99,8 +110,10 @@ def document_match(conn, row, *, matcher, query) -> ExactMatch | None:
     return ExactMatch(position.id, position, body, span, facts)
 
 
-def _group_keys(row, dimension: str, dates: DateBuckets | None) -> list:
-    """The buckets of ``dimension`` one document is counted in."""
+def _group_keys(row, dimension: str, dates: DateBuckets | None, body: str | None) -> list:
+    """The buckets of ``dimension`` one document is counted in; ``body`` is its text when a grouping reads it."""
+    if dimension == 'size':
+        return [bucket('size', len(body))]
     if dimension in DATE_DIMENSIONS:
         dated = row['timeline_basis'] != 'updated_at'
         return dates.keys(dimension, dates.day(row['timeline_at'], row['timeline_precision']) if dated else None)
@@ -116,12 +129,16 @@ def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str
     conn = snapshot.searcher.conn
     counted: dict[tuple, int] = {}
     files: list[tuple[str, str]] = []
+    # A file's text is read only when words, a size condition or a size grouping needs it.
+    reads_text = filters.query is not None or filters.size is not None or 'size' in dimensions
     for row in document_rows(snapshot, selection, filters):
         check_read_budget()
-        if filters.query is not None and document_match(conn, row, matcher=matcher, query=filters.query) is None:
+        match = document_match(conn, row, matcher=matcher, query=filters.query, size=filters.size) if reads_text else None
+        if reads_text and match is None:
             continue
         files.append((str(row['workspace_id']), str(row['source_path'])))
-        for key in product(*(_group_keys(row, dimension, dates) for dimension in dimensions)):
+        body = match.body if match is not None else None
+        for key in product(*(_group_keys(row, dimension, dates, body) for dimension in dimensions)):
             counted[key] = counted.get(key, 0) + 1
     groups = [{'key': dict(zip(dimensions, key, strict=True)), 'records': records}
               for key, records in counted.items()] if dimensions else []
