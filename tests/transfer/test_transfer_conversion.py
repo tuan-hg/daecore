@@ -77,7 +77,6 @@ def test_an_unrepresentable_converted_record_returns_a_typed_refusal() -> None:
         },
         first_seen=when,
         last_seen=when,
-        any_current=True,
         count=1,
         winner_id=winner['id'],
     )
@@ -115,7 +114,6 @@ def test_manifest_conversion_split_is_proved_by_request_bound_events() -> None:
         kinds={'codex'},
         first_seen=when,
         last_seen=when,
-        any_current=True,
         count=1,
         winner_id=winner['id'],
     )
@@ -187,6 +185,35 @@ def test_a_mirrored_memory_citation_travels_whole_but_an_unconverted_link_refuse
     with pytest.raises(TransferRefusal) as refused:
         MemberValidator().observe('record', _payload(cited=True, linked=True))
 
+    assert refused.value.code == 'source_state_inconsistent'
+
+
+@pytest.mark.parametrize('kind', ['source_withdrawn', 'returned', 'classified'])
+def test_a_receiver_refuses_an_event_its_own_next_move_would_not_carry(kind) -> None:
+    """One rule decides what a sender carries and what a receiver takes."""
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.event_policy import owned_event_transfers
+    from daecore.transfer.members import MemberValidator
+    from tests._helpers.records import make_record
+
+    record = make_record('an owned record with history from another installation')
+    carried = MemoryEvent(record_id=record.id, event_type=MemoryEventType.CREATED, created_at=record.created_at)
+    local = MemoryEvent(record_id=record.id, event_type=MemoryEventType(kind), created_at=record.created_at)
+    if kind == 'source_withdrawn':
+        # Nothing writes this event any more, so an owned record holding one was never converted.
+        with pytest.raises(TransferRefusal) as unruled:
+            owned_event_transfers(local)
+        assert unruled.value.code == 'source_state_inconsistent'
+    else:
+        assert owned_event_transfers(local) is False
+
+    validator = MemberValidator()
+    validator.observe('record', record.to_dict())
+    validator.observe('event', carried.to_dict())
+    with pytest.raises(TransferRefusal) as refused:
+        validator.observe('event', local.to_dict())
     assert refused.value.code == 'source_state_inconsistent'
 
 
@@ -655,8 +682,6 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
             MemoryEvent(record_id=native.id, event_type=MemoryEventType(kind), created_at=native.updated_at)
             for kind in local_types
         ])
-    if retired:
-        homes.withdraw_source_native_record(native_id)
     homes.prepare_destination()
     first, sent = homes.receive()
     assert first.ok is True, first.to_dict()
@@ -668,7 +693,7 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
     assert not set(local_types) & {event.event_type.value for event in first_store['event_list']}
     first_arrival = next(event for event in first_store['event_list']
                          if event.record_id == target and event.event_type.value == 'arrived')
-    assert first_arrival.metadata['lifecycle_credit'] is (not retired)
+    assert first_arrival.metadata['lifecycle_credit'] is True
     assert converted.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE
 
     # The first destination becomes the second transfer's source, under the
@@ -676,6 +701,9 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
     onward = TransferHomes(tmp_path / 'second-move', source_user=SECOND_USER)
     onward.source = homes.destination
     onward.source_codex_root = homes.destination_codex_root
+    if retired:
+        # Converted memory is owned where it arrived, so it is retired there as any owned memory is.
+        onward.retire_on_source(target)
     onward.prepare_destination()
 
     second, forwarded = onward.receive()
@@ -707,10 +735,6 @@ def test_a_second_move_carries_converted_memory_as_ordinary_owned_memory(homes, 
     assert moved.is_current is (not retired)
     new_arrival = next(event for event in arrivals if event.event_id != first_arrival.event_id)
     assert new_arrival.metadata['lifecycle_credit'] is (not retired)
-    if retired:
-        withdrawn = [event for event in onward.read_store(onward.destination, SECOND_USER)['event_list']
-                     if event.record_id == target and event.event_type.value == 'source_withdrawn']
-        assert len(withdrawn) == 1, 'withdrawal remains state history on later moves'
 
 
 def test_a_second_move_cannot_reintroduce_forgotten_converted_memory(homes, tmp_path) -> None:
@@ -743,15 +767,14 @@ def test_a_second_move_cannot_reintroduce_forgotten_converted_memory(homes, tmp_
 
 
 def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None:
-    """A withdrawal event carries the old device's paths; conversion drops them."""
+    """A mirror and its events carry the old device's paths; conversion drops them."""
     from daecore.memory.records.contracts import memory_id
     from daecore.transfer.members import host_fields_in
 
     seeded = homes.seed_source()
     source_records = homes.read_store(homes.source, homes.source_user)['records']
     assert any(record.metadata.get('_daecore_header_length', 0) > 0 for record in source_records.values())
-    (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
-    homes.withdraw_source_native_record(native_id)
+    homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -760,14 +783,10 @@ def test_the_old_machines_own_state_never_reaches_the_destination(homes) -> None
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     target = memory_id(DECIMAL_NOTE)
-    withdrawn = [
-        event for event in destination['event_list']
-        if event.record_id == target and event.event_type.value == 'source_withdrawn'
-    ]
-    assert len(withdrawn) == 1
-    assert withdrawn[0].metadata == {}
-    # The record is honestly not current: the old source had removed it.
-    assert destination['records'][target].is_current is False
+    # The mirror's own events stay behind: the converted memory starts with one creation and its arrival.
+    assert sorted(event.event_type.value for event in destination['event_list'] if event.record_id == target) == [
+        'arrived', 'created']
+    assert destination['records'][target].is_current
 
     for payload in (
         [record.to_dict() for record in destination['records'].values()],
@@ -1050,10 +1069,7 @@ def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
     """A new event type must be classified before it can appear on a mirror."""
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.transfer.contracts import TransferRefusal
-    from daecore.transfer.convert import (
-        classify_native_event,
-        transferable_native_event_types,
-    )
+    from daecore.transfer.event_policy import require_local_native_event
 
     owned_only = {
         MemoryEventType.RETURNED.value,
@@ -1068,25 +1084,22 @@ def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
         # Mirrored memory cannot assert citations, so a citation change on a
         # native record is a source the destination cannot interpret.
         MemoryEventType.CITATIONS_CHANGED.value,
+        # A withdrawn mirror is deleted with its events, so a store that still
+        # holds this one has not been converted.
+        MemoryEventType.SOURCE_WITHDRAWN.value,
     }
-    kept = transferable_native_event_types()
     local = {
         MemoryEventType.HOLD_CREATED.value, MemoryEventType.HOLD_RELEASED.value,
         MemoryEventType.HOLD_REVALIDATION_FAILED.value,
         MemoryEventType.RESTAMPED.value, MemoryEventType.CLASSIFIED.value,
     }
-    assert not kept & local
-    assert {member.value for member in MemoryEventType} == (
-        kept | owned_only | local | {MemoryEventType.CREATED.value}
-    )
-    assert classify_native_event(MemoryEventType.CREATED.value, 'imp_x') == 'drop'
-    for event_type in sorted(local):
-        assert classify_native_event(event_type, 'imp_x') == 'drop'
-    for event_type in sorted(kept):
-        assert classify_native_event(event_type, 'imp_x') == 'keep'
+    assert {member.value for member in MemoryEventType} == owned_only | local | {MemoryEventType.CREATED.value}
+    # Every event a mirror can carry describes its old machine, so none crosses.
+    for event_type in sorted(local | {MemoryEventType.CREATED.value}):
+        assert require_local_native_event(event_type, 'imp_x') is None
     for event_type in sorted(owned_only):
         with pytest.raises(TransferRefusal) as refused:
-            classify_native_event(event_type, 'imp_x')
+            require_local_native_event(event_type, 'imp_x')
         assert refused.value.code == 'source_state_inconsistent'
 
 
@@ -1209,6 +1222,23 @@ def test_conversion_refuses_missing_ordering_facts_without_fabricating_dates(fie
     assert payload == before
 
 
+def test_conversion_refuses_a_mirror_that_is_not_current() -> None:
+    """A withdrawn mirror is deleted, so one still held as retired is a store the move cannot read honestly."""
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.convert import NativeTarget
+    from tests._helpers.records import make_record
+
+    at = datetime(2026, 9, 1, tzinfo=UTC)
+    retired = make_record('A mirror kept after its source withdrew it.', origin='imported', origin_subtype='codex',
+                          created_at=at, updated_at=at, invalid_at=at)
+    assert not retired.is_current
+    target = NativeTarget('mem_0000000000000000')
+    with pytest.raises(TransferRefusal) as refused:
+        target.observe(record=retired, kind='codex')
+    assert refused.value.code == 'source_state_inconsistent'
+    assert target.count == 0
+
+
 @pytest.mark.parametrize('created_at', ['2026-09-01T00:00:00Z', '2026-09-01T00:00:00'])
 def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(created_at) -> None:
     """Notes are a ceiling: a collision that would exceed it refuses before mutation."""
@@ -1256,7 +1286,6 @@ def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(
         kinds={'codex'},
         first_seen=when,
         last_seen=when,
-        any_current=True,
         count=2,
     )
 

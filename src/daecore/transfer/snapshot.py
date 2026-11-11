@@ -39,16 +39,15 @@ from daecore.transfer.convert import (
     absorbed_native_event,
     arrival_is_due,
     build_converted_record,
-    classify_native_event,
     converted_creation_event,
     lifecycle_input_event_types,
     merge_native_into_owned,
     native_target_id,
     normalize_links,
     owned_event_metadata,
-    owned_event_transfers,
     sort_key,
 )
+from daecore.transfer.event_policy import owned_event_transfers, require_local_native_event
 from daecore.transfer.members import (
     MEMBER_EVENT,
     MEMBER_RECORD,
@@ -810,25 +809,20 @@ def _stage_body_members(
                 line=encode_member(MEMBER_RECORD, data),
             )
         elif kind == 'event':
+            if item.record_id in mapping:
+                # A mirror's events are its old machine's syncs and custody: none
+                # crosses, and one a mirror cannot earn refuses the transfer.
+                if mapping[item.record_id] not in withheld:
+                    require_local_native_event(item.event_type.value, item.record_id)
+                continue
+            # Authored history crosses without local lifecycle credit.
+            # Deliveries and classifier work stay on their installation;
+            # the destination anchors its attention on arrival.
+            if not owned_event_transfers(item):
+                continue
             data = item.to_dict()
-            target_id = mapping.get(item.record_id)
-            if target_id is not None:
-                if target_id in withheld:
-                    continue
-                if classify_native_event(item.event_type.value, item.record_id) == 'drop':
-                    continue
-                # Everything a mirror's event carried about the old machine --
-                # its file path, its consent key, its reconciliation epoch --
-                # is host state with no meaning here.
-                data['metadata'] = {}
-            else:
-                # Authored history crosses without local lifecycle credit.
-                # Deliveries and classifier work stay on their installation;
-                # the destination anchors its attention on arrival.
-                if not owned_event_transfers(item):
-                    continue
-                data['metadata'] = owned_event_metadata(item)
-                target_id = item.record_id
+            data['metadata'] = owned_event_metadata(item)
+            target_id = item.record_id
             staging.append_member(
                 MEMBER_EVENT,
                 target_id=target_id,

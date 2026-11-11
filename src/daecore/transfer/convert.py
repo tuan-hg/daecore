@@ -72,74 +72,8 @@ def _merge_refusal(subject_id: str, reason: str) -> TransferRefusal:
 
 
 # ---------------------------------------------------------------------------
-# Which memory events may cross, and what they mean afterwards
+# What a carried memory event means afterwards
 # ---------------------------------------------------------------------------
-
-
-def transferable_native_event_types() -> frozenset[str]:
-    """Event types a mirrored record may legitimately carry.
-
-    A mirror earns no lifecycle credit, so a native record holding a delivery,
-    reaffirmation, tier change, supersession, or correction event is a source
-    the destination cannot interpret honestly. Those refuse rather than being
-    silently reinterpreted as owned lifecycle history.
-    """
-    from daecore.memory.records.contracts import MemoryEventType
-
-    return frozenset({MemoryEventType.SOURCE_WITHDRAWN.value})
-
-
-def _native_local_event_types() -> frozenset[str]:
-    """Legitimate source custody and classification events that stay local."""
-    from daecore.memory.records.contracts import MemoryEventType
-
-    return frozenset({
-        MemoryEventType.HOLD_CREATED.value,
-        MemoryEventType.HOLD_RELEASED.value,
-        MemoryEventType.HOLD_REVALIDATION_FAILED.value,
-        MemoryEventType.RESTAMPED.value,
-        MemoryEventType.CLASSIFIED.value,
-    })
-
-
-def _owned_state_event_types() -> frozenset[str]:
-    """Event types an owned record carries across a continuity transfer.
-
-    The split is between what the events say ABOUT THE MEMORY and what they
-    say about the machine that held it. Creation, correction, citation and
-    deliberate assertions establish authored state. The receiver
-    needs their history to preserve provenance and know what an undo may change.
-    Carried assertions grant no local credit. Deliveries and classifier stamps
-    stay local, as do custody holds; a held row refuses the whole read anyway.
-    """
-    from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
-
-    return frozenset(event.value for event in ASSERTION_EVENT_TYPES) | frozenset({
-        MemoryEventType.CREATED.value,
-        MemoryEventType.SUPERSEDED.value,
-        MemoryEventType.CANCELED_CORRECTION.value,
-        MemoryEventType.CORRECTION_REVERTED.value,
-        MemoryEventType.CITATIONS_CHANGED.value,
-        MemoryEventType.SOURCE_WITHDRAWN.value,
-        MemoryEventType.ARRIVED.value,
-    })
-
-
-def owned_event_transfers(event: Any) -> bool:
-    """Carry authored state; refuse an event with no explicit transfer ruling."""
-    from daecore.memory.records.contracts import MemoryEventType
-
-    if event.event_type.value in _owned_state_event_types():
-        return True
-    if event.event_type.value in _native_local_event_types() | {
-        MemoryEventType.RETURNED.value, MemoryEventType.TIER_MODE_CHANGED.value,
-    }:
-        return False
-    raise TransferRefusal(
-        'source_state_inconsistent',
-        f'owned record {event.record_id} carries an event with no transfer policy ({event.event_type.value})',
-        repair='daecore doctor --verbose',
-    )
 
 
 # Event-metadata attribution that names a runtime rather than an author. The
@@ -197,28 +131,6 @@ def arrival_is_due(origin: str | None) -> bool:
     return origin is not None and governance(origin) is Governance.OWNED
 
 
-def classify_native_event(event_type: str, record_id: str) -> str:
-    """Return ``'drop'``, ``'keep'``, or raise for an event that cannot convert."""
-    from daecore.memory.records.contracts import MemoryEventType
-
-    if event_type in _native_local_event_types():
-        return 'drop'
-    if event_type == MemoryEventType.CREATED.value:
-        # Import and refresh both write CREATED. Under owned ownership each one
-        # would be a qualifying anchor, so a record that merely re-synced often
-        # would look freshly used. They are condensed into first/last seen
-        # provenance and replaced by exactly one owned creation event.
-        return 'drop'
-    if event_type in transferable_native_event_types():
-        return 'keep'
-    raise TransferRefusal(
-        'source_state_inconsistent',
-        f'native record {record_id} carries an owned lifecycle event '
-        f'({event_type}) that mirrored memory cannot earn',
-        repair='daecore doctor --verbose',
-    )
-
-
 # ---------------------------------------------------------------------------
 # Pass-one accumulation
 # ---------------------------------------------------------------------------
@@ -232,16 +144,21 @@ class NativeTarget:
     kinds: set[str] = field(default_factory=set)
     first_seen: datetime | None = None
     last_seen: datetime | None = None
-    invalid_at: datetime | None = None
-    any_current: bool = False
     count: int = 0
-    winner_key: tuple[int, str, str] | None = None
+    winner_key: tuple[str, str] | None = None
     winner_id: str = ''
     # Decided after pass one: an owned record with this identity already
     # exists on the source, so the natives fold onto it instead of minting.
     owned_canonical: bool = False
 
     def observe(self, *, record: Any, kind: str) -> None:
+        if not record.is_current:
+            # A source that withdraws a mirror deletes it, so every mirror is current.
+            raise TransferRefusal(
+                'source_state_inconsistent',
+                f'native record {record.id} is not current; mirrored memory is deleted when its source withdraws it',
+                repair='daecore doctor --verbose',
+            )
         self.count += 1
         if kind:
             self.kinds.add(kind)
@@ -249,17 +166,9 @@ class NativeTarget:
         updated = record.updated_at
         self.first_seen = created if self.first_seen is None else min(self.first_seen, created)
         self.last_seen = updated if self.last_seen is None else max(self.last_seen, updated)
-        if record.is_current:
-            self.any_current = True
-        elif record.invalid_at is not None:
-            self.invalid_at = (
-                record.invalid_at
-                if self.invalid_at is None
-                else max(self.invalid_at, record.invalid_at)
-            )
-        # A current body is preferred over a withdrawn one, then the earliest
-        # record, then its exact source identity. Insertion order never decides.
-        key = (0 if record.is_current else 1, sort_key(created, ''), record.id)
+        # The earliest record's body is kept, then its exact source identity.
+        # Insertion order never decides.
+        key = (sort_key(created, ''), record.id)
         if self.winner_key is None or key < self.winner_key:
             self.winner_key = key
             self.winner_id = record.id
@@ -457,8 +366,6 @@ def build_converted_record(
             metadata[key] = value
 
     assert target.first_seen is not None and target.last_seen is not None
-    from daecore.memory.records.succession import TERMINAL_SUCCESSION
-
     record = MemoryRecord(
         id=target.target_id,
         incarnation_id=str(winner['incarnation_id']),
@@ -467,11 +374,9 @@ def build_converted_record(
         origin_subtype=CONTINUITY_TRANSFER_SUBTYPE,
         created_at=target.first_seen,
         updated_at=max(target.last_seen, target.first_seen),
-        invalid_at=None if target.any_current else target.invalid_at,
         linked_memory_ids=_combined_links(contributors),
         evidence={},
         superseded_by=None,
-        succession=None if target.any_current else TERMINAL_SUCCESSION,
         metadata=metadata,
         workspace_id=None,
         correction_revision_identity=None,
@@ -637,15 +542,12 @@ __all__ = [
     'arrival_is_due',
     'lifecycle_input_event_types',
     'build_converted_record',
-    'classify_native_event',
     'converted_creation_event',
     'merge_native_into_owned',
     'native_target_id',
     'owned_event_metadata',
     'normalize_links',
     'sort_key',
-    'transferable_native_event_types',
-    'owned_event_transfers',
 ]
 
 

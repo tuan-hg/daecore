@@ -36,6 +36,7 @@ from daecore.transfer.contracts import (
     bounded_json_loads,
     converted_creation_event_id,
 )
+from daecore.transfer.event_policy import owned_event_transfers
 
 MEMBER_RECORD = 'record'
 MEMBER_EVENT = 'event'
@@ -566,6 +567,14 @@ class MemberValidator:
             ) from exc
         _refuse_host_fields(data, 'an event')
         _refuse_imported_residue(data, kind=MEMBER_EVENT)
+        # The rule that decides what a sender carries also decides what a
+        # receiver takes, so no arrival holds an event its next move would refuse.
+        if not owned_event_transfers(event):
+            raise TransferRefusal(
+                'source_state_inconsistent',
+                f'an event that stays on its own installation was sent ({event.event_type.value})',
+                repair=REPAIR_DOCTOR,
+            )
         if event.event_id in self.event_ids:
             raise TransferRefusal('payload_invalid', 'duplicate event identity')
         self.event_ids.add(event.event_id)

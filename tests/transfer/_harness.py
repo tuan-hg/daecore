@@ -666,45 +666,20 @@ class TransferHomes:
             finally:
                 store.close()
 
-    def withdraw_source_native_record(self, record_id: str) -> None:
-        """Withdraw one native mirror the way source reconciliation does.
-
-        The real writer stamps the old machine's absolute path, its consent
-        key, and its reconciliation epoch into the event metadata, which is
-        exactly the host state a transfer must not carry.
-        """
+    def retire_on_source(self, record_id: str) -> None:
+        """Retire one owned record on the source with no replacement, so it travels as history."""
         from daecore.config import load_config
-        from daecore.memory.records.contracts import MemoryEventType
-        from daecore.memory.records.schema import MemoryEvent
-        from daecore.memory.records.validation import validate_record
+        from daecore.memory.correction import supersede_record
         from daecore.memory.store import MemoryStore
 
         with self.as_source():
             store = MemoryStore(load_config())
             try:
-                record = store.get(record_id)
-                assert record is not None
-                at = record.updated_at + timedelta(hours=1)
-                record.invalid_at = at
-                record.updated_at = at
-                validate_record(record)
-                event = MemoryEvent(
-                    record_id=record_id,
-                    event_type=MemoryEventType.SOURCE_WITHDRAWN,
-                    created_at=at,
-                    reason='native external memory source record withdrawn',
-                    metadata={
-                        'source_path': (record.metadata or {})['_daecore_source_path'],
-                        'source_consent_key': (
-                            (record.metadata or {})['_daecore_source_consent_key']
-                        ),
-                        'provenance': 'codex',
-                        'reconciliation_epoch_id': 'epoch-1',
-                        'evidence': 'positive_record_removal',
-                    },
-                )
                 with canonical_mutation():
-                    store.database.commit_record_events([record], [event])
+                    supersede_record(store, record_id, CorrectionRequest(
+                        reason='retired on the source', author=MemoryAuthor(client='test-runtime'),
+                        expected_revisions=reviewed_revisions(store, record_id),
+                    ))
             finally:
                 store.close()
 

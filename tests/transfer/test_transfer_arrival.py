@@ -35,7 +35,7 @@ def _kinds(destination) -> set[str]:
 def test_memory_arrives_active_and_anchored_here_not_on_the_machine_it_left(homes):
     """Dormancy is about this installation; creation is about the old one."""
     seeded = homes.seed_source()
-    homes.withdraw_source_native_record(seeded['imported_ids'][0])
+    homes.retire_on_source(seeded['owned_ids'][0])
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
     source_revisions = homes.read_store(homes.source, SOURCE_USER)['memory_revisions']

@@ -41,7 +41,7 @@ def test_staged_lifecycle_reads_decode_only_one_indexed_records_relevant_events(
     first, second = mem_ref('first'), mem_ref('second')
     events = [
         MemoryEvent(record_id=second, event_type=MemoryEventType.CREATED),
-        MemoryEvent(record_id=first, event_type=MemoryEventType.SOURCE_WITHDRAWN, reason='context ' * 512),
+        MemoryEvent(record_id=first, event_type=MemoryEventType.REINFORCED, reason='context ' * 512),
         MemoryEvent(record_id=first, event_type=MemoryEventType.CREATED),
         MemoryEvent(record_id=first, event_type=MemoryEventType.REAFFIRMED),
     ]

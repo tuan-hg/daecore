@@ -27,7 +27,7 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     # redaction; source-local usage events deliberately do not travel.
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         event = MemoryEvent(
-            record_id=survivor.id, event_type=MemoryEventType.SOURCE_WITHDRAWN,
+            record_id=survivor.id, event_type=MemoryEventType.REAFFIRMED,
             reason=f'The retained decision referred to {erased.id}.',
             metadata={'decision_reference': erased.id},
         )

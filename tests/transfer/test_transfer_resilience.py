@@ -568,7 +568,7 @@ def test_a_failed_rollback_leaves_journaled_recovery_that_the_next_run_repairs(h
 )
 def test_a_destination_that_dies_mid_publication_recovers_and_finishes_on_the_next_run(homes, crash_at) -> None:
     seeded = homes.seed_source()
-    homes.withdraw_source_native_record(seeded['imported_ids'][0])
+    homes.retire_on_source(seeded['owned_ids'][0])
     homes.prepare_destination()
 
     receiver = homes.start_receiver_process(crash_at=crash_at)
@@ -605,7 +605,7 @@ def test_a_destination_that_dies_mid_publication_recovers_and_finishes_on_the_ne
     assert len(current) == len(destination['records']) - 1
     assert {event.record_id for event in arrivals} == set(destination['records'])
     assert len(arrivals) == len(destination['records'])
-    # One creation per identity, the authored reinforcement, withdrawal and arrivals.
+    # One creation per identity, the authored reinforcement, the retirement and arrivals.
     assert destination['events'] == len(seeded['record_ids']) + 2 + len(arrivals)
     (assertion,) = [event for event in destination['event_list'] if event.event_type.value == 'reinforced']
     assert assertion.metadata['lifecycle_credit'] is False

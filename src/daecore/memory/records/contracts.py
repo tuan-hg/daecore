@@ -122,6 +122,10 @@ class MemoryEventType(str, Enum):
     # The winner disposition and complete proof determine its restored state.
     # Repeating a completed undo is a replay/refusal, never a redo.
     CORRECTION_REVERTED = 'correction_reverted'
+    # Retained history can name this type. Nothing writes it since an import
+    # its source withdrew is deleted (2026-11-10). The stored events table
+    # lists every type, so this one leaves with the store conversion that
+    # removes those imports and their events.
     SOURCE_WITHDRAWN = 'source_withdrawn'
     HOLD_CREATED = 'hold_created'
     HOLD_RELEASED = 'hold_released'
