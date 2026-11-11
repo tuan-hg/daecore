@@ -61,7 +61,10 @@ of absence. Broaden workspace selection only for a reason in the task.
 
 Use `id_prefix` to select `mem_` owned memory, `imp_` imported memory or `corp_`
 source passages. Browse and statistics take it inside `where`; recall takes
-it at the top level. The same placement applies to `recorded_from` and
+it at the top level. Browse and statistics also accept `doc_` there to list or
+count whole indexed files, one per file. A file is read only when `doc_` is
+named, so it is never counted beside its own passages, and `where.contains`
+then searches the file's whole text. The same placement applies to `recorded_from` and
 `recorded_to`, which are inclusive calendar days in the machine's local time,
 from 1601-01-03 through 9999-12-28. Times show in local time to the second,
 with the offset in force at that moment, a source's timestamps included; a

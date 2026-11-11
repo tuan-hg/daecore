@@ -102,7 +102,7 @@ def _spelled_models(contributions: dict[str, list[dict[str, Any]]]) -> dict[str,
 
 
 def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, Any]]],
-           dimensions: tuple[str, ...], corpus: dict[str, Any] | None) -> dict[str, Any]:
+           dimensions: tuple[str, ...], source_groups: list[dict[str, Any]]) -> dict[str, Any]:
     if {'creator_model', 'contributor_model'} & set(dimensions):
         contributions = _spelled_models(contributions)
     contributor_dims = [dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS]
@@ -132,8 +132,8 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
         {'key': dict(zip(dimensions, key, strict=True)), 'records': count,
          **({'matches': {match: name_matches[key, match] for match in NAME_MATCHES}} if 'named_file' in dimensions else {})}
         for key, count in buckets.items()
-    ] + (corpus['groups'] if corpus is not None else []):
-        # Both lanes can carry one key; one bucket per key counts them together.
+    ] + source_groups:
+        # Several lanes can carry one key; one bucket per key counts them together.
         slot = merged.setdefault(json.dumps(bucket['key'], sort_keys=True, default=str), {**bucket, 'records': 0})
         slot['records'] += bucket['records']
         check_read_budget()
@@ -162,7 +162,7 @@ def _combine(keys, plain_values, contributor_value, plain_dims, contributor_dims
 
 def _attribution(count):
     facts, contributions = count.facts, count.contributions
-    corpus_total = count.corpus['total'] if count.corpus else 0
+    corpus_total = count.source_total
     creators = {fact['id']: next((item for item in contributions.get(fact['id'], []) if item['creator']), None)
                 for fact in facts}
     known_model = sum(1 for fact in facts if creators[fact['id']] and creators[fact['id']]['model'] is not None)
@@ -207,5 +207,5 @@ def measurements(count, *, include, group_by, links):
     if links is not None:
         result['links'] = links
     if group_by:
-        result['groups'] = _group(count.facts, count.contributions, group_by, count.corpus)
+        result['groups'] = _group(count.facts, count.contributions, group_by, count.source_groups)
     return result

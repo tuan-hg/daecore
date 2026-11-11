@@ -26,7 +26,7 @@ from daecore.memory.filtering import (
     requires_labels,
 )
 from daecore.memory.records.schema import workspace_origins
-from daecore.read_vocabulary import INAPPLICABLE
+from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE
 from daecore.request_deadline import ReadBudgetExceeded, current_read_budget
 from daecore.server.reads.pagination import (
     PageError,
@@ -40,6 +40,7 @@ from daecore.storage.index.text_match import (
 )
 
 from . import _exact_reports as reports
+from ._exact_documents import count_documents
 from ._exact_population import (
     corpus_predicate,
     corpus_relation,
@@ -249,10 +250,11 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
 
 
 def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[str, Any]], *,
-                 deadline: float, confirmed_ids=None, clock=time.monotonic) -> dict[str, Any]:
+                 deadline: float, confirmed_ids=None, documents=None, clock=time.monotonic) -> dict[str, Any]:
     """Citations by status and written links by what they resolve to, over
     the population, reading the index through ``conn``; raises
-    LinkCountDeadline past ``deadline``."""
+    LinkCountDeadline past ``deadline``. A file counts once, whether its
+    passages or the whole document selected it."""
     from daecore.memory.policy import consented_source_ids
     from daecore.server.reads.browse_links import citation_counts, written_link_counts
 
@@ -269,6 +271,8 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
             f'JOIN chunks ch ON ch.id = c.id WHERE {" AND ".join(clauses)}',
             tuple(params),
         )]
+    if documents is not None:
+        files = list(dict.fromkeys((*files, *documents['files'])))
     return {
         'citations': citation_counts(
             snapshot.reader._connection() if snapshot.reader is not None else None, conn,
@@ -286,12 +290,13 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
         'unit': ('citations the current memories of the population make in their bodies and standing reasons, by status '
                  'as the index last judged them for this reader (pending: not judged yet; moved: judged where '
                  'the cited file probably moved); written links in owned bodies, local notes and the files holding '
-                 'its source passages, by what each resolves to here'),
+                 'its source passages or selected as whole documents, by what each resolves to here'),
     }
 
 
 def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[dict[str, Any]], *,
-                 deadline: float, confirmed_ids=None, clock=time.monotonic) -> tuple[dict[str, Any] | None, str | None]:
+                 deadline: float, confirmed_ids=None, documents=None,
+                 clock=time.monotonic) -> tuple[dict[str, Any] | None, str | None]:
     """The links block and None, or None and the notice naming why it is
     missing: the index could not be read, or counting ran out of time. The
     block is optional, so either way every other count stays exact."""
@@ -316,7 +321,7 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
                 snapshot.reader.attach_query_snapshot(conn, include_metadata=True)
             with sql_read_budget((store, conn)):
                 report = _link_report(snapshot, conn, filters, selection, facts, deadline=deadline,
-                                      confirmed_ids=confirmed_ids, clock=clock)
+                                      confirmed_ids=confirmed_ids, documents=documents, clock=clock)
     except (LinkCountDeadline, ReadBudgetExceeded):
         return None, 'links_incomplete'
     except (MemoryQueryChanged, ReadPoolRetired, RetrievalStateChanged, OSError, *DB_ERRORS):
@@ -367,13 +372,28 @@ class _Count:
     confirmed_ids: list[str] | None
     complete: bool
     reason: str | None
+    # Whole documents are counted only when the request names them.
+    documents: dict[str, Any] | None = None
 
     @property
     def totals(self) -> dict[str, int]:
         corpus = self.corpus['total'] if self.corpus else 0
         owned = sum(1 for fact in self.facts if fact['type'] == 'owned')
         imported = sum(1 for fact in self.facts if fact['type'] == 'imported')
-        return {'records': len(self.facts) + corpus, 'mem_': owned, 'imp_': imported, 'corp_': corpus}
+        totals = {'records': len(self.facts) + corpus, 'mem_': owned, 'imp_': imported, 'corp_': corpus}
+        if self.documents is not None:
+            totals[DOCUMENT] = self.documents['total']
+            totals['records'] += self.documents['total']
+        return totals
+
+    @property
+    def source_groups(self) -> list[dict[str, Any]]:
+        """The grouped counts of the records read from the source index."""
+        return [group for lane in (self.corpus, self.documents) if lane is not None for group in lane['groups']]
+
+    @property
+    def source_total(self) -> int:
+        return sum(lane['total'] for lane in (self.corpus, self.documents) if lane is not None)
 
 
 class _PopulationCounter:
@@ -442,6 +462,17 @@ class _PopulationCounter:
         if 'named_file' in self.group_by and count.corpus is not None:
             count.corpus['groups'] = []
 
+    def _documents(self):
+        snapshot, count = self.snapshot, self.count
+        if not count.complete or snapshot.searcher is None or not self.filters.wants_documents:
+            return
+        with TextMatcher() as matcher:
+            # A file is no named file's holder, so that grouping lists none of them.
+            count.documents = count_documents(
+                snapshot, self.selection, self.filters,
+                () if 'named_file' in self.group_by else self.group_by, matcher=matcher,
+            )
+
     def read(self):
         snapshot, count = self.snapshot, self.count
         self._availability()
@@ -451,6 +482,7 @@ class _PopulationCounter:
                 self._memory()
                 self._attribution()
                 self._corpus()
+                self._documents()
         except ReadBudgetExceeded:
             count.complete, count.reason = False, 'the aggregate exceeded its time budget'
         else:
@@ -545,7 +577,7 @@ def fetch_stats(request: Request, *, sources: Sources,
         if offset < 1 or offset.bit_length() > 63:
             raise PageError('invalid_cursor', 'invalid group continuation')
     now_text = decoded['now'] if decoded else read_instant()
-    needs = Needs(corpus=filters.wants_corpus, memory=filters.wants_memory, links=filters.links is not None,
+    needs = Needs(corpus=filters.wants_sources, memory=filters.wants_memory, links=filters.links is not None,
                   labels=requires_labels(filters) or bool(set(include) & {'classification', 'labels'})
                          or bool(set(group_by) & {'label', 'strict_label'}),
                   support='links' in include, withdrawals_only=True,
@@ -565,7 +597,7 @@ def fetch_stats(request: Request, *, sources: Sources,
         if result['complete'] and 'links' in include:
             links, missing = _link_counts(
                 sources.searcher, snapshot, filters, selection, count.facts, deadline=deadline,
-                confirmed_ids=count.confirmed_ids, clock=clock,
+                confirmed_ids=count.confirmed_ids, documents=count.documents, clock=clock,
             )
             if missing is not None:
                 snapshot.degradations.append(missing)

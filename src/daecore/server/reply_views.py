@@ -20,6 +20,7 @@ from daecore.evidence_dates import passage_basis
 from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS, NAME_SUPPORT_TIME_PATHS
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS, MemoryDecisionFacts
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
+from daecore.read_vocabulary import RECORDS
 from daecore.server.reply_contracts import (
     BROWSE_DETAIL,
     ENVELOPE_FIELDS,
@@ -297,7 +298,7 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
 
 def _exact_metadata(packet: dict) -> dict:
     population = packet.get('population') or {}
-    requested = (population.get('where') or {}).get('id_prefix', ['mem_', 'imp_', 'corp_'])
+    requested = (population.get('where') or {}).get('id_prefix', RECORDS)
     lanes = population.get('id_prefix')
     result = {'population': {'id_prefix': lanes}} if lanes is not None and set(lanes) != set(requested) else {}
     if packet.get('names_as_of') is not None:

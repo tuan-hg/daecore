@@ -12,6 +12,7 @@ from daecore.storage.index.text_match import TextMatcher
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
 from . import _exact_statistics as statistics
+from ._exact_documents import document_match, document_rows
 from ._exact_population import corpus_match, corpus_rows, memory_match, memory_rows
 from ._exact_request import Request
 from ._exact_snapshot import Needs, Sources, read_instant, read_snapshot
@@ -105,6 +106,27 @@ class _CorpusSource:
                 )
 
 
+class _DocumentSource:
+    name = 'documents'
+
+    def __init__(self, snapshot, request, selection, *, matcher, calendar):
+        self.snapshot, self.request, self.selection = snapshot, request, selection
+        self.matcher, self.calendar = matcher, calendar
+
+    def fetch(self, after, size):
+        return document_rows(
+            self.snapshot, self.selection, self.request.where, order=self.request.order,
+            after=(after.sort_at, after.id) if after else None, limit=size, calendar=self.calendar,
+        )
+
+    def project(self, rows):
+        # A file's text is read as its row is consumed, so a scan that stops early reads no further file.
+        for row in rows:
+            check_read_budget()
+            yield row, document_match(self.snapshot.searcher.conn, row, matcher=self.matcher,
+                                      query=self.request.where.query)
+
+
 class _Lane:
     # The first read asks for the open positions alone. Each read orders the
     # lane's whole candidate set, so a lane whose matches are sparse then reads
@@ -180,7 +202,7 @@ class _PageRead:
         # One position past the page shows whether another page follows.
         self.positions = limits.max_positions + 1
         self.lanes: list[_Lane] = []
-        self.confirmations = {'memory': 0, 'corpus': 0}
+        self.confirmations = {'memory': 0, 'corpus': 0, 'documents': 0}
 
     def _scan_lane(self, lane, allowance):
         before = lane.confirmations
@@ -230,6 +252,10 @@ class _PageRead:
                 snapshot, self.request, self.selection, matcher=matcher, calendar=self.calendar,
                 positions=self.positions,
             ))
+        if snapshot.searcher is not None and filters.wants_documents:
+            sources.append(_DocumentSource(
+                snapshot, self.request, self.selection, matcher=matcher, calendar=self.calendar,
+            ))
         self.lanes = [_Lane(source, self.after, positions=self.positions, confirming=self.confirming)
                       for source in sources]
 
@@ -247,7 +273,7 @@ class _PageRead:
                          key=lambda entry: entry.position, reverse=order == 'newest_first')
         shown = entries[:self.limits.max_positions]
         resume = shown[-1].position if len(entries) > self.limits.max_positions else frontier
-        work = ScanWork(self.confirmations['memory'], self.confirmations['corpus'],
+        work = ScanWork(self.confirmations['memory'], self.confirmations['corpus'] + self.confirmations['documents'],
                         bool(unfinished and (self.deadline_exhausted or self.confirming and self.remaining == 0)))
         return ExactPage(
             self.request, tuple(self.selection.workspace_ids),
@@ -275,7 +301,7 @@ def read_exact_page(request: Request, *, sources: Sources,
 
     read = _PageRead(request, sources.selection, cursor, limits, calendar)
     filters = request.where
-    needs = Needs(memory=filters.wants_memory, corpus=filters.wants_corpus, links=filters.links is not None,
+    needs = Needs(memory=filters.wants_memory, corpus=filters.wants_sources, links=filters.links is not None,
                   labels=requires_labels(filters), support=True, names=filters.named_file is not None)
     def scan(snapshot, stack):
         read.scan(snapshot, stack)

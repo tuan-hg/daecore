@@ -237,6 +237,15 @@ def read_document_text(conn, doc_id: str) -> str | None:
         return read_text_payloads(conn, [bytes(row[0])])[0] if row is not None and row[0] is not None else None
 
 
+def read_whole_text(conn, doc_id: str) -> str | None:
+    """Everything a document says: its normalized text, or a records file's units in parser order."""
+    with _one_snapshot(conn, protect_payloads=True):
+        row = conn.execute('SELECT format FROM documents WHERE id = ?', (doc_id,)).fetchone()
+        if row is None:
+            return None
+        return '\n\n'.join(_record_units(conn, doc_id)) if row[0] == 'records' else read_document_text(conn, doc_id)
+
+
 def _record_units(conn, doc_id: str) -> tuple[str, ...]:
     """Complete parser units, independent of search passage boundaries."""
     from daecore.documents.record_units import decode_record_units
@@ -396,6 +405,7 @@ __all__ = [
     'link_from_row',
     'read_document',
     'read_document_by_id',
+    'read_whole_text',
     'read_document_links',
     'read_document_link_prefixes',
     'read_document_text',

@@ -80,6 +80,30 @@ def day_position(day: str) -> str:
     return day + _DAY_START
 
 
+def document_timeline_sql(alias: str) -> str:
+    """The timeline columns of a ``documents`` row under ``alias``, as its passages carry them.
+
+    A document holds one date and the basis that names where it came from.
+    It is dated when that date is a day or a UTC instant, by the rule that
+    validates a passage's, and its basis is anything but first indexing; a
+    date whose provenance is unknown is still a date. Otherwise the document
+    is undated, as a passage is, and stands at when it was first indexed.
+    ``time_basis`` is the basis a reader is shown: an undated document says
+    first indexed whatever was stored.
+    """
+    recorded, first_seen = f'{alias}.recorded_at', f'{alias}.first_indexed_at'
+    stated = f"{alias}.time_basis <> 'first_indexed'"
+    day, instant = f'({stated} AND {_is_day_sql(recorded)})', f'({stated} AND {_is_instant_sql(recorded)})'
+    return (
+        f"CASE WHEN {day} THEN {_DAY_POSITION.format(column=recorded)} "
+        f"WHEN {instant} THEN {_INSTANT_POSITION.format(column=recorded)} "
+        f"ELSE {_INSTANT_POSITION.format(column=first_seen)} END AS timeline_at, "
+        f"CASE WHEN {day} OR {instant} THEN 'corpus_date' ELSE 'updated_at' END AS timeline_basis, "
+        f"CASE WHEN {day} THEN 'day' ELSE 'instant' END AS timeline_precision, "
+        f"CASE WHEN {day} OR {instant} THEN {alias}.time_basis ELSE 'first_indexed' END AS time_basis"
+    )
+
+
 def dated_within_sql(alias: str, dates: DateSelection) -> tuple[str, tuple[str, ...]]:
     """Whether a row under ``alias`` is dated within ``dates``, with its parameters.
 

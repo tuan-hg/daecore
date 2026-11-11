@@ -6,6 +6,7 @@ from typing import NotRequired, TypedDict
 from daecore.evidence_dates import shown_time
 from daecore.memory.filtering import Filters
 from daecore.memory.read_facts import show_note_times
+from daecore.read_vocabulary import SOURCES
 from daecore.server.reads.exact import ExactPrefix, continuation_for
 from daecore.storage.index.text_match import excerpt
 from daecore.time_utils import UTC_CALENDAR, Calendar
@@ -62,7 +63,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
                 'content_types': list(facts.content_types) if facts.content_types is not None else None,
                 'content': text, 'shortened': shortened,
                 'workspace_id': facts.workspace_id}
-        if match.id.startswith('corp_'):
+        if match.id.startswith(SOURCES):
             item.update(source_path=facts.source_path, section_path=facts.section_path,
                         source_provider=facts.source_provider)
         else:

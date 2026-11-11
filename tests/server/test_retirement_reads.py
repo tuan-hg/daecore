@@ -169,5 +169,5 @@ def test_only_a_field_that_has_the_value_reads_inapplicable_as_what_cannot_carry
     """A file that happens to be called inapplicable is still a named file, which no passage carries."""
     named = compile_filters({'named_file': 'inapplicable'}, resolve_workspace=lambda name: name)
     asked = compile_filters({'lifecycle': 'inapplicable'}, resolve_workspace=lambda name: name)
-    assert named.memory_only_filter == 'named_file' and not named.wants_corpus
-    assert asked.memory_only_filter is None and asked.wants_corpus
+    assert named.excluded_by('corp_') == 'named_file' and not named.wants_corpus
+    assert asked.excluded_by('corp_') is None and asked.wants_corpus

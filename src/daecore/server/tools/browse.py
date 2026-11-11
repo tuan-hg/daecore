@@ -114,7 +114,7 @@ def _lanes(filters, *, links: bool, support: bool = False, names: bool = False):
             store = get_context().memory_store(prepare=False)
         except Exception:  # noqa: BLE001 -- passages still read; their labels report unavailable
             store = None
-    if not filters.wants_corpus and not links and not ((support or names) and filters.wants_memory):
+    if not filters.wants_sources and not links and not ((support or names) and filters.wants_memory):
         return store, None
     try:
         searcher = get_context().searcher(allow_build=False)
@@ -155,6 +155,9 @@ def browse(
 
     What the schema cannot say:
     - Every key in where must hold.
+    - id_prefix names the kinds to read. A whole document (doc_) is read
+      only when named, so a file is listed beside its own passages only if
+      both kinds are named; contains then searches the file's whole text.
     - state is current unless given; retired and all reach retired memory,
       and retired_how says how it ended. lifecycle and tier belong to current
       owned memory; dormant means outside the working set, not wrong or
@@ -252,7 +255,8 @@ def fetch_stats(
     allowed values. where means what it means in browse: every key must hold,
     and state is current unless given, so retired memory counts only under
     retired or all. Without a query it counts current memory and the selected
-    workspaces' passages. workspaces selects whose documents and named files
+    workspaces' passages; whole documents (doc_) count only when id_prefix
+    names them. workspaces selects whose documents and named files
     count; memory comes from every workspace. Broaden it only for a reason in
     the task; an empty result alone is not one.
 

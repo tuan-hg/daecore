@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import date
 from types import MappingProxyType
 from typing import Any
@@ -128,7 +128,16 @@ class Filters:
 
     @property
     def wants_corpus(self) -> bool:
-        return 'corp_' in self.id_prefix and self.memory_only_filter is None
+        return 'corp_' in self.lanes
+
+    @property
+    def wants_documents(self) -> bool:
+        return vocabulary.DOCUMENT in self.lanes
+
+    @property
+    def wants_sources(self) -> bool:
+        """Whether the selection reads the source index: its passages, its whole documents or both."""
+        return self.wants_corpus or self.wants_documents
 
     @property
     def needs_confirmation(self) -> bool:
@@ -139,27 +148,30 @@ class Filters:
     def lanes(self) -> tuple[str, ...]:
         """The id prefixes this population selects.
 
-        A filter no corpus occurrence could carry leaves that lane out of the
-        question entirely, so naming it would claim source passages were
+        A condition no passage or document could meet leaves that kind out
+        of the question entirely, so naming it would claim those records were
         considered. A lane that was asked for but could not be opened stays
         named here and is explained by its own notice instead.
         """
-        if self.wants_corpus or 'corp_' not in self.id_prefix:
-            return self.id_prefix
-        return tuple(prefix for prefix in self.id_prefix if prefix != 'corp_')
+        return tuple(prefix for prefix in self.id_prefix
+                     if prefix not in vocabulary.SOURCES or self.excluded_by(prefix) is None)
 
-    @property
-    def memory_only_filter(self) -> str | None:
-        """The first supplied filter no corpus occurrence could ever match.
+    def excluded_by(self, kind: str) -> str | None:
+        """The first supplied condition no passage or document, whichever ``kind`` names, could meet.
 
-        Occurrences are always current, so a retired selection leaves that
-        lane out, and so does a condition on a field passages do not carry,
-        unless it asks for exactly the records that cannot carry it.
+        Both are always current, so a retired selection leaves them out, and
+        so does a condition on a field the kind does not carry, unless it
+        asks for exactly the records that cannot carry it.
         """
         if self.state == 'retired':
             return 'state: retired'
-        return next((row.name for row in FIELDS if 'corp_' not in row.carried_by
-                     and (value := getattr(self, row.name)) is not None and not _asks_inapplicable(row, value)), None)
+        return next((row.name for row in FIELDS if kind not in row.carried_by
+                     and (value := getattr(self, row.name)) not in (None, _UNSET.get(row.name))
+                     and not _asks_inapplicable(row, value)), None)
+
+
+# What each field holds when the request left it out; such a field selects nothing.
+_UNSET = {item.name: item.default for item in fields(Filters)}
 
 
 def _asks_inapplicable(row: vocabulary.Field, value: Any) -> bool:
@@ -315,11 +327,15 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
             'can match; use strict: false to match unscored records by their stored labels',
         )
     compiled = Filters(public=public, **values)
-    if not compiled.wants_memory and not compiled.wants_corpus:
+    if not compiled.lanes:
+        # Only passages or documents were asked for, and a condition leaves each of them out.
+        name = compiled.excluded_by(compiled.id_prefix[0])
         raise FilterError(
             'invalid_filter',
-            f'id_prefix corp_ alone cannot combine with {compiled.memory_only_filter}, which only '
-            'memory carries; drop that filter or include mem_ and imp_',
+            f'id_prefix {" and ".join(compiled.id_prefix)} alone cannot combine with {name}, which '
+            + ('only memory carries; drop that filter or include mem_ and imp_'
+               if compiled.excluded_by('corp_') == name
+               else 'a whole document does not carry; drop that filter or include corp_'),
         )
     if compiled.state == 'current' and compiled.retired_how and vocabulary.INAPPLICABLE not in compiled.retired_how:
         raise FilterError(
@@ -488,7 +504,7 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
     params: list[Any] = []
     # The compact query projection mirrors origin and retirement, so these
     # filters read no record rows; only the page's records are read whole.
-    prefixes = [prefix for prefix in filters.id_prefix if prefix != 'corp_']
+    prefixes = [prefix for prefix in filters.id_prefix if prefix in vocabulary.MEMORY]
     origins = {'mem_': 'authored', 'imp_': 'imported'}
     clauses.append('r.origin IN (' + ','.join('?' for _ in prefixes) + ')')
     params.extend(origins[prefix] for prefix in prefixes)

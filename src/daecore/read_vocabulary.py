@@ -18,7 +18,13 @@ Shape = Literal['choice', 'choices', 'text', 'name', 'workspace', 'day', 'flag',
                 'contribution', 'links']
 
 MEMORY = ('mem_', 'imp_')
+# What a read selects when it names no kind: memory and source passages.
 RECORDS = (*MEMORY, 'corp_')
+# A whole indexed document. It is read only when named, so it is never counted beside its own passages.
+DOCUMENT = 'doc_'
+# The kinds read from the source index. They are always current and carry no memory-only field.
+SOURCES = ('corp_', DOCUMENT)
+KINDS = (*RECORDS, DOCUMENT)
 
 # The value of a field for a record that cannot carry it: selectable and countable, and never the same as unknown.
 INAPPLICABLE = 'inapplicable'
@@ -55,19 +61,19 @@ class Field:
 
 
 WHERE: tuple[Field, ...] = (
-    Field('id_prefix', 'choices', values=RECORDS),
-    Field('state', 'choice', values=(*STATES, 'all')),
+    Field('id_prefix', 'choices', KINDS, values=KINDS),
+    Field('state', 'choice', KINDS, values=(*STATES, 'all')),
     Field('retired_how', 'choices', MEMORY, values=RETIRED_HOW),
     Field('created_by', 'author', MEMORY),
     Field('contributed_by', 'contribution', MEMORY),
     Field('source_provider', 'text'),
-    Field('recorded_from', 'day'),
-    Field('recorded_to', 'day'),
+    Field('recorded_from', 'day', KINDS),
+    Field('recorded_to', 'day', KINDS),
     Field('lifecycle', 'choice', MEMORY, values=('active', 'dormant', INAPPLICABLE)),
     Field('tier', 'choice', MEMORY, values=('short', 'long', INAPPLICABLE)),
-    Field('origin_workspace', 'workspace'),
-    Field('contains', 'words', limit=2_000),
-    Field('match', 'choice', values=('all', 'any', 'phrase'), part_of='contains'),
+    Field('origin_workspace', 'workspace', KINDS),
+    Field('contains', 'words', KINDS, limit=2_000),
+    Field('match', 'choice', KINDS, values=('all', 'any', 'phrase'), part_of='contains'),
     Field('links', 'links', MEMORY),
     Field('named_file', 'text', MEMORY, limit=4096),
     Field('named_file_match', 'choice', MEMORY, values=NAME_MATCHES, requires='named_file'),
@@ -125,6 +131,6 @@ def field(rows: Iterable[Field], name: str) -> Field:
     return next(row for row in rows if row.name == name)
 
 
-__all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'GROUP', 'GROUP_MAX', 'INAPPLICABLE', 'LINK', 'MEMORY',
-           'NAME_MATCHES', 'ORDERS', 'RECORDS', 'REQUEST', 'RETIRED_HOW', 'STATES', 'WHERE', 'Field', 'Shape', 'field',
-           'placed']
+__all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DOCUMENT', 'GROUP', 'GROUP_MAX', 'INAPPLICABLE',
+           'KINDS', 'LINK', 'MEMORY', 'NAME_MATCHES', 'ORDERS', 'RECORDS', 'REQUEST', 'RETIRED_HOW', 'SOURCES',
+           'STATES', 'WHERE', 'Field', 'Shape', 'field', 'placed']

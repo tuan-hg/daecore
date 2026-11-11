@@ -169,6 +169,9 @@ only for a reason in the task; an empty result alone is not one.
 
 What the schema cannot say:
 - Every key in where must hold.
+- id_prefix names the kinds to read. A whole document (doc_) is read
+  only when named, so a file is listed beside its own passages only if
+  both kinds are named; contains then searches the file's whole text.
 - state is current unless given; retired and all reach retired memory,
   and retired_how says how it ended. lifecycle and tier belong to current
   owned memory; dormant means outside the working set, not wrong or
@@ -321,7 +324,8 @@ ambiguous_name needs a longer path or one workspace.
                 "enum": [
                   "mem_",
                   "imp_",
-                  "corp_"
+                  "corp_",
+                  "doc_"
                 ],
                 "type": "string"
               },
@@ -820,7 +824,8 @@ query holds where, group and reports; the schema names every key and its
 allowed values. where means what it means in browse: every key must hold,
 and state is current unless given, so retired memory counts only under
 retired or all. Without a query it counts current memory and the selected
-workspaces' passages. workspaces selects whose documents and named files
+workspaces' passages; whole documents (doc_) count only when id_prefix
+names them. workspaces selects whose documents and named files
 count; memory comes from every workspace. Broaden it only for a reason in
 the task; an empty result alone is not one.
 
@@ -985,7 +990,8 @@ the built-in retry, retry.
                 "enum": [
                   "mem_",
                   "imp_",
-                  "corp_"
+                  "corp_",
+                  "doc_"
                 ],
                 "type": "string"
               },
