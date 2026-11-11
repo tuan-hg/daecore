@@ -344,7 +344,7 @@ def fetch_stats(
 
     Reports state their population. attribution separates known, unknown and
     inapplicable creators; a generic host-agent fallback is unknown without an
-    explicit retained author. citations counts current owned bodies with a
+    explicit retained author. citations counts the selected owned bodies with a
     citation. links counts citation conditions and written references, including
     outside references; pending means no cached judgment yet. snapshot names
     the memory/index revisions read. more names available optional reports.
