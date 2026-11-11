@@ -7,11 +7,10 @@ confirm words with one routine over the file's whole text.
 """
 from __future__ import annotations
 
-from itertools import product
 from typing import Any
 
 from daecore.memory.filtering import Filters, range_sql, within
-from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, bucket
+from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, LINK_GROUPS, bucket
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.browse_links import LinkedDocument
 from daecore.server.reads.dating import (
@@ -148,15 +147,17 @@ def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str
 
     ``dates`` places each document's date when a grouping reads it,
     ``measured`` names the number whose tally the count and each group carry,
-    and ``link_read`` confirms the link conditions.
+    and ``link_read`` confirms the link conditions and gives the link splits' values.
     """
-    from ._exact_reports import Tally
+    from ._exact_reports import Tally, bucket_keys
 
     conn = snapshot.searcher.conn
     counted: dict[tuple, int] = {}
     tallies: dict[tuple, Tally] = {}
     whole = Tally()
     files: list[tuple[str, str]] = []
+    link_dims = tuple(dimension for dimension in dimensions if dimension in LINK_GROUPS)
+    plain_dims = [dimension for dimension in dimensions if dimension not in link_dims]
     # A file's text is read only when words, a size condition, a size grouping or a measure of size needs it.
     reads_text = (filters.query is not None or filters.size is not None or 'size' in dimensions
                   or measured == 'size')
@@ -172,7 +173,9 @@ def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str
         value = None if measured is None else len(body) if measured == 'size' else int(row['passages'])
         if value is not None:
             whole.add(value)
-        for key in product(*(_group_keys(row, dimension, dates, body) for dimension in dimensions)):
+        joint = [(link_dims, link_read.split_keys(linked_document(row)))] if link_dims else []
+        for key in bucket_keys(dimensions, {dimension: _group_keys(row, dimension, dates, body)
+                                            for dimension in plain_dims}, joint):
             counted[key] = counted.get(key, 0) + 1
             if value is not None:
                 tallies.setdefault(key, Tally()).add(value)

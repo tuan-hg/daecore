@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import product
 from typing import Any
 
 from daecore.memory.records.authoring import model_key
-from daecore.read_vocabulary import INAPPLICABLE, NAME_MATCHES
+from daecore.read_vocabulary import INAPPLICABLE, LINK_GROUPS, NAME_MATCHES
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.dating import DATE_DIMENSIONS
 
@@ -155,26 +157,26 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
     number, and the buckets run from the largest measure down in place of the largest count."""
     if {'creator_model', 'contributor_model'} & set(dimensions):
         contributions = _spelled_models(contributions)
-    contributor_dims = [dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS]
-    plain_dims = [dimension for dimension in dimensions if dimension not in _CONTRIBUTOR_DIMENSIONS]
+    contributor_dims = tuple(dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS)
+    link_dims = tuple(dimension for dimension in dimensions if dimension in LINK_GROUPS)
+    plain_dims = [dimension for dimension in dimensions if dimension not in (*contributor_dims, *link_dims)]
     buckets: Counter[tuple] = Counter()
     name_matches: Counter[tuple] = Counter()
     tallies: dict[tuple, Tally] = {}
     for fact in facts:
         check_read_budget()
         items = contributions.get(fact['id'], [])
-        plain_values = [_bucket_keys(dimension, fact, items) for dimension in plain_dims]
+        joint = []
         if contributor_dims:
             # With a contributed_by condition, only the contributions it matched.
-            contributor_values = {
+            joint.append((contributor_dims, {
                 tuple(item[dimension[len('contributor_'):]] for dimension in contributor_dims)
                 for item in items if item['matched']
-            } or {tuple(None for _ in contributor_dims)}
-        else:
-            contributor_values = {()}
-        keys = set()
-        for contributor_value in contributor_values:
-            _combine(keys, plain_values, contributor_value, plain_dims, contributor_dims, dimensions)
+            } or {tuple(None for _ in contributor_dims)}))
+        if link_dims:
+            joint.append((link_dims, fact['link_keys']))
+        keys = bucket_keys(dimensions, {dimension: _bucket_keys(dimension, fact, items) for dimension in plain_dims},
+                           joint)
         buckets.update(keys)
         if operation is not None:
             for key in keys:
@@ -182,7 +184,8 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
         if 'named_file' in dimensions:
             for key in keys:
                 name_matches[key, fact['named_files'][key[dimensions.index('named_file')]]] += 1
-    overlapping = bool(contributor_dims) or bool(
+    # A record is in one bucket of the items it links, and in each bucket of every other link split.
+    overlapping = bool(contributor_dims) or link_dims not in ((), ('link_items',)) or bool(
         {'label', 'strict_label', 'origin_workspace', 'named_file', 'recorded_within'} & set(dimensions))
     merged: dict[str, dict[str, Any]] = {}
     for bucket in [
@@ -208,21 +211,24 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
     return {'dimensions': list(dimensions), 'buckets': rendered, 'overlapping': overlapping}
 
 
-def _combine(keys, plain_values, contributor_value, plain_dims, contributor_dims, dimensions):
-    """Cross the plain dimension values (each possibly several) with one contributor tuple."""
-    def expand(index: int, chosen: dict[str, Any]) -> None:
-        if index == len(plain_dims):
-            key = tuple(
-                chosen[dimension] if dimension in chosen
-                else contributor_value[contributor_dims.index(dimension)]
-                for dimension in dimensions
-            )
-            keys.add(key)
-            return
-        for value in plain_values[index]:
-            expand(index + 1, {**chosen, plain_dims[index]: value})
+def bucket_keys(dimensions: Sequence[str], plain: Mapping[str, Iterable[Any]],
+                joint: Sequence[tuple[Sequence[str], Iterable[tuple]]] = ()) -> set[tuple]:
+    """The buckets one record falls in, each a value per dimension in ``dimensions``' order.
 
-    expand(0, {})
+    Each plain dimension's values cross every other's. A joint family's
+    dimensions take their values together, a tuple at a time, from one
+    event or one link, so its buckets never mix two. A dimension or family
+    with no value puts the record in no bucket.
+    """
+    families = [((dimension,), [(value,) for value in values]) for dimension, values in plain.items()]
+    families += [(tuple(names), list(values)) for names, values in joint]
+    keys = set()
+    for choice in product(*(values for _names, values in families)):
+        chosen: dict[str, Any] = {}
+        for (names, _values), value in zip(families, choice, strict=True):
+            chosen.update(zip(names, value, strict=True))
+        keys.add(tuple(chosen[dimension] for dimension in dimensions))
+    return keys
 
 
 

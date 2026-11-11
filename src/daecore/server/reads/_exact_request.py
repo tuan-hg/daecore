@@ -1,13 +1,14 @@
 """The compiled request of an exact read, and the one compiler of its written form."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
 from daecore import read_vocabulary as vocabulary
 from daecore.classifier import agent_contract as classifier
-from daecore.memory.filtering import Filters, at_read_day, compile_filters
+from daecore.memory.filtering import Filters, at_read_day, compile_filters, compile_link_split
 from daecore.server.reads.pagination import PageError
 from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
 
@@ -25,7 +26,8 @@ class Request:
     place of its date; a count reads ``group``, ``measure`` (an operation and
     the number it reads) and ``reports``. ``calendar`` is the one the
     request's dates were written in: it resolved the selection's days, and
-    it places a record on its local day.
+    it places a record on its local day. ``link_split`` is the links the
+    count's link splits read, compiled as a condition, when it has any.
     """
 
     where: Filters
@@ -37,6 +39,12 @@ class Request:
     by: str | None = None
     desc: bool = True
     measure: tuple[str, str] | None = None
+    link_split: Mapping[str, Any] | None = None
+
+    @property
+    def link_groups(self) -> tuple[str, ...]:
+        """The count's splits by its records' links, in the order it groups by them."""
+        return tuple(dimension for dimension in self.group if dimension in vocabulary.LINK_GROUPS)
 
     @property
     def descending(self) -> bool:
@@ -88,6 +96,11 @@ def compile_request(tool: str, raw: Any, *, resolve_workspace, calendar: Calenda
         compiled.update(_order(given['order']))
     if 'group' in given:
         compiled['group'] = _group(given['group'])
+        if splits := [dimension for dimension in compiled['group'] if dimension in vocabulary.LINK_GROUPS]:
+            try:
+                compiled['link_split'] = compile_link_split(splits)
+            except ValueError as exc:
+                raise PageError('invalid_group', str(exc)) from exc
     if 'measure' in given:
         compiled['measure'] = _measure(given['measure'])
     # A number is read only from the kinds of record that carry it.

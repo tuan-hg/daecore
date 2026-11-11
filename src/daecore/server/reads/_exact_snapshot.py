@@ -181,24 +181,26 @@ class Snapshot:
 
         return (*selection.workspace_ids, *consented_source_ids(self.policy['consent']))
 
-    def link_read(self, filters: Filters, selection, *, counting: bool = False):
-        """The paired connection and visible scopes for link conditions; with
-        ``counting``, the reader keeps each listed record's numbers."""
+    def link_read(self, filters: Filters, selection, *, counting: bool = False, split=None):
+        """The paired connection and visible scopes for link conditions and a
+        count's link splits; with ``counting``, the reader keeps each listed
+        record's numbers, and ``split`` names the splits and the links they read."""
         from daecore.server.reads.browse_links import LinkFilterRead
 
-        if filters.links is None:
+        if filters.links is None and split is None:
             return None
         if not self.links_readable:
             raise PageError(
-                'links_unavailable', 'the source index could not be opened, and the links filter reads it; '
-                'retry when it is ready',
+                'links_unavailable', 'the source index could not be opened, and link conditions and splits '
+                'read it; retry when it is ready',
             )
         if self.reader is not None:
             self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True,
                                               include_labels=self.label_contract is not None)
-        return LinkFilterRead(self.searcher.conn, self.reader, conditions=filters.links,
+        return LinkFilterRead(self.searcher.conn, self.reader, conditions=filters.links or (),
                               consent=self.policy['consent'], workspaces=selection.workspace_ids,
-                              scopes=self.link_scopes(selection), roots=self.link_roots(), counting=counting)
+                              scopes=self.link_scopes(selection), roots=self.link_roots(), counting=counting,
+                              split=split)
 
     def link_roots(self) -> dict[str, str]:
         return {entry['workspace_id']: entry['root_path'] for entry in self.policy['registry']['workspaces']

@@ -98,24 +98,28 @@ def _read_context(workspaces, ctx):
     return selection, policy_snapshot, resolve_workspace
 
 
-def _lanes(filters, *, links: bool, support: bool = False, names: bool = False):
-    """Open only the authorities needed by the requested population, and the
-    index when ``links`` are read: citation statuses and written links live
-    there whatever lanes the population reads. Passage labels live in the
-    canonical store, so a staged classifier needs it for passages too."""
+def _lanes(filters, *, linked: bool, reported: bool = False, support: bool = False, names: bool = False):
+    """Open only the authorities needed by the requested population.
+
+    ``linked`` says link conditions or splits read each record's links, and
+    ``reported`` that the links report counts them; citation statuses and
+    written links live in the index whatever lanes the population reads.
+    Passage labels live in the canonical store, so a staged classifier needs
+    it for passages too.
+    """
     from daecore.classifier.labels import current_contract
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
 
     store = None
     # Links of whole documents include the citations memory makes of them.
-    if filters.wants_memory or filters.links is not None:
+    if filters.wants_memory or linked:
         store = get_context().memory_store(prepare=False)
     elif current_contract() is not None:
         try:
             store = get_context().memory_store(prepare=False)
         except Exception:  # noqa: BLE001 -- passages still read; their labels report unavailable
             store = None
-    if not filters.wants_sources and not links and not ((support or names) and filters.wants_memory):
+    if not filters.wants_sources and not (linked or reported) and not ((support or names) and filters.wants_memory):
         return store, None
     try:
         searcher = get_context().searcher(allow_build=False)
@@ -221,7 +225,7 @@ def browse(
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
         request = compile_request('browse', query, resolve_workspace=resolve_workspace, calendar=calendar)
-        store, searcher = _lanes(request.where, links=request.where.links is not None, support=True)
+        store, searcher = _lanes(request.where, linked=request.where.links is not None, support=True)
         page = read_exact_page(
             request, searcher=searcher, memory_database=store.database if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
@@ -257,9 +261,8 @@ def fetch_stats(
     """Count saved memory and document passages exactly, optionally grouped by
     up to two dimensions; it returns numbers, never the records. Use when the
     answer is a number or a split: how many match, how they divide by author,
-    kind, state or workspace, how many citations are broken. Use browse with
-    the same where to list what a count counted, and recall for relevant
-    answers.
+    kind, state, workspace or link. Use browse with the same where to list
+    what a count counted, and recall for relevant answers.
 
     query holds where, group, measure and reports; the schema names every key
     and its allowed values. where means what it means in browse: every key
@@ -272,16 +275,18 @@ def fetch_stats(
 
     What the schema cannot say:
     - A record counts once per bucket. Buckets of named_file,
-      origin_workspace, recorded_within and contributor dimensions overlap,
-      so they may sum above the total.
-    - week, month and year split by local date, a week named by its Monday.
-      Undated records form a null bucket, listed with dated false; list any
-      other date bucket with recorded_from and recorded_to.
+      origin_workspace, recorded_within, contributor and link dimensions
+      overlap, so they may sum above the total.
+    - week, month and year split by local date, a week named by its Monday;
+      undated records form a null bucket.
     - size and lineage_members split into the buckets their where keys take,
       so a bucket lists by its own name.
-    - measure adds one number over the records, read from the kinds that
-      carry it: its sum, average, least or greatest. Each bucket then has a
-      value beside its count, and buckets run from the largest value down.
+    - Two link dimensions read one link; paired, link_items counts held
+      items within the other's value. status, resolution and target read
+      links a record writes, the others both directions.
+    - measure gives the sum, average, least or greatest of one number over
+      the kinds that carry it, overall and per bucket, and buckets then run
+      from the largest value down.
     - Contributor dimensions refer to one retained event or note. named_file
       buckets count memory only and keep clear and possible matches apart.
       document splits passages by their file, format whole documents.
@@ -291,20 +296,21 @@ def fetch_stats(
     - To list a bucket, call browse with the same where plus the bucket's
       value: a creator or contributor bucket goes in created_by or
       contributed_by with exact true, a named_file bucket in named_file with its
-      named_file_match, a document bucket in source_path. lifecycle, tier
+      named_file_match, a document bucket in source_path, a date bucket in
+      recorded_from and recorded_to (the null one is dated false). A link
+      bucket is one links condition of its values, none being absent true; a
+      link_items 0 beside another value adds occurrences min 1. lifecycle, tier
       and retired_how take inapplicable as a value; any other inapplicable
       bucket is the kinds that cannot carry the fact, listed by id_prefix.
-    - reports: links counts citations by status and written links by what
-      they resolve to; citations counts the selected owned memories citing
-      at least one source; attribution separates known, unknown and
-      inapplicable creators; snapshot names the revisions read. Each report
-      states its population.
+    - reports: links counts citations by status and written links by
+      resolution; citations, the owned memories citing at least one source;
+      attribution, known, unknown and inapplicable creators;
+      snapshot, the revisions read. Each report states its population.
 
     Reading the reply: totals counts records by kind. Group pages hold at
     most 100 buckets, largest first, and a cursor reaches the rest. complete
     false means the count could not finish, and no partial total is given. A
-    notice names a report left out for size or for having no records to
-    measure.
+    notice names a report left out for size or for measuring no records.
 
     Refusals name the key, value or rule to fix. Restart a stale or mismatched
     cursor without it. If snapshot_changed or retrieval_changed remains after
@@ -327,7 +333,8 @@ def fetch_stats(
         request = compile_request('fetch_stats', query, resolve_workspace=resolve_workspace,
                                   calendar=process_calendar())
         selected = request.where
-        store, searcher = _lanes(selected, links=selected.links is not None or 'links' in request.reports,
+        store, searcher = _lanes(selected, linked=selected.links is not None or request.link_split is not None,
+                                 reported='links' in request.reports,
                                  names=selected.named_file is not None or 'named_file' in request.group)
         result = _fetch_stats(
             request, searcher=searcher, memory_database=store.database if store else None,

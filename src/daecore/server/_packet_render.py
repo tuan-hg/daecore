@@ -18,6 +18,8 @@ _REFERENCE_FIELDS = frozenset({
     'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped', 'added', 'removed',
     'reasserted',
     'root', 'via', 'from', 'to', 'item', 'owner', 'passage',
+    # A count's bucket of the item its records link to.
+    'link_target',
 })
 
 

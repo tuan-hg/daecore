@@ -152,7 +152,7 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     with closing(memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
                               after=None, limit=None,
                               include_body=filters.query is not None, include_citations=projection.counts_citations,
-                              include_payload=filters.links is not None, include_retirement=projection.retirement,
+                              include_payload=link_read is not None, include_retirement=projection.retirement,
                               include_size=projection.reads_size,
                               link_read=link_read, name_read=name_read, contract=contract)) as cursor, (
             TextMatcher() if filters.query else nullcontext()
@@ -192,6 +192,8 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                     fact['measured'] = members
                 if name_read is not None:
                     fact['named_files'] = name_read.files(fact['id'])
+                if link_read is not None and link_read.split is not None:
+                    fact['link_keys'] = link_read.split_keys(record)
                 facts.append(fact)
             if clock() >= budget_deadline:
                 return facts, False, 'the aggregate exceeded its time budget'
@@ -476,6 +478,7 @@ class _PopulationCounter:
         self.snapshot, self.filters, self.selection = snapshot, request.where, selection
         self.now_text, self.deadline = now_text, deadline
         self.group_by, self.include = request.group, request.reports
+        self.split = (request.link_groups, request.link_split) if request.link_split is not None else None
         self.measured = request.measure[1] if request.measure is not None else None
         self.clock = clock
         self.dates = (DateBuckets(request.calendar, request.today(now_text))
@@ -504,7 +507,7 @@ class _PopulationCounter:
         count.facts, count.complete, count.reason = _record_facts(
             snapshot.reader, self.filters, consent=snapshot.policy['consent'], now_text=self.now_text,
             budget_deadline=self.deadline, include=self.include, dimensions=self.group_by,
-            link_read=snapshot.link_read(self.filters, self.selection), clock=self.clock,
+            link_read=snapshot.link_read(self.filters, self.selection, split=self.split), clock=self.clock,
             name_read=snapshot.name_read(self.filters, grouped='named_file' in self.group_by),
             contract=snapshot.label_contract, dates=self.dates, measured=self.measured,
         )
@@ -549,7 +552,7 @@ class _PopulationCounter:
             count.documents = count_documents(
                 snapshot, self.selection, self.filters,
                 () if 'named_file' in self.group_by else self.group_by, matcher=matcher, dates=self.dates,
-                measured=self.measured, link_read=snapshot.link_read(self.filters, self.selection),
+                measured=self.measured, link_read=snapshot.link_read(self.filters, self.selection, split=self.split),
             )
 
     def read(self):
@@ -657,7 +660,8 @@ def fetch_stats(request: Request, *, sources: Sources,
         if offset < 1 or offset.bit_length() > 63:
             raise PageError('invalid_cursor', 'invalid group continuation')
     now_text = decoded['now'] if decoded else read_instant()
-    needs = Needs(corpus=filters.wants_sources, memory=filters.wants_memory, links=filters.links is not None,
+    needs = Needs(corpus=filters.wants_sources, memory=filters.wants_memory,
+                  links=filters.links is not None or request.link_split is not None,
                   labels=requires_labels(filters) or bool(set(include) & {'classification', 'labels'})
                          or bool(set(group_by) & {'label', 'strict_label'}),
                   support='links' in include, withdrawals_only=True,

@@ -451,16 +451,30 @@ cursor without it.
                     "type": "string"
                   },
                   "items": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "max": {
-                        "type": "integer"
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "0",
+                          "1",
+                          "2-4",
+                          "5-9",
+                          "10+"
+                        ],
+                        "type": "string"
                       },
-                      "min": {
-                        "type": "integer"
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "max": {
+                            "type": "integer"
+                          },
+                          "min": {
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
                       }
-                    },
-                    "type": "object"
+                    ]
                   },
                   "kind": {
                     "enum": [
@@ -1009,9 +1023,8 @@ Description:
 Count saved memory and document passages exactly, optionally grouped by
 up to two dimensions; it returns numbers, never the records. Use when the
 answer is a number or a split: how many match, how they divide by author,
-kind, state or workspace, how many citations are broken. Use browse with
-the same where to list what a count counted, and recall for relevant
-answers.
+kind, state, workspace or link. Use browse with the same where to list
+what a count counted, and recall for relevant answers.
 
 query holds where, group, measure and reports; the schema names every key
 and its allowed values. where means what it means in browse: every key
@@ -1024,16 +1037,18 @@ the task; an empty result alone is not one.
 
 What the schema cannot say:
 - A record counts once per bucket. Buckets of named_file,
-  origin_workspace, recorded_within and contributor dimensions overlap,
-  so they may sum above the total.
-- week, month and year split by local date, a week named by its Monday.
-  Undated records form a null bucket, listed with dated false; list any
-  other date bucket with recorded_from and recorded_to.
+  origin_workspace, recorded_within, contributor and link dimensions
+  overlap, so they may sum above the total.
+- week, month and year split by local date, a week named by its Monday;
+  undated records form a null bucket.
 - size and lineage_members split into the buckets their where keys take,
   so a bucket lists by its own name.
-- measure adds one number over the records, read from the kinds that
-  carry it: its sum, average, least or greatest. Each bucket then has a
-  value beside its count, and buckets run from the largest value down.
+- Two link dimensions read one link; paired, link_items counts held
+  items within the other's value. status, resolution and target read
+  links a record writes, the others both directions.
+- measure gives the sum, average, least or greatest of one number over
+  the kinds that carry it, overall and per bucket, and buckets then run
+  from the largest value down.
 - Contributor dimensions refer to one retained event or note. named_file
   buckets count memory only and keep clear and possible matches apart.
   document splits passages by their file, format whole documents.
@@ -1043,20 +1058,21 @@ What the schema cannot say:
 - To list a bucket, call browse with the same where plus the bucket's
   value: a creator or contributor bucket goes in created_by or
   contributed_by with exact true, a named_file bucket in named_file with its
-  named_file_match, a document bucket in source_path. lifecycle, tier
+  named_file_match, a document bucket in source_path, a date bucket in
+  recorded_from and recorded_to (the null one is dated false). A link
+  bucket is one links condition of its values, none being absent true; a
+  link_items 0 beside another value adds occurrences min 1. lifecycle, tier
   and retired_how take inapplicable as a value; any other inapplicable
   bucket is the kinds that cannot carry the fact, listed by id_prefix.
-- reports: links counts citations by status and written links by what
-  they resolve to; citations counts the selected owned memories citing
-  at least one source; attribution separates known, unknown and
-  inapplicable creators; snapshot names the revisions read. Each report
-  states its population.
+- reports: links counts citations by status and written links by
+  resolution; citations, the owned memories citing at least one source;
+  attribution, known, unknown and inapplicable creators;
+  snapshot, the revisions read. Each report states its population.
 
 Reading the reply: totals counts records by kind. Group pages hold at
 most 100 buckets, largest first, and a cursor reaches the rest. complete
 false means the count could not finish, and no partial total is given. A
-notice names a report left out for size or for having no records to
-measure.
+notice names a report left out for size or for measuring no records.
 
 Refusals name the key, value or rule to fix. Restart a stale or mismatched
 cursor without it. If snapshot_changed or retrieval_changed remains after
@@ -1099,6 +1115,11 @@ the built-in retry, retry.
               "origin_workspace",
               "size",
               "lineage_members",
+              "link_kind",
+              "link_status",
+              "link_resolution",
+              "link_items",
+              "link_target",
               "named_file",
               "document",
               "format"
@@ -1322,16 +1343,30 @@ the built-in retry, retry.
                     "type": "string"
                   },
                   "items": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "max": {
-                        "type": "integer"
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "0",
+                          "1",
+                          "2-4",
+                          "5-9",
+                          "10+"
+                        ],
+                        "type": "string"
                       },
-                      "min": {
-                        "type": "integer"
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "max": {
+                            "type": "integer"
+                          },
+                          "min": {
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
                       }
-                    },
-                    "type": "object"
+                    ]
                   },
                   "kind": {
                     "enum": [

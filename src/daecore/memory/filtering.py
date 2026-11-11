@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import string
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, fields, replace
 from datetime import date, timedelta
 from types import MappingProxyType
@@ -529,6 +529,26 @@ def _link_condition(raw: Any) -> tuple[Mapping[str, Any], dict[str, Any]]:
     if given.get('absent'):
         compiled['absent'] = True
     return MappingProxyType(compiled), public
+
+
+def compile_link_split(dimensions: Collection[str]) -> Mapping[str, Any]:
+    """The links a count's link splits read, compiled as the condition that holds every value of their keys.
+
+    A bucket then lists back by that condition with its own values. A split
+    by status, resolution or target describes the links a record writes, as
+    those keys do on a condition; kind and items read both directions
+    otherwise.
+    """
+    given: dict[str, Any] = {}
+    if 'link_status' in dimensions:
+        given['status'] = list(vocabulary.field(vocabulary.LINK, 'status').values)
+    if 'link_resolution' in dimensions:
+        given['resolution'] = list(vocabulary.field(vocabulary.LINK, 'resolution').values)
+    if 'link_target' in dimensions:
+        given['direction'] = 'out'
+    if 'status' in given and 'resolution' in given:
+        raise ValueError('link_status splits citations and link_resolution written links; group by one of them')
+    return _link_condition(given)[0]
 
 
 def workspace_origin_sql() -> str:

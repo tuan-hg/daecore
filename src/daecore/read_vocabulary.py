@@ -47,6 +47,8 @@ NAME_MATCHES = ('clear', 'possible')
 BUCKETS: dict[str, dict[str, tuple[int, int | None]]] = {
     'size': {'<500': (0, 500), '500-1999': (500, 2000), '2000-7999': (2000, 8000), '8000+': (8000, None)},
     'lineage_members': {'1': (1, 2), '2': (2, 3), '3-4': (3, 5), '5-9': (5, 10), '10+': (10, None)},
+    # The distinct held items a record links, as a link condition's items and the link_items split name them.
+    'items': {'0': (0, 1), '1': (1, 2), '2-4': (2, 5), '5-9': (5, 10), '10+': (10, None)},
 }
 # How a whole document was read into the index.
 FORMATS = ('markdown', 'text', 'records')
@@ -133,15 +135,22 @@ LINK: tuple[Field, ...] = (
     Field('resolution', 'choices', LINKED, values=LINK_RESOLUTIONS),
     Field('target', 'exact', LINKED, limit=128),
     Field('target_in', 'exact', LINKED, limit=128),
-    Field('items', 'number', LINKED),
+    Field('items', 'number', LINKED, values=tuple(BUCKETS['items'])),
     Field('occurrences', 'number', LINKED),
     Field('absent', 'flag', LINKED),
 )
 
+# The splits by a record's links, each named for the key of the one link condition that lists its bucket
+# back. Two of them in one count take their values from one link, never from two. A record without a
+# link of any kind falls in NO_LINK, which absent lists.
+LINK_GROUPS: dict[str, str] = {'link_kind': 'kind', 'link_status': 'status', 'link_resolution': 'resolution',
+                               'link_items': 'items', 'link_target': 'target'}
+NO_LINK = 'none'
+
 GROUP: tuple[str, ...] = (
     'id_prefix', 'state', 'retired_how', 'recorded_within', *DATE_GROUPS, 'creator_client', 'creator_model',
     'contributor_client', 'contributor_model', 'contributor_action', 'source_provider', 'lifecycle', 'tier',
-    'origin_workspace', 'size', 'lineage_members', 'named_file', 'document', 'format',
+    'origin_workspace', 'size', 'lineage_members', *LINK_GROUPS, 'named_file', 'document', 'format',
 )
 GROUP_MAX = 2
 
@@ -183,6 +192,6 @@ def field(rows: Iterable[Field], name: str) -> Field:
 
 
 __all__ = ['AUTHOR', 'BUCKETS', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GROUPS', 'DOCUMENT', 'GROUP', 'GROUP_MAX',
-           'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'LINKED', 'MEASURES', 'MEMORY',
+           'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'LINKED', 'LINK_GROUPS', 'MEASURES', 'MEMORY', 'NO_LINK',
            'NAME_MATCHES', 'NUMBERS', 'ORDERS', 'RECORDED_WINDOWS', 'RECORDS',
            'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape', 'bucket', 'field', 'placed']

@@ -156,6 +156,11 @@ class LinkedDocument:
 _NOTHING = object()
 
 
+def _counterpart(row: LinkRow) -> str | None:
+    """The held item at the link's other end: what the record links to, or the record linking to it."""
+    return row.target if row.side == 'out' else row.writer
+
+
 class LinkFilterRead:
     """The links of one memory or whole document at a time under the page's paired snapshots and visibility.
 
@@ -163,11 +168,14 @@ class LinkFilterRead:
     resolution and correction relationships stay with their existing owners.
     This object keeps their caches for the whole page or count. With
     ``counting`` it keeps each matched record's numbers for every condition.
+    ``split`` names a count's link splits, in its group order, and the links
+    they read compiled as a condition, so each bucket lists back by it.
     """
 
     PREFIX_LINKS = 16
 
-    def __init__(self, conn, reader, *, conditions=(), consent, workspaces, scopes, roots, counting=False):
+    def __init__(self, conn, reader, *, conditions=(), consent, workspaces, scopes, roots, counting=False,
+                 split: tuple[tuple[str, ...], Mapping[str, Any]] | None = None):
         from daecore.memory.citation_upkeep import citation_record_reader
         from daecore.memory.policy import indexed_memory_selection
         from daecore.storage.index.citation_reading import IndexCitationView
@@ -175,6 +183,7 @@ class LinkFilterRead:
 
         self.conn, self.database = conn, reader
         self.conditions, self.consent, self.counting = tuple(conditions), consent, counting
+        self.split = split
         self.scopes = scopes
         self._record_for = citation_record_reader(reader._connection(), consent) if reader is not None else lambda _id: None
         self._current_record = None
@@ -199,9 +208,9 @@ class LinkFilterRead:
             read_unindexed_link_owners,
         )
 
-        if self.conditions and not any(condition['direction'] in ('out', 'both')
-                                       and set(condition['kinds']) & set(WRITTEN_KINDS)
-                                       for condition in self.conditions):
+        read = (*self.conditions, *((self.split[1],) if self.split is not None else ()))
+        if read and not any(condition['direction'] in ('out', 'both') and set(condition['kinds']) & set(WRITTEN_KINDS)
+                            for condition in read):
             return
         self._written_prefixes = read_memory_link_prefixes(self.conn, references, limit=self.PREFIX_LINKS)
         with closing(read_unindexed_link_owners(self.conn, references)) as unindexed:
@@ -356,11 +365,12 @@ class LinkFilterRead:
             self._named[key, value] = (target if key == 'target' else file) or _NOTHING
         return self._named[key, value]
 
-    def _rows(self, holder, condition: Mapping[str, Any]) -> Iterator[LinkRow]:
+    def _rows(self, holder, condition: Mapping[str, Any], *, place: bool) -> Iterator[LinkRow]:
+        """The holder's links of the condition's kinds and direction; with ``place``, each citation
+        with the held item it names."""
         kinds, direction = condition['kinds'], condition['direction']
         out, into = direction in ('out', 'both'), direction in ('in', 'both')
         document = isinstance(holder, LinkedDocument)
-        place = self.counting or any(name in condition for name in ('items', 'target', 'target_in'))
         # Without a memory store nothing cites anything.
         if 'cites' in kinds and self.database is not None:
             if out and not document:
@@ -389,17 +399,58 @@ class LinkFilterRead:
         """The distinct held items the holder links as ``condition`` asks, and
         those links; the first link is enough when no number is asked for."""
         full = self.counting or 'items' in condition or 'occurrences' in condition
+        place = self.counting or any(name in condition for name in ('items', 'target', 'target_in'))
         items, occurrences = set(), 0
-        for row in self._rows(holder, condition):
+        for row in self._rows(holder, condition, place=place):
             if not self._fits(row, condition):
                 continue
             occurrences += 1
-            counterpart = row.target if row.side == 'out' else row.writer
-            if counterpart is not None:
+            if (counterpart := _counterpart(row)) is not None:
                 items.add(counterpart)
             if not full:
                 break
         return len(items), occurrences
+
+    def split_keys(self, holder) -> frozenset[tuple]:
+        """The values of the count's link splits for ``holder``, one tuple for each bucket it falls in.
+
+        Two link splits take their values from one link. Items count the
+        distinct held items among the links sharing the other split's value,
+        or among all of them. A holder that no link split can describe reads
+        inapplicable; one without a link the splits read falls in no bucket,
+        unless only kind and items split it, which then read none and 0.
+        """
+        from daecore.memory.records.coordinates import Origin
+        from daecore.read_vocabulary import INAPPLICABLE, LINK, LINK_GROUPS, NO_LINK, bucket, field
+
+        dimensions, scope = self.split
+        prefix = 'doc_' if isinstance(holder, LinkedDocument) else 'imp_' if holder.origin is Origin.IMPORTED else 'mem_'
+        if any(prefix not in field(LINK, LINK_GROUPS[dimension]).carried_by for dimension in dimensions):
+            return frozenset({(INAPPLICABLE,) * len(dimensions)})
+        if not isinstance(holder, LinkedDocument):
+            self._current_record = holder
+        valued = tuple(dimension for dimension in dimensions if dimension != 'link_items')
+        counterparts: dict[tuple, set[str]] = {}
+        place = 'link_items' in dimensions or 'link_target' in dimensions
+        for row in self._rows(holder, scope, place=place):
+            if not self._fits(row, scope):
+                continue
+            value = tuple(getattr(row, LINK_GROUPS[dimension]) for dimension in valued)
+            # A link that reaches no held item has no target to split by.
+            if None in value:
+                continue
+            found = counterparts.setdefault(value, set())
+            if (counterpart := _counterpart(row)) is not None:
+                found.add(counterpart)
+        if not counterparts:
+            if set(dimensions) <= {'link_kind', 'link_items'}:
+                none = {'link_kind': NO_LINK, 'link_items': bucket('items', 0)}
+                return frozenset({tuple(none[dimension] for dimension in dimensions)})
+            return frozenset()
+        if 'link_items' not in dimensions:
+            return frozenset(counterparts)
+        at = dimensions.index('link_items')
+        return frozenset((*value[:at], bucket('items', len(found)), *value[at:]) for value, found in counterparts.items())
 
     def matches(self, holder) -> bool:
         """Whether ``holder``, a memory or a whole document, meets every condition."""

@@ -74,10 +74,10 @@ TOOL_TEXT = {
          '- A record counts once per bucket.'),
         ('Unknown attribution is a null bucket', 'Unknown attribution, or the strict_label of a record the classifier\n'
                                                  '  never scored, is a null bucket'),
-        ('snapshot names the revisions read.',
-         'classification counts labeled and unlabeled records; labels counts loose\n'
-         '  and strict labels and unscored records, and one record can carry\n'
-         '  several; snapshot names the revisions read.'),
+        ('snapshot, the revisions read.',
+         'classification, labeled and unlabeled records; labels, loose and strict\n'
+         '  labels and unscored records, one record carrying several; snapshot, the\n'
+         '  revisions read.'),
     ),
     'inspect': (
         ('events, delivered_queries, lineage', 'events, delivered_queries, scores, lineage'),

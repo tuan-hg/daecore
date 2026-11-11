@@ -193,3 +193,85 @@ def test_a_link_condition_on_passages_alone_is_refused(served):
     packet = _call(served.browse, query={'where': {'id_prefix': ['corp_'], 'links': [{'direction': 'in'}]}},
                    workspaces='all')
     assert (packet['ok'], packet['code']) == (False, 'invalid_filter'), packet
+
+
+# The link condition key each link split is named for, which lists its buckets back.
+SPLIT_KEYS = {'link_kind': 'kind', 'link_status': 'status', 'link_resolution': 'resolution',
+              'link_items': 'items', 'link_target': 'target'}
+EVERY_LINKED = {'id_prefix': ['mem_', 'imp_', 'doc_'], 'state': 'all'}
+
+
+def _listed_back(key: dict) -> dict:
+    """The one link condition that lists a bucket of link splits, as the fetch_stats description says."""
+    if key.get('link_kind') == 'none':
+        return {'absent': True}
+    condition = {SPLIT_KEYS[split]: [value] if split in ('link_status', 'link_resolution') else value
+                 for split, value in key.items()}
+    # Beside another link value, no held item still means at least one such link.
+    if condition.get('items') == '0' and len(key) > 1:
+        condition['occurrences'] = {'min': 1}
+    return condition
+
+
+def _buckets(served, group, where=EVERY_LINKED, workspaces='all'):
+    packet = rendered(served.stats(query={'where': where, 'group': group}, workspaces=workspaces))
+    assert 'groups' in packet and 'cursor' not in packet, packet
+    return packet['groups']
+
+
+@pytest.mark.parametrize('group', [
+    ['link_kind'], ['link_items'], ['link_status'], ['link_resolution'], ['link_target'],
+    ['link_kind', 'link_items'], ['link_kind', 'link_target'], ['link_status', 'link_items'],
+    ['link_resolution', 'link_kind'], ['link_target', 'link_items'],
+])
+def test_every_link_bucket_lists_back_exactly_the_records_it_counts(served, linked, group):
+    groups = _buckets(served, group)
+    assert groups['buckets']
+    for bucket in groups['buckets']:
+        if 'inapplicable' in bucket['key'].values():
+            continue
+        where = {**EVERY_LINKED, 'links': [_listed_back(bucket['key'])]}
+        listed = rendered(served.browse(query={'where': where, 'include': ['totals']}, workspaces='all'))
+        assert listed['totals']['records'] == bucket['records'], (bucket, listed['totals'])
+
+
+def test_link_splits_count_records_by_the_links_they_have(served, linked):
+    def counted(group):
+        return {tuple(bucket['key'].values()): bucket['records']
+                for bucket in _buckets(served, group, where={'id_prefix': ['mem_']})['buckets']}
+
+    kinds = counted(['link_kind'])
+    # The memory that names the guide; the one that replaced the old port; none for a web address alone.
+    assert (kinds[('points_to',)], kinds[('replaces',)]) == (1, 1) and kinds[('none',)] >= 1
+    statuses = counted(['link_status'])
+    assert (statuses[('gone',)], statuses[('moved',)]) == (2, 1)
+    # Two memories link to the guide, one citing it and one naming it; the passage is a target of its own.
+    targets = counted(['link_target'])
+    assert targets[(shown(GUIDE),)] == 2 and targets[(shown(linked.passage),)] == 1
+    # Each record is in exactly one bucket of the items it links, and both directions count.
+    items = _buckets(served, ['link_items'], where={'id_prefix': ['mem_']})
+    total = rendered(served.stats(query={'where': {'id_prefix': ['mem_']}}, workspaces='all'))['totals']['records']
+    assert not items['overlapping'] and sum(bucket['records'] for bucket in items['buckets']) == total
+    assert {tuple(bucket['key'].values()): bucket['records'] for bucket in items['buckets']}[('2-4',)] == 2
+    # Paired, items are counted within each kind: the installer note cites one item and is cited by one.
+    paired = counted(['link_kind', 'link_items'])
+    assert paired[('cites', '2-4')] == 2 and paired[('none', '0')] == kinds[('none',)]
+
+
+def test_a_kind_that_cannot_carry_a_link_split_reads_inapplicable(served, linked):
+    every = {'id_prefix': ['mem_', 'imp_', 'corp_', 'doc_']}
+    totals = rendered(served.stats(query={'where': every}, workspaces=['test']))['totals']
+    statuses = {bucket['key']['link_status']: bucket['records']
+                for bucket in _buckets(served, ['link_status'], where=every, workspaces=['test'])['buckets']}
+    # Only owned memory cites; imports, passages and whole documents cannot carry a citation's status.
+    assert statuses['inapplicable'] == totals['imp_'] + totals['corp_'] + totals['doc_']
+    resolutions = _buckets(served, ['link_resolution'], where={'id_prefix': ['doc_']}, workspaces=['test'])
+    # The guide links to the notes, which were deleted.
+    assert {tuple(bucket['key'].values()): bucket['records'] for bucket in resolutions['buckets']} == {
+        ('unresolved',): 1}
+
+
+def test_a_status_and_a_resolution_split_cannot_describe_one_link(served):
+    packet = _call(served.stats, query={'group': ['link_status', 'link_resolution']}, workspaces='all')
+    assert (packet['ok'], packet['code']) == (False, 'invalid_group'), packet
+    assert 'link_status splits citations and link_resolution written links' in packet['error'], packet
