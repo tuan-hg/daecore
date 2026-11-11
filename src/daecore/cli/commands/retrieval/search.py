@@ -30,7 +30,6 @@ INSPECTION_TIMES = (
     *(('events', 'rows', '[]', *path) for path in EVENT_HEADER_TIME_PATHS),
     ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
-    ('events', 'rows', '[]', 'metadata', 'reason_citations', '[]', 'at'),
     ('delivered_queries', 'rows', '[]', 'created_at'),
     ('lifecycle', 'dormant_at'), ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'),
     ('lifecycle', 'last_credited_at'),

@@ -738,13 +738,13 @@ def _graph(index, snapshot, request):
 
 
 # A page consumes these in order, and the inspection view's cursor counts along them.
-_OUT = ('cites_out', 'reasons_out', 'links_out')
+_OUT = ('cites_out', 'links_out')
 _IN = ('cites_in', 'links_in')
 
 
 @pytest.mark.parametrize(('item', 'kind', 'options', 'edges'), [
     ('mem_x', 'memory', {'direction': 'out'}, (*_OUT, 'replaced_out')),
-    ('mem_x', 'memory', {'direction': 'out', 'kinds': ('cites',)}, ('cites_out', 'reasons_out')),
+    ('mem_x', 'memory', {'direction': 'out', 'kinds': ('cites',)}, ('cites_out',)),
     ('imp_x', 'memory', {'direction': 'out'}, (*_OUT, 'passage_links_out', 'replaced_out')),
     ('mem_x', 'memory', {'direction': 'in'}, (*_IN, 'replaced_in')),
     ('mem_x', 'memory', {'direction': 'in', 'kinds': ('mentions',)}, ('links_in',)),

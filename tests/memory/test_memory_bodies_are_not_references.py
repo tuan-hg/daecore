@@ -95,9 +95,9 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
             expected_revisions=reviewed_revisions(store, source.id),
         )
         retired = store.remember('Earlier claim.').record
+        # A reason naming the target is prose: its id is structure, never a citation.
         supersede_record(store, retired.id, CorrectionRequest(
-            reason='Evidence corrects this.', reason_citations=(CitationInput(target.id),),
-            expected_revisions=reviewed_revisions(store, retired.id),
+            reason=f'Evidence {target.id} corrects this.', expected_revisions=reviewed_revisions(store, retired.id),
         ),
         )
         conn = store.database._connection()
@@ -107,7 +107,7 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
         events = {event.event_id: event.event_type.value
                   for record_id in (source.id, retired.id) for event in store.subject_events_for_record(record_id)}
         assert {(events[row[1]], row[2]) for row in written if row[0] == 'event' and row[3] == target.id} == {
-            ('citations_changed', 'body'), ('superseded', 'correction'),
+            ('citations_changed', 'body'), ('superseded', 'structure'),
         }
         with store._locked():
             conn.execute('DELETE FROM durable_reference_index')

@@ -114,8 +114,11 @@ def test_reverse_reference_index_checks_owner_identity(
 @pytest.mark.parametrize(('owner', 'target', 'accepted'), [
     ('body', 'mem_' + 'a' * 64, True),
     ('body', 'doc_' + 'a' * 64, False),
-    ('note', 'imp_' + 'b' * 64, True),
+    ('structure', 'imp_' + 'b' * 64, True),
     ('structure', 'corp_' + 'c' * 64, False),
+    # Notes and correction reasons cite nothing, so neither owns a reference.
+    ('note', 'imp_' + 'b' * 64, False),
+    ('correction', 'mem_' + 'd' * 64, False),
     ('reader', 'mem_' + 'd' * 64, False),
 ])
 def test_reverse_reference_index_admits_its_owners_and_memory_targets(

@@ -120,8 +120,8 @@ neighborhood adds no context block; a failed lookup is reported as unknown.
 Ordinary recall excludes retired bodies. Graph walks can reach retained retired memories, and explicit
 history requests can return retained old bodies with their state. An old ID in a
 citation or a correction notice does not make its wording current. Citations are
-not silently redirected to a replacement. Correction-reason evidence belongs to
-its event; a body citation's repair handle names the memory that holds it.
+not silently redirected to a replacement. A correction's reason is prose and
+cites nothing; a citation's repair handle names the memory whose body holds it.
 
 Workspace names describe origin, not restrictions on shared memory or proof
 that two sources independently verified a claim. Diagnostic hashes describe

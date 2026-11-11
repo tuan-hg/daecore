@@ -36,11 +36,9 @@ def read(served, tool, **arguments):
     return packet
 
 
-def correct(served, prior, winner=None, *, reason_citations=()):
+def correct(served, prior, winner=None):
     return supersede_record(served.store, prior, CorrectionRequest(
         reason='The retained evidence corrects this account.',
-        reason_citations=reason_citations,
-        corpus_resolver_for=lambda _entries: _resolve,
         expected_revisions=reviewed_revisions(served.store, [prior, *([winner] if winner else [])]),
     ), replacement=Replacement(served.store.get(winner)) if winner else None)
 
@@ -131,21 +129,6 @@ def test_a_held_citation_target_is_unresolved_in_health_as_in_statistics(served)
     assert health['citations'].get('unresolved') == 1, health['citations']
 
 
-@pytest.mark.parametrize('surface', ['browse', 'fetch_stats'])
-def test_a_correction_reason_is_counted_as_a_citation(served, surface):
-    prior = _remember(served, 'The earlier installation account.')
-    winner = _remember(served, 'The revised installation account.')
-    correct(served, prior, winner, reason_citations=(CitationInput(document_id(WS, 'docs/guide.md')),))
-    if surface == 'browse':
-        packet = read(served, surface, query={'where': {'links': [{'kind': 'cites', 'direction': 'out'}]}},
-                      workspaces='all')
-        assert {item['id'] for item in packet.get('items', [])} == {shown(winner)}
-    else:
-        packet = read(served, surface, query={'where': {'id_prefix': ['mem_']}, 'reports': ['citations']},
-                      workspaces='all')
-        assert packet['citations']['cited'] == 1, packet['citations']
-
-
 def test_body_citation_coverage_counts_the_records_its_filter_lists(served):
     source = _remember(served, 'The guide supports this body.', (WS, 'docs/guide.md'))
     _remember(served, 'This body carries no citation.')
@@ -156,19 +139,6 @@ def test_body_citation_coverage_counts_the_records_its_filter_lists(served):
     assert counted['citations'] == {'cited': 1, 'population': 2}
 
 
-def test_health_counts_reason_evidence_without_offering_a_body_citation_repair(served):
-    evidence = _remember(served, 'The evidence used by the correction.')
-    prior = _remember(served, 'The old account supported by an earlier decision.')
-    winner = _remember(served, 'The corrected account supported by retained evidence.')
-    correct(served, prior, winner, reason_citations=(CitationInput(evidence),))
-    before = read(served, 'health')['citations']
-    assert before['current'] == 1 and before['checked'] == 1
-    correct(served, evidence)
-    after = read(served, 'health')['citations']
-    assert after['gone'] == 1 and after['needs_rechecking'] == 1
-    assert not after.get('recheck')
-    listed = read(served, 'browse', query={'where': {'links': [{'kind': 'cites', 'status': ['gone']}]}}, workspaces='all')
-    assert {item['id'] for item in listed['items']} == {shown(winner)}
 @pytest.mark.parametrize('absent', [False, True])
 def test_positive_and_absent_filters_agree_that_an_unindexed_path_is_not_a_held_link(served, absent):
     record_id = _remember(served, 'The implementation lives in `src/missing.py`.')
@@ -286,17 +256,16 @@ def test_fresh_walk_judgments_do_not_relabel_an_unjudged_cached_citation(served)
     assert after['links']['citations'] == before['links']['citations']
 
 
-@pytest.mark.parametrize('case', ['unindexed_path', 'retired_mention', 'reason_citation', 'moved_reason', 'stale_citation'])
+@pytest.mark.parametrize('case', ['unindexed_path', 'retired_mention', 'document_citation', 'moved_citation',
+                                  'stale_citation'])
 def test_recall_hints_describe_the_same_relationships_as_filters(served, case):
     expected = {'mentions': 'out'}
     if case == 'unindexed_path':
         source = _remember(served, 'The code lives in `src/unindexed.py`.')
         expected = {}
-    elif case in ('reason_citation', 'moved_reason'):
-        prior = _remember(served, 'The earlier reason-only account.')
-        source = _remember(served, 'The current reason-only account.')
-        correct(served, prior, source, reason_citations=(CitationInput(document_id(WS, 'docs/guide.md')),))
-        if case == 'moved_reason':
+    elif case in ('document_citation', 'moved_citation'):
+        source = _remember(served, 'The current installation account.', (WS, 'docs/guide.md'))
+        if case == 'moved_citation':
             with closing(connections.open_db(served.base)) as conn:
                 _write(conn, WS, 'docs/new-guide.md', TEXTS[(WS, 'docs/guide.md')])
                 delete_document(conn, WS, 'docs/guide.md')

@@ -774,7 +774,7 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
         from daecore.memory.citation_lookup import assertion_count_sql
 
         clause, clause_params = range_sql(
-            assertion_count_sql('rec.id', payload='rec.payload', database=database), filters.citations)
+            assertion_count_sql('rec.payload'), filters.citations)
         clauses.append(clause)
         params.extend(clause_params)
     if filters.created_by is not None:

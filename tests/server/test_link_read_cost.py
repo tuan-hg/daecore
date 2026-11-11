@@ -8,14 +8,13 @@ import pytest
 from daecore.documents.identity import document_id
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context
 from daecore.server.reads.links import link_snapshot, reader_access, recall_support
 from daecore.storage.index import connections
 from daecore.storage.index.document_reads import read_document_link_prefixes
 from daecore.storage.index.memory_links import read_memory_link_prefixes
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests.server._link_fixture import WS, _remember, _resolve, _write
+from tests.server._link_fixture import WS, _remember, _write
 from tests.server._link_fixture import served as served
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -96,8 +95,6 @@ def test_a_body_hint_does_not_read_the_winners_correction_history(served, monkey
             prior = served.store.remember(f'The prior account number {number}.').record.id
             supersede_record(served.store, prior, CorrectionRequest(
                 reason='The current account supersedes this one.',
-                reason_citations=(CitationInput(document_id(WS, 'docs/guide.md')),),
-                corpus_resolver_for=lambda _entries: _resolve,
                 expected_revisions=reviewed_revisions(served.store, [prior, winner]),
             ), replacement=Replacement(served.store.get(winner)))
         flags, hints = recall_support([winner], searcher=get_context().searcher(allow_build=False),

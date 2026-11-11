@@ -401,14 +401,11 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
     def test_replace_commits_prepared_normalized_values(self):
         store = self._fresh_store()
         rec = store.remember('Web portal is on port 3001.').record
-        evidence = store.remember('Deployment record.').record
-        raw_ref = f'  {evidence.id}  '
 
         _text(server_tools_correction.correct_memory(model='claude-test',
             operation='replace',
             correction_reason='  corrected from deployment evidence  ',
             new_content='  The web portal runs on port 3000.  ',
-            reason_citations=[{'target_id': raw_ref}, {'target_id': raw_ref}],
             **correction_arguments(f'  {rec.id}  ', '  The web portal runs on port 3000.  '),
         ))
 
@@ -423,8 +420,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         )
         assert winner.content == 'The web portal runs on port 3000.'
         assert event.reason == 'corrected from deployment evidence'
-        assert [c['target_id'] for c in event.metadata['reason_citations']] == [evidence.id]
-        assert 'evidence_refs' not in event.metadata
+        assert not {'evidence_refs', 'reason_citations'} & event.metadata.keys()
 
     def test_source_anchored_refused_with_redirect(self):
         reference = corp_ref('canonical doc says X')

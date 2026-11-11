@@ -245,8 +245,8 @@ def cites_document(entry: dict[str, Any]) -> bool:
 
 
 def record_citations(record: Any) -> tuple[tuple[str, dict[str, Any]], ...]:
-    """Every citation a record's body makes, each with its owner, ``body``. A
-    correction's reason citations live on its event, not here."""
+    """Every citation a record's body makes, each with its owner, ``body``: the one
+    place a citation is made."""
 
     return tuple(('body', entry) for entry in record.citations)
 
@@ -351,55 +351,6 @@ def edge_identity(
     )
 
 
-def reason_edge_identity(
-    *,
-    correction_id: str,
-    target: CitationTarget,
-    source_quote: str | None,
-    target_quote: str | None,
-) -> str:
-    """One deterministic identity for one citation a correction reason asserts."""
-    return _edge_identity(
-        f'correction:{correction_id}',
-        target=target, source_quote=source_quote, target_quote=target_quote,
-    )
-
-
-def _citation_entry(
-    *,
-    edge_for: Any,
-    source_text: str,
-    source_name: str,
-    target: CitationTarget,
-    source_quote: str | None,
-    target_quote: str | None,
-    now: Any,
-) -> dict[str, Any]:
-    """Bind the target, then mint the entry and its edge from the bound target.
-
-    A refusal names the citation by its target, so the agent knows which one
-    to fix, and the text a quote was sought in by ``source_name``.
-    """
-    try:
-        bound, target_span, target_quote = _bind(target, target_quote)
-        source_span = (
-            quote_span(source_text, source_quote, role='source_quote', within=source_name)
-            if source_quote is not None else None
-        )
-    except CitationError as exc:
-        raise CitationError(exc.code, f'the citation of {target.id}: {exc}', retryable=exc.retryable) from exc
-    return {
-        'edge_id': edge_for(target=bound, source_quote=source_quote, target_quote=target_quote),
-        'target_id': bound.id,
-        'target_binding': dict(bound.binding),
-        'source_quote': source_quote,
-        'source_span': source_span,
-        'target_quote': target_quote,
-        'target_span': target_span,
-        'at': format_time(now),
-    }
-
-
 def build_citation_entry(
     *,
     source_record: Any,
@@ -408,43 +359,32 @@ def build_citation_entry(
     target_quote: str | None,
     now: Any,
 ) -> dict[str, Any]:
-    """Resolve quotes and mint one materialized citation entry for a body."""
+    """Bind the target, then mint one materialized citation entry for a body and its edge.
+
+    A refusal names the citation by its target, so the agent knows which one
+    to fix.
+    """
     if target.id == source_record.id:
         raise CitationError('self_citation', 'a memory cannot cite itself')
-    return _citation_entry(
-        edge_for=lambda **bound: edge_identity(
-            source_id=source_record.id,
-            source_incarnation_id=str(source_record.incarnation_id),
-            **bound,
-        ),
-        source_text=source_record.content,
-        source_name="the memory's body",
-        target=target,
-        source_quote=source_quote,
-        target_quote=target_quote,
-        now=now,
-    )
-
-
-def build_reason_citation_entry(
-    *,
-    correction_id: str,
-    reason: str,
-    target: CitationTarget,
-    source_quote: str | None,
-    target_quote: str | None,
-    now: Any,
-) -> dict[str, Any]:
-    """Mint one citation the correction reason asserts; it lives on the event."""
-    return _citation_entry(
-        edge_for=lambda **bound: reason_edge_identity(correction_id=correction_id, **bound),
-        source_text=reason,
-        source_name='the correction reason',
-        target=target,
-        source_quote=source_quote,
-        target_quote=target_quote,
-        now=now,
-    )
+    try:
+        bound, target_span, target_quote = _bind(target, target_quote)
+        source_span = (
+            quote_span(source_record.content, source_quote, role='source_quote', within="the memory's body")
+            if source_quote is not None else None
+        )
+    except CitationError as exc:
+        raise CitationError(exc.code, f'the citation of {target.id}: {exc}', retryable=exc.retryable) from exc
+    return {
+        'edge_id': edge_identity(source_id=source_record.id, source_incarnation_id=str(source_record.incarnation_id),
+                                 target=bound, source_quote=source_quote, target_quote=target_quote),
+        'target_id': bound.id,
+        'target_binding': dict(bound.binding),
+        'source_quote': source_quote,
+        'source_span': source_span,
+        'target_quote': target_quote,
+        'target_span': target_span,
+        'at': format_time(now),
+    }
 
 
 def rebind_citation_entry(entry: dict[str, Any], *, source_record: Any) -> dict[str, Any]:
@@ -915,7 +855,6 @@ __all__ = [
     'DocumentTarget',
     'already_applied',
     'build_citation_entry',
-    'build_reason_citation_entry',
     'citation_deltas_from',
     'citations_match',
     'citations_revision_for',
@@ -928,7 +867,6 @@ __all__ = [
     'quote_span',
     'refuse_held_retired_targets',
     'refuse_retired_targets',
-    'reason_edge_identity',
     'record_binding',
     'record_citations',
     'reduce_citations',

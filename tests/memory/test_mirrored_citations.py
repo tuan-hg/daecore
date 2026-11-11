@@ -85,7 +85,7 @@ def test_a_citation_of_mirrored_memory_is_a_locator_into_its_note_file(tmp_path,
     }
     with closing(MemoryStore(cfg)) as store:
         row = store.database._connection().execute(
-            "SELECT document_id FROM canonical_citations WHERE owner_kind = 'record' AND owner_id = ?", (record.id,),
+            'SELECT document_id FROM canonical_citations WHERE holder_id = ?', (record.id,),
         ).fetchone()
         assert row[0] == document_id(scope, 'MEMORY.md')
 
@@ -152,18 +152,17 @@ def test_a_quote_holding_the_title_line_recall_shows_is_refused_with_its_reason(
 
 def test_a_rebuilt_reference_index_holds_exactly_the_rows_its_writers_recorded(tmp_path, monkeypatch):
     """Cleanup and document lookup indexes rebuild the same distinct projections
-    of body and correction citations from their canonical payloads."""
+    of body citations from their canonical payloads."""
     _home, cfg, _note = _import(tmp_path, monkeypatch)
     with closing(MemoryStore(cfg)) as store:
         mirror = _mirror_holding(store, BETA)
         cited = CitationInput(mirror.id, target_quote=BETA)
         store.remember('beta is documented', citations=(cited,))
+        store.remember('beta is documented twice', citations=(cited,))
         stale = store.remember('beta was never documented').record
         supersede_record(
             store, stale.id, CorrectionRequest(
-                reason='corrected against the note',
-                reason_citations=(CitationInput(mirror.id, source_quote='corrected'),),
-                expected_revisions=reviewed_revisions(store, stale.id),
+                reason='corrected against the note', expected_revisions=reviewed_revisions(store, stale.id),
             ),
         )
         citations_sql = 'SELECT * FROM canonical_citations ORDER BY edge_id'
@@ -171,7 +170,7 @@ def test_a_rebuilt_reference_index_holds_exactly_the_rows_its_writers_recorded(t
         assert len(citation_rows) == 2
     written = _reference_rows(cfg)
     assert not any(row[3].startswith('doc_') for row in written)
-    assert {row[2] for row in written if row[3] == mirror.id} == {'body', 'correction'}
+    assert {row[2] for row in written if row[3] == mirror.id} == {'body'}
 
     with closing(MemoryStore(cfg)) as store:
         conn = store.database._connection()

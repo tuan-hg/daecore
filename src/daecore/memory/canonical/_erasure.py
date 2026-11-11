@@ -191,7 +191,7 @@ def scrub_references(
             )
             if not keep_citations:
                 conn.execute(
-                    "DELETE FROM canonical_citations WHERE owner_kind='record' AND owner_id=? "
+                    'DELETE FROM canonical_citations WHERE holder_id=? '
                     'AND target_id IN (SELECT value FROM json_each(?))',
                     (survivor_id, json.dumps(sorted(erased))),
                 )

@@ -83,9 +83,6 @@ def inspect(
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
     ))] = False,
-    history: Annotated[bool, Field(description=(
-        'With links only: include historical correction-reason citations. Keep unchanged when continuing.'
-    ))] = False,
     workspaces: Annotated[Workspaces, Field(description=(
         'With links only: whose documents count, `current` (default: the request\'s own workspace, '
         'which the reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a '
@@ -121,9 +118,9 @@ def inspect(
     none for a `doc_` or with links=true. `cursor` (default none): the
     previous reply's cursor (`links.cursor` with links=true), with `id` and
     `include` unchanged. `links` (default false): list connections instead of
-    evidence, up to 32 per page with each citation's status. `history`
-    (default false): with links only, include historical correction-reason citations. Retired roots and targets are ordinary items. `workspaces` (default `current`): with links only: `current`,
-    `all` or workspace names.
+    evidence, up to 32 per page with each citation's status; retired roots
+    and targets are ordinary items. `workspaces` (default `current`): with
+    links only: `current`, `all` or workspace names.
 
     Reading the reply: a retained memory returns its whole body even when
     retired, with origin, dates, citations, active notes and, for
@@ -193,10 +190,8 @@ def inspect(
     if links:
         if include:
             return refused('include does not apply with links: true', 'leave include empty for the link view')
-        return _inspect_links(id, cursor=cursor, workspaces=workspaces, history=history, ctx=ctx, started=t0,
+        return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0,
                               memory_revision=memory_revision)
-    if history:
-        return refused('history applies only with links: true', 'use links=true to inspect historical connections')
     failure = None
     retryable = False
     extras = None
@@ -279,7 +274,7 @@ def inspect(
     return result
 
 
-def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memory_revision):
+def _inspect_links(reference, *, cursor, workspaces, ctx, started, memory_revision):
     """One page of the links around one item, or the refusal naming why not."""
     from daecore.evidence_identity import (
         AmbiguousEvidenceReference,
@@ -314,7 +309,7 @@ def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memo
                 raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly',
                                     retryable=True)
             page = inspect_links(str(reference), cursor=cursor, searcher=searcher,
-                                 store=get_context().memory_store(prepare=False), access=access, history=history)
+                                 store=get_context().memory_store(prepare=False), access=access)
             require_observed_revision(page['of'].get('memory_revision'), memory_revision)
         except MemoryRevisionError as exc:
             failure = ('refused', exc.code, str(exc), 'read the bare memory id again before deciding')

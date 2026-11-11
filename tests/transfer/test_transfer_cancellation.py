@@ -75,7 +75,7 @@ def test_destination_cancellations_restore_old_targets_and_remove_only_canceled_
                 if event.metadata.get('correction_id') in exclusions.cancellations
                 and event.event_type in {MemoryEventType.SUPERSEDED, MemoryEventType.CANCELED_CORRECTION}]
     assert canceled and all(event.event_type is MemoryEventType.CANCELED_CORRECTION for event in canceled)
-    assert all(event.reason is None and 'reason_citations' not in event.metadata for event in canceled)
+    assert all(event.reason is None for event in canceled)
     assert outcome.erasure_withheld == len(removed)
     with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(), read_only=True) as authority:
         assert authority.pending_cancellations() == ()

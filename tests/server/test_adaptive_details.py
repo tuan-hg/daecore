@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.server import packets
 from daecore.server.rendering import ReplyView
 from tests._helpers.evidence_ids import shown
@@ -149,37 +148,3 @@ def test_browse_completes_selected_short_bodies_without_duplicate_full_text(serv
     assert 'shortened' not in item and 'full_text' not in reply
     assert 'full_text' not in reply.get('more', [])
     assert 'details' not in item
-
-
-@pytest.mark.usefixtures('canonical_store_authority')
-def test_reason_citations_keep_their_event_owner_and_known_problem_when_references_are_omitted(served):
-    from daecore.memory.correction import revert_correction, supersede_record
-    from daecore.memory.records.citations import CitationInput
-    from tests._helpers.memory_revisions import reviewed_revisions
-    from tests._helpers.replies import serialized
-
-    tools, _base, store = served
-    evidence, prior, winner = [store.remember(text).record for text in (
-        'The measured evidence contains detailed source wording.', 'An earlier installer choice.', 'A later installer choice.')]
-    operation = supersede_record(store, prior.id, CorrectionRequest(
-        reason='Measured requirement.', reason_citations=(CitationInput(evidence.id),),
-        expected_revisions=reviewed_revisions(store, prior.id, winner=winner),
-    ), replacement=Replacement(winner))
-    supersede_record(store, evidence.id, CorrectionRequest(
-        reason='The evidence no longer applies.',
-        expected_revisions=reviewed_revisions(store, evidence.id),
-    ))
-    result = tools['inspect'](id=winner.id)
-    packet, view = serialized(result)
-    baseline, adaptive = _read(packet, view, automatic=False), rendered(result)
-    minimal, expanded = baseline['correction']['events'][0], adaptive['correction']['events'][0]
-    assert minimal['reason_citations_total'] == 1 and 'reason_citations' not in minimal
-    assert minimal['reason_evidence'] == {'tool': 'inspect', 'id': shown(prior.id), 'include': ['events']}
-    assert minimal['reason_support'] == expanded['reason_support'] == {
-        'status': 'gone', 'target_id': shown(evidence.id), 'more': False}
-    assert expanded['reason_citations'] == [{'target_id': shown(evidence.id), 'status': 'gone'}]
-    assert evidence.content not in result.content[0].text and 'target_binding' not in result.content[0].text
-    revert_correction(store, operation['correction_id'])
-    canceled = tools['inspect'](id=winner.id)
-    assert 'correction' not in rendered(canceled)
-    assert 'Measured requirement.' not in canceled.content[0].text

@@ -716,8 +716,6 @@ matches an existing memory, that memory's reviewed revision. `citations`
 resolve, as they were made, up to 32; `[]` carries none; a list adds
 those, shaped as in `remember`. A reused memory keeps its own
 citations: remove unwanted ones with `update_citations`.
-`reason_citations` (default none): evidence for the reason, whose
-`source_quote` occurs once in the reason.
 
 Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
 `correction_id` (what `revert_correction` takes), the `retired` targets
@@ -804,29 +802,6 @@ text, or retire instead.
         "merge"
       ],
       "type": "string"
-    },
-    "reason_citations": {
-      "default": [],
-      "description": "Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must occur once in the reason. Kept on the correction, never on the new body.",
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "source_quote": {
-            "type": "string"
-          },
-          "target_id": {
-            "type": "string"
-          },
-          "target_quote": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "target_id"
-        ],
-        "type": "object"
-      },
-      "type": "array"
     },
     "replacement_revision": {
       "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Omit it for a new replacement or a retirement.",
@@ -1678,9 +1653,9 @@ bodies, provenance and names; for a passage: context, hashes and occurrence;
 none for a `doc_` or with links=true. `cursor` (default none): the
 previous reply's cursor (`links.cursor` with links=true), with `id` and
 `include` unchanged. `links` (default false): list connections instead of
-evidence, up to 32 per page with each citation's status. `history`
-(default false): with links only, include historical correction-reason citations. Retired roots and targets are ordinary items. `workspaces` (default `current`): with links only: `current`,
-`all` or workspace names.
+evidence, up to 32 per page with each citation's status; retired roots
+and targets are ordinary items. `workspaces` (default `current`): with
+links only: `current`, `all` or workspace names.
 
 Reading the reply: a retained memory returns its whole body even when
 retired, with origin, dates, citations, active notes and, for
@@ -1728,11 +1703,6 @@ lifecycle credit.
     "cursor": {
       "description": "The preceding reply's cursor; with links: true, links.cursor. Keep id and include unchanged. Omit to start. Events, lineage, bodies and names share one cursor; finished sections do not restart.",
       "type": "string"
-    },
-    "history": {
-      "default": false,
-      "description": "With links only: include historical correction-reason citations. Keep unchanged when continuing.",
-      "type": "boolean"
     },
     "id": {
       "description": "An id a read tool returned: `mem_`, `imp_`, `corp_` or a `doc_` file or heading. The short form shown works, as does any unique prefix of at least 8 characters after the underscore.",

@@ -214,20 +214,17 @@ def test_inspect_shows_the_citation_times_retained_events_keep_in_the_request_ca
         source_record=make_record('The memory.'), target=CitationTarget(support.id, support.content, {
             'incarnation_id': support.incarnation_id, 'content_revision': support.correction_revision_identity,
         }), source_quote=None, target_quote='Earlier', now=datetime(2025, 12, 31, 17, tzinfo=UTC))
-    # A citation since removed and a correction reason's keep their whole entries.
+    # A citation since removed keeps its whole entry.
     packet['inspection']['events']['rows'] += [
         {'event_id': evt_ref('cited'), 'event_type': 'citations_changed', 'created_at': current['at'],
          'metadata': {'added': [current, removed]}},
-        {'event_id': evt_ref('corrected'), 'event_type': 'superseded', 'created_at': current['at'],
-         'metadata': {'reason_citations': [removed]}},
     ]
     view = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras(),
                            calendar=LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5)))))
-    cited, corrected = view['events']['rows'][1:]
+    (cited,) = view['events']['rows'][1:]
     # The current citation is named by its id, as the memory shows it in full.
     noon = '2025-12-31T12:00:00-05:00'
     assert cited['metadata']['added'] == [{'edge_id': current['edge_id']}, {**removed, 'at': noon}]
-    assert corrected['metadata']['reason_citations'][0]['at'] == noon
 
 
 @pytest.mark.parametrize('kind', ['superseded', 'canceled_correction'])

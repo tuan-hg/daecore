@@ -213,11 +213,10 @@ def citation_support(observation, view, record_for, admit) -> CitationSupport | 
 
 def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
                      flagged: list[FlaggedMemory] | None = None, observe=None) -> CitationBacklog:
-    """Current visible bodies and standing reasons, under held snapshots.
+    """The citations current visible bodies make, under held snapshots.
 
-    ``flagged`` receives actionable body citations once per memory, with the
-    worst condition and its repair. Reason evidence is counted but cannot be
-    changed by ``update_citations``. ``observe`` reads a memory and its edit
+    ``flagged`` receives actionable citations once per memory, with the
+    worst condition and its repair. ``observe`` reads a memory and its edit
     token in the same snapshot; a withheld memory is counted but not flagged.
     """
     from daecore.memory.canonical.citation_index import read_assertions
@@ -248,14 +247,14 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
                     str(entry['target_id']) for _reference, _owner, entry in batch
                     if str(entry['target_id']).startswith(('mem_', 'imp_'))
                 ])
-                for reference, owner, entry in batch:
+                for reference, _owner, entry in batch:
                     state = citation_state(entry, view, record_for, lambda _record: True)
                     if state == 'unavailable':
                         continue
                     counts[state] += 1
                     counts['checked'] += int(state != 'pending')
                     counts['needs_rechecking'] += int(state in SUPPORT_PRIORITY)
-                    if owner == 'body' and state in SUPPORT_PRIORITY:
+                    if state in SUPPORT_PRIORITY:
                         body_problems.setdefault(reference, []).append((state, entry))
         if flagged is not None:
             for reference, found in body_problems.items():

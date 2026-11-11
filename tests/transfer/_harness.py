@@ -826,9 +826,7 @@ class TransferHomes:
             finally:
                 store.close()
 
-    def supersede_on_source(
-        self, record_id: str, replacement: str, *, reason_citations: tuple[Any, ...] = (),
-    ) -> str:
+    def supersede_on_source(self, record_id: str, replacement: str) -> str:
         """Correct one owned record on the source; returns the winner's identity."""
         from daecore.config import load_config
         from daecore.memory.correction import supersede_record
@@ -843,7 +841,6 @@ class TransferHomes:
                         store, record_id,
                         CorrectionRequest(
                             reason='corrected on the source', author=MemoryAuthor(client='test-runtime'),
-                            reason_citations=reason_citations,
                             expected_revisions=reviewed_revisions(store, record_id, winner=winner, winner_created=True),
                         ), replacement=Replacement(winner, created=True, activate=True),
                     )

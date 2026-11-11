@@ -348,7 +348,6 @@ def test_responses_name_references_by_short_forms_that_stay_unambiguous():
 
 
 def test_correction_citation_packets(harness):
-    from daecore.memory.records.contracts import MemoryEventType
 
     store = serving_context().memory_store()
     evidence = _checked(harness['remember'], harness['remember'](
@@ -365,7 +364,7 @@ def test_correction_citation_packets(harness):
     population = len(store.list_records(include_inactive=True))
     refused = _checked(harness['correct_memory'], harness['correct_memory'](
         model='claude-test', operation='replace', correction_reason='measured',
-        new_content='the pool size is ten', reason_citations=[{'target_id': mem_ref('phantom')}],
+        new_content='the pool size is ten', citations=[{'target_id': mem_ref('phantom')}],
         **correction_arguments(wrong['id'], 'the pool size is ten'),
     ), tool='correct_memory')
     assert refused['outcome'] == 'refused' and refused['code'] == 'citation_target_unavailable'
@@ -376,17 +375,11 @@ def test_correction_citation_packets(harness):
         model='claude-test', operation='replace', correction_reason='measured ten under load',
         new_content='the pool size is ten',
         citations=[{'target_id': evidence['id'], 'target_quote': 'ten under load'}],
-        reason_citations=[{'target_id': evidence['id'], 'source_quote': 'measured'}],
         **correction_arguments(wrong['id'], 'the pool size is ten'),
     ), tool='correct_memory')
     assert replaced['outcome'] == 'replaced'
     winner = store.get(stored(store, replaced['id']))
     assert winner.is_current and [c['target_id'] for c in winner.citations] == [stored(store, evidence['id'])]
-    superseded = next(
-        e for e in store.list_events()
-        if e.event_type is MemoryEventType.SUPERSEDED
-        and e.metadata['correction_id'] == stored(store, replaced['correction_id']))
-    assert [c['target_id'] for c in superseded.metadata['reason_citations']] == [stored(store, evidence['id'])]
 
     # A replacement that collapses onto an existing memory is cited only inside the
     # correction; reverting takes back exactly that and leaves the memory current.

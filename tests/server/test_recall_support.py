@@ -256,7 +256,7 @@ def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(serv
     assert len(summary['items']) == 5 and summary['more'] is True
     assert len({row['memory_id'] for row in summary['items']}) == 5
     assert {row['memory_id'] for row in summary['items']} <= {shown(source) for source in sources}
-    inspected = shown_packet(tools['inspect'](id=target, links=True, history=True, workspaces='all'))
+    inspected = shown_packet(tools['inspect'](id=target, links=True, workspaces='all'))
     assert inspected['ok'], inspected
     incoming = {row['item'] for row in inspected['inspection']['links']['items']
                 if row['kind'] == 'mentions' and row['direction'] == 'in'}

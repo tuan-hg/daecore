@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from daecore.memory.canonical import _rows
-from daecore.memory.canonical.citation_index import write_event_citations, write_record_citations
+from daecore.memory.canonical.citation_index import write_record_citations
 from daecore.memory.canonical.errors import MemoryStoreIntegrityError, MemoryStoreWriteError
 from daecore.memory.canonical.reference_cleanup import indexed_reference_rows
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
@@ -14,8 +14,10 @@ from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
-DURABLE_REFERENCE_INDEX_REVISION = 8
-"""Semantic revision of the reconstructible durable-reference projection."""
+DURABLE_REFERENCE_INDEX_REVISION = 9
+"""Semantic revision of the reconstructible durable-reference projection.
+
+Revision 9: a correction's reason cites nothing, so no row is a reason's."""
 _REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
 
 
@@ -44,7 +46,8 @@ def reference_index_revision(conn: Any) -> int:
 
 
 def _reindex(conn: Any, rows: Iterable[Any], *, owner_kind: str, owner_column: str, event: bool,
-             decode: Callable, write: Callable) -> None:
+             decode: Callable, write: Callable | None = None) -> None:
+    """Index each payload's references, and with ``write`` its citations."""
     for row in rows:
         references = set()
         try:
@@ -52,7 +55,8 @@ def _reindex(conn: Any, rows: Iterable[Any], *, owner_kind: str, owner_column: s
             if isinstance(payload, dict):
                 references = indexed_reference_rows(payload, event=event)
                 decode(payload)
-                write(conn, payload)
+                if write is not None:
+                    write(conn, payload)
         except (KeyError, TypeError, ValueError, RecursionError):
             # Malformed citations cannot be navigated, but erasure must
             # retain any structural references already extracted.
@@ -81,7 +85,7 @@ def rebuild_reference_index(conn: Any) -> bool:
     _reindex(conn, conn.execute('SELECT id, payload FROM records ORDER BY id'), owner_kind='record', owner_column='id',
              event=False, decode=MemoryRecord.from_dict, write=write_record_citations)
     _reindex(conn, conn.execute('SELECT event_id, payload FROM events ORDER BY rowid'), owner_kind='event',
-             owner_column='event_id', event=True, decode=MemoryEvent.from_dict, write=write_event_citations)
+             owner_column='event_id', event=True, decode=MemoryEvent.from_dict)
     conn.execute(
         'INSERT INTO runtime_state(key, value) VALUES (?, ?) '
         'ON CONFLICT(key) DO UPDATE SET value=excluded.value',

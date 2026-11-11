@@ -49,12 +49,10 @@ class OwnedCopy:
 
 
 def _mint(owner, target, entry):
-    from daecore.memory.records.citations import edge_identity, reason_edge_identity
+    from daecore.memory.records.citations import edge_identity
 
-    quotes = {'target': target, 'source_quote': entry.get('source_quote'), 'target_quote': entry.get('target_quote')}
-    if owner[0] == 'body':
-        return edge_identity(source_id=owner[1], source_incarnation_id=owner[2], **quotes)
-    return reason_edge_identity(correction_id=owner[1], **quotes)
+    return edge_identity(source_id=owner[0], source_incarnation_id=owner[1], target=target,
+                         source_quote=entry.get('source_quote'), target_quote=entry.get('target_quote'))
 
 
 class CitationConversion:
@@ -99,7 +97,7 @@ class CitationConversion:
                                (owner, entry['edge_id'], version, _json(entry)))
 
     def observe_record(self, payload: dict[str, Any]) -> None:
-        self._observe(('body', str(payload.get('id')), str(payload.get('incarnation_id'))), payload.get('citations'))
+        self._observe((str(payload.get('id')), str(payload.get('incarnation_id'))), payload.get('citations'))
 
     def observe_event(self, payload: dict[str, Any], *, incarnations: Mapping[str, str]) -> None:
         kind, metadata = payload.get('event_type'), payload.get('metadata')
@@ -108,9 +106,7 @@ class CitationConversion:
         if kind == 'citations_changed':
             record_id = str(payload.get('record_id'))
             if record_id in incarnations:
-                self._observe(('body', record_id, incarnations[record_id]), metadata.get('added'))
-        elif kind == 'superseded':
-            self._observe(('correction', str(metadata.get('correction_id'))), metadata.get('reason_citations'))
+                self._observe((record_id, incarnations[record_id]), metadata.get('added'))
 
     @staticmethod
     def _candidate(entry, target) -> tuple[OwnedCopy, list[int] | None] | None:
@@ -179,7 +175,7 @@ class CitationConversion:
                     entry = json.loads(raw)
                     copy, file_id = target(entry.get('target_id'))
                     found = self._candidate(entry, (copy, file(file_id) if file_id is not None else None))
-                    if found is None or (owner[0] == 'body' and found[0].target_id == owner[1]):
+                    if found is None or found[0].target_id == owner[0]:
                         valid = False
                         break
                     if first is None:
@@ -233,22 +229,18 @@ class CitationConversion:
 
     def event(self, payload: dict[str, Any]) -> dict[str, Any]:
         kind, metadata = payload.get('event_type'), payload.get('metadata')
-        fields = {'citations_changed': 'added', 'superseded': 'reason_citations'}
-        field = fields.get(kind)
-        if field is None or not isinstance(metadata, dict):
+        if kind != 'citations_changed' or not isinstance(metadata, dict):
             return payload
-        entries = metadata.get(field)
+        entries = metadata.get('added')
         edges = [entry['edge_id'] for entry in entries if isinstance(entry, dict) and 'edge_id' in entry] \
             if isinstance(entries, list) else []
-        if kind == 'citations_changed':
-            edges += [*(metadata.get('removed') or ()), *(metadata.get('reasserted') or ())]
+        edges += [*(metadata.get('removed') or ()), *(metadata.get('reasserted') or ())]
         decisions = self._decisions(edges)
         if not decisions:
             return payload
-        metadata = {**metadata, field: self._entries(entries, decisions)}
-        if kind == 'citations_changed':
-            for key in ('removed', 'reasserted'):
-                metadata[key] = [decisions.get(edge, {}).get('edge_id', edge) for edge in metadata.get(key) or ()]
+        metadata = {**metadata, 'added': self._entries(entries, decisions)}
+        for key in ('removed', 'reasserted'):
+            metadata[key] = [decisions.get(edge, {}).get('edge_id', edge) for edge in metadata.get(key) or ()]
         return {**payload, 'metadata': metadata}
 
     def discard(self) -> None:

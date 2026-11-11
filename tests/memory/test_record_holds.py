@@ -320,7 +320,7 @@ def test_a_released_hold_restores_the_rows_derived_from_its_record(tmp_path) -> 
         with store._locked():
             _hold_from_a_prior_runtime(conn, record.id)
             conn.execute('DELETE FROM record_queries WHERE id=?', (record.id,))
-            conn.execute("DELETE FROM canonical_citations WHERE owner_kind='record' AND owner_id=?", (record.id,))
+            conn.execute("DELETE FROM canonical_citations WHERE holder_id=?", (record.id,))
             conn.commit()
         store.close()
         reopened = MemoryStore(store_config(tmp_path))
@@ -328,7 +328,7 @@ def test_a_released_hold_restores_the_rows_derived_from_its_record(tmp_path) -> 
             conn = reopened.database._connection()
             assert conn.execute('SELECT COUNT(*) FROM record_queries WHERE id=?', (record.id,)).fetchone()[0] == 1
             assert [row[0] for row in conn.execute(
-                "SELECT target_id FROM canonical_citations WHERE owner_kind='record' AND owner_id=?", (record.id,),
+                "SELECT target_id FROM canonical_citations WHERE holder_id=?", (record.id,),
             )] == [target.id]
         finally:
             reopened.close()

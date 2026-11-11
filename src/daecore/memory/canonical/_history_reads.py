@@ -233,32 +233,5 @@ class HistoryReads:
         """Events whose SUBJECT is ``record_id`` — fully index-served."""
         return self.subject_events_for_records([record_id])[record_id]
 
-    def incoming_citation_candidates(self, target_id: str, *, document, moved, after, limit, consent, history):
-        from daecore.memory.canonical.citation_index import incoming_candidates
-        from daecore.memory.policy import canonical_selection_sql
-
-        return incoming_candidates(
-            self._connection(), target_id, document=document, moved=moved, after=after, limit=limit,
-            selection=canonical_selection_sql(consent, current=not history),
-        )
-
-    def reason_citation_candidates(self, holder_id: str, *, after, limit, consent, history):
-        from daecore.memory.canonical.citation_index import reason_candidates
-        from daecore.memory.policy import canonical_selection_sql
-
-        return reason_candidates(self._connection(), holder_id, after=after, limit=limit,
-                                 selection=canonical_selection_sql(consent, current=not history))
-
-    def get_event(self, event_id: str) -> MemoryEvent | None:
-        """Read one indexed citation owner, never its subject's entire history."""
-        row = self._connection().execute('SELECT payload FROM events WHERE event_id=?', (event_id,)).fetchone()
-        if row is None:
-            return None
-        try:
-            return MemoryEvent.from_dict(json.loads(row['payload']))
-        except (KeyError, TypeError, ValueError, RecursionError) as exc:
-            raise MemoryStoreIntegrityError(f'citation event {event_id!r} is unreadable') from exc
-
-
 
 __all__ = ['HistoryReads']

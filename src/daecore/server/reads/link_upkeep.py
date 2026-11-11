@@ -64,7 +64,7 @@ def current_referrers(targets, conn, snapshot, access):
                 if relation == 'cites':
                     rows, resume, examined = incoming_citations(
                         snapshot, conn, target, visible_scopes=access.scopes, consent=access.consent,
-                        history=False, after=after, limit=SUMMARY_ITEMS + 1, examine=budget,
+                        after=after, limit=SUMMARY_ITEMS + 1, examine=budget,
                     )
                     candidates = ({'memory_id': row.memory_id, 'target_id': target, 'kind': relation,
                                    'owner': row.owner, 'edge_id': row.entry['edge_id']}
@@ -99,7 +99,7 @@ def current_referrers(targets, conn, snapshot, access):
         if more:
             break
     return {'items': found[:SUMMARY_ITEMS], 'more': more, 'pending': pending,
-            'hint': 'inspect each retired id with links=true and history=true; mentions are not citations.'}
+            'hint': 'inspect each retired id with links=true; mentions are not citations.'}
 
 
 @read_budget()

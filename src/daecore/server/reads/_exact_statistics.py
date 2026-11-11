@@ -332,7 +332,7 @@ def _link_report(snapshot, conn, selection, facts: list[dict[str, Any]], *,
             deadline=deadline, clock=clock,
         ),
         'population': len(memories) + len(files),
-        'unit': ('citations the memories of the population make in their bodies and standing reasons, by status: '
+        'unit': ('citations the memories of the population make in their bodies, by status: '
                  'for a current memory as the index last judged it for this reader (pending: not judged yet; '
                  'moved: judged where the cited file probably moved), for a retired one as judged when read; '
                  'written links in the bodies and notes of those memories, current or retired, and in the '

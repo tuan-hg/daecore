@@ -429,11 +429,11 @@ class MemoryEvent:
 
             validate_citations_event_metadata(self.metadata, record_id=self.record_id)
         elif self.event_type is MemoryEventType.SUPERSEDED:
-            from daecore.memory.records.citations import validate_citation_entries
             from daecore.memory.records.correction_occurrences import validate_occurrence_event
 
+            # A correction's reason is prose; a store that kept reason citations is converted before it opens.
             if 'reason_citations' in self.metadata:
-                validate_citation_entries(self.metadata['reason_citations'], record_id=None)
+                raise ValueError('a correction reason carries no citations')
             validate_occurrence_event(self.metadata, subject=self.record_id, event_id=self.event_id)
         elif self.event_type is MemoryEventType.READOPTED:
             from daecore.memory.records.correction_occurrences import validate_adoption_event

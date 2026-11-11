@@ -926,9 +926,9 @@ def test_each_write_gets_a_corpus_resolver_built_for_it():
         built.append(citations)
         return object()
 
-    request = CorrectionRequest(reason='r', expected_revisions={}, citations=('body',), reason_citations=('reason',),
+    request = CorrectionRequest(reason='r', expected_revisions={}, citations=('body',),
                                 corpus_resolver_for=resolver_for)
 
     assert request.corpus_resolver() is not request.corpus_resolver()
-    assert built == [('body', 'reason'), ('body', 'reason')]
+    assert built == [('body',), ('body',)]
     assert CorrectionRequest(reason='r', expected_revisions={}).corpus_resolver() is None

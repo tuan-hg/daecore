@@ -1,9 +1,9 @@
-"""Bounded citation reads over canonical body and correction evidence.
+"""Bounded citation reads over the citations memory bodies make.
 
 The canonical lookup selects individual entries by target or original file
 fingerprint. Forward readings still decide where they land. A page examines
-at most its citation budget, independent of citations per memory or the size
-of correction history; hidden and reverted owners are filtered before paging.
+at most its citation budget, independent of citations per memory; hidden and
+retired holders are filtered before paging.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ Resume = tuple[str, str]
 
 @dataclass(frozen=True, slots=True)
 class IncomingCitation:
-    """A citation made by a body or a standing correction reason."""
+    """A citation a memory's body makes."""
 
     memory_id: str
     owner: str
@@ -41,53 +41,20 @@ class IncomingCitation:
         return self.memory_id, str(self.entry['edge_id'])
 
 
-def _entries(store, candidates, consent, history):
-    """Read only selected canonical owners, once per owner in this page."""
+def _entries(store, candidates, consent):
+    """Read only the selected holders' bodies, once per holder in this page."""
     records, entries = {}, {}
-
-    def record(record_id):
-        if record_id not in records:
-            records[record_id] = store.get(record_id)
-        return records[record_id]
-
     for candidate in candidates:
-        holder = record(candidate.holder_id)
-        if holder is None or not record_is_consented(holder, consent) or not (
-            holder.is_current or (history and holder.pending_winner_for is None)
-        ):
+        holder_id = candidate.holder_id
+        if holder_id not in records:
+            records[holder_id] = store.get(holder_id)
+        holder = records[holder_id]
+        if holder is None or not holder.is_current or not record_is_consented(holder, consent):
             yield candidate, None
             continue
-        owner_key = candidate.owner_kind, candidate.owner_id
-        if owner_key not in entries:
-            if candidate.owner_kind == 'record':
-                entries[owner_key] = {str(entry['edge_id']): (owner, entry)
-                                      for owner, entry in record_citations(holder)}
-            else:
-                event = store.database.get_event(candidate.owner_id)
-                subject = record(candidate.subject_id)
-                stands = event is not None and subject is not None and (
-                    event.record_id == candidate.subject_id
-                    and subject.closed_by == event.metadata.get('correction_id')
-                    and (event.metadata.get('winner_id') or event.record_id) == holder.id
-                )
-                entries[owner_key] = {str(entry['edge_id']): ('correction', entry)
-                                      for entry in event.metadata.get('reason_citations') or ()} if stands else {}
-        cited = entries[owner_key].get(candidate.edge_id)
-        yield candidate, cited if cited is not None and cited[0] == candidate.owner else None
-
-
-def reason_citation_page(store, holder_id: str, *, consent: dict, history: bool,
-                         after: str | None, examine: int):
-    """One page of current correction evidence, without loading whole histories."""
-    if examine < 1:
-        raise ValueError('a reason page must examine at least one citation')
-    candidates = store.database.reason_citation_candidates(
-        holder_id, after=after, limit=examine + 1, consent=consent, history=history,
-    )
-    found = tuple(IncomingCitation(candidate.holder_id, *entry)
-                  for candidate, entry in _entries(store, candidates[:examine], consent, history) if entry is not None)
-    count = min(examine, len(candidates))
-    return found, candidates[count - 1].edge_id if len(candidates) > count else None, count
+        if holder_id not in entries:
+            entries[holder_id] = {str(entry['edge_id']): (owner, entry) for owner, entry in record_citations(holder)}
+        yield candidate, entries[holder_id].get(candidate.edge_id)
 
 
 def incoming_citations(
@@ -97,7 +64,6 @@ def incoming_citations(
     *,
     visible_scopes: Collection[str],
     consent: Mapping[str, Any],
-    history: bool = False,
     after: Resume | None = None,
     limit: int,
     examine: int | None = None,
@@ -131,11 +97,11 @@ def incoming_citations(
         else:
             return (), None, 0
     candidates = store.database.incoming_citation_candidates(
-        target, document=document, moved=moved, after=after, limit=examine + 1, consent=dict(consent), history=history,
+        target, document=document, moved=moved, after=after, limit=examine + 1, consent=dict(consent),
     )
     found = []
     count = 0
-    for candidate, cited in _entries(store, candidates[:examine], dict(consent), history):
+    for candidate, cited in _entries(store, candidates[:examine], dict(consent)):
         count += 1
         if cited is None:
             continue
@@ -159,5 +125,4 @@ __all__ = [
     'cited_targets',
     'incoming_citations',
     'read_assertions',
-    'reason_citation_page',
 ]

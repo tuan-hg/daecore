@@ -18,7 +18,6 @@ from daecore.memory.records.citations import (
     CitationTarget,
     DocumentTarget,
     build_citation_entry,
-    build_reason_citation_entry,
     record_binding,
     refuse_retired_targets,
 )
@@ -184,25 +183,6 @@ def resolve_citation_entries(
     )
 
 
-def resolve_reason_citation_entries(
-    inputs: tuple[CitationInput, ...],
-    *,
-    correction_id: str,
-    reason: str,
-    store: Any,
-    corpus_resolver: Any | None,
-    now: Any,
-) -> list[dict[str, Any]]:
-    """Resolve every citation a correction reason makes, or refuse all."""
-    return _resolve_entries(
-        inputs,
-        lambda **quotes: build_reason_citation_entry(
-            correction_id=correction_id, reason=reason, now=now, **quotes,
-        ),
-        store=store, corpus_resolver=corpus_resolver,
-    )
-
-
 def cite_record(
     record: Any,
     citations: tuple[CitationInput, ...],
@@ -237,5 +217,4 @@ __all__ = [
     'cite_record',
     'resolve_citation_entries',
     'resolve_citation_target',
-    'resolve_reason_citation_entries',
 ]

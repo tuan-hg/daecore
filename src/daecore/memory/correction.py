@@ -20,10 +20,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from daecore.evidence_identity import EvidenceKind, mint
-from daecore.memory.citation_resolution import (
-    cite_record,
-    resolve_reason_citation_entries,
-)
+from daecore.memory.citation_resolution import cite_record
 from daecore.memory.correction_dates import _first_recorded_dates, first_recorded_at
 from daecore.memory.correction_dependencies import (
     canonical_dependencies,
@@ -550,7 +547,7 @@ class _CorrectionWrite:
 
         return assertion_events
 
-    def _events(self, change, assertion_events, citation_events, reason_entries, now):
+    def _events(self, change, assertion_events, citation_events, now):
         target_event_ids = {target.id: memory_event_id() for target in change.targets}
         head_id = target_event_ids[self.targets[0]]
         operation = {
@@ -588,18 +585,12 @@ class _CorrectionWrite:
                     'operation_head_target': self.targets[0],
                     **({'operation': operation} if target.id == self.targets[0] else {}),
                     'snapshot': change.snapshots[target.id],
-                    'reason_citations': reason_entries,
                     **self.request.author.attribution,
                 },
             ))
         return [*events, *assertion_events, *citation_events]
 
     def mutate(self, get_record, now):
-        reason_entries = resolve_reason_citation_entries(
-            self.request.reason_citations, correction_id=self.correction_id, reason=self.request.reason,
-            store=self.store, corpus_resolver=self.corpus_resolver, now=now,
-        )
-
         resolved, fresh_winner = self._participants(get_record)
         change = self._capture(resolved, fresh_winner)
         assertion_events = self._prepare_winner(change, now)
@@ -616,7 +607,7 @@ class _CorrectionWrite:
                 correction_id=self.correction_id, author=self.request.author, now=now,
                 retired=frozenset(self.targets),
             )
-        events = self._events(change, assertion_events, citation_events, reason_entries, now)
+        events = self._events(change, assertion_events, citation_events, now)
         result = {
             'correction_id': self.correction_id,
             **({'target_ids': list(self.targets)} if self.merge else {'target_id': self.targets[0]}),

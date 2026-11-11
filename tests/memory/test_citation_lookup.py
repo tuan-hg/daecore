@@ -13,14 +13,12 @@ from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.citation_lookup import incoming_citations as _incoming_citations
-from daecore.memory.citation_lookup import reason_citation_page
-from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.citations import (
     CitationInput,
     record_citations,
 )
-from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.build.memory import project_memory_records
 from daecore.storage.index import connections, model_policy
@@ -82,8 +80,7 @@ def _remember(store, content, *cited):
 
 
 def _memories(store):
-    """Body and correction-reason citations, and a retired memory's, whose
-    retirement gives its own reason; returns the memory it retired."""
+    """Body citations of current memories, and a retired memory's; returns the memory it retired."""
     _remember(
         store, 'Deploys rebuild the index first.',
         _cite('docs/deploy.md', 'Rebuild the index before every deploy.'), _cite('docs/rollback.md'),
@@ -95,26 +92,20 @@ def _memories(store):
         _cite('docs/deploy.md', 'Rebuild the index before every deploy.'),
         _cite('docs/deploy.md', 'Run the installer twice.'), _cite('docs/deploy.md'),
     )
-    noted = _remember(store, 'Failing checks page someone.', _cite('notes/ops.md', 'Page the owner of a failing check.'))
+    _remember(store, 'Failing checks page someone.', _cite('notes/ops.md', 'Page the owner of a failing check.'))
     winner = _remember(store, 'Rollback restores a generation.')
     _remember(store, 'The rollback memory says so.', CitationInput(winner.id))
     replaced = _remember(store, 'Rollback restores a snapshot.')
-    # One reason cites a file and a memory at once.
     supersede_record(
         store, replaced.id, CorrectionRequest(
             reason='The rollback notes say generation.',
-            reason_citations=(_cite('docs/rollback.md', 'Restore the last generation.'), CitationInput(noted.id)),
-            corpus_resolver_for=lambda _citations: _resolve,
             expected_revisions=reviewed_revisions(store, replaced.id, winner=winner),
         ), replacement=Replacement(winner),
     )
     retired = _remember(store, 'An old claim about deploys.', _cite('docs/deploy.md'))
     supersede_record(
         store, retired.id, CorrectionRequest(
-            reason='No longer true.',
-            reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
-            corpus_resolver_for=lambda _citations: _resolve,
-            expected_revisions=reviewed_revisions(store, retired.id),
+            reason='No longer true.', expected_revisions=reviewed_revisions(store, retired.id),
         ),
     )
     return retired
@@ -151,56 +142,26 @@ class _Embedder:
         return [np.full(DIMENSIONS, 0.25, dtype=np.float32) for _ in texts]
 
 
-def _supersessions(store, *, replaced=True):
-    """Correction events that named a replacement, or that retired only."""
-    return [
-        event for event in store.list_events()
-        if event.event_type is MemoryEventType.SUPERSEDED
-        and (event.metadata.get('winner_id') is not None) == replaced
-    ]
-
-
-def _reasons(store):
-    """The reason citations of every standing correction: a replacement's, or
-    a pure retirement's on the record it retired."""
-    attached = {}
-    for event in _supersessions(store) + _supersessions(store, replaced=False):
-        target, winner = store.get(event.record_id), event.metadata.get('winner_id')
-        if target.superseded_by == winner and not target.is_current:
-            for entry in event.metadata.get('reason_citations') or ():
-                attached.setdefault(winner or target.id, {})[entry['edge_id']] = entry
-    return {holder: list(entries.values()) for holder, entries in attached.items()}
-
-
-def _outgoing(store, conn, history=False):
-    """Every current memory's citations -- with history, every memory's --
-    grouped by the document their readings land on, and the reason citations
-    that land there only through a move."""
+def _outgoing(store, conn):
+    """Every current memory's citations, grouped by the document their readings land on."""
     view = IndexCitationView(conn, (WS,))
-    landed, moved_reasons = {}, set()
-    reasons = _reasons(store)
+    landed = {}
     for record in store.list_records(include_inactive=True):
-        if not (record.is_current or history):
+        if not record.is_current:
             continue
-        cited = [entry for _owner, entry in index_projection.document_citations(record)]
-        given = [entry for entry in reasons.get(record.id, ()) if 'scope' in entry['target_binding']]
-        for entry in [*cited, *given]:
+        for _owner, entry in index_projection.document_citations(record):
             reading = view.read(entry['target_binding'], quote=entry['target_quote'])
-            if reading.document_id is None:
-                continue
-            if reading.moved and entry not in cited:
-                moved_reasons.add((reading.document_id, record.id, entry['edge_id']))
-            landed.setdefault(reading.document_id, set()).add((record.id, entry['edge_id']))
-    return landed, moved_reasons
+            if reading.document_id is not None:
+                landed.setdefault(reading.document_id, set()).add((record.id, entry['edge_id']))
+    return landed
 
 
-def _incoming(store, conn, target, *, visible=(WS,), consent=None, history=False, limit=2):
+def _incoming(store, conn, target, *, visible=(WS,), consent=None, limit=2):
     """Every page of one document's or memory's incoming citations, ``limit`` at a time."""
     found, after = [], None
     for _page in range(256):
         page, after, _examined = incoming_citations(
-            store, conn, target, visible_scopes=visible, consent=consent or {}, history=history,
-            after=after, limit=limit,
+            store, conn, target, visible_scopes=visible, consent=consent or {}, after=after, limit=limit,
         )
         found.extend((citation.memory_id, citation.entry['edge_id']) for citation in page)
         if target.startswith('doc_'):
@@ -215,22 +176,21 @@ def _incoming(store, conn, target, *, visible=(WS,), consent=None, history=False
     return set(found)
 
 
-def _agrees(store, conn, corpus, history=False):
-    landed, moved_reasons = _outgoing(store, conn, history)
-    incoming = {_doc(path): _incoming(store, conn, _doc(path), history=history) for path in corpus}
+def _agrees(store, conn, corpus):
+    landed = _outgoing(store, conn)
+    incoming = {_doc(path): _incoming(store, conn, _doc(path)) for path in corpus}
     for doc, found in incoming.items():
         assert found == landed.get(doc, set()), doc
     assert set(landed) <= set(incoming)
-    return incoming, moved_reasons
+    return incoming
 
 
 def test_incoming_citations_are_the_outgoing_readings_that_land_there(tmp_path, store):
     _memories(store)
     with closing(_index(tmp_path / 'index.db', store, CORPUS)) as conn:
-        incoming, moved_reasons = _agrees(store, conn, CORPUS)
-    # Bodies and a correction's reason land; the retired memory's does not.
-    assert [len(incoming[_doc(path)]) for path in CORPUS] == [5, 2, 1]
-    assert not moved_reasons
+        incoming = _agrees(store, conn, CORPUS)
+    # Current bodies land; the retired memory's does not.
+    assert [len(incoming[_doc(path)]) for path in CORPUS] == [5, 1, 1]
 
 
 def test_moved_files_and_a_cold_rebuild_keep_both_directions_in_agreement(tmp_path, store):
@@ -246,56 +206,27 @@ def test_moved_files_and_a_cold_rebuild_keep_both_directions_in_agreement(tmp_pa
             delete_document(conn, WS, old)
             conn.commit()
             _write(conn, new, CORPUS[old])
-        live, moved_reasons = _agrees(store, conn, moved)
+        live = _agrees(store, conn, moved)
     assert live[_doc('docs/archive/deploy.md')] and live[_doc('docs/archive/rollback.md')]
-    # Correction reasons reach the moved file in both directions too.
-    assert [doc for doc, _memory, _edge in moved_reasons] == [_doc('docs/archive/rollback.md')]
     with closing(_index(tmp_path / 'cold.db', store, moved, rebuild=True)) as cold:
-        assert _agrees(store, cold, moved)[0] == live
+        assert _agrees(store, cold, moved) == live
 
 
-@pytest.mark.parametrize('moved', [False, True])
-def test_a_reverted_correction_s_reason_no_longer_supports_its_replacement(tmp_path, store, moved):
-    _memories(store)
-    (event,) = _supersessions(store)
-    rollback = _doc('docs/rollback.md')
-    with closing(_index(tmp_path / 'index.db', store, CORPUS)) as conn:
-        if moved:
-            delete_document(conn, WS, 'docs/rollback.md')
-            _write(conn, 'docs/moved.md', CORPUS['docs/rollback.md'])
-            rollback = _doc('docs/moved.md')
-        before = _incoming(store, conn, rollback)
-        revert_correction(store, event.metadata['correction_id'])
-        _agrees(store, conn, {
-            'docs/moved.md' if moved and path == 'docs/rollback.md' else path: text for path, text in CORPUS.items()
-        })
-        after = _incoming(store, conn, rollback)
-    (reason,) = [entry for entry in event.metadata['reason_citations'] if 'scope' in entry['target_binding']]
-    assert before - after == {(event.metadata['winner_id'], reason['edge_id'])}
-
-
-def test_moved_reason_is_found_without_a_projected_memory_and_still_requires_unique_resolution(tmp_path, store):
-    retired = _remember(store, 'A claim retired using the deploy file.')
-    supersede_record(
-        store, retired.id, CorrectionRequest(
-            reason='Wrong.', corpus_resolver_for=lambda _citations: _resolve,
-            reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
-            expected_revisions=reviewed_revisions(store, retired.id),
-        ),
-    )
+def test_a_moved_citation_is_found_without_a_projected_memory_and_still_requires_unique_resolution(tmp_path, store):
     moved = 'docs/moved.md'
     with closing(_index(tmp_path / 'index.db', store, {moved: DEPLOY})) as conn:
+        # Saved after the index was built, so nothing projected it there.
+        late = _remember(store, 'A claim citing the deploy file.', _cite('docs/deploy.md', 'Run the installer twice.'))
         assert conn.execute('SELECT COUNT(*) FROM citation_statuses').fetchone()[0] == 0
-        found = _incoming(store, conn, _doc(moved), history=True)
-        assert {memory for memory, _edge in found} == {retired.id}
-        assert _incoming(store, conn, _doc(moved), history=False) == set()
-        assert _incoming(store, conn, _doc(moved), history=True, visible=()) == set()
+        found = _incoming(store, conn, _doc(moved))
+        assert {memory for memory, _edge in found} == {late.id}
+        assert _incoming(store, conn, _doc(moved), visible=()) == set()
         _write(conn, 'docs/duplicate.md', DEPLOY)
-        assert _incoming(store, conn, _doc(moved), history=True) == set()
+        assert _incoming(store, conn, _doc(moved)) == set()
         delete_document(conn, WS, 'docs/duplicate.md')
         _write(conn, 'docs/deploy.md', DEPLOY)
-        assert _incoming(store, conn, _doc(moved), history=True) == set()
-        assert _incoming(store, conn, _doc('docs/deploy.md'), history=True) == found
+        assert _incoming(store, conn, _doc(moved)) == set()
+        assert _incoming(store, conn, _doc('docs/deploy.md')) == found
 
 
 def test_a_hidden_scope_contributes_nothing(tmp_path, store):
@@ -354,51 +285,6 @@ def test_many_citing_memories_page_in_order_where_named_and_where_moved(tmp_path
                 assert {memory for memory, _edge in _incoming(store, conn, _doc(path), limit=limit)} == expected
 
 
-def test_a_pure_retirement_s_reason_stays_with_the_record_it_retired(tmp_path, store):
-    retired = _memories(store)
-    (event,) = _supersessions(store, replaced=False)
-    with closing(_index(tmp_path / 'index.db', store, CORPUS)) as conn:
-        _agrees(store, conn, CORPUS, history=True)
-        found = _incoming(store, conn, _doc('docs/deploy.md'), history=True)
-    (reason,) = event.metadata['reason_citations']
-    (body,) = retired.citations
-    assert {edge for memory, edge in found if memory == retired.id} == {body['edge_id'], reason['edge_id']}
-
-
-def test_only_the_correction_that_stands_gives_its_reason(tmp_path, store):
-    record = _remember(store, 'A claim retired twice.')
-    first = supersede_record(
-        store, record.id, CorrectionRequest(
-            reason='Wrong.', corpus_resolver_for=lambda _citations: _resolve,
-            reason_citations=(_cite('docs/deploy.md', 'Rebuild the index before every deploy.'),),
-            expected_revisions=reviewed_revisions(store, record.id),
-        ),
-    )
-    first_reason = store.database.correction_events(first['correction_id'])[0].metadata['reason_citations'][0]['edge_id']
-    revert_correction(store, first['correction_id'])
-    second = supersede_record(
-        store, record.id, CorrectionRequest(
-            reason='Wrong again.', corpus_resolver_for=lambda _citations: _resolve,
-            reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
-            expected_revisions=reviewed_revisions(store, record.id),
-        ),
-    )
-    reasons = {
-        event.metadata['correction_id']: event.metadata['reason_citations'][0]['edge_id']
-        for event in _supersessions(store, replaced=False)
-    }
-    with closing(_index(tmp_path / 'index.db', store, CORPUS)) as conn:
-        page, after, examined = incoming_citations(
-            store, conn, _doc('docs/deploy.md'), visible_scopes=(WS,), consent={}, history=True,
-            limit=2, examine=2,
-        )
-    found = {(item.memory_id, item.entry['edge_id']) for item in page}
-    assert found == {(record.id, reasons[second['correction_id']])}
-    assert after is None and examined == 1, 'a reverted reason must not consume the page budget'
-    assert first['correction_id'] not in reasons
-    assert first_reason != reasons[second['correction_id']]
-
-
 def test_a_page_stops_after_examining_its_share_and_resumes_after_it(tmp_path, store):
     ids = sorted(
         _remember(store, f'Deploy note number {number}.', _cite('docs/deploy.md')).id for number in range(20)
@@ -418,36 +304,6 @@ def test_a_page_stops_after_examining_its_share_and_resumes_after_it(tmp_path, s
     assert [len(page) for page, _after in pages] == [8, 8, 4] == spent
     assert [after for _page, after in pages[:-1]] == [pages[0][0][-1].key, pages[1][0][-1].key]
     assert [citation.memory_id for page, _after in pages for citation in page] == ids
-
-
-def test_a_page_reads_the_reasons_of_the_memories_it_examines_only(tmp_path, store, monkeypatch):
-    for number in range(12):
-        retired = _remember(store, f'Old deploy claim {number}.')
-        supersede_record(
-            store, retired.id, CorrectionRequest(
-                reason='Wrong.', corpus_resolver_for=lambda _citations: _resolve,
-                reason_citations=(_cite('docs/deploy.md', 'Run the installer twice.'),),
-                expected_revisions=reviewed_revisions(store, retired.id),
-            ),
-        )
-    read = []
-    from daecore.memory.canonical.database import CanonicalDatabase
-
-    get_event = CanonicalDatabase.get_event
-
-    def counted(reader, event_id):
-        event = get_event(reader, event_id)
-        read.append(event.record_id)
-        return event
-
-    monkeypatch.setattr(CanonicalDatabase, 'get_event', counted)
-    with closing(_index(tmp_path / 'index.db', store, CORPUS)) as conn:
-        page, after, examined = incoming_citations(
-            store, conn, _doc('docs/deploy.md'), visible_scopes=(WS,), consent={}, history=True,
-            limit=100, examine=4,
-        )
-    assert len(page) == 4 == examined and after is not None
-    assert read == [citation.memory_id for citation in page]
 
 
 def test_incoming_examination_budget_bounds_citation_readings_not_just_memories(tmp_path, store, monkeypatch):
@@ -475,155 +331,38 @@ def test_incoming_examination_budget_bounds_citation_readings_not_just_memories(
 
 def test_incoming_citations_of_a_memory_are_the_citations_naming_it(tmp_path, store):
     _memories(store)
-    reasons = _reasons(store)
     named = {}
     for record in store.list_records():
-        made = [entry for _owner, entry in record_citations(record)] + list(reasons.get(record.id, ()))
-        for entry in made:
+        for _owner, entry in record_citations(record):
             if not entry['target_id'].startswith('doc_'):
                 named.setdefault(entry['target_id'], set()).add((record.id, entry['edge_id']))
-    # A body citing a memory, and a reason that cites a file and a memory at once.
-    assert sorted(len(citing) for citing in named.values()) == [1, 1]
+    # A body citing a memory.
+    assert sorted(len(citing) for citing in named.values()) == [1]
     with closing(_index(tmp_path / 'index.db', store, CORPUS)) as conn:
         for target, citing in named.items():
             assert _incoming(store, conn, target) == citing
 
 
-def test_reason_citations_are_those_of_the_corrections_standing_for_a_memory(store):
-    _memories(store)
-    expected = _reasons(store)
-    assert len(expected) == 2
-    for record in store.list_records(include_inactive=True):
-        found, after = [], None
-        for _page in range(4):
-            page, after, examined = reason_citation_page(
-                store, record.id, consent={}, history=True, after=after, examine=1,
-            )
-            assert examined <= 1
-            found.extend(citation.entry['edge_id'] for citation in page)
-            if after is None:
-                break
-        else:
-            pytest.fail('reason pagination failed to finish')
-        assert sorted(found) == sorted(entry['edge_id'] for entry in expected.get(record.id, ())), record.id
-
-
-def test_reason_pages_read_only_selected_events_and_deduplicate_merge_evidence(store, monkeypatch):
-    from daecore.memory.canonical.database import CanonicalDatabase
-    from daecore.memory.correction import merge_records
-
-    winner = _remember(store, 'The corrected account of installation.')
-    targets = [_remember(store, f'Old account {number}.') for number in range(10)]
-    for target in targets[:8]:
-        supersede_record(store, target.id, CorrectionRequest(
-            reason='The guide corrects this.', reason_citations=(_cite('docs/deploy.md'),),
-            corpus_resolver_for=lambda _citations: _resolve,
-            expected_revisions=reviewed_revisions(store, target.id, winner=winner),
-        ), replacement=Replacement(winner),
-        )
-    merge_records(store, [target.id for target in targets[8:]], CorrectionRequest(
-        reason='The guide combines these.', reason_citations=(_cite('docs/deploy.md'),),
-        corpus_resolver_for=lambda _citations: _resolve,
-        expected_revisions=reviewed_revisions(store, [target.id for target in targets[8:]], winner=winner),
-    ), replacement=Replacement(winner),
-    )
-    expected = {entry['edge_id'] for event in _supersessions(store) for entry in event.metadata['reason_citations']}
-    assert len(expected) == 9
-    read, seen, after = [], [], None
-    get_event = CanonicalDatabase.get_event
-
-    def counted(database, event_id):
-        read.append(event_id)
-        return get_event(database, event_id)
-
-    monkeypatch.setattr(CanonicalDatabase, 'get_event', counted)
-    for _page in range(8):
-        read.clear()
-        with store.database.query_snapshot() as reader:
-            # The same canonical read boundary used by the paired graph snapshot.
-            from types import SimpleNamespace
-
-            page, after, examined = reason_citation_page(
-                SimpleNamespace(database=reader, get=reader.get_record), winner.id,
-                consent={}, history=False, after=after, examine=2,
-            )
-        assert len(read) == examined == len(page) <= 2
-        seen.extend(item.entry['edge_id'] for item in page)
-        if after is None:
-            break
-    else:
-        pytest.fail('reason pagination never finished')
-    assert seen == sorted(expected)
-
-
-def test_holds_hide_reason_evidence_before_paging_and_release_restores_the_lookup(tmp_path, store):
-    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
-    from daecore.memory.correction import merge_records
-
-    winner = _remember(store, 'Combined conclusion.')
-    targets = [_remember(store, f'Obsolete conclusion {number}.') for number in range(2)]
-    merge_records(store, [target.id for target in targets], CorrectionRequest(
-        reason='Combined from evidence.', reason_citations=(_cite('docs/deploy.md'),),
-        corpus_resolver_for=lambda _citations: _resolve,
-        expected_revisions=reviewed_revisions(store, [target.id for target in targets], winner=winner),
-    ), replacement=Replacement(winner),
-    )
-    conn = store.database._connection()
-
-    def reasons():
-        return reason_citation_page(store, winner.id, consent={}, history=False, after=None, examine=1)
-
-    first, _, examined = reasons()
-    assert len(first) == examined == 1
-    for index, target in enumerate(targets):
-        payload = conn.execute('SELECT payload FROM records WHERE id=?', (target.id,)).fetchone()[0]
-        create_hold(conn, record_id=target.id, raw_payload=payload,
-                    failure=PayloadFailure('payload_schema_invalid', target.schema_version),
-                    current_runtime_identity='older-validator')
-        conn.commit()
-        page, after, examined = reasons()
-        assert after is None
-        if index == 0:
-            assert page == first and examined == 1, 'the other standing merge subject still supplies the reason'
-        else:
-            assert page == () and examined == 0, 'held sources must not consume even a one-entry page'
-    store.close()
-    with closing(MemoryStore(store_config(tmp_path / 'store'))) as reopened:
-        page, after, examined = reason_citation_page(
-            reopened, winner.id, consent={}, history=False, after=None, examine=1,
-        )
-        assert page == first and after is None and examined == 1
-
-
-def test_erasure_scrubs_citation_selectors_and_cleans_deleted_record_and_event_owners(store):
+def test_erasure_scrubs_citation_selectors_and_cleans_deleted_owners(store):
     support = _remember(store, 'Evidence to be erased.')
     survivor = _remember(store, 'A surviving conclusion.', CitationInput(support.id))
-    retired = _remember(store, 'An obsolete conclusion.')
-    supersede_record(store, retired.id, CorrectionRequest(
-        reason='Evidence corrected it.', reason_citations=(CitationInput(support.id),),
-        expected_revisions=reviewed_revisions(store, retired.id, winner=survivor),
-    ), replacement=Replacement(survivor),
-    )
     conn = store.database._connection()
-    assert conn.execute('SELECT COUNT(*) FROM canonical_citations WHERE target_id=?', (support.id,)).fetchone()[0] == 2
+    assert conn.execute('SELECT COUNT(*) FROM canonical_citations WHERE target_id=?', (support.id,)).fetchone()[0] == 1
     with store._locked():
         store.database.commit_erasure({support.id: support.incarnation_id})
     assert store.get(survivor.id).citations == []
     assert conn.execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 0
-    # Deleting citation owners uses the record/event delete triggers, including
-    # historical reason entries that no longer stand.
+    # Erasing a retired citer deletes its rows through the record delete trigger.
     survivor = store.get(survivor.id)
     store.update_citations(survivor.id, citations_revision=survivor.citations_revision,
                            add=(_cite('docs/deploy.md'),), corpus_resolver=_resolve,
         memory_revision=store.observe(survivor.id).memory_revision,
     )
     supersede_record(store, survivor.id, CorrectionRequest(
-        reason='Retired using the guide.', reason_citations=(_cite('docs/deploy.md'),),
-        corpus_resolver_for=lambda _citations: _resolve,
-        expected_revisions=reviewed_revisions(store, survivor.id),
+        reason='Retired using the guide.', expected_revisions=reviewed_revisions(store, survivor.id),
     ),
     )
-    assert conn.execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 2
+    assert conn.execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 1
     with store._locked():
         store.database.commit_erasure({survivor.id: survivor.incarnation_id})
     assert conn.execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 0

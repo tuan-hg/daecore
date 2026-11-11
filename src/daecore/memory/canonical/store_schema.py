@@ -53,7 +53,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # Store 31 separates retained coverage from the latest checked scan's coverage.
 # Store 32 accepts every nonempty canonical set of supported name kinds.
 # Store 33 retains readers' acknowledgments of disappeared names.
-# Store 34 retains every physical file candidate for a name observation.
+# Store 34 retains every physical file candidate for a name observation, and
+# requires the payload-22 correction events, whose reasons cite nothing.
 ENCRYPTED_SCHEMA_VERSION = 34
 
 def _table_name(value: str) -> str:
@@ -392,8 +393,8 @@ def durable_reference_index_ddl(
     Permanent erasure and native-source disconnect use this index to
     find only affected survivors instead of decoding the whole store while
     holding the writer transaction. ``owner`` says which part of the
-    row's record or event makes the reference: its body's citations, a
-    note's, a correction reason's, or any other structural pointer.
+    row's record or event makes the reference: a body's citations, any
+    other structural pointer, or an exact succession binding.
     """
 
     table = _table_name(table)
@@ -403,7 +404,7 @@ CREATE TABLE {existence}{table} (
     owner_kind TEXT NOT NULL CHECK (owner_kind IN ('record', 'event')),
     owner_id   TEXT NOT NULL,
     owner      TEXT NOT NULL CHECK (
-        owner IN ('body', 'note', 'correction', 'structure', 'succession')
+        owner IN ('body', 'structure', 'succession')
     ),
     target_id  TEXT NOT NULL CHECK (
         {sql_reference_check("target_id", _MEMORY_KINDS)}

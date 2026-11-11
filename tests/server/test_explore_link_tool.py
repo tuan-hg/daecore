@@ -815,7 +815,6 @@ def test_link_inspection_refuses_wrong_kind_ids_and_reads_retired_roots(tool):
     assert 'citations_revision' not in retired['inspection']['links']['of']
     assert any(row['kind'] == 'cites' and row['direction'] == 'out'
                for row in retired['inspection']['links']['items'])
-    assert _links(tool, memory, history=True)['ok']
 
 
 def test_a_busy_index_says_retry_rather_than_restart(tool, monkeypatch):

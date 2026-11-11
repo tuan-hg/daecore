@@ -258,7 +258,7 @@ def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order
     if include_citations:
         from daecore.memory.citation_lookup import assertion_count_sql
 
-        citations = ', ' + assertion_count_sql('rec.id', payload='rec.payload', database=database) + ' AS citation_count'
+        citations = ', ' + assertion_count_sql('rec.payload') + ' AS citation_count'
     extra = f', {retired_how_sql(database=database)} AS retired_how' if include_retirement else ''
     extra += f', {memory_size_sql()} AS size' if include_size else ''
     label_join, label_params = _label_join('rec.classifier_input_digest', contract, database=database)

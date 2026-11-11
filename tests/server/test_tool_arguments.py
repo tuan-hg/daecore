@@ -110,8 +110,9 @@ def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
     assert set(condition['properties']) == {row.name for row in vocabulary.LINK}
     # A count selects with the same closed object as a list.
     assert _branch(_query(served, 'fetch_stats')['where'], 'object') == filters
-    for tool, argument in (('remember', 'citations'), ('correct_memory', 'citations'),
-                           ('correct_memory', 'reason_citations'), ('update_citations', 'add')):
+    # A correction's reason is prose: correct_memory cites only for the replacement's body.
+    assert 'reason_citations' not in served['correct_memory']['properties']
+    for tool, argument in (('remember', 'citations'), ('correct_memory', 'citations'), ('update_citations', 'add')):
         citation = _branch(served[tool]['properties'][argument], 'array')['items']
         assert citation['additionalProperties'] is False, (tool, argument)
         assert set(citation['properties']) == _CITATION_INPUT_FIELDS, (tool, argument)

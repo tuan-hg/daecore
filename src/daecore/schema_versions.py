@@ -20,6 +20,8 @@
 # SHA-256 identities are stored as 32 bytes and read as hex through virtual
 # columns. Noncurrent layouts are refused; preparation happens outside the runtime.
 #
+# Memory schema 22 keeps a correction's reason as prose: a correction event
+# carries no citations, so a memory's body is the one place a citation is made.
 # Memory schema 21 keeps notes as current state: each has its own id, carries no
 # citations and leaves no event.
 # Memory schema 20 distinguishes body-free canceled correction facts from applied decisions.
@@ -54,6 +56,6 @@
 # Index schema 37 retains comparable coverage descriptions for name scans.
 # Index schema 38 records the files and directories a name scan excluded.
 INDEX_SCHEMA_VERSION = 38
-MEMORY_SCHEMA_VERSION = 21
+MEMORY_SCHEMA_VERSION = 22
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

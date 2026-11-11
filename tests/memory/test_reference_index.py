@@ -14,7 +14,7 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 _REVISION_KEY = 'durable_reference_index_revision'
 _REFERENCES = 'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id FROM durable_reference_index'
-_CITATIONS = 'SELECT owner_kind, owner_id, edge_id, target_id FROM canonical_citations'
+_CITATIONS = 'SELECT holder_id, edge_id, target_id FROM canonical_citations'
 
 
 def _set_revision(conn, value: str) -> None:
@@ -53,9 +53,9 @@ def test_a_rebuild_keeps_only_what_the_stored_rows_support(store):
             (gone,),
         )
         conn.execute(
-            'INSERT INTO canonical_citations(owner_kind, owner_id, holder_id, subject_id, owner, edge_id, target_id) '
-            'SELECT owner_kind, ?, ?, ?, owner, edge_id, target_id FROM canonical_citations LIMIT 1',
-            (gone, gone, gone),
+            'INSERT INTO canonical_citations(holder_id, edge_id, target_id) '
+            'SELECT ?, edge_id, target_id FROM canonical_citations LIMIT 1',
+            (gone,),
         )
         _set_revision(conn, '0')
         rebuild_reference_index(conn)

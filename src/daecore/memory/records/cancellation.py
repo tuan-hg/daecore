@@ -520,7 +520,7 @@ class Cancellation:
             return event
         if event.event_type is not MemoryEventType.SUPERSEDED:
             raise CorrectionHistoryError('only a supersession target can become a canceled fact')
-        metadata = {key: deepcopy(value) for key, value in metadata.items() if key != 'reason_citations'}
+        metadata = {key: deepcopy(value) for key, value in metadata.items()}
         metadata.update(cancellation_commitment=self.commitment, canceled_at=self.canceled_at)
         return replace(event, event_type=MemoryEventType.CANCELED_CORRECTION, reason=None, metadata=metadata)
 

@@ -30,7 +30,7 @@ def test_transfer_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
         ))
         review = review_retirement(store.database, a.id)
         adopted = store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies again.'))
-        source_event = store.database.get_event(adopted.adoption_event_id)
+        source_event = next(event for event in store.list_events() if event.event_id == adopted.adoption_event_id)
         assert is_qualifying_event(source_event)
         source = {record.id: record for record in store.list_records(include_inactive=True)}
         assert correction_state_conflicts(source, store.list_events()) == set()

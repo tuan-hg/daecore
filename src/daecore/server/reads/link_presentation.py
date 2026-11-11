@@ -71,7 +71,7 @@ class ItemPresentation:
         """An inspection row's actionable body citation repair, whichever direction it faces."""
         from daecore.memory.citation_upkeep import citation_repair, support_state
 
-        if link.kind != 'cites' or link.detail.get('owner') == 'correction':
+        if link.kind != 'cites':
             return None
         status = support_state(link.detail.get('status'), moved=bool(link.detail.get('moved_to')))
         record = self._items.visible(link.source)

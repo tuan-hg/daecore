@@ -143,7 +143,7 @@ QUERY_TRIGGERS = (
     """CREATE TRIGGER IF NOT EXISTS records_fts_delete AFTER DELETE ON records
         BEGIN
             DELETE FROM record_queries WHERE rowid=OLD.rowid;
-            DELETE FROM canonical_citations WHERE owner_kind='record' AND owner_id=OLD.id;
+            DELETE FROM canonical_citations WHERE holder_id=OLD.id;
             INSERT INTO records_fts(records_fts, rowid, content)
                 VALUES ('delete', OLD.rowid, OLD.content);
         END""",
@@ -173,7 +173,6 @@ QUERY_TRIGGERS = (
     """CREATE TRIGGER IF NOT EXISTS events_activity_delete AFTER DELETE ON events
         BEGIN
             DELETE FROM event_activity WHERE rowid=OLD.rowid;
-            DELETE FROM canonical_citations WHERE owner_kind='event' AND owner_id=OLD.event_id;
         END""",
 )
 

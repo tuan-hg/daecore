@@ -1179,9 +1179,7 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     stale = store.remember('The old interval was five seconds.').record
     supersede_record(
         store, stale.id, CorrectionRequest(
-            reason='corrected against the host note',
-            reason_citations=(CitationInput(imported.id, source_quote='corrected'),),
-            expected_revisions=reviewed_revisions(store, stale.id),
+            reason='corrected against the host note', expected_revisions=reviewed_revisions(store, stale.id),
         ),
     )
     assert store.get(citing.id).citations

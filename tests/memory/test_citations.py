@@ -19,8 +19,6 @@ from daecore.memory.records.citations import (
     CitationError,
     CitationInput,
     CitationRevisionConflict,
-    CitationTarget,
-    build_reason_citation_entry,
     citations_revision_for,
     initial_citations_revision,
     normalize_citation_inputs,
@@ -98,13 +96,8 @@ def test_a_quote_refusal_names_the_citation_and_the_text_it_searched(tmp_path) -
     with pytest.raises(CitationError, match=f'the citation of {PASSAGE}: target_quote does not occur in the cited document'):
         store.remember('deploys rebuild first', citations=(CitationInput(PASSAGE, target_quote='not there'),),
                        corpus_resolver=_corpus(CORPUS))
-    target = CitationTarget(id=evidence.id, content=evidence.content, binding={'incarnation_id': 'i', 'content_revision': 'r'})
     with pytest.raises(CitationError, match='target_quote does not occur in the cited memory'):
-        build_reason_citation_entry(correction_id='0' * 32, reason='stale', target=target,
-                                    source_quote=None, target_quote='nine minutes', now=evidence.created_at)
-    with pytest.raises(CitationError, match='source_quote does not occur in the correction reason'):
-        build_reason_citation_entry(correction_id='0' * 32, reason='stale', target=target,
-                                    source_quote='fresh', target_quote=None, now=evidence.created_at)
+        store.remember('the rebuild is fast', citations=(CitationInput(evidence.id, target_quote='nine minutes'),))
 
 
 def test_remember_with_citations_binds_targets_and_mints_one_replayable_event(tmp_path) -> None:

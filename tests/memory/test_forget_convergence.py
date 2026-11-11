@@ -259,6 +259,41 @@ def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path):
                             (target.id,)).fetchone()[0] == 0
 
 
+def test_erasure_removes_a_held_record_s_citation_rows_for_the_erased_memory(tmp_path):
+    """A held payload is rewritten in place, so its citation rows naming the
+    erased memory are removed with it and no derived row keeps that id."""
+    from contextlib import closing
+
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
+    from daecore.memory.records.citations import CitationInput
+
+    config = _config(tmp_path)
+    with closing(MemoryStore(config)) as store:
+        target = _remember(store, 'evidence that will be forgotten')
+        kept = _remember(store, 'evidence that stays')
+        survivor = _remember(store, 'A claim resting on both pieces of evidence.',
+                             citations=(CitationInput(target.id), CitationInput(kept.id)))
+        conn = store.database._connection()
+        stored = json.loads(conn.execute('SELECT payload FROM records WHERE id=?', (survivor.id,)).fetchone()[0])
+        raw = json.dumps({**stored, 'origin': 'invalid-origin'})
+        with store._locked():
+            conn.execute('UPDATE records SET payload=? WHERE id=?', (raw, survivor.id))
+            create_hold(conn, record_id=survivor.id, raw_payload=raw,
+                        failure=PayloadFailure('payload_schema_invalid', survivor.schema_version),
+                        current_runtime_identity='erasure-test')
+            conn.commit()
+        cited = 'SELECT target_id FROM canonical_citations WHERE holder_id=?'
+        assert {row[0] for row in conn.execute(cited, (survivor.id,))} == {target.id, kept.id}
+        _schedule(config, target)
+
+        execute_due_forgets(config, now=_DUE, store=store)
+
+        assert [row[0] for row in conn.execute(cited, (survivor.id,))] == [kept.id]
+        held = json.loads(conn.execute('SELECT payload FROM records WHERE id=?', (survivor.id,)).fetchone()[0])
+        assert held['origin'] == 'invalid-origin'
+        assert [entry['target_id'] for entry in held['citations']] == [kept.id]
+
+
 @pytest.mark.parametrize('damage', ['none', 'listed-target', 'object-in-targets', 'text-count'])
 def test_a_held_correction_never_blocks_erasure_and_is_counted_only_when_well_formed(tmp_path, damage):
     """Damaged provenance is scrubbed like any held payload; only an intact one gains a count."""

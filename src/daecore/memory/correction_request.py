@@ -29,10 +29,10 @@ class CorrectionRequest:
     """What a caller asks of one correction, unchanged from the tool to the atomic write.
 
     ``reason`` says why, and ``expected_revisions`` binds the request to the
-    state its caller reviewed. ``citations`` back the replacement's body and
-    ``reason_citations`` back the reason, on the correction's own event. With
-    ``carry_citations`` the replacement inherits the targets' citations instead,
-    and ``judge_documents`` judges their document citations.
+    state its caller reviewed. ``citations`` back the replacement's body; the
+    reason is prose and cites nothing. With ``carry_citations`` the
+    replacement inherits the targets' citations instead, and
+    ``judge_documents`` judges their document citations.
     ``corpus_resolver_for`` builds a resolver for one write, because a resolver
     is never kept across writes. ``now`` fixes the commit's time for a caller
     that must choose it.
@@ -42,7 +42,6 @@ class CorrectionRequest:
     expected_revisions: Mapping[str, str]
     author: MemoryAuthor = UNATTRIBUTED
     citations: tuple[Any, ...] = ()
-    reason_citations: tuple[Any, ...] = ()
     carry_citations: bool = False
     corpus_resolver_for: Callable[[tuple], Any] | None = None
     judge_documents: Callable[[list[dict]], list[str | None]] | None = None
@@ -52,7 +51,7 @@ class CorrectionRequest:
         """A fresh resolver for one write, for exactly what this request cites."""
         if self.corpus_resolver_for is None:
             return None
-        return self.corpus_resolver_for((*self.citations, *self.reason_citations))
+        return self.corpus_resolver_for(self.citations)
 
 
 @dataclass(frozen=True)
@@ -259,7 +258,7 @@ def _reviewed_targets(store, target_ids, values, *, replacement_id=None, replace
     return expected
 
 
-def _check_replacement(store, request: CorrectionRequest, *, source, reason, retired) -> None:
+def _check_replacement(store, request: CorrectionRequest, *, source, retired) -> None:
     """Check time and requested citations before a replacement is minted.
 
     The commit resolves them again under its lock; this cheap pass keeps an
@@ -268,26 +267,17 @@ def _check_replacement(store, request: CorrectionRequest, *, source, reason, ret
     this correction is about to retire: they still read current here, so the
     commit's rule is applied to them now rather than after the mint.
     """
-    from daecore.memory.citation_resolution import (
-        resolve_citation_entries,
-        resolve_reason_citation_entries,
-    )
+    from daecore.memory.citation_resolution import resolve_citation_entries
     from daecore.memory.records.citations import refuse_retired_targets
 
     with store._locked():
         now = utc_now()
         store.database.require_write_time((*retired, source.id), now)
-    resolver = request.corpus_resolver()
     if request.citations:
         refuse_retired_targets(resolve_citation_entries(
             request.citations, source_record=source, store=store,
-            corpus_resolver=resolver, now=now,
+            corpus_resolver=request.corpus_resolver(), now=now,
         ), frozenset(retired))
-    if request.reason_citations:
-        resolve_reason_citation_entries(
-            request.reason_citations, correction_id='0' * 32, reason=reason, store=store,
-            corpus_resolver=resolver, now=now,
-        )
 
 
 def _prepare_replacement(store, content, prospective_winner, targets, *, author: MemoryAuthor, now):
@@ -324,7 +314,7 @@ def _resolve_replacement(store, checked: CheckedCorrection, request: CorrectionR
 
     prospective_id = memory_id(checked.content)
     source = SimpleNamespace(id=prospective_id, content=checked.content, incarnation_id='0' * 64)
-    _check_replacement(store, request, source=source, reason=checked.reason, retired=frozenset(checked.target_ids))
+    _check_replacement(store, request, source=source, retired=frozenset(checked.target_ids))
     prospective_winner = store.get(prospective_id)
     expected = _reviewed_targets(store, list(checked.target_ids), reviewed,
                                 replacement_id=prospective_id, replacement_revision=replacement_revision)

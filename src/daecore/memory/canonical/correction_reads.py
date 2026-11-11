@@ -130,7 +130,6 @@ def _relations_sql(*, component: bool) -> str:
                 json_extract(e.payload,'$.metadata.correction_id') AS correction_id,
                 {_OPERATION_SQL} AS operation,
                 json_extract(e.payload,'$.created_at') AS at,e.reason AS reason,
-                json_extract(e.payload,'$.metadata.reason_citations') AS reason_citations,
                 w.id AS replacement,
                 route.id AS current_replacement,
                 CASE WHEN json_extract(e.payload,'$.metadata.winner_id') IS NOT NULL AND w.id IS NULL
@@ -157,7 +156,7 @@ def _relations_sql(*, component: bool) -> str:
         ), raw_relations AS MATERIALIZED (
             SELECT * FROM event_relations
             UNION ALL
-            SELECT -p.rowid,p.id,NULL,NULL,NULL,NULL,NULL,NULL,w.id,1
+            SELECT -p.rowid,p.id,NULL,NULL,NULL,NULL,NULL,w.id,1
             FROM scoped_memories scoped CROSS JOIN visible p ON p.id=scoped.id
             JOIN visible w ON p.superseded_by=w.id AND p.successor_incarnation_id=w.incarnation_id
             WHERE NOT EXISTS (SELECT 1 FROM event_relations e WHERE e.predecessor=p.id AND e.current_replacement=w.id)
@@ -194,7 +193,7 @@ def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
         raise ValueError('invalid correction relationship page')
     common = _relations_sql(component=component)
     parameters = {'root': reference, 'after': after, 'limit': limit}
-    membership = (",group_concat(json_array(position,predecessor,correction_id,operation,at,reason,reason_citations,"
+    membership = (",group_concat(json_array(position,predecessor,correction_id,operation,at,reason,"
                   "replacement,current_replacement,unavailable),char(10) ORDER BY position)" if component else '')
     counts = conn.execute(common + f' SELECT COUNT(*),COUNT(DISTINCT correction_id){membership} FROM selected',
                           parameters).fetchone()

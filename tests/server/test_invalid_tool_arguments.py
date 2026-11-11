@@ -53,8 +53,7 @@ def armed(monkeypatch):
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     return tool_requests.ToolRequestMiddleware(tool_requests.ToolArguments(
         names={'correct_memory': frozenset({
-            'operation', 'targets', 'correction_reason', 'new_content', 'citations', 'reason_citations',
-            'model',
+            'operation', 'targets', 'correction_reason', 'new_content', 'citations', 'model',
         })}, content_readiness=frozenset({'correct_memory'}),
     ))
 

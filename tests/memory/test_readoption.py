@@ -131,7 +131,8 @@ def test_adoption_path_refuses_ambiguous_stored_proof_at_decode_and_commit(store
     _retire(store, a, winner=b)
     _retire(store, b, day=2)
     adopted = store.remember(a.content, readopt=_intent(store, a), now=NOW + timedelta(days=3))
-    event = replace(store.database.get_event(adopted.adoption_event_id), event_id=memory_event_id())
+    adoption = next(event for event in store.list_events() if event.event_id == adopted.adoption_event_id)
+    event = replace(adoption, event_id=memory_event_id())
     payload = deepcopy(event.to_dict())
     path = payload['metadata']['path']
     if damage == 'empty':

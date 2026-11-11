@@ -171,8 +171,6 @@ def _protected_event_metadata(event_type: object, metadata: Any, *, carried: boo
         return protected
     if str(kind) in {'superseded', 'canceled_correction'}:
         protected = dict(metadata)
-        if 'reason_citations' in protected:
-            protected['reason_citations'] = _protected_citation_entries(protected['reason_citations'], carried=carried)
 
         def snapshot(value):
             if not isinstance(value, dict):
@@ -442,7 +440,7 @@ def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Coll
     def _scrub_metadata(value: Any) -> Any:
         nonlocal metadata_changed
         held: dict[str, Any] = {}
-        for key in ('added', 'reason_citations', 'citations'):
+        for key in ('added', 'citations'):
             if isinstance(value, dict) and isinstance(value.get(key), list):
                 if keep_citations:
                     # Held aside whole, so the scrub below cannot empty a kept citation's target.
@@ -553,13 +551,6 @@ def written_body_parts(payload: dict[str, Any], *, event: bool = False):
     yield from visit(protected)
 
 
-_EVENT_CITATIONS = {
-    'citations_changed': ('added', 'body'),
-    'superseded': ('reason_citations', 'correction'),
-}
-"""The metadata field holding each event kind's citations, and their owner."""
-
-
 def _citation_rows(entries: Any, owner: str) -> set[tuple[str, str]]:
     """Memory references made by citations, including damaged held entries.
 
@@ -599,14 +590,13 @@ def event_reference_rows(payload: dict[str, Any]) -> set[tuple[str, str]]:
     kind = str(getattr(payload.get('event_type'), 'value', payload.get('event_type')))
     structural = _structural_event_payload(payload)
     rows: set[tuple[str, str]] = set()
-    carried = _EVENT_CITATIONS.get(kind)
     metadata = payload.get('metadata')
-    if carried is not None and isinstance(metadata, dict):
-        key, owner = carried
-        rows |= _citation_rows(metadata.get(key), owner)
+    # The citations an edit adds to a body are the only ones an event holds.
+    if kind == 'citations_changed' and isinstance(metadata, dict):
+        rows |= _citation_rows(metadata.get('added'), 'body')
         protected = structural.get('metadata')
         if isinstance(protected, dict):
-            structural['metadata'] = {field: value for field, value in protected.items() if field != key}
+            structural['metadata'] = {field: value for field, value in protected.items() if field != 'added'}
     return rows | {('structure', target) for target in _memory_targets(structural)}
 
 

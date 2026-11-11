@@ -15,7 +15,7 @@ from typing import Any
 from daecore.documents.locators import passage_span
 from daecore.documents.resolution import LinkSource
 from daecore.link_contract import LinkSide
-from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
+from daecore.memory.citation_lookup import incoming_citations
 from daecore.memory.citation_upkeep import read_citation, support_state
 from daecore.memory.index_projection import link_revisions, memory_link_page
 from daecore.memory.read_facts import replacement_link
@@ -58,7 +58,6 @@ class IndexGraph:
         consent: Mapping[str, Any],
         memory_selection: tuple[str, tuple],
         memory_available: bool = True,
-        reason_history: bool = True,
     ) -> None:
         self._items = WalkItems(
             conn=conn, store=store, request=request, roots=roots, scopes=scopes, consent=consent,
@@ -68,7 +67,6 @@ class IndexGraph:
         self._conn, self._store, self._request = conn, store, request
         self._consent, self._scopes = self._items.consent, self._items.scopes
         self._view, self._citations = self._items.view, self._items.citations
-        self._reason_history = reason_history
         self._root_id: str | None = None
         self._written_revisions: dict[str, dict[str, str]] = {}
 
@@ -151,14 +149,6 @@ class IndexGraph:
             list(record_citations(record)), resume or 0, examine,
             lambda cited, position: self._cited(record.id, *cited, position),
         )
-
-    def _reasons_out(self, record: MemoryRecord, start: str | None, examine: int) -> Expanded:
-        found, after, examined = reason_citation_page(
-            self._store, record.id, consent=self._consent, history=self._reason_history, after=start, examine=examine,
-        )
-        steps = tuple(self._cited(record.id, citation.owner, citation.entry, citation.entry['edge_id'])
-                      for citation in found)
-        return Expanded(steps, examined, after)
 
     def _cited(self, memory_id: str, owner: str, entry: Mapping[str, Any], position: Any,
                *, reading: CitationReading | None = None) -> Step:
@@ -381,8 +371,7 @@ class IndexGraph:
     def _cites_in(self, target: str, document: WalkDocument | None, resume: Any, examine: int) -> Expanded:
         found, after, examined = incoming_citations(
             self._store, self._conn, target, visible_scopes=self._scopes, consent=self._consent,
-            history=False, after=resume, limit=examine, examine=examine,
-            documents=self._view,
+            after=resume, limit=examine, examine=examine, documents=self._view,
         )
         return Expanded(tuple(self._citing(citation, document) for citation in found), max(1, examined), after)
 
@@ -414,7 +403,6 @@ class _Edge:
 _EDGES = {
     'memory': {edge.name: edge for edge in (
         _Edge('cites_out', ('cites',), 'out', IndexGraph._cites_out),
-        _Edge('reasons_out', ('cites',), 'out', IndexGraph._reasons_out),
         _Edge('links_out', ('points_to', 'mentions'), 'out', IndexGraph._memory_links),
         _Edge('passage_links_out', ('points_to', 'mentions'), 'out', IndexGraph._passage_links,
               lambda item: item.startswith('imp_')),

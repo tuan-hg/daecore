@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Sequence
 from typing import Annotated, get_args
 
 from mcp.server.mcpserver import Context
@@ -39,7 +38,6 @@ from daecore.server.tools._arguments import (
     WORK_NAMING,
     AnnotationOperation,
     CarriedCitations,
-    Citation,
     CorrectionOperation,
     CorrectionTarget,
     MemoryRevision,
@@ -140,10 +138,6 @@ def correct_memory(
     ))] = None,
     replacement_revision: ReplacementRevision = None,
     citations: CarriedCitations = None,
-    reason_citations: Annotated[Sequence[Citation], Field(description=(
-        'Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must '
-        'occur once in the reason. Kept on the correction, never on the new body.'
-    ))] = (),
     ctx: Context | None = None,
 ) -> CorrectionPacket:
     """Correct owned memory whose claim is wrong, stale or duplicated:
@@ -182,8 +176,6 @@ def correct_memory(
     resolve, as they were made, up to 32; `[]` carries none; a list adds
     those, shaped as in `remember`. A reused memory keeps its own
     citations: remove unwanted ones with `update_citations`.
-    `reason_citations` (default none): evidence for the reason, whose
-    `source_quote` occurs once in the reason.
 
     Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
     `correction_id` (what `revert_correction` takes), the `retired` targets
@@ -218,7 +210,7 @@ def correct_memory(
     if problem is not None:
         return _failed(packet, 'invalid_request', problem)
     request, refusal = _admit_correction(packet, operation, targets, new_content, reason=correction_reason, model=model,
-                                         citations=citations, reason_citations=reason_citations, ctx=ctx)
+                                         citations=citations, ctx=ctx)
     if refusal is not None:
         return refusal
     return _apply(packet, operation, targets, request, new_content=new_content, replacement_revision=replacement_revision)
@@ -247,7 +239,7 @@ def _correction_shape_problem(operation, targets, new_content) -> str | None:
     return None
 
 
-def _admit_correction(packet, operation, targets, new_content, *, reason, model, citations, reason_citations, ctx):
+def _admit_correction(packet, operation, targets, new_content, *, reason, model, citations, ctx):
     """The request this call makes, or its refusal, before the store is opened."""
     from daecore.memory.correction_request import (
         CorrectionRefused,
@@ -268,17 +260,13 @@ def _admit_correction(packet, operation, targets, new_content, *, reason, model,
     citations, refusal = _admit_citations(packet, citations, name='citations')
     if refusal is not None:
         return None, refusal
-    reason_citations, refusal = _admit_citations(
-        packet, None if reason_citations is None else list(reason_citations), name='reason_citations')
-    if refusal is not None:
-        return None, refusal
     try:
         require_citable(citations, new_content, merge=merge)
     except CorrectionRefused as refused:
         return None, _failed(packet, refused.code, str(refused), refused=refused.refused)
     return CorrectionRequest(
         reason=reason, expected_revisions={target['id']: target['memory_revision'] for target in targets},
-        author=mutation_author(ctx, model), citations=citations, reason_citations=reason_citations,
+        author=mutation_author(ctx, model), citations=citations,
         carry_citations=carry, corpus_resolver_for=corpus_citation_resolver, judge_documents=judge_document_citations,
     ), None
 

@@ -35,7 +35,7 @@ INSPECTION_EXAMINED = 512
 INSPECTION_CURSOR = 'inspect_links'
 # What the inspection view lists around an item: its own links both ways. The
 # co-citation shortcut, structure and correction history are walks' business.
-_LISTED = ('cites_out', 'reasons_out', 'links_out', 'passage_links_out', 'cites_in', 'links_in')
+_LISTED = ('cites_out', 'links_out', 'passage_links_out', 'cites_in', 'links_in')
 _ROW_DETAIL = ('owner', 'status', 'moved_to', 'path', 'form', 'written', 'match', 'path_case_fallback', 'reason', 'outside', 'names_pending')
 
 
@@ -178,9 +178,6 @@ class _NoMemory:
     def incoming_citation_candidates(self, target_id: str, **_page):
         return []
 
-    def reason_citation_candidates(self, holder_id: str, **_page):
-        return []
-
     def links_revision(self, scopes):
         return 0
 
@@ -209,7 +206,7 @@ def link_snapshot(searcher, store, access: LinkAccess) -> Iterator[tuple[Any, _S
         raise SnapshotRetired(str(exc)) from exc
 
 
-def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAccess, *, reason_history=True) -> IndexGraph:
+def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAccess) -> IndexGraph:
     from daecore.memory.policy import indexed_memory_selection
 
     return IndexGraph(
@@ -217,7 +214,6 @@ def _graph(conn, snapshot: _SnapshotStore, request: WalkRequest, access: LinkAcc
         memory_selection=(('SELECT NULL AS id WHERE 0', ()) if isinstance(snapshot, _NoMemory) else
                           indexed_memory_selection(dict(access.consent), current=True)),
         memory_available=not isinstance(snapshot, _NoMemory),
-        reason_history=reason_history,
     )
 
 
@@ -246,8 +242,7 @@ def explore_page(
 
 
 @read_budget()
-def inspect_links(reference: str, *, cursor: str | None, searcher, store, access: LinkAccess,
-                  history: bool = False) -> dict[str, Any]:
+def inspect_links(reference: str, *, cursor: str | None, searcher, store, access: LinkAccess) -> dict[str, Any]:
     """One page of every link around one item, followed by a walk or not.
 
     Outgoing links come in text order and incoming ones in source order, each
@@ -275,10 +270,10 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
         try:
             with link_snapshot(searcher, store, access) as (conn, snapshot):
                 request = WalkRequest(reference, workspaces=access.workspaces)
-                graph = _graph(conn, snapshot, request, access, reason_history=history)
+                graph = _graph(conn, snapshot, request, access)
                 # Retired memory is a visible root as well.
                 exact = graph.resolve_reference(reference, memory_available=store is not None, current=False)
-                request_key = digest(['inspect_links', exact, list(access.workspaces), history])
+                request_key = digest(['inspect_links', exact, list(access.workspaces)])
                 if page is not None and page['request'] != request_key:
                     raise LinkReadError(
                         'invalid_cursor', 'the cursor belongs to another item or workspaces; restart without it',
@@ -414,7 +409,6 @@ def recall_support(
     """
     from functools import cache
 
-    from daecore.memory.citation_lookup import reason_citation_page
     from daecore.memory.citation_upkeep import read_citation
     from daecore.memory.records.citations import record_citations
     from daecore.memory.support import memory_support
@@ -458,14 +452,6 @@ def recall_support(
 
         def citations_for(record):
             yield from (entry for _owner, entry in record_citations(record))
-            after = None
-            while True:
-                rows, after, _examined = reason_citation_page(
-                    snapshot, record.id, consent=access.consent, history=True, after=after, examine=32,
-                )
-                yield from (row.entry for row in rows)
-                if after is None:
-                    break
 
         for record in records:
             memory_id = record.id
@@ -508,7 +494,7 @@ def _followable_citation_into(target: str, conn, snapshot, access: LinkAccess, r
     from daecore.storage.index.citation_reading import IndexCitationView
 
     found, _after, _examined = incoming_citations(
-        snapshot, conn, target, visible_scopes=access.scopes, consent=access.consent, history=False,
+        snapshot, conn, target, visible_scopes=access.scopes, consent=access.consent,
         limit=_INCOMING_CHECKED, examine=_INCOMING_CHECKED, documents=documents,
     )
     view = IndexCitationView(conn, access.scopes, roots=access.roots, documents=documents)

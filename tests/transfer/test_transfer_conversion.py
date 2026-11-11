@@ -1337,7 +1337,7 @@ def test_edited_and_withdrawn_notes_cross_as_they_stand(homes) -> None:
 
 def test_citations_of_unchanged_native_memory_follow_it_and_a_duplicate_keeps_its_locator(homes) -> None:
     """A citation of a note that still holds the cited text becomes a citation
-    of its owned copy -- in the body, its history and a correction reason. Two
+    of its owned copy, in the body and its history. Two
     copies of one passage in two files become one owned memory, so of two
     citations quoting the same words the same way only one can convert; the
     other keeps its locator into the old file."""
@@ -1345,7 +1345,6 @@ def test_citations_of_unchanged_native_memory_follow_it_and_a_duplicate_keeps_it
         CitationInput,
         CitationTarget,
         edge_identity,
-        reason_edge_identity,
         reduce_citations,
     )
     from daecore.memory.records.contracts import memory_id
@@ -1359,10 +1358,7 @@ def test_citations_of_unchanged_native_memory_follow_it_and_a_duplicate_keeps_it
         citations=(CitationInput(first, target_quote=quote), CitationInput(second, target_quote=quote)),
     )
     stale_id = homes.remember_on_source('Money handling may use floats.')
-    winner_id = homes.supersede_on_source(
-        stale_id, 'Money handling never uses floats.',
-        reason_citations=(CitationInput(first, source_quote='corrected'),),
-    )
+    winner_id = homes.supersede_on_source(stale_id, 'Money handling never uses floats.')
     source = homes.read_store(homes.source, SOURCE_USER)['records'][citing_id]
     homes.prepare_destination()
 
@@ -1396,16 +1392,6 @@ def test_citations_of_unchanged_native_memory_follow_it_and_a_duplicate_keeps_it
     assert consistent and revision == citing.citations_revision
     assert sorted(item['edge_id'] for item in replayed) == sorted(entry['edge_id'] for entry in citing.citations)
 
-    (superseded,) = [
-        event for event in destination['event_list']
-        if event.record_id == stale_id and event.event_type.value == 'superseded'
-    ]
-    (reason,) = superseded.metadata['reason_citations']
-    assert (reason['target_id'], reason['target_binding']) == (target, binding)
-    assert reason['edge_id'] == reason_edge_identity(
-        correction_id=superseded.metadata['correction_id'], target=owned,
-        source_quote='corrected', target_quote=None,
-    )
     assert records[winner_id].is_current
 
     # Citations of memory the destination does not hold are evidence, not faults.

@@ -225,7 +225,7 @@ class LinkFilterRead:
     # -- the rows of one holder, each read lazily so a match stops early -----
 
     def citations_out(self, record, *, judge: bool = True, place: bool = False) -> Iterator[LinkRow]:
-        """The citations the memory makes in its body and standing reasons; with ``judge``, each with
+        """The citations the memory makes in its body; with ``judge``, each with
         its condition, and with ``place``, the held item it names and that item's file."""
         from daecore.memory.citation_lookup import read_assertions
         from daecore.memory.policy import canonical_selection_sql
@@ -246,7 +246,7 @@ class LinkFilterRead:
         while True:
             rows, after, _examined = incoming_citations(
                 self, self.conn, holder.id, visible_scopes=self.scopes, consent=self.consent,
-                history=False, after=after, limit=1, examine=64, documents=self.documents,
+                after=after, limit=1, examine=64, documents=self.documents,
             )
             for citation in rows:
                 yield LinkRow('cites', 'in', citation.memory_id, holder.id, owner=citation.owner)

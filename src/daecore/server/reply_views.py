@@ -55,9 +55,8 @@ _SHOWN_TIMES = (
     ('citations', '[]', 'at'), ('notes', '[]', 'at'),
     *(('events', 'rows', '[]', *path) for path in EVENT_HEADER_TIME_PATHS),
     ('delivered_queries', 'rows', '[]', 'created_at'),
-    # The citations an event keeps whole: one since removed, a correction reason's.
+    # The citations an event keeps whole: those an edit added, since removed.
     ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
-    ('events', 'rows', '[]', 'metadata', 'reason_citations', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'state_after', 'invalid_at'),
     ('events', 'rows', '[]', 'metadata', 'path', '[]', 'invalid_at'),
     *((('events', 'rows', '[]', 'metadata', *base, *field))

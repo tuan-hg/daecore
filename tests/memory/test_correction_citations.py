@@ -115,7 +115,6 @@ def test_a_replacement_starts_with_exactly_its_supplied_citations(store) -> None
             reason='measured ten under load',
             author=MemoryAuthor(client='codex', model='claude-test', session='s1'),
             citations=(CitationInput(measured.id, target_quote='ten under load'),),
-            reason_citations=(CitationInput(measured.id, source_quote='measured'),),
             now=NOW + timedelta(seconds=1),
             expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
         ), replacement=Replacement(winner, created=True, activate=True),
@@ -132,11 +131,8 @@ def test_a_replacement_starts_with_exactly_its_supplied_citations(store) -> None
     assert consistent and revision == after.citations_revision and len(replayed) == 1
 
     (superseded,) = _superseded_events(store, result['correction_id'])
-    assert 'evidence_refs' not in superseded.metadata
-    (reason_entry,) = superseded.metadata['reason_citations']
-    assert reason_entry['target_id'] == measured.id and reason_entry['source_span'] == [0, len('measured')]
-    assert reason_entry['edge_id'].startswith('edge_') and reason_entry['edge_id'] != after.citations[0]['edge_id']
-    assert reason_entry['target_binding'] == {'incarnation_id': measured.incarnation_id, 'content_revision': measured.correction_revision_identity}
+    # The reason is prose: the correction's event carries no citations of its own.
+    assert not {'evidence_refs', 'reason_citations'} & superseded.metadata.keys()
     assert _targets(store.get(target.id)) == [older.id], 'the corrected record keeps its own citations'
 
 
@@ -405,7 +401,6 @@ def test_an_unusable_citation_refuses_the_whole_correction_before_any_effect(sto
     for kwargs in (
         {'citations': (CitationInput(mem_ref('missing')),)},
         {'citations': (CitationInput(winner.id),)},
-        {'reason_citations': (CitationInput(target.id, source_quote='absent from the reason'),)},
     ):
         with pytest.raises(CitationError):
             supersede_record(
@@ -577,7 +572,7 @@ def test_canceling_a_created_replacement_removes_its_owned_citation_effects(stor
     assert store.get(b.id).is_current
 
 
-def test_a_merge_cites_its_winner_and_its_reason_and_revert_spares_a_bystander(store) -> None:
+def test_a_merge_cites_its_winner_and_revert_spares_a_bystander(store) -> None:
     a = _remember(store, 'evidence a')
     b = _remember(store, 'evidence b')
     first = _remember(store, 'fragment one')
@@ -588,18 +583,13 @@ def test_a_merge_cites_its_winner_and_its_reason_and_revert_spares_a_bystander(s
         store, [first.id, second.id], CorrectionRequest(
             reason='fragments of one fact', author=MemoryAuthor(model='claude-test'),
             citations=(CitationInput(b.id),),
-            reason_citations=(CitationInput(a.id, target_quote='evidence a'),),
             now=NOW + timedelta(seconds=1),
             expected_revisions=reviewed_revisions(store, [first.id, second.id], winner=bystander, winner_created=False),
         ), replacement=Replacement(bystander),
     )
 
     assert _targets(store.get(bystander.id)) == [a.id, b.id]
-    events = _superseded_events(store, merged['correction_id'])
-    assert len(events) == 2 and all(
-        [e['target_id'] for e in event.metadata['reason_citations']] == [a.id] for event in events
-    )
-    assert len({event.metadata['reason_citations'][0]['edge_id'] for event in events}) == 1, 'one reason, one edge'
+    assert len(_superseded_events(store, merged['correction_id'])) == 2
 
     reverted = revert_correction(store, merged['correction_id'], now=NOW + timedelta(seconds=2))
 
@@ -608,25 +598,15 @@ def test_a_merge_cites_its_winner_and_its_reason_and_revert_spares_a_bystander(s
     assert store.get(first.id).is_current and store.get(second.id).is_current
 
 
-def test_erasure_drops_whole_reason_citation_entries_but_never_rewrites_quotes(store) -> None:
+def test_erasure_scrubs_a_memory_a_correction_reason_names(store) -> None:
     erased = mem_ref('gone')
-    kept = mem_ref('kept')
-    entry = lambda target: {  # noqa: E731 - a compact fixture builder
-        'edge_id': 'edge_' + target[4:], 'target_id': target,
-        'target_binding': {'incarnation_id': 'c' * 64, 'content_revision': 'd' * 64},
-        'source_quote': f'quote naming {erased}', 'source_span': [0, 5], 'target_quote': None, 'target_span': None,
-        'at': '2026-09-17T00:00:00Z',
-    }
     event = MemoryEvent(
         record_id=mem_ref('target'), event_type=MemoryEventType.SUPERSEDED, created_at=NOW,
         reason=f'corrected because of {erased}',
-        metadata={'correction_id': 'c' * 32, 'target_id': mem_ref('target'), 'winner_id': None,
-                  'snapshot': {}, 'reason_citations': [entry(erased), entry(kept)]},
+        metadata={'correction_id': 'c' * 32, 'target_id': mem_ref('target'), 'winner_id': None, 'snapshot': {}},
     )
 
     assert scrub_event_fields(event, {erased}) is True
-    assert [c['target_id'] for c in event.metadata['reason_citations']] == [kept]
-    assert event.metadata['reason_citations'][0]['source_quote'] == f'quote naming {erased}', 'quotes are exact text'
     assert erased not in (event.reason or '')
 
 def test_a_correction_cannot_cite_the_record_it_retires(store) -> None:
