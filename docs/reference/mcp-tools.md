@@ -175,8 +175,8 @@ matching one retained event, or one current note for annotated. Actions:
 created, reaffirmed, readopted, reinforced, annotated, corrected, reverted,
 cited. source_provider names an imported provider. origin_workspace names
 memory attribution or corpus membership. lifecycle (active, dormant) and
-tier (short, long) apply to owned memory; dormant means outside the working
-set, not wrong or erased.
+tier (short, long) apply to current owned memory; dormant means outside
+the working set, not wrong or erased.
 
 contains matches the body's words, ignoring case, accents and punctuation:
 up to 2,000 characters and 32 distinct words. An identifier containing _,
