@@ -1,5 +1,7 @@
-"""Confirm link filters and count citations under paired admitted snapshots.
+"""The links of the records an exact read selects, as rows, under paired admitted snapshots.
 
+Every reader of links in ``browse`` and ``fetch_stats`` takes the same rows:
+the links filter asks whether any row matches, and the counts fold the rows.
 SQL narrows candidates; canonical assertion ownership, citation conditions,
 written-link resolution and correction history each retain one owner. Cached
 document conditions are pending until judged. Hidden or absent targets are
@@ -10,8 +12,9 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import closing
+from dataclasses import dataclass
 from itertools import batched
 from typing import Any
 
@@ -20,6 +23,36 @@ from daecore.storage.index.memory_links import current_link_owner_sql, incoming_
 
 _CHUNK = 500
 _DEADLINE_EVERY = 256
+# The written links a reader counts, by what each resolves to here.
+_RESOLUTIONS = ('resolved', 'not available here', 'ambiguous', 'outside')
+
+
+@dataclass(frozen=True, slots=True)
+class LinkRow:
+    """One link of a record as an exact read sees it.
+
+    ``side`` is ``out`` when the record writes the link and ``in`` when
+    another record writes it to the record. ``target`` is the held item the
+    link lands on, or None where it reaches nothing held or was not resolved.
+    A citation carries its ``status``; a written link carries ``resolution``,
+    what it resolves to for this reader, and its text as ``written``.
+    """
+
+    kind: str
+    side: str
+    writer: str
+    target: str | None
+    owner: str | None = None
+    status: str | None = None
+    resolution: str | None = None
+    written: str | None = None
+
+
+def written_resolution(resolution) -> str | None:
+    """What a resolved written link reaches for this reader, or None for a form that is not a link."""
+    if not resolution.counted:
+        return None
+    return 'resolved' if resolution.resolved else 'outside' if resolution.outside else str(resolution.reason)
 
 
 def link_candidates_sql(links: Mapping[str, Any], *, consent: dict) -> tuple[str, list[Any]]:
@@ -65,7 +98,7 @@ def link_candidates_sql(links: Mapping[str, Any], *, consent: dict) -> tuple[str
 
 
 class LinkFilterRead:
-    """Confirm one filter under the page's paired snapshots and visibility.
+    """The links of one memory at a time under the page's paired snapshots and visibility.
 
     SQL only selects possible matches. Citation conditions, written target
     resolution and correction relationships stay with their existing owners.
@@ -105,70 +138,85 @@ class LinkFilterRead:
             return self._current_record
         return self._record_for(reference)
 
-    def _citations_out(self, record):
+    # -- the rows of one memory, each read lazily so a match stops early -----
+
+    def citations_out(self, record, *, judge: bool = True) -> Iterator[LinkRow]:
+        """The citations the memory makes in its body and standing reasons; with ``judge``, each with
+        its cached condition."""
         from daecore.memory.citation_lookup import read_assertions
+        from daecore.memory.citation_upkeep import citation_state
         from daecore.memory.policy import canonical_selection_sql
 
         with closing(read_assertions(self.database._connection(), [record.id],
                                       selection=canonical_selection_sql(self.consent))) as assertions:
-            yield from ((owner, entry) for _reference, owner, entry in assertions)
+            for _reference, owner, entry in assertions:
+                status = citation_state(entry, self.citations, self.get, lambda _record: True) if judge else None
+                yield LinkRow('cites', 'out', record.id, None, owner=owner, status=status)
 
-    def _cites(self, record, *, out, into):
+    def citations_in(self, record) -> Iterator[LinkRow]:
+        """The citations current visible memories make of this one."""
         from daecore.memory.citation_lookup import incoming_citations
-        from daecore.memory.citation_upkeep import citation_state
 
-        wanted = self.filters.get('status')
-        if out:
-            for _owner, entry in self._citations_out(record):
-                if wanted is None or citation_state(entry, self.citations, self.get, lambda _record: True) == wanted:
-                    return True
-        if into:
-            after = None
-            while True:
-                rows, after, _examined = incoming_citations(
-                    self, self.conn, record.id, visible_scopes=self.scopes, consent=self.consent,
-                    history=False, after=after, limit=1, examine=64, documents=self.documents,
-                )
-                if rows:
-                    return True
-                if after is None:
-                    break
-        return False
+        after = None
+        while True:
+            rows, after, _examined = incoming_citations(
+                self, self.conn, record.id, visible_scopes=self.scopes, consent=self.consent,
+                history=False, after=after, limit=1, examine=64, documents=self.documents,
+            )
+            for citation in rows:
+                yield LinkRow('cites', 'in', citation.memory_id, record.id, owner=citation.owner)
+            if after is None:
+                return
 
-    def written_kind(self, record, *, out, into):
+    def written_out(self, record, *, kinds: Collection[str] = ('points_to', 'mentions'),
+                    classify: bool = False) -> Iterator[LinkRow]:
+        """The links of ``kinds`` the memory's own text writes, with what each resolves to.
+
+        Without ``classify`` a link that reaches nothing held is not sorted
+        into outside or unresolved, which a caller asking only for held links
+        does not need.
+        """
         from daecore.documents.resolution import LinkSource
-        from daecore.memory.index_projection import link_revisions, memory_link_page
+        from daecore.memory.index_projection import memory_link_page
 
-        if out:
-            after = None
-            prefix = self._written_prefixes.pop(record.id, None) if record.is_current else None
-            while True:
-                if prefix is not None:
-                    rows, after = prefix, prefix[-1][0] if len(prefix) == self.PREFIX_LINKS else None
-                    prefix = None
-                else:
-                    rows, after = memory_link_page(self.conn, record, after=after, limit=64)
-                for _position, _owner, link in rows:
-                    if (link is not None and self.filters['kind'] in ('any', link.relationship)
-                            and self.documents.resolve(link, LinkSource(), classify_unheld=False).resolved):
-                        return link.relationship
-                if after is None:
-                    break
-        if into:
-            after = None
-            while True:
-                rows, after, _examined = self.documents.incoming(record.id, after=after, examine=64)
-                for row in rows:
-                    if self.filters['kind'] not in ('any', row.link.relationship):
-                        continue
-                    if (row.owner is None or (source := self.get(row.source_id)) is not None
-                            and source.is_current and link_revisions(source).get(row.owner) == row.revision):
-                        return row.link.relationship
-                if after is None:
-                    break
-        return False
+        after = None
+        prefix = self._written_prefixes.pop(record.id, None) if record.is_current else None
+        while True:
+            if prefix is not None:
+                rows, after = prefix, prefix[-1][0] if len(prefix) == self.PREFIX_LINKS else None
+                prefix = None
+            else:
+                rows, after = memory_link_page(self.conn, record, after=after, limit=64)
+            for _position, owner, link in rows:
+                if link is None or link.relationship not in kinds:
+                    continue
+                resolution = self.documents.resolve(link, LinkSource(), classify_unheld=classify)
+                reached = written_resolution(resolution) if classify else 'resolved' if resolution.resolved else None
+                yield LinkRow(link.relationship, 'out', record.id, resolution.target,
+                              owner=owner, resolution=reached, written=link.written)
+            if after is None:
+                return
 
-    def _replaces(self, record, *, out, into):
+    def written_in(self, record, *, kinds: Collection[str] = ('points_to', 'mentions')) -> Iterator[LinkRow]:
+        """The written links of ``kinds`` landing on the memory from documents and from current
+        memories' present text."""
+        from daecore.memory.index_projection import link_revisions
+
+        after = None
+        while True:
+            rows, after, _examined = self.documents.incoming(record.id, after=after, examine=64)
+            for row in rows:
+                if row.link.relationship not in kinds:
+                    continue
+                if (row.owner is None or (source := self.get(row.source_id)) is not None
+                        and source.is_current and link_revisions(source).get(row.owner) == row.revision):
+                    yield LinkRow(row.link.relationship, 'in', row.source_id, record.id, owner=row.owner,
+                                  resolution='resolved', written=row.link.written)
+            if after is None:
+                return
+
+    def replacements(self, record, *, out: bool, into: bool) -> Iterator[LinkRow]:
+        """The corrections around the memory: one it replaced (out) and one that replaced it (in)."""
         from daecore.memory.read_facts import replacement_link
 
         after = 0
@@ -176,20 +224,45 @@ class LinkFilterRead:
             page = self.database.correction_relationships(record.id, after=after, limit=64)
             for row in page.rows:
                 link = replacement_link(row)
-                if link is not None and ((out and link[1] == record.id) or (into and link[0] == record.id)):
-                    return True
+                if link is None:
+                    continue
+                predecessor, winner, _detail = link
+                if out and winner == record.id:
+                    yield LinkRow('replaces', 'out', record.id, predecessor, owner='correction')
+                if into and predecessor == record.id:
+                    yield LinkRow('replaces', 'in', winner, record.id, owner='correction')
             if not page.rows or len(page.rows) < 64:
-                return False
+                return
             after = page.rows[-1]['position']
+
+    # -- the questions the filter and recall's hint ask ----------------------
+
+    def written_kind(self, record, *, out, into):
+        """The kind of the first held written link the memory writes (out) or receives (into), or False."""
+        kinds = ('points_to', 'mentions') if self.filters['kind'] == 'any' else (self.filters['kind'],)
+        sources = (*((self.written_out(record, kinds=kinds),) if out else ()),
+                   *((self.written_in(record, kinds=kinds),) if into else ()))
+        for source in sources:
+            for row in source:
+                if row.resolution == 'resolved':
+                    return row.kind
+        return False
 
     def matches(self, record):
         self._current_record = record
         out = self.filters['direction'] in ('out', 'both')
         into = self.filters['direction'] in ('in', 'both')
         kind = self.filters['kind']
-        matched = ((kind in ('cites', 'any') and self._cites(record, out=out, into=into))
+        wanted = self.filters.get('status')
+        cited = (
+            kind in ('cites', 'any')
+            and ((out and any(wanted is None or row.status == wanted
+                              for row in self.citations_out(record, judge=wanted is not None)))
+                 or (into and any(True for _row in self.citations_in(record))))
+        )
+        matched = (cited
                    or (kind in ('points_to', 'mentions', 'any') and self.written_kind(record, out=out, into=into))
-                   or (kind in ('replaces', 'any') and self._replaces(record, out=out, into=into)))
+                   or (kind in ('replaces', 'any') and any(True for _row in self.replacements(record, out=out, into=into))))
         return not matched if self.filters.get('absent') else bool(matched)
 
 
@@ -233,6 +306,37 @@ def _chunks(values: Sequence[Any]):
         yield values[start:start + _CHUNK]
 
 
+def citation_rows(
+    store_conn, index_conn, memory_ids: Sequence[str], *, scopes: Collection[str], consent: dict, deadline: float,
+    roots: Mapping[str, str], clock=time.monotonic,
+) -> Iterator[LinkRow]:
+    """The citations ``memory_ids`` make, each with its condition as this
+    reader sees it, read in batches. Raises :class:`LinkCountDeadline` past
+    ``deadline``."""
+    from daecore.memory.citation_lookup import read_assertions
+    from daecore.memory.citation_upkeep import citation_record_reader, citation_state
+    from daecore.memory.policy import canonical_selection_sql
+    from daecore.storage.index.citation_reading import IndexCitationView
+
+    for chunk in _chunks(list(memory_ids)):
+        if clock() >= deadline:
+            raise LinkCountDeadline
+        with closing(read_assertions(store_conn, chunk, selection=canonical_selection_sql(consent))) as assertions:
+            for rows in batched(assertions, _CHUNK):
+                batch = list(rows)
+                view = IndexCitationView(index_conn, scopes, roots=roots)
+                view.prefetch([entry for _reference, _owner, entry in batch])
+                record_for = citation_record_reader(store_conn, consent, references=[
+                    str(entry['target_id']) for _reference, _owner, entry in batch
+                    if str(entry['target_id']).startswith(('mem_', 'imp_'))
+                ])
+                for reference, owner, entry in batch:
+                    if clock() >= deadline:
+                        raise LinkCountDeadline
+                    yield LinkRow('cites', 'out', str(reference), None, owner=owner,
+                                  status=citation_state(entry, view, record_for, lambda _target: True))
+
+
 def citation_counts(
     store_conn, index_conn, memory_ids: Sequence[str], *, scopes: Collection[str], consent: dict, deadline: float,
     roots: Mapping[str, str], clock=time.monotonic,
@@ -241,29 +345,67 @@ def citation_counts(
     with how many probably moved. ``pending`` counts document citations the
     index has not judged yet. Raises :class:`LinkCountDeadline` past
     ``deadline``."""
-    from daecore.memory.citation_lookup import read_assertions
-    from daecore.memory.citation_upkeep import citation_record_reader, citation_state
-    from daecore.memory.policy import canonical_selection_sql
-    from daecore.storage.index.citation_reading import IndexCitationView
-
     statuses = dict.fromkeys(CITATION_STATUSES, 0)
-    for chunk in _chunks(list(memory_ids)):
-        if clock() >= deadline:
-            raise LinkCountDeadline
-        with closing(read_assertions(store_conn, chunk, selection=canonical_selection_sql(consent))) as assertions:
-            for rows in batched(assertions, _CHUNK):
-                batch = [entry for _reference, _owner, entry in rows]
-                view = IndexCitationView(index_conn, scopes, roots=roots)
-                view.prefetch(batch)
-                record_for = citation_record_reader(store_conn, consent, references=[
-                    str(entry['target_id']) for entry in batch if str(entry['target_id']).startswith(('mem_', 'imp_'))
-                ])
-                for entry in batch:
-                    if clock() >= deadline:
-                        raise LinkCountDeadline
-                    state = citation_state(entry, view, record_for, lambda _target: True)
-                    statuses[state] += 1
+    for row in citation_rows(store_conn, index_conn, memory_ids, scopes=scopes, consent=consent,
+                             deadline=deadline, roots=roots, clock=clock):
+        statuses[row.status] += 1
     return statuses
+
+
+def written_rows(
+    index_conn, *, memory_ids: Sequence[str], files: Sequence[tuple[str, str]], selected: Sequence[str],
+    imports: Sequence[str], roots: Mapping[str, str], deadline: float, clock=time.monotonic,
+    consent: Mapping | None = None, degradations: list[str] | None = None,
+) -> Iterator[LinkRow]:
+    """The written links of visible ``memory_ids`` and of ``files`` (workspace,
+    path), each with what it resolves to for this reader. Forms that are not
+    links, such as unqualified prose paths, are left out. Raises
+    :class:`LinkCountDeadline` past ``deadline``."""
+    from daecore.documents.identity import document_id
+    from daecore.documents.resolution import LinkSource
+    from daecore.memory.policy import indexed_memory_selection
+    from daecore.storage.index.document_reads import document_links_of
+    from daecore.storage.index.link_view import IndexLinkView
+
+    view = IndexLinkView(index_conn, selected, roots=roots, imports=imports,
+                         memory_selection=indexed_memory_selection(dict(consent or {}), current=True),
+                         memory_targets=indexed_memory_selection(dict(consent or {}), current=False))
+    sources = {document_id(workspace, path): LinkSource(workspace, path) for workspace, path in files}
+
+    def written():
+        from daecore.storage.index.document_reads import link_from_row
+
+        for chunk in _chunks(list(memory_ids)):
+            with closing(index_conn.execute(
+                'SELECT l.ordinal, 0, l.start_byte, l.end_byte, l.form, l.kind, l.written, '
+                'l.target_kind, l.target, l.fragment, l.section, l.memory_id, l.owner FROM memory_links l '
+                'JOIN memory_link_owners o ON o.memory_id = l.memory_id AND o.owner = l.owner '
+                'JOIN canonical_memory.records rec ON rec.id = l.memory_id '
+                f'WHERE l.memory_id IN (SELECT value FROM json_each(?)) AND {current_link_owner_sql()} '
+                'ORDER BY l.memory_id, l.owner, l.ordinal', (json.dumps(chunk),),
+            )) as rows:
+                for row in rows:
+                    yield str(row[11]), str(row[12]), LinkSource(), link_from_row(row[:11])
+        for chunk in _chunks(sorted(sources)):
+            with closing(document_links_of(index_conn, chunk)) as links:
+                for doc_id, link in links:
+                    yield doc_id, 'document', sources[doc_id], link
+
+    if clock() >= deadline:
+        raise LinkCountDeadline
+    with closing(written()) as links:
+        for seen, (writer, owner, source, link) in enumerate(links, 1):
+            if seen % _DEADLINE_EVERY == 0 and clock() >= deadline:
+                raise LinkCountDeadline
+            resolution = view.resolve(link, source)
+            reached = written_resolution(resolution)
+            if reached is not None:
+                yield LinkRow(link.relationship, 'out', writer, resolution.target,
+                              owner=owner, resolution=reached, written=link.written)
+    if clock() >= deadline:
+        raise LinkCountDeadline
+    if view.names_pending and degradations is not None:
+        degradations.append('names_unchecked')
 
 
 def written_link_counts(
@@ -275,60 +417,24 @@ def written_link_counts(
     path) by what each resolves to for this reader: ``resolved``, or the
     reason it does not. Forms that are not links, such as unqualified prose paths, are not
     counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
-    from daecore.documents.identity import document_id
-    from daecore.documents.resolution import LinkSource
-    from daecore.memory.policy import indexed_memory_selection
-    from daecore.storage.index.document_reads import document_links_of
-    from daecore.storage.index.link_view import IndexLinkView
-
-    view = IndexLinkView(index_conn, selected, roots=roots, imports=imports,
-                         memory_selection=indexed_memory_selection(dict(consent or {}), current=True),
-                         memory_targets=indexed_memory_selection(dict(consent or {}), current=False))
-    counts: dict[str, int] = {'resolved': 0, 'not available here': 0, 'ambiguous': 0, 'outside': 0}
-    sources = {document_id(workspace, path): LinkSource(workspace, path) for workspace, path in files}
-
-    def written():
-        for chunk in _chunks(list(memory_ids)):
-            from daecore.storage.index.document_reads import link_from_row
-
-            with closing(index_conn.execute(
-                'SELECT l.ordinal, 0, l.start_byte, l.end_byte, l.form, l.kind, l.written, '
-                'l.target_kind, l.target, l.fragment, l.section FROM memory_links l '
-                'JOIN memory_link_owners o ON o.memory_id = l.memory_id AND o.owner = l.owner '
-                'JOIN canonical_memory.records rec ON rec.id = l.memory_id '
-                f'WHERE l.memory_id IN (SELECT value FROM json_each(?)) AND {current_link_owner_sql()} '
-                'ORDER BY l.memory_id, l.owner, l.ordinal', (json.dumps(chunk),),
-            )) as rows:
-                for row in rows:
-                    yield LinkSource(), link_from_row(row)
-        for chunk in _chunks(sorted(sources)):
-            with closing(document_links_of(index_conn, chunk)) as links:
-                for doc_id, link in links:
-                    yield sources[doc_id], link
-
-    if clock() >= deadline:
-        raise LinkCountDeadline
-    with closing(written()) as links:
-        for seen, (source, link) in enumerate(links, 1):
-            if seen % _DEADLINE_EVERY == 0 and clock() >= deadline:
-                raise LinkCountDeadline
-            resolution = view.resolve(link, source)
-            if resolution.counted:
-                counts['resolved' if resolution.resolved else 'outside' if resolution.outside else str(resolution.reason)] += 1
-    if clock() >= deadline:
-        raise LinkCountDeadline
-    if view.names_pending and degradations is not None:
-        degradations.append('names_unchecked')
+    counts = dict.fromkeys(_RESOLUTIONS, 0)
+    for row in written_rows(index_conn, memory_ids=memory_ids, files=files, selected=selected, imports=imports,
+                            roots=roots, deadline=deadline, clock=clock, consent=consent, degradations=degradations):
+        counts[row.resolution] += 1
     return counts
 
 
 __all__ = [
     'CITATION_STATUSES',
     'LinkCountDeadline',
+    'LinkFilterRead',
+    'LinkRow',
     'citation_counts',
+    'citation_rows',
     'cited_memories',
     'incoming_written_kinds',
-    'LinkFilterRead',
     'link_candidates_sql',
     'written_link_counts',
+    'written_resolution',
+    'written_rows',
 ]
