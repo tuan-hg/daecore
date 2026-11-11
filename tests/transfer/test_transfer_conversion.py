@@ -1414,7 +1414,8 @@ def test_a_citation_whose_note_changed_after_it_was_cited_keeps_its_locator(home
     assert faults['consistency_faults'] == 0, faults
 
 
-def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes) -> None:
+@pytest.mark.parametrize('local_citer', [True, False])
+def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes, local_citer) -> None:
     from contextlib import closing, contextmanager
 
     from daecore.config import load_config
@@ -1450,11 +1451,12 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
         mirror = store.get(native_id)
         assert mirror is not None and mirror.content == seeded['native_contents'][0]
         assert store.get(citing_id).citations == written
-        with canonical_mutation():
-            local = store.remember(
-                'The destination checked its own decimal rule.',
-                citations=(CitationInput(native_id, target_quote='never a binary float'),),
-            ).record
+        if local_citer:
+            with canonical_mutation():
+                local = store.remember(
+                    'The destination checked its own decimal rule.',
+                    citations=(CitationInput(native_id, target_quote='never a binary float'),),
+                ).record
         consent = consent_state()
         access = link_access((), SimpleNamespace(workspaces=()), consent)
         path = homes.root / 'citation-read.db'
@@ -1481,11 +1483,12 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
                 conn=conn, read_snapshot=read_snapshot, resolved_db_path=str(path), generation='test',
             )
             (carried,) = written
-            (checked,) = local.citations
             view = IndexCitationView(conn, access.scopes)
             assert view.read(carried['target_binding'], quote=carried['target_quote']).status is None
-            assert view.read(checked['target_binding'], quote=checked['target_quote']).status == 'current'
-            assert carried['target_binding']['scope'] != checked['target_binding']['scope']
+            if local_citer:
+                (checked,) = local.citations
+                assert view.read(checked['target_binding'], quote=checked['target_quote']).status == 'current'
+                assert carried['target_binding']['scope'] != checked['target_binding']['scope']
             flags, connections = recall_support([citing_id], searcher=searcher, get_store=lambda: store, access=access)
             # The carried citation does not resolve here: recall asks an agent to
             # check the file and cite it again, and it is no connection to follow.
@@ -1500,6 +1503,9 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
             assert page.status == 'complete' and page.cursor is None
             assert [item.item for item in page.items] == [citing_id]
             assert page.skipped == {'unresolved': 1}
+            _flags, cited = recall_support([native_id], searcher=searcher, get_store=lambda: store, access=access)
+            # The imported memory reads as cited only through a citation a walk can follow.
+            assert cited == ({native_id: {'cites': 'in'}} if local_citer else {})
 
 
 @pytest.mark.parametrize('missing_field', ['at', 'note_id'])

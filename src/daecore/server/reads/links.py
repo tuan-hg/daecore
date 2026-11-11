@@ -404,7 +404,8 @@ def recall_support(
     Connections name citations and written links an agent can investigate, by type and
     direction (``out``, ``in`` or ``both``): a memory ``cites`` when one of its
     citations names evidence the reader still holds, even if retired, is cited by a current
-    memory the reader may see, and ``points_to`` or ``mentions`` when its current text writes a
+    memory the reader may see through a citation a walk would follow (judged on the first
+    page of citations into it), and ``points_to`` or ``mentions`` when its current text writes a
     link to a path, heading or name. A passage's connections are its file's:
     that file writes a resolvable link. Citation targets the reader may not
     see or that no longer resolve are left out. Written links use the same
@@ -479,8 +480,11 @@ def recall_support(
                                  filters={'kind': 'any', 'direction': 'out'}, consent=access.consent,
                                  workspaces=access.workspaces, scopes=access.scopes, roots=access.roots)
         if records:
+            # The index names memories a current citation targets; as for outgoing
+            # citations, a walk must also be able to follow one of them.
             for memory_id in sorted(cited_memories(conn, [record.id for record in records], consent=access.consent)):
-                connect(memory_id, 'cites', 'in')
+                if _followable_citation_into(memory_id, conn, snapshot, access, record_for, written.documents):
+                    connect(memory_id, 'cites', 'in')
             written.prefetch([record.id for record in records])
             for record in records:
                 if kind := written.written_kind(record, out=True, into=False):
@@ -491,6 +495,25 @@ def recall_support(
         for passage, kind in _passages_linking(conn, passages, written.documents).items():
             connect(passage, kind, 'out')
     return flags, {reference: connections[reference] for reference in references if reference in connections}
+
+
+# Citations into one recalled memory are judged on one page, the size a walk examines.
+_INCOMING_CHECKED = 32
+
+
+def _followable_citation_into(target: str, conn, snapshot, access: LinkAccess, record_for, documents) -> bool:
+    """Whether a walk would follow at least one current citation into ``target``."""
+    from daecore.memory.citation_lookup import incoming_citations
+    from daecore.memory.citation_upkeep import read_citation
+    from daecore.storage.index.citation_reading import IndexCitationView
+
+    found, _after, _examined = incoming_citations(
+        snapshot, conn, target, visible_scopes=access.scopes, consent=access.consent, history=False,
+        limit=_INCOMING_CHECKED, examine=_INCOMING_CHECKED, documents=documents,
+    )
+    view = IndexCitationView(conn, access.scopes, roots=access.roots, documents=documents)
+    return any(read_citation(citation.entry, view, record_for, access.admit, reading=citation.reading,
+                             need_target=True).followable for citation in found)
 
 
 def _passages_linking(conn, passages: Sequence[str], view) -> dict[str, str]:
