@@ -561,7 +561,7 @@ class _PopulationCounter:
             count.documents = count_documents(
                 snapshot, self.selection, self.filters,
                 () if 'named_file' in self.group_by else self.group_by, matcher=matcher, dates=self.dates,
-                measured=self.measured,
+                measured=self.measured, link_read=snapshot.link_read(self.filters, self.selection),
             )
 
     def read(self):

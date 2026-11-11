@@ -175,6 +175,8 @@ class BrowseItem(MemoryReadFacts, total=False):
     size: int
     lineage_members: int
     passages: int
+    # Present with link_counts: each link condition's held items and links, in the conditions' order.
+    link_counts: dict[str, list[int]]
 
 
 class BrowseFullText(TypedDict):

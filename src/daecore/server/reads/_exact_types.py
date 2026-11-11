@@ -81,6 +81,8 @@ class RecordFacts:
     memory_facts: dict | None = None
     named_file: str | None = None
     named_file_match: FileNameMatch | None = None
+    # For each link condition, in its order: the distinct held items linked that way, and those links.
+    link_counts: tuple[tuple[int, int], ...] | None = None
 
 
 @dataclass(frozen=True)

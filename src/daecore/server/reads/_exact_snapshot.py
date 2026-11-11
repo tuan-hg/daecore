@@ -81,13 +81,15 @@ class Snapshot:
         self._access = access_binding(self.policy)
         self.degradations: list[str] = []
         index_state = self._open_index(stack, needs)
-        reads_store = needs.memory or self.contract is not None
+        # Link conditions read memory's citations of whole documents as well.
+        reads_store = needs.memory or needs.links or self.contract is not None
         database = sources.memory_database
         present = reads_store and database is not None and file_probe.path_exists(database.store_path)
         self._open_memory(stack, needs, present)
-        # Record revisions bind annotations/attribution; labels bind separately,
-        # including for a population that reads corpus passages alone.
-        self.memory_store_revision = self.reader.record_revision() if self.reader and needs.memory else None
+        # Record revisions bind annotations/attribution and link reads; labels
+        # bind separately, including for a population that reads passages alone.
+        self.memory_store_revision = (self.reader.record_revision() if self.reader and (needs.memory or needs.links)
+                                      else None)
         self.name_markers = self.reader.name_observation_markers(sources.selection.workspace_ids) if needs.names and self.reader else None
         self._name_read = None
         from dataclasses import asdict
@@ -179,8 +181,9 @@ class Snapshot:
 
         return (*selection.workspace_ids, *consented_source_ids(self.policy['consent']))
 
-    def link_read(self, filters: Filters, selection):
-        """The paired connection and visible scopes for a links predicate."""
+    def link_read(self, filters: Filters, selection, *, counting: bool = False):
+        """The paired connection and visible scopes for link conditions; with
+        ``counting``, the reader keeps each listed record's numbers."""
         from daecore.server.reads.browse_links import LinkFilterRead
 
         if filters.links is None:
@@ -190,11 +193,12 @@ class Snapshot:
                 'links_unavailable', 'the source index could not be opened, and the links filter reads it; '
                 'retry when it is ready',
             )
-        self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True,
-                                          include_labels=self.label_contract is not None)
-        return LinkFilterRead(self.searcher.conn, self.reader, filters=filters.links,
+        if self.reader is not None:
+            self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True,
+                                              include_labels=self.label_contract is not None)
+        return LinkFilterRead(self.searcher.conn, self.reader, conditions=filters.links,
                               consent=self.policy['consent'], workspaces=selection.workspace_ids,
-                              scopes=self.link_scopes(selection), roots=self.link_roots())
+                              scopes=self.link_scopes(selection), roots=self.link_roots(), counting=counting)
 
     def link_roots(self) -> dict[str, str]:
         return {entry['workspace_id']: entry['root_path'] for entry in self.policy['registry']['workspaces']

@@ -477,8 +477,8 @@ def recall_support(
                    for entry in citations_for(record)):
                 connect(memory_id, 'cites', 'out')
         written = LinkFilterRead(conn, None if isinstance(snapshot, _NoMemory) else snapshot.database,
-                                 filters={'kind': 'any', 'direction': 'out'}, consent=access.consent,
-                                 workspaces=access.workspaces, scopes=access.scopes, roots=access.roots)
+                                 consent=access.consent, workspaces=access.workspaces, scopes=access.scopes,
+                                 roots=access.roots)
         if records:
             # The index names memories a current citation targets; as for outgoing
             # citations, a walk must also be able to follow one of them.
@@ -487,7 +487,7 @@ def recall_support(
                     connect(memory_id, 'cites', 'in')
             written.prefetch([record.id for record in records])
             for record in records:
-                if kind := written.written_kind(record, out=True, into=False):
+                if kind := written.held_written_kind(record):
                     connect(record.id, kind, 'out')
             for memory_id, kinds in incoming_written_kinds(conn, [record.id for record in records], consent=access.consent).items():
                 for kind in sorted(kinds):

@@ -11,6 +11,7 @@ from typing import Any
 from daecore import read_vocabulary as vocabulary
 from daecore.classifier import agent_contract as classifier
 from daecore.classifier.labels import label_expressions, scored_sql, strong_facet_sql
+from daecore.link_contract import DEFAULT_LINK_KINDS
 from daecore.memory.canonical.correction_reads import RETIREMENT_KINDS, retirement_sql
 from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.memory.records.authoring import model_key, model_key_sql
@@ -118,9 +119,9 @@ class Filters:
     tier: str | None = None
     origin_workspace: str | None = None
     query: CompiledQuery | None = None
-    # The compiled links filter (see compile_links): memory whose
-    # citations, written links or corrections match, or with ``absent`` none.
-    links: dict[str, Any] | None = None
+    # The compiled link conditions (see compile_links), each of which a
+    # record's citations, written links or corrections must meet.
+    links: tuple[Mapping[str, Any], ...] | None = None
     named_file: str | None = None
     named_file_match: str | None = None
     # Numbers, each as the inclusive range asked for; an open end is None.
@@ -326,6 +327,37 @@ def _choice(row: vocabulary.Field, value: Any) -> str:
     return value
 
 
+# The shapes whose value is checked on its own, wherever the field stands.
+_PLAIN = frozenset({'choice', 'choices', 'flag', 'number', 'text', 'exact'})
+
+
+def _plain(row: vocabulary.Field, value: Any) -> tuple[Any, Any]:
+    """A value of a plain shape, compiled, and as the request is echoed with it."""
+    if row.shape == 'choice':
+        chosen = _choice(row, value)
+        return chosen, chosen
+    if row.shape == 'choices':
+        if (not isinstance(value, list) or not value or any(item not in row.values for item in value)
+                or len(set(value)) != len(value)):
+            raise FilterError('invalid_filter', f'{row.name} must be a nonempty subset of ' + ', '.join(row.values))
+        chosen = tuple(item for item in row.values if item in value)
+        return chosen, list(chosen)
+    if row.shape == 'flag':
+        if not isinstance(value, bool):
+            raise FilterError('invalid_filter', f'{row.name} must be true or false')
+        return value, value
+    if row.shape == 'number':
+        bounds = _number(row, value)
+        return bounds, value if isinstance(value, str) else {
+            key: bound for key, bound in zip(('min', 'max'), bounds, strict=True) if bound is not None}
+    if row.shape == 'text':
+        text = _text(value, row.name, limit=row.limit)
+        return text, text
+    if not isinstance(value, str) or not value or len(value) > row.limit:
+        raise FilterError('invalid_filter', f'{row.name} must be non-empty text of at most {row.limit} characters')
+    return value, value
+
+
 def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = None) -> Filters:
     """Validate the closed public filter shape; ``resolve_workspace`` maps a public name.
 
@@ -367,30 +399,8 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
         if row.requires is not None and row.requires not in raw:
             raise FilterError('invalid_filter', f'{row.name} requires {row.requires}')
         value = raw[row.name]
-        if row.shape == 'choice':
-            values[row.name] = public[row.name] = _choice(row, value)
-        elif row.shape == 'choices':
-            if (not isinstance(value, list) or not value or any(item not in row.values for item in value)
-                    or len(set(value)) != len(value)):
-                raise FilterError('invalid_filter',
-                                  f'{row.name} must be a nonempty subset of ' + ', '.join(row.values))
-            values[row.name] = tuple(item for item in row.values if item in value)
-            public[row.name] = list(values[row.name])
-        elif row.shape == 'flag':
-            if not isinstance(value, bool):
-                raise FilterError('invalid_filter', f'{row.name} must be true or false')
-            values[row.name] = public[row.name] = value
-        elif row.shape == 'number':
-            values[row.name] = _number(row, value)
-            public[row.name] = value if isinstance(value, str) else {
-                key: bound for key, bound in zip(('min', 'max'), values[row.name], strict=True) if bound is not None}
-        elif row.shape == 'text':
-            values[row.name] = public[row.name] = _text(value, row.name, limit=row.limit)
-        elif row.shape == 'exact':
-            if not isinstance(value, str) or not value or len(value) > row.limit:
-                raise FilterError('invalid_filter',
-                                  f'{row.name} must be non-empty text of at most {row.limit} characters')
-            values[row.name] = public[row.name] = value
+        if row.shape in _PLAIN:
+            values[row.name], public[row.name] = _plain(row, value)
         elif row.shape == 'workspace':
             public[row.name] = _text(value, row.name, limit=row.limit)
             values[row.name] = resolve_workspace(public[row.name])
@@ -411,10 +421,9 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
                 public.update({row.name: words, 'match': values['query'].mode})
         elif row.shape == 'links':
             try:
-                values[row.name] = compile_links(value)
+                values[row.name], public[row.name] = compile_links(value)
             except ValueError as exc:
                 raise FilterError('invalid_filter', f'{row.name}: {exc}') from exc
-            public[row.name] = dict(values[row.name])
         else:
             raise RuntimeError(f'the read vocabulary names a shape no compiler handles: {row.shape}')
     if values.get('scored') is False and 'label' in values and values.get('strict', True):
@@ -460,35 +469,66 @@ def plain_filter(value):
     return value
 
 
-def compile_links(raw: Any) -> dict[str, Any]:
-    """One graph vocabulary for exact filters; no legacy spellings are accepted."""
+# The keys that describe links a record itself writes, and the kinds a written link has.
+_WRITES = ('status', 'resolution', 'target', 'target_in')
+WRITTEN_KINDS = ('points_to', 'mentions')
+
+
+def compile_links(raw: Any) -> tuple[tuple[Mapping[str, Any], ...], list[dict[str, Any]]]:
+    """The independent link conditions of a selection, compiled, and as the request is echoed with them.
+
+    A compiled condition names the ``kinds`` it reads and its ``direction``,
+    with any of status, resolution, target, target_in, items, occurrences and
+    absent that it asks for. No legacy spelling is accepted.
+    """
+    if not isinstance(raw, list) or not raw:
+        raise ValueError('links must be a nonempty list of conditions')
+    compiled, public = [], []
+    for position, condition in enumerate(raw, 1):
+        try:
+            one, echoed = _link_condition(condition)
+        except ValueError as exc:
+            raise ValueError(f'condition {position}: {exc}' if len(raw) > 1 else str(exc)) from exc
+        compiled.append(one)
+        public.append(echoed)
+    return tuple(compiled), public
+
+
+def _link_condition(raw: Any) -> tuple[Mapping[str, Any], dict[str, Any]]:
     if not isinstance(raw, dict):
-        raise ValueError('links must be an object')
+        raise ValueError('each condition must be an object')
     unknown = set(raw) - {row.name for row in vocabulary.LINK}
     if unknown:
         raise ValueError('unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
-    # A condition left unsaid reads links of any kind that the memory writes; a null status is one left unsaid.
-    given = {'kind': 'any', 'direction': 'out', 'absent': False, **raw}
-    if given.get('status') is None:
-        given.pop('status', None)
+    given, public = {}, {}
+    # A null key is one left unsaid.
     for row in vocabulary.LINK:
-        if row.name not in given:
-            continue
-        if row.shape == 'flag' and not isinstance(given[row.name], bool):
-            raise ValueError(f'{row.name} must be true or false')
-        if row.shape == 'choice' and given[row.name] not in row.values:
-            raise ValueError(f'{row.name} must be one of ' + ', '.join(row.values))
-    kind, direction, status, absent = (given.get(row.name) for row in vocabulary.LINK)
-    if status is not None and (kind != 'cites' or direction != 'out'):
-        raise ValueError('status describes a citation a memory makes: use kind cites with direction out')
-    if status is not None and absent:
-        raise ValueError('absent takes no status')
-    compiled: dict[str, Any] = {'kind': kind, 'direction': direction}
-    if status is not None:
-        compiled['status'] = status
-    if absent:
+        if raw.get(row.name) is not None:
+            given[row.name], public[row.name] = _plain(row, raw[row.name])
+    kind = given.get('kind', 'any')
+    status, resolution = given.get('status'), given.get('resolution')
+    if status is not None and resolution is not None:
+        raise ValueError('a citation has a status and a written link a resolution; name one of them')
+    if status is not None and kind not in ('cites', 'any'):
+        raise ValueError('status describes a citation: use kind cites')
+    if resolution is not None and kind not in (*WRITTEN_KINDS, 'any'):
+        raise ValueError('resolution describes a written link: use kind points_to or mentions')
+    if 'target_in' in given and not given['target_in'].startswith(vocabulary.DOCUMENT):
+        raise ValueError('target_in names a document by its doc_ id')
+    writes = [name for name in _WRITES if name in given]
+    if writes and given.get('direction', 'out') != 'out':
+        raise ValueError(f'{writes[0]} describes links the record itself writes: use direction out or leave it out')
+    if given.get('absent') and set(given) - {'kind', 'direction', 'absent'}:
+        raise ValueError('absent takes only kind and direction')
+    if kind != 'any':
+        kinds = (kind,)
+    else:
+        kinds = ('cites',) if status is not None else WRITTEN_KINDS if resolution is not None else DEFAULT_LINK_KINDS
+    compiled: dict[str, Any] = {'kinds': kinds, 'direction': 'out' if writes else given.get('direction', 'both')}
+    compiled.update({name: given[name] for name in (*_WRITES, 'items', 'occurrences') if name in given})
+    if given.get('absent'):
         compiled['absent'] = True
-    return compiled
+    return MappingProxyType(compiled), public
 
 
 def workspace_origin_sql() -> str:

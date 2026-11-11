@@ -87,7 +87,7 @@ def test_a_walk_reaches_the_event_only_chain_from_either_end(served, event_chain
 
 
 def test_the_replacement_filter_finds_event_only_relationships(served, event_chain):
-    packet = read(served, 'browse', query={'where': {'state': 'retired', 'links': {'kind': 'replaces', 'direction': 'in'}}},
+    packet = read(served, 'browse', query={'where': {'state': 'retired', 'links': [{'kind': 'replaces', 'direction': 'in'}]}},
                   workspaces='all')
     assert {item['id'] for item in packet.get('items', [])} == {shown(record_id) for record_id in event_chain[:-1]}
 
@@ -137,7 +137,8 @@ def test_a_correction_reason_is_counted_as_a_citation(served, surface):
     winner = _remember(served, 'The revised installation account.')
     correct(served, prior, winner, reason_citations=(CitationInput(document_id(WS, 'docs/guide.md')),))
     if surface == 'browse':
-        packet = read(served, surface, query={'where': {'links': {'kind': 'cites'}}}, workspaces='all')
+        packet = read(served, surface, query={'where': {'links': [{'kind': 'cites', 'direction': 'out'}]}},
+                      workspaces='all')
         assert {item['id'] for item in packet.get('items', [])} == {shown(winner)}
     else:
         packet = read(served, surface, query={'where': {'id_prefix': ['mem_']}, 'reports': ['citations']},
@@ -149,7 +150,8 @@ def test_body_citation_coverage_counts_the_records_its_filter_lists(served):
     source = _remember(served, 'The guide supports this body.', (WS, 'docs/guide.md'))
     _remember(served, 'This body carries no citation.')
     counted = read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['citations']}, workspaces='all')
-    listed = read(served, 'browse', query={'where': {'links': {'kind': 'cites'}}}, workspaces='all')
+    listed = read(served, 'browse', query={'where': {'links': [{'kind': 'cites', 'direction': 'out'}]}},
+                  workspaces='all')
     assert {item['id'] for item in listed['items']} == {shown(source)}
     assert counted['citations'] == {'cited': 1, 'population': 2}
 
@@ -165,12 +167,12 @@ def test_health_counts_reason_evidence_without_offering_a_body_citation_repair(s
     after = read(served, 'health')['citations']
     assert after['gone'] == 1 and after['needs_rechecking'] == 1
     assert not after.get('recheck')
-    listed = read(served, 'browse', query={'where': {'links': {'kind': 'cites', 'status': 'gone'}}}, workspaces='all')
+    listed = read(served, 'browse', query={'where': {'links': [{'kind': 'cites', 'status': ['gone']}]}}, workspaces='all')
     assert {item['id'] for item in listed['items']} == {shown(winner)}
 @pytest.mark.parametrize('absent', [False, True])
 def test_positive_and_absent_filters_agree_that_an_unindexed_path_is_not_a_held_link(served, absent):
     record_id = _remember(served, 'The implementation lives in `src/missing.py`.')
-    packet = read(served, 'browse', query={'where': {'links': {'kind': 'points_to', 'absent': absent}}}, workspaces='all')
+    packet = read(served, 'browse', query={'where': {'links': [{'kind': 'points_to', 'absent': absent}]}}, workspaces='all')
     assert {item['id'] for item in packet.get('items', [])} == ({shown(record_id)} if absent else set())
 
 

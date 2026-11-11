@@ -68,8 +68,8 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
 
 def test_inline_paths_to_outside_and_missing_files_stay_out_of_link_filters(served):
     source = _remember(served, 'The implementation lives in `src/worker.py`.')
-    absent = _read(served, 'browse', query={'where': {'links': {'kind': 'points_to', 'absent': True}}})
-    present = _read(served, 'browse', query={'where': {'links': {'kind': 'points_to'}}})
+    absent = _read(served, 'browse', query={'where': {'links': [{'kind': 'points_to', 'absent': True}]}})
+    present = _read(served, 'browse', query={'where': {'links': [{'kind': 'points_to'}]}})
     walked = _read(served, 'explore_link', root=source, direction='out')
     assert len(absent['items']) == 1
     assert present.get('items', []) == []

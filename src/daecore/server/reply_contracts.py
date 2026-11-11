@@ -148,7 +148,7 @@ def omit_fields(value, paths):
 
 MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'lifecycle_details', 'hashes', 'bodies', 'provenance', 'names']
 PassageSection = Literal['context', 'hashes', 'occurrence', 'scores']
-BrowseSection = Literal['record_facts', 'full_text', 'totals']
+BrowseSection = Literal['record_facts', 'link_counts', 'full_text', 'totals']
 StatsSection = Literal['attribution', 'classification', 'citations', 'labels', 'links', 'snapshot']
 InspectSection = Literal[tuple(dict.fromkeys((*get_args(MemorySection), *get_args(PassageSection))))]
 
@@ -426,6 +426,7 @@ class BrowseView(TypedDict, total=False):
     cursor: str
     population: dict[str, Any]
     record_facts: list[dict[str, Any]]
+    link_counts: list[dict[str, Any]]
     full_text: list[BrowseFullTextView]
     totals: dict[str, Any]
     more: list[str]

@@ -78,7 +78,7 @@ def test_sparse_confirmed_links_keep_every_match_across_short_pages(exact_popula
     for record in records:
         project_record(searcher.conn, record, [1., 0., 0.])
     searcher.conn.commit()
-    filters = words({'links': {'kind': 'mentions', 'absent': absent}})
+    filters = words({'links': [{'kind': 'mentions', 'direction': 'out', 'absent': absent}]})
     request = Request(filters, order='oldest_first')
     cursor, seen, empty = None, [], False
     for _ in range(20):

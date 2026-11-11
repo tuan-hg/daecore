@@ -24,6 +24,7 @@ from itertools import batched
 from typing import Any
 
 from daecore.link_contract import CITATION_STATUSES, LINK_RESOLUTIONS
+from daecore.memory.filtering import WRITTEN_KINDS
 from daecore.storage.index.memory_links import current_link_owner_sql, incoming_memory_mentions_sql
 
 _CHUNK = 500
@@ -49,6 +50,8 @@ class LinkRow:
     status: str | None = None
     resolution: str | None = None
     written: str | None = None
+    # The file holding the target, when the target is a document, a heading or a passage.
+    target_file: str | None = None
 
 
 def written_resolution(resolution) -> str | None:
@@ -71,21 +74,39 @@ def citation_condition(entry, view, record_for, *, holder_current: bool) -> str:
     return read_citation(entry, view, record_for, lambda _record: True, fresh=not holder_current).status
 
 
-def link_candidates_sql(links: Mapping[str, Any], *, consent: dict) -> tuple[str, list[Any]]:
-    """A superset of possible matches; the shared readers decide membership.
+def _requires_a_link(condition: Mapping[str, Any]) -> bool:
+    """Whether only a record with a link of the condition's kind and direction can meet it."""
+    if condition.get('absent'):
+        return False
+    ranges = [condition[name] for name in ('items', 'occurrences') if name in condition]
+    return not ranges or any((low or 0) >= 1 for low, _high in ranges)
 
-    Absence cannot negate an approximate selector. Retired written text and
-    retained correction events must remain candidates even without an index
-    projection or surviving replacement route.
+
+def link_candidates_sql(conditions: Sequence[Mapping[str, Any]], *, consent: dict) -> tuple[str, list[Any]]:
+    """A superset of the memories that can meet every condition; the shared readers decide membership.
+
+    A condition that a memory without links can meet, absence among them,
+    narrows nothing. Retired text, text saved since the index last caught up
+    and retained correction events stay candidates without an index
+    projection or a surviving replacement route.
     """
-    if links.get('absent'):
-        return '1', []
-    from daecore.memory.policy import canonical_selection_sql
-
-    out, into = links['direction'] in ('out', 'both'), links['direction'] in ('in', 'both')
-    kind = links['kind']
     clauses, parameters = [], []
-    if kind in ('cites', 'any'):
+    for condition in conditions:
+        if _requires_a_link(condition):
+            clause, values = _condition_candidates_sql(condition, consent=consent)
+            clauses.append(clause)
+            parameters.extend(values)
+    return ' AND '.join(clauses) or '1', parameters
+
+
+def _condition_candidates_sql(condition: Mapping[str, Any], *, consent: dict) -> tuple[str, list[Any]]:
+    from daecore.memory.policy import canonical_selection_sql, indexed_memory_selection
+    from daecore.storage.index.memory_links import unindexed_owner_sql
+
+    out, into = condition['direction'] in ('out', 'both'), condition['direction'] in ('in', 'both')
+    kinds = condition['kinds']
+    clauses, parameters = [], []
+    if 'cites' in kinds:
         if out:
             clauses.append('EXISTS (SELECT 1 FROM canonical_memory.canonical_citations c WHERE c.holder_id=rec.id)')
         if into:
@@ -94,18 +115,15 @@ def link_candidates_sql(links: Mapping[str, Any], *, consent: dict) -> tuple[str
                            'JOIN canonical_memory.record_queries w ON w.id=c.holder_id '
                            f'WHERE c.target_id=rec.id AND {eligible})')
             parameters.extend(values)
-    if kind in ('points_to', 'mentions', 'any'):
+    if set(kinds) & set(WRITTEN_KINDS):
         if out:
-            clauses.append('(r.invalid_at IS NOT NULL OR r.superseded_by IS NOT NULL OR EXISTS ('
-                           'SELECT 1 FROM memory_links l WHERE l.memory_id=rec.id))')
+            clauses.append(f'(EXISTS (SELECT 1 FROM memory_links l WHERE l.memory_id=rec.id) OR {unindexed_owner_sql()})')
         if into:
-            from daecore.memory.policy import indexed_memory_selection
-
             clause, values = incoming_memory_mentions_sql(indexed_memory_selection(consent, current=True),
                                                           targets=indexed_memory_selection(consent, current=False))
             clauses.append(clause)
             parameters.extend(values)
-    if kind in ('replaces', 'any'):
+    if 'replaces' in kinds:
         clauses.append('(r.invalid_at IS NOT NULL OR EXISTS ('
                        'SELECT 1 FROM canonical_memory.record_queries p WHERE p.superseded_by=rec.id) OR EXISTS ('
                        'SELECT 1 FROM canonical_memory.events e '
@@ -113,28 +131,58 @@ def link_candidates_sql(links: Mapping[str, Any], *, consent: dict) -> tuple[str
     return '(' + ' OR '.join(clauses) + ')', parameters
 
 
+def _holds(condition: Mapping[str, Any], items: int, occurrences: int) -> bool:
+    """Whether a record whose links of the condition hold ``items`` distinct held items in
+    ``occurrences`` links meets it."""
+    from daecore.memory.filtering import within
+
+    if condition.get('absent'):
+        return occurrences == 0
+    ranges = [(condition[name], value) for name, value in (('items', items), ('occurrences', occurrences))
+              if name in condition]
+    return all(within(value, bounds) for bounds, value in ranges) if ranges else occurrences > 0
+
+
+@dataclass(frozen=True, slots=True)
+class LinkedDocument:
+    """A whole document as a link holder: its file writes links and receives them."""
+
+    id: str
+    workspace_id: str
+    source_path: str
+
+
+# What an unresolvable target or document names: nothing a link can land on.
+_NOTHING = object()
+
+
 class LinkFilterRead:
-    """The links of one memory at a time under the page's paired snapshots and visibility.
+    """The links of one memory or whole document at a time under the page's paired snapshots and visibility.
 
     SQL only selects possible matches. Citation conditions, written target
     resolution and correction relationships stay with their existing owners.
-    This object keeps their caches for the whole page or count.
+    This object keeps their caches for the whole page or count. With
+    ``counting`` it keeps each matched record's numbers for every condition.
     """
 
     PREFIX_LINKS = 16
 
-    def __init__(self, conn, reader, *, filters, consent, workspaces, scopes, roots):
+    def __init__(self, conn, reader, *, conditions=(), consent, workspaces, scopes, roots, counting=False):
         from daecore.memory.citation_upkeep import citation_record_reader
         from daecore.memory.policy import indexed_memory_selection
         from daecore.storage.index.citation_reading import IndexCitationView
         from daecore.storage.index.link_view import IndexLinkView
 
         self.conn, self.database = conn, reader
-        self.filters, self.consent = filters, consent
+        self.conditions, self.consent, self.counting = tuple(conditions), consent, counting
         self.scopes = scopes
         self._record_for = citation_record_reader(reader._connection(), consent) if reader is not None else lambda _id: None
         self._current_record = None
-        self._written_prefixes = {}
+        self._written_prefixes: dict[str, Any] = {}
+        self._pending: dict[str, frozenset[str]] = {}
+        self._prefetched: frozenset[str] = frozenset()
+        self._named: dict[str, Any] = {}
+        self._counts: dict[str, tuple[tuple[int, int], ...]] = {}
         self.documents = IndexLinkView(
             conn, workspaces, roots=roots, imports=tuple(scope for scope in scopes if scope not in workspaces),
             memory_selection=indexed_memory_selection(consent, current=True) if reader is not None else None,
@@ -143,22 +191,33 @@ class LinkFilterRead:
         self.citations = IndexCitationView(conn, scopes, roots=roots, documents=self.documents)
 
     def prefetch(self, references):
-        """Batch ordinary written-link reads; long owners continue by position."""
-        from daecore.storage.index.memory_links import read_memory_link_prefixes
+        """Batch a page's written-link reads: each memory's indexed prefix, and
+        the owners whose text the index does not hold yet. Long owners
+        continue by position."""
+        from daecore.storage.index.memory_links import (
+            read_memory_link_prefixes,
+            read_unindexed_link_owners,
+        )
 
-        if self.filters['kind'] in ('points_to', 'mentions', 'any') and self.filters['direction'] in ('out', 'both'):
-            self._written_prefixes = read_memory_link_prefixes(self.conn, references, limit=self.PREFIX_LINKS)
+        if self.conditions and not any(condition['direction'] in ('out', 'both')
+                                       and set(condition['kinds']) & set(WRITTEN_KINDS)
+                                       for condition in self.conditions):
+            return
+        self._written_prefixes = read_memory_link_prefixes(self.conn, references, limit=self.PREFIX_LINKS)
+        with closing(read_unindexed_link_owners(self.conn, references)) as unindexed:
+            self._pending = {memory_id: owners for memory_id, _payload, owners in unindexed}
+        self._prefetched = frozenset(references)
 
     def get(self, reference):
         if self._current_record is not None and self._current_record.id == reference:
             return self._current_record
         return self._record_for(reference)
 
-    # -- the rows of one memory, each read lazily so a match stops early -----
+    # -- the rows of one holder, each read lazily so a match stops early -----
 
-    def citations_out(self, record, *, judge: bool = True) -> Iterator[LinkRow]:
+    def citations_out(self, record, *, judge: bool = True, place: bool = False) -> Iterator[LinkRow]:
         """The citations the memory makes in its body and standing reasons; with ``judge``, each with
-        its condition."""
+        its condition, and with ``place``, the held item it names and that item's file."""
         from daecore.memory.citation_lookup import read_assertions
         from daecore.memory.policy import canonical_selection_sql
 
@@ -167,34 +226,56 @@ class LinkFilterRead:
             for _reference, owner, entry in assertions:
                 status = (citation_condition(entry, self.citations, self.get, holder_current=record.is_current)
                           if judge else None)
-                yield LinkRow('cites', 'out', record.id, None, owner=owner, status=status)
+                target, file = self._held(str(entry['target_id'])) if place else (None, None)
+                yield LinkRow('cites', 'out', record.id, target, owner=owner, status=status, target_file=file)
 
-    def citations_in(self, record) -> Iterator[LinkRow]:
-        """The citations current visible memories make of this one."""
+    def citations_in(self, holder) -> Iterator[LinkRow]:
+        """The citations current visible memories make of this memory, or of this document and what it holds."""
         from daecore.memory.citation_lookup import incoming_citations
 
         after = None
         while True:
             rows, after, _examined = incoming_citations(
-                self, self.conn, record.id, visible_scopes=self.scopes, consent=self.consent,
+                self, self.conn, holder.id, visible_scopes=self.scopes, consent=self.consent,
                 history=False, after=after, limit=1, examine=64, documents=self.documents,
             )
             for citation in rows:
-                yield LinkRow('cites', 'in', citation.memory_id, record.id, owner=citation.owner)
+                yield LinkRow('cites', 'in', citation.memory_id, holder.id, owner=citation.owner)
             if after is None:
                 return
 
-    def written_out(self, record, *, kinds: Collection[str] = ('points_to', 'mentions'),
+    def written_out(self, holder, *, kinds: Collection[str] = WRITTEN_KINDS,
                     classify: bool = False) -> Iterator[LinkRow]:
-        """The links of ``kinds`` the memory's own text writes, with what each resolves to.
+        """The links of ``kinds`` the holder's own text writes, with what each resolves to.
 
         Without ``classify`` a link that reaches nothing held is not sorted
         into outside or unresolved, which a caller asking only for held links
-        does not need.
+        does not need; with it, a written form that is no link is left out.
         """
         from daecore.documents.resolution import LinkSource
-        from daecore.memory.index_projection import memory_link_page
 
+        if isinstance(holder, LinkedDocument):
+            source, links = LinkSource(holder.workspace_id, holder.source_path), self._document_links(holder)
+        else:
+            source, links = LinkSource(), self._memory_links(holder)
+        for owner, link in links:
+            if link.relationship not in kinds:
+                continue
+            resolution = self.documents.resolve(link, source, classify_unheld=classify)
+            reached = written_resolution(resolution) if classify else 'held' if resolution.resolved else None
+            if classify and reached is None:
+                continue
+            yield LinkRow(link.relationship, 'out', holder.id, resolution.target, owner=owner, resolution=reached,
+                          written=link.written,
+                          target_file=resolution.document.id if resolution.document is not None else None)
+
+    def _memory_links(self, record):
+        """(owner, link) for each link the memory's text writes: from the index
+        where it holds the owner at its present revision, parsed from the
+        saved text otherwise."""
+        from daecore.memory.index_projection import memory_link_page, saved_links
+
+        prefetched = record.id in self._prefetched
         after = None
         prefix = self._written_prefixes.pop(record.id, None) if record.is_current else None
         while True:
@@ -204,29 +285,37 @@ class LinkFilterRead:
             else:
                 rows, after = memory_link_page(self.conn, record, after=after, limit=64)
             for _position, owner, link in rows:
-                if link is None or link.relationship not in kinds:
-                    continue
-                resolution = self.documents.resolve(link, LinkSource(), classify_unheld=classify)
-                reached = written_resolution(resolution) if classify else 'held' if resolution.resolved else None
-                yield LinkRow(link.relationship, 'out', record.id, resolution.target,
-                              owner=owner, resolution=reached, written=link.written)
+                # A page marks an owner the index does not hold yet; a prefetched page named them already.
+                if link is not None:
+                    yield owner, link
+                elif not prefetched:
+                    yield from saved_links(record, (owner,))
             if after is None:
-                return
+                break
+        if prefetched and record.is_current:
+            yield from saved_links(record, self._pending.get(record.id, ()))
 
-    def written_in(self, record, *, kinds: Collection[str] = ('points_to', 'mentions')) -> Iterator[LinkRow]:
-        """The written links of ``kinds`` landing on the memory from documents and from current
+    def _document_links(self, document: LinkedDocument):
+        from daecore.storage.index.document_reads import document_links_of
+
+        with closing(document_links_of(self.conn, [document.id])) as links:
+            for _document_id, link in links:
+                yield 'document', link
+
+    def written_in(self, holder, *, kinds: Collection[str] = WRITTEN_KINDS) -> Iterator[LinkRow]:
+        """The written links of ``kinds`` landing on the holder from documents and from current
         memories' present text."""
         from daecore.memory.index_projection import link_revisions
 
         after = None
         while True:
-            rows, after, _examined = self.documents.incoming(record.id, after=after, examine=64)
+            rows, after, _examined = self.documents.incoming(holder.id, after=after, examine=64)
             for row in rows:
                 if row.link.relationship not in kinds:
                     continue
                 if (row.owner is None or (source := self.get(row.source_id)) is not None
                         and source.is_current and link_revisions(source).get(row.owner) == row.revision):
-                    yield LinkRow(row.link.relationship, 'in', row.source_id, record.id, owner=row.owner,
+                    yield LinkRow(row.link.relationship, 'in', row.source_id, holder.id, owner=row.owner,
                                   resolution='held', written=row.link.written)
             if after is None:
                 return
@@ -253,33 +342,89 @@ class LinkFilterRead:
 
     # -- the questions the filter and recall's hint ask ----------------------
 
-    def written_kind(self, record, *, out, into):
-        """The kind of the first held written link the memory writes (out) or receives (into), or False."""
-        kinds = ('points_to', 'mentions') if self.filters['kind'] == 'any' else (self.filters['kind'],)
-        sources = (*((self.written_out(record, kinds=kinds),) if out else ()),
-                   *((self.written_in(record, kinds=kinds),) if into else ()))
-        for source in sources:
-            for row in source:
-                if row.resolution == 'held':
-                    return row.kind
-        return False
+    def _held(self, reference: str) -> tuple[str | None, str | None]:
+        """The item ``reference`` names as this reader holds it, and the file that holds that item."""
+        resolution = self.documents.resolve_id(reference)
+        if not resolution.resolved:
+            return None, None
+        return resolution.target, resolution.document.id if resolution.document is not None else None
 
-    def matches(self, record):
-        self._current_record = record
-        out = self.filters['direction'] in ('out', 'both')
-        into = self.filters['direction'] in ('in', 'both')
-        kind = self.filters['kind']
-        wanted = self.filters.get('status')
-        cited = (
-            kind in ('cites', 'any')
-            and ((out and any(wanted is None or row.status == wanted
-                              for row in self.citations_out(record, judge=wanted is not None)))
-                 or (into and any(True for _row in self.citations_in(record))))
-        )
-        matched = (cited
-                   or (kind in ('points_to', 'mentions', 'any') and self.written_kind(record, out=out, into=into))
-                   or (kind in ('replaces', 'any') and any(True for _row in self.replacements(record, out=out, into=into))))
-        return not matched if self.filters.get('absent') else bool(matched)
+    def _named_by(self, key: str, value: str):
+        """What a condition's target, or the file of its target_in, names; nothing a link reaches if neither."""
+        if (key, value) not in self._named:
+            target, file = self._held(value)
+            self._named[key, value] = (target if key == 'target' else file) or _NOTHING
+        return self._named[key, value]
+
+    def _rows(self, holder, condition: Mapping[str, Any]) -> Iterator[LinkRow]:
+        kinds, direction = condition['kinds'], condition['direction']
+        out, into = direction in ('out', 'both'), direction in ('in', 'both')
+        document = isinstance(holder, LinkedDocument)
+        place = self.counting or any(name in condition for name in ('items', 'target', 'target_in'))
+        # Without a memory store nothing cites anything.
+        if 'cites' in kinds and self.database is not None:
+            if out and not document:
+                yield from self.citations_out(holder, judge='status' in condition, place=place)
+            if into:
+                yield from self.citations_in(holder)
+        written = tuple(kind for kind in kinds if kind in WRITTEN_KINDS)
+        if written:
+            if out:
+                yield from self.written_out(holder, kinds=written, classify=True)
+            if into:
+                yield from self.written_in(holder, kinds=written)
+        if 'replaces' in kinds and not document:
+            yield from self.replacements(holder, out=out, into=into)
+
+    def _fits(self, row: LinkRow, condition: Mapping[str, Any]) -> bool:
+        # A reference to something outside Daecore is no link unless a resolution names it.
+        return (('status' not in condition or row.status in condition['status'])
+                and (row.resolution in condition['resolution'] if 'resolution' in condition
+                     else row.resolution != 'outside')
+                and ('target' not in condition or row.target == self._named_by('target', condition['target']))
+                and ('target_in' not in condition
+                     or row.target_file == self._named_by('target_in', condition['target_in'])))
+
+    def _measure(self, holder, condition: Mapping[str, Any]) -> tuple[int, int]:
+        """The distinct held items the holder links as ``condition`` asks, and
+        those links; the first link is enough when no number is asked for."""
+        full = self.counting or 'items' in condition or 'occurrences' in condition
+        items, occurrences = set(), 0
+        for row in self._rows(holder, condition):
+            if not self._fits(row, condition):
+                continue
+            occurrences += 1
+            counterpart = row.target if row.side == 'out' else row.writer
+            if counterpart is not None:
+                items.add(counterpart)
+            if not full:
+                break
+        return len(items), occurrences
+
+    def matches(self, holder) -> bool:
+        """Whether ``holder``, a memory or a whole document, meets every condition."""
+        if not isinstance(holder, LinkedDocument):
+            self._current_record = holder
+        measured = []
+        for condition in self.conditions:
+            items, occurrences = self._measure(holder, condition)
+            if not _holds(condition, items, occurrences):
+                return False
+            measured.append((items, occurrences))
+        if self.counting:
+            self._counts[holder.id] = tuple(measured)
+        return True
+
+    def link_counts(self, holder_id: str) -> tuple[tuple[int, int], ...] | None:
+        """Each condition's held items and links for a matched holder, when counting."""
+        return self._counts.get(holder_id)
+
+    def held_written_kind(self, record) -> str | None:
+        """The kind of the first held link the memory's own text writes, or None."""
+        for row in self.written_out(record, classify=False):
+            if row.resolution == 'held':
+                return row.kind
+        return None
 
 
 def cited_memories(conn, memory_ids: Collection[str], *, consent: dict) -> set[str]:
@@ -425,7 +570,8 @@ def written_rows(
             reached = written_resolution(resolution)
             if reached is not None:
                 yield LinkRow(link.relationship, 'out', writer, resolution.target,
-                              owner=owner, resolution=reached, written=link.written)
+                              owner=owner, resolution=reached, written=link.written,
+                              target_file=resolution.document.id if resolution.document is not None else None)
     if clock() >= deadline:
         raise LinkCountDeadline
     if view.names_pending and degradations is not None:
@@ -454,6 +600,7 @@ __all__ = [
     'LinkCountDeadline',
     'LinkFilterRead',
     'LinkRow',
+    'LinkedDocument',
     'citation_counts',
     'citation_rows',
     'cited_memories',

@@ -154,15 +154,14 @@ Description:
 
 ```text
 List saved memory and document passages that exactly match a query, 20
-per page in date order, with ids and memory_revision tokens; no relevance
-ranking. Use when the answer is the records themselves: every record
-holding given words, what a host or model recorded, how a decision
-changed, which memories have a broken citation. Use fetch_stats when the
+per page in date order; no relevance ranking. Use when the answer is the
+records themselves: every record holding given words, what a host
+recorded, which memories have a broken citation. Use fetch_stats when the
 answer is a number or a split, recall for the best few answers, and
 inspect for one item in full.
 
-query holds where, order and include; the schema names every key and its
-allowed values. Without a query it lists current memory and the selected
+query holds where, order and include; the schema names every key and
+value. Without a query it lists current memory and the selected
 workspaces' passages, newest first. workspaces selects whose documents
 and named files count; memory comes from every workspace. Broaden it
 only for a reason in the task; an empty result alone is not one.
@@ -170,8 +169,8 @@ only for a reason in the task; an empty result alone is not one.
 What the schema cannot say:
 - Every key in where must hold; a kind of record that cannot carry a
   key is left out.
-- id_prefix names the kinds to read. A whole document (doc_) is read
-  only when named; contains then searches its whole text.
+- A whole document (doc_) is read only when id_prefix names it; contains
+  then searches its whole text.
 - state is current unless given; retired and all reach retired memory,
   and retired_how says how it ended. lifecycle and tier belong to current
   owned memory; dormant means outside the working set, not wrong or
@@ -187,23 +186,26 @@ What the schema cannot say:
 - recorded_from and recorded_to are inclusive local days, YYYY-MM-DD:
   memory save time, imported text's write time or document date.
   recorded_within spans 7, 30 or 365 such days ending today, or the year
-  so far. dated false selects undated passages and documents, which
-  match no date.
+  so far. dated false selects undated passages and documents.
 - size is a record's own text in characters; lineage_members counts the
   memories sharing its correction history.
-- links selects memory by its links: kind is any and direction out unless
-  given. status describes a citation the memory makes (cites, out) as
-  the index last judged it; absent true means no such link.
+- links is a list of conditions, each met on its own by memory or a
+  whole document: links of a kind (any unless given) and direction
+  (both unless given), held target or not; an outside reference only
+  when resolution names it. status, resolution, target and target_in (a
+  doc_ id) describe links the record writes. items bounds the distinct
+  held items linked, occurrences the links; absent true means none.
 - named_file is a path or filename in the selected workspaces; a bare
   name in a memory applies only to its own workspace. source_path is a
-  file's exact path; format and heading, an exact heading title, hold
-  for whole documents only.
+  file's exact path; format and heading (an exact title) hold for whole
+  documents only.
 - order is by recorded_at, undated passages last either way; or by a
   number, largest first unless desc is false, among the kinds of record
   that carry it. Each item then shows that number.
 - include: record_facts adds citation count, lifecycle and tier;
-  full_text gives whole bodies and fewer items per page; totals sizes
-  the listing exactly before paging it, or says why it cannot.
+  link_counts, each condition's items and occurrences; full_text gives
+  whole bodies and fewer items per page; totals sizes the listing
+  exactly before paging it, or says why it cannot.
 
 Reading the reply: items carry id, memory_revision, a preview, and
 recorded_at with its time_basis. A retired item shows state retired,
@@ -213,8 +215,7 @@ cursor ends the listing; its notices name what it could not read, and
 nothing outside the selection was searched.
 
 Refusals name the key, value or rule to fix. Restart a stale or mismatched
-cursor without it. names_unavailable needs a finished background scan;
-ambiguous_name needs a longer path or one workspace.
+cursor without it.
 ```
 
 <details>
@@ -236,6 +237,7 @@ ambiguous_name needs a longer path or one workspace.
           "items": {
             "enum": [
               "record_facts",
+              "link_counts",
               "full_text",
               "totals"
             ],
@@ -434,42 +436,90 @@ ambiguous_name needs a longer path or one workspace.
               ]
             },
             "links": {
-              "additionalProperties": false,
-              "properties": {
-                "absent": {
-                  "type": "boolean"
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "absent": {
+                    "type": "boolean"
+                  },
+                  "direction": {
+                    "enum": [
+                      "out",
+                      "in",
+                      "both"
+                    ],
+                    "type": "string"
+                  },
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max": {
+                        "type": "integer"
+                      },
+                      "min": {
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "kind": {
+                    "enum": [
+                      "cites",
+                      "points_to",
+                      "mentions",
+                      "replaces",
+                      "any"
+                    ],
+                    "type": "string"
+                  },
+                  "occurrences": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max": {
+                        "type": "integer"
+                      },
+                      "min": {
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "resolution": {
+                    "items": {
+                      "enum": [
+                        "held",
+                        "unresolved",
+                        "ambiguous",
+                        "outside"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "status": {
+                    "items": {
+                      "enum": [
+                        "current",
+                        "changed",
+                        "gone",
+                        "moved",
+                        "pending",
+                        "unresolved"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "target_in": {
+                    "type": "string"
+                  }
                 },
-                "direction": {
-                  "enum": [
-                    "out",
-                    "in",
-                    "both"
-                  ],
-                  "type": "string"
-                },
-                "kind": {
-                  "enum": [
-                    "cites",
-                    "points_to",
-                    "mentions",
-                    "replaces",
-                    "any"
-                  ],
-                  "type": "string"
-                },
-                "status": {
-                  "enum": [
-                    "current",
-                    "changed",
-                    "gone",
-                    "moved",
-                    "pending",
-                    "unresolved"
-                  ],
-                  "type": "string"
-                }
+                "type": "object"
               },
-              "type": "object"
+              "type": "array"
             },
             "match": {
               "enum": [
@@ -1257,42 +1307,90 @@ the built-in retry, retry.
               ]
             },
             "links": {
-              "additionalProperties": false,
-              "properties": {
-                "absent": {
-                  "type": "boolean"
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "absent": {
+                    "type": "boolean"
+                  },
+                  "direction": {
+                    "enum": [
+                      "out",
+                      "in",
+                      "both"
+                    ],
+                    "type": "string"
+                  },
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max": {
+                        "type": "integer"
+                      },
+                      "min": {
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "kind": {
+                    "enum": [
+                      "cites",
+                      "points_to",
+                      "mentions",
+                      "replaces",
+                      "any"
+                    ],
+                    "type": "string"
+                  },
+                  "occurrences": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "max": {
+                        "type": "integer"
+                      },
+                      "min": {
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "resolution": {
+                    "items": {
+                      "enum": [
+                        "held",
+                        "unresolved",
+                        "ambiguous",
+                        "outside"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "status": {
+                    "items": {
+                      "enum": [
+                        "current",
+                        "changed",
+                        "gone",
+                        "moved",
+                        "pending",
+                        "unresolved"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "target_in": {
+                    "type": "string"
+                  }
                 },
-                "direction": {
-                  "enum": [
-                    "out",
-                    "in",
-                    "both"
-                  ],
-                  "type": "string"
-                },
-                "kind": {
-                  "enum": [
-                    "cites",
-                    "points_to",
-                    "mentions",
-                    "replaces",
-                    "any"
-                  ],
-                  "type": "string"
-                },
-                "status": {
-                  "enum": [
-                    "current",
-                    "changed",
-                    "gone",
-                    "moved",
-                    "pending",
-                    "unresolved"
-                  ],
-                  "type": "string"
-                }
+                "type": "object"
               },
-              "type": "object"
+              "type": "array"
             },
             "match": {
               "enum": [

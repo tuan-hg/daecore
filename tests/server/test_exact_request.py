@@ -2,6 +2,7 @@
 import pytest
 
 from daecore import read_vocabulary as vocabulary
+from daecore.link_contract import DEFAULT_LINK_KINDS
 from daecore.memory.filtering import FilterError
 from daecore.server.reads.exact import GROUP_DIMENSIONS, Request, compile_request
 from daecore.server.reads.pagination import PageError
@@ -29,6 +30,14 @@ def test_each_key_reaches_the_compiled_request():
                                        'reports': ['citations']})
     assert counted.where.state == 'all' and counted.group == ('tier', 'lifecycle')
     assert counted.reports == {'citations'}
+
+
+def test_a_status_or_resolution_reads_only_the_links_that_carry_it():
+    """A citation has a status and a written link a resolution, so such a condition reads those links of
+    the record alone, never every link of every candidate only to drop the rest."""
+    links = _compile('fetch_stats', {'where': {'links': [{'status': ['moved']}, {'resolution': ['held']}, {}]}}).where.links
+    assert [(condition['kinds'], condition['direction']) for condition in links] == [
+        (('cites',), 'out'), (('points_to', 'mentions'), 'out'), (DEFAULT_LINK_KINDS, 'both')]
 
 
 @pytest.mark.parametrize(('tool', 'raw', 'code'), [

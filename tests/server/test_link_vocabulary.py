@@ -58,5 +58,5 @@ def test_written_forms_keep_their_kinds_in_walks_inspection_and_filters(served):
     inspected = _read(served, 'inspect', id=source, links=True)
     assert {row['kind'] for row in inspected['inspection']['links']['items']} == {'points_to', 'mentions'}
     for kind in ('points_to', 'mentions'):
-        listed = _read(served, 'browse', query={'where': {'links': {'kind': kind}}})
+        listed = _read(served, 'browse', query={'where': {'links': [{'kind': kind, 'direction': 'out'}]}})
         assert {item['id'] for item in listed['items']} == {shown(source)}

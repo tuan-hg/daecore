@@ -114,7 +114,8 @@ def _call(tool, **arguments) -> dict:
 
 
 def _listed(served, links, *, workspaces='all', **filters):
-    packet = _call(served.browse, query={'where': {'links': links, **filters}}, workspaces=workspaces)
+    """The memories one link condition selects."""
+    packet = _call(served.browse, query={'where': {'links': [links], **filters}}, workspaces=workspaces)
     assert packet['ok'], packet
     assert packet['population']['id_prefix'] == ['mem_', 'imp_']
     return {stored(served.store, item['id']) for item in packet['items']}

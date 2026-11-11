@@ -198,7 +198,7 @@ def test_stale_arguments_are_rejected_and_valid_calls_stay_isolated(dispatch_app
                 ('fetch_stats', {'query': {'reports': ['labels']}}),
                 ('inspect', {'id': 'mem_12345678', 'include': ['scores']}),
                 ('browse', {'query': {'where': {'created_by': {'label': 'trap'}}}}),
-                ('browse', {'query': {'where': {'links': {'strict': False}}}}),
+                ('browse', {'query': {'where': {'links': [{'strict': False}]}}}),
                 # A list is not grouped, and a count is not ordered.
                 ('browse', {'query': {'group': ['tier']}}), ('fetch_stats', {'query': {'order': 'oldest_first'}}),
             ]

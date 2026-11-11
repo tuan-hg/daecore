@@ -13,6 +13,7 @@ from typing import Any
 from daecore.memory.filtering import Filters, range_sql, within
 from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, bucket
 from daecore.request_deadline import check_read_budget
+from daecore.server.reads.browse_links import LinkedDocument
 from daecore.server.reads.dating import (
     DATE_DIMENSIONS,
     DateBuckets,
@@ -93,9 +94,14 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
         return conn.execute(sql, params).fetchall()
 
 
-def document_match(conn, row, *, matcher, query, size=None) -> ExactMatch | None:
-    """The document as a listed match, or None when its text does not hold the words asked for
-    or is not of the ``size`` asked for."""
+def linked_document(row) -> LinkedDocument:
+    """The document of a selected row as the holder its link conditions read."""
+    return LinkedDocument(str(row['id']), str(row['workspace_id']), str(row['source_path']))
+
+
+def document_match(conn, row, *, matcher, query, size=None, link_read=None) -> ExactMatch | None:
+    """The document as a listed match, or None when its text does not hold the words asked for,
+    is not of the ``size`` asked for or its links do not meet the link conditions."""
     body = read_whole_text(conn, str(row['id']))
     if body is None:
         raise ValueError('a selected document has no readable text')
@@ -104,11 +110,14 @@ def document_match(conn, row, *, matcher, query, size=None) -> ExactMatch | None
     span = matcher.first_span(query, body) if query else None
     if query is not None and span is None:
         return None
+    if link_read is not None and not link_read.matches(linked_document(row)):
+        return None
     position = Position(str(row['recorded_key']), str(row['id']))
     facts = RecordFacts(
         kind='source_projection', recorded_at=row['timeline_at'], time_basis=row['time_basis'],
         time_precision=row['timeline_precision'], current=True, roles=None, content_types=None,
         workspace_id=row['workspace_id'], source_path=row['source_path'],
+        link_counts=link_read.link_counts(str(row['id'])) if link_read is not None else None,
     )
     return ExactMatch(position.id, position, body, span, facts)
 
@@ -134,11 +143,12 @@ def _group_keys(row, dimension: str, dates: DateBuckets | None, body: str | None
 
 
 def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str, ...], *, matcher,
-                    dates: DateBuckets | None = None, measured: str | None = None) -> dict[str, Any]:
+                    dates: DateBuckets | None = None, measured: str | None = None, link_read=None) -> dict[str, Any]:
     """The selection's documents, their groups and their files, confirmed as a listing confirms them.
 
-    ``dates`` places each document's date when a grouping reads it, and
-    ``measured`` names the number whose tally the count and each group carry.
+    ``dates`` places each document's date when a grouping reads it,
+    ``measured`` names the number whose tally the count and each group carry,
+    and ``link_read`` confirms the link conditions.
     """
     from ._exact_reports import Tally
 
@@ -154,6 +164,8 @@ def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str
         check_read_budget()
         match = document_match(conn, row, matcher=matcher, query=filters.query, size=filters.size) if reads_text else None
         if reads_text and match is None:
+            continue
+        if link_read is not None and not link_read.matches(linked_document(row)):
             continue
         files.append((str(row['workspace_id']), str(row['source_path'])))
         body = match.body if match is not None else None

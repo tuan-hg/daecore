@@ -46,7 +46,7 @@ class _MemorySource:
             selection.workspace_ids, snapshot.policy),
             names=current_name_support(snapshot.reader, snapshot.searcher.conn if snapshot.searcher is not None else None),
             admit=lambda record: record_is_consented(record, snapshot.policy['consent']))
-        self.link_read = snapshot.link_read(request.where, selection)
+        self.link_read = snapshot.link_read(request.where, selection, counting='link_counts' in request.include)
         self.name_read = snapshot.name_read(request.where)
 
     def fetch(self, after, size, *, sized=False):
@@ -132,6 +132,7 @@ class _DocumentSource:
     def __init__(self, snapshot, request, selection, *, matcher, calendar):
         self.snapshot, self.request, self.selection = snapshot, request, selection
         self.matcher, self.calendar = matcher, calendar
+        self.link_read = snapshot.link_read(request.where, selection, counting='link_counts' in request.include)
 
     def fetch(self, after, size):
         return document_rows(
@@ -151,7 +152,8 @@ class _DocumentSource:
         for row in rows:
             check_read_budget()
             yield row, document_match(self.snapshot.searcher.conn, row, matcher=self.matcher,
-                                      query=self.request.where.query, size=self.request.where.size)
+                                      query=self.request.where.query, size=self.request.where.size,
+                                      link_read=self.link_read)
 
 
 def number_position(value: int) -> str:

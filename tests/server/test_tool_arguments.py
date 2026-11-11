@@ -73,7 +73,7 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
         tool: set(keys) for tool, keys in vocabulary.REQUEST.items()}
     assert counted['group']['maxItems'] == vocabulary.GROUP_MAX
     filters = _branch(listed['where'], 'object')['properties']
-    links = _branch(filters['links'], 'object')['properties']
+    links = _branch(_branch(filters['links'], 'array')['items'], 'object')['properties']
     contribution = _branch(filters['contributed_by'], 'object')['properties']
     for schema, owner in (
         (served['recall']['properties']['focus'], FOCUS_VALUES),
@@ -101,10 +101,13 @@ def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
     assert filters['additionalProperties'] is False
     assert set(filters['properties']) == {row.name for row in filtering.FIELDS if row.agents}
     for name, owner in (('created_by', [row.name for row in vocabulary.AUTHOR]),
-                        ('contributed_by', [row.name for row in vocabulary.CONTRIBUTION]),
-                        ('links', [row.name for row in vocabulary.LINK])):
+                        ('contributed_by', [row.name for row in vocabulary.CONTRIBUTION])):
         nested = _branch(filters['properties'][name], 'object')
         assert nested['additionalProperties'] is False and set(nested['properties']) == set(owner), name
+    # Links are a list, each condition a closed object of its own.
+    condition = _branch(_branch(filters['properties']['links'], 'array')['items'], 'object')
+    assert condition['additionalProperties'] is False
+    assert set(condition['properties']) == {row.name for row in vocabulary.LINK}
     # A count selects with the same closed object as a list.
     assert _branch(_query(served, 'fetch_stats')['where'], 'object') == filters
     for tool, argument in (('remember', 'citations'), ('correct_memory', 'citations'),

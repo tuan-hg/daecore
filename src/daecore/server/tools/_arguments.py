@@ -105,7 +105,7 @@ _ANNOTATIONS = {
     'words': lambda row: str | None,
     'author': lambda row: AttributionFilter,
     'contribution': lambda row: ContributionFilter,
-    'links': lambda row: LinksFilter,
+    'links': lambda row: list[LinksFilter],
 }
 
 AttributionFilter = conditions_type('AttributionFilter', vocabulary.AUTHOR)

@@ -83,6 +83,9 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
                             replaced_by=((facts.memory_facts or {}).get('correction') or {}).get('replaced_by'))
         if facts.named_file is not None:
             item.update(named_file=facts.named_file, named_file_match=facts.named_file_match)
+        if facts.link_counts is not None:
+            item['link_counts'] = {'items': [items for items, _links in facts.link_counts],
+                                   'occurrences': [links for _items, links in facts.link_counts]}
         if prefix.request.by is not None:
             # A list ordered by a number shows it: the position each item holds is that number.
             item[prefix.request.by] = int(match.position.sort_at)

@@ -195,6 +195,23 @@ def current_link_owner_sql(record_alias: str = 'rec') -> str:
     )
 
 
+def unindexed_owner_sql(record_alias: str = 'rec') -> str:
+    """The canonical record has a link owner the index holds no links for at
+    its present revision: every owner of a retired memory, or one saved since
+    the index last caught up. ``record_alias`` names the record payload."""
+    if not record_alias.isidentifier():
+        raise ValueError('invalid record alias')
+    payload = f'{record_alias}.payload'
+    projected = f'SELECT 1 FROM memory_link_owners o WHERE o.memory_id = {record_alias}.id AND '
+    return (
+        f"(({record_alias}.origin <> 'imported' AND NOT EXISTS ({projected}o.owner = 'body' "
+        f"AND o.revision = json_extract({payload}, '$.correction_revision_identity'))) OR "
+        f"EXISTS (SELECT 1 FROM json_each({payload}, '$.metadata.annotations') n WHERE NOT EXISTS ("
+        f"{projected}o.owner = json_extract(n.value, '$.note_id') "
+        "AND o.revision = json_extract(n.value, '$.revision'))))"
+    )
+
+
 def incoming_memory_mentions_sql(selection: tuple[str, tuple], *, targets: tuple[str, tuple],
                                  form: str | None = None) -> tuple[str, tuple]:
     """A visible, uniquely named memory ``rec.id`` with a current referring owner.
@@ -232,5 +249,6 @@ __all__ = [
     'read_memory_link_prefixes',
     'read_memory_links',
     'read_unindexed_link_owners',
+    'unindexed_owner_sql',
     'write_memory_links',
 ]

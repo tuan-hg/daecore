@@ -12,7 +12,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
-from daecore.link_contract import CITATION_STATUSES, DEFAULT_LINK_KINDS, LINK_DIRECTIONS
+from daecore.link_contract import (
+    CITATION_STATUSES,
+    DEFAULT_LINK_KINDS,
+    LINK_DIRECTIONS,
+    LINK_RESOLUTIONS,
+)
 
 Shape = Literal['choice', 'choices', 'text', 'name', 'workspace', 'day', 'flag', 'number', 'words', 'author',
                 'contribution', 'links', 'exact']
@@ -25,6 +30,8 @@ DOCUMENT = 'doc_'
 # The kinds read from the source index. They are always current and carry no memory-only field.
 SOURCES = ('corp_', DOCUMENT)
 KINDS = (*RECORDS, DOCUMENT)
+# The kinds that write and receive links. A passage never writes one: a document's link is its whole file's.
+LINKED = (*MEMORY, DOCUMENT)
 
 # The value of a field for a record that cannot carry it: selectable and countable, and never the same as unknown.
 INAPPLICABLE = 'inapplicable'
@@ -96,7 +103,7 @@ WHERE: tuple[Field, ...] = (
     # The citations an owned memory makes, and the passages a whole document was cut into.
     Field('citations', 'number', ('mem_',)),
     Field('passages', 'number', (DOCUMENT,)),
-    Field('links', 'links', MEMORY),
+    Field('links', 'links', LINKED),
     Field('named_file', 'text', MEMORY, limit=4096),
     Field('named_file_match', 'choice', MEMORY, values=NAME_MATCHES, requires='named_file'),
     # A path is matched as stored, spaces included, so it is never trimmed as other text is.
@@ -117,12 +124,18 @@ CONTRIBUTION: tuple[Field, ...] = (
     Field('to', 'day', MEMORY),
 )
 
-# The keys of one link condition.
+# The keys of one link condition. A status, a resolution, a target and the document a target is in
+# describe links the record itself writes; items counts the distinct held items linked, occurrences the links.
 LINK: tuple[Field, ...] = (
-    Field('kind', 'choice', MEMORY, values=(*DEFAULT_LINK_KINDS, 'any')),
-    Field('direction', 'choice', MEMORY, values=LINK_DIRECTIONS),
-    Field('status', 'choice', MEMORY, values=CITATION_STATUSES),
-    Field('absent', 'flag', MEMORY),
+    Field('kind', 'choice', LINKED, values=(*DEFAULT_LINK_KINDS, 'any')),
+    Field('direction', 'choice', LINKED, values=LINK_DIRECTIONS),
+    Field('status', 'choices', ('mem_',), values=CITATION_STATUSES),
+    Field('resolution', 'choices', LINKED, values=LINK_RESOLUTIONS),
+    Field('target', 'exact', LINKED, limit=128),
+    Field('target_in', 'exact', LINKED, limit=128),
+    Field('items', 'number', LINKED),
+    Field('occurrences', 'number', LINKED),
+    Field('absent', 'flag', LINKED),
 )
 
 GROUP: tuple[str, ...] = (
@@ -170,5 +183,6 @@ def field(rows: Iterable[Field], name: str) -> Field:
 
 
 __all__ = ['AUTHOR', 'BUCKETS', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GROUPS', 'DOCUMENT', 'GROUP', 'GROUP_MAX',
-           'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'MEASURES', 'MEMORY', 'NAME_MATCHES', 'NUMBERS', 'ORDERS', 'RECORDED_WINDOWS', 'RECORDS',
+           'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'LINKED', 'MEASURES', 'MEMORY',
+           'NAME_MATCHES', 'NUMBERS', 'ORDERS', 'RECORDED_WINDOWS', 'RECORDS',
            'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape', 'bucket', 'field', 'placed']

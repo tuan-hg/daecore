@@ -379,9 +379,12 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
     if packet.get('cursor') is not None:
         view['cursor'] = packet['cursor']
     view.update(_exact_metadata(packet))
+    # Each listed item's numbers for every link condition, in the conditions' order.
+    counts = [{'id': item['id'], **item['link_counts']} for item in packet['items'] if 'link_counts' in item]
     # Totals exist only when asked for, so they never count as more to ask for.
-    select_details(BROWSE_DETAIL, view, {'record_facts': facts, 'full_text': packet.get('full_text'), 'totals': packet.get('totals')},
-                   include, availability={'full_text': any(
+    select_details(BROWSE_DETAIL, view, {'record_facts': facts, 'link_counts': counts,
+                                         'full_text': packet.get('full_text'), 'totals': packet.get('totals')},
+                   include, availability={'link_counts': bool(counts), 'full_text': any(
                        body['content'] != next((item.get('content') for item in items if item['id'] == body['id']), None)
                        for body in packet.get('full_text', ())
                    )})

@@ -130,6 +130,7 @@ def memory_match(row, *, reader, creators, contract, labels_readable, now_text, 
         memory_facts=memory_read.facts(observation),
         named_file=next(iter(name_read.files(record.id)), None) if name_read else None,
         named_file_match=next(iter(name_read.files(record.id).values()), None) if name_read else None,
+        link_counts=link_read.link_counts(record.id) if link_read else None,
     )
     return ExactMatch(position.id, position, body, span, facts)
 
