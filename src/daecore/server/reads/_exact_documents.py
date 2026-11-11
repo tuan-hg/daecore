@@ -7,12 +7,19 @@ confirm words with one routine over the file's whole text.
 """
 from __future__ import annotations
 
+from itertools import product
 from typing import Any
 
 from daecore.memory.filtering import Filters
 from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE
 from daecore.request_deadline import check_read_budget
-from daecore.server.reads.dating import day_placement, sort_key_sql
+from daecore.server.reads.dating import (
+    DATE_DIMENSIONS,
+    DateBuckets,
+    dated_sql,
+    day_placement,
+    sort_key_sql,
+)
 from daecore.storage.index.document_reads import read_whole_text
 from daecore.storage.index.link_view import IndexLinkView
 from daecore.storage.index.search_atoms import document_timeline_sql
@@ -38,6 +45,8 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
     admitted, values = IndexLinkView(conn, selection.workspace_ids, roots=snapshot.link_roots()).document_selection()
     params: list[Any] = [*values]
     clauses: list[str] = []
+    if filters.dated is not None:
+        clauses.append(dated_sql('d') if filters.dated else f"NOT ({dated_sql('d')})")
     if filters.recorded is not None:
         dated, dated_params = recorded_clauses('d', filters.recorded, by_words=False)
         clauses.extend(dated)
@@ -80,8 +89,20 @@ def document_match(conn, row, *, matcher, query) -> ExactMatch | None:
     return ExactMatch(position.id, position, body, span, facts)
 
 
-def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str, ...], *, matcher) -> dict[str, Any]:
-    """The selection's documents, their groups and their files, confirmed as a listing confirms them."""
+def _group_keys(row, dimension: str, dates: DateBuckets | None) -> list:
+    """The buckets of ``dimension`` one document is counted in."""
+    if dimension in DATE_DIMENSIONS:
+        dated = row['timeline_basis'] != 'updated_at'
+        return dates.keys(dimension, dates.day(row['timeline_at'], row['timeline_precision']) if dated else None)
+    return [_GROUP_VALUES[dimension](row) if dimension in _GROUP_VALUES else INAPPLICABLE]
+
+
+def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str, ...], *, matcher,
+                    dates: DateBuckets | None = None) -> dict[str, Any]:
+    """The selection's documents, their groups and their files, confirmed as a listing confirms them.
+
+    ``dates`` places each document's date when a grouping reads it.
+    """
     conn = snapshot.searcher.conn
     counted: dict[tuple, int] = {}
     files: list[tuple[str, str]] = []
@@ -90,9 +111,8 @@ def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str
         if filters.query is not None and document_match(conn, row, matcher=matcher, query=filters.query) is None:
             continue
         files.append((str(row['workspace_id']), str(row['source_path'])))
-        key = tuple(_GROUP_VALUES[dimension](row) if dimension in _GROUP_VALUES else INAPPLICABLE
-                    for dimension in dimensions)
-        counted[key] = counted.get(key, 0) + 1
+        for key in product(*(_group_keys(row, dimension, dates) for dimension in dimensions)):
+            counted[key] = counted.get(key, 0) + 1
     groups = [{'key': dict(zip(dimensions, key, strict=True)), 'records': records}
               for key, records in counted.items()] if dimensions else []
     return {'total': len(files), 'groups': groups, 'files': files}

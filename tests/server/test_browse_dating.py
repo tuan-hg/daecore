@@ -152,14 +152,15 @@ def test_a_day_only_date_sorts_at_its_local_midnight_across_pages(evening, order
 
     local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     dependencies = dict(searcher=evening, memory_database=None, selection=CorpusWorkspaceSelection.pinned('a'),
-                        policy_snapshot=lambda: json.loads(json.dumps(POLICY)), calendar=local)
+                        policy_snapshot=lambda: json.loads(json.dumps(POLICY)))
     filters = compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda v: v)
     # September 3 begins at 05:00Z there: after the evening before and before the morning. At UTC
     # midnight it would sort ahead of the evening.
     oldest_first = ['evening.md', 'day.md', 'morning.md']
     seen, cursor = [], None
     while True:
-        page = read_browse(filters, order=order, cursor=cursor, limits=PageLimits(1), **dependencies)
+        page = read_browse(filters, order=order, calendar=local, cursor=cursor, limits=PageLimits(1),
+                           **dependencies)
         seen.extend(item['source_path'] for item in page['items'])
         if (cursor := page['cursor']) is None:
             break
@@ -167,7 +168,7 @@ def test_a_day_only_date_sorts_at_its_local_midnight_across_pages(evening, order
     from daecore.server.reads.browse import browse_projection
     from daecore.server.reads.exact import read_exact_page
 
-    page = read_exact_page(Request(filters, order=order), **dependencies)
+    page = read_exact_page(Request(filters, order=order, calendar=local), **dependencies)
     shown = {item['source_path']: item['recorded_at'] for item in browse_projection(page.prefix(), calendar=local)['items']}
     # The day shows as written; an instant shows in the request's local time.
     assert (shown['day.md'], shown['evening.md']) == ('2026-09-03', '2026-09-02T22:00:00-05:00')

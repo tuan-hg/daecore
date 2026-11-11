@@ -169,8 +169,10 @@ def browse(
       parts of contributed_by all match one retained event, or for annotated
       one current note.
     - recorded_from and recorded_to are inclusive local days, YYYY-MM-DD:
-      memory save time, imported text's write time or document date; undated
-      passages fall outside.
+      memory save time, imported text's write time or document date.
+      recorded_within is a span of such days ending today: 7, 30 or 365
+      days, or the year so far. Undated passages and documents fall outside
+      all of these; dated false selects them.
     - links selects memory by its links: kind is any and direction out unless
       given. status describes a citation the memory makes (cites, out) as
       the index last judged it; absent true means no such link.
@@ -214,7 +216,7 @@ def browse(
         store, searcher = _lanes(request.where, links=request.where.links is not None, support=True)
         page = read_exact_page(
             request, searcher=searcher, memory_database=store.database if store else None,
-            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor, calendar=calendar,
+            selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
         )
     except (PageError, FilterError, NameFileError) as exc:
         return failed(exc.code, str(exc))
@@ -262,8 +264,11 @@ def fetch_stats(
 
     What the schema cannot say:
     - A record counts once per bucket. Buckets of named_file,
-      origin_workspace and contributor dimensions overlap, so they may sum
-      above the total.
+      origin_workspace, recorded_within and contributor dimensions overlap,
+      so they may sum above the total.
+    - week, month and year split by local date, a week named by its Monday.
+      Undated records form a null bucket, listed with dated false; list any
+      other date bucket with recorded_from and recorded_to.
     - Contributor dimensions refer to one retained event or note. named_file
       buckets count memory only and keep clear and possible matches apart.
     - Unknown attribution is a null bucket, and inapplicable means that kind

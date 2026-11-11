@@ -8,6 +8,7 @@ from typing import Any
 from daecore.memory.records.authoring import model_key
 from daecore.read_vocabulary import INAPPLICABLE, NAME_MATCHES
 from daecore.request_deadline import check_read_budget
+from daecore.server.reads.dating import DATE_DIMENSIONS
 
 from ._exact_types import _CONTRIBUTOR_DIMENSIONS
 
@@ -74,6 +75,8 @@ def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[
         return list(fact['workspace_ids'])
     if dimension == 'named_file':
         return list(fact.get('named_files', {}))
+    if dimension in DATE_DIMENSIONS:
+        return fact[dimension]
     if dimension in ('creator_client', 'creator_model'):
         creators = [item for item in contributions if item['creator']]
         if not creators:
@@ -126,7 +129,8 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
         if 'named_file' in dimensions:
             for key in keys:
                 name_matches[key, fact['named_files'][key[dimensions.index('named_file')]]] += 1
-    overlapping = bool(contributor_dims) or bool({'label', 'strict_label', 'origin_workspace', 'named_file'} & set(dimensions))
+    overlapping = bool(contributor_dims) or bool(
+        {'label', 'strict_label', 'origin_workspace', 'named_file', 'recorded_within'} & set(dimensions))
     merged: dict[str, dict[str, Any]] = {}
     for bucket in [
         {'key': dict(zip(dimensions, key, strict=True)), 'records': count,

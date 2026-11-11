@@ -70,6 +70,13 @@ from 1601-01-03 through 9999-12-28. Times show in local time to the second,
 with the offset in force at that moment, a source's timestamps included; a
 date written without a time shows as written.
 
+Browse and statistics also take `recorded_within` in `where`: `past_week`,
+`past_month`, `past_year` (the last 7, 30 or 365 local days, today included)
+or `year_to_date`. Statistics can group by `week`, `month` or `year` of the
+local date, naming a week by its Monday. A passage or file with no date of its
+own is outside every date range and window; `dated: false` selects those
+records, and a calendar grouping counts them in a null bucket.
+
 Read `recorded_at` together with `time_basis`: owned memory uses when it was
 saved, imported memory its section's source write time (`source_written`), and
 a passage its own or its document's date. A passage known only by

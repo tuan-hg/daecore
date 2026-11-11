@@ -14,6 +14,7 @@ from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.filtering import (
     EVENT_ACTIONS,
     EVENT_TYPE_ACTION,
+    FIELDS,
     NOTE_ACTION,
     memory_filter_sql,
     resolve_origin_workspace,
@@ -29,6 +30,13 @@ class ForgetError(RuntimeError):
 
 
 FILTER_INPUT_MAX_BYTES = 64 * 1024
+
+_READ_FIELDS = frozenset(row.name for row in FIELDS)
+# What a deliberate erasure may select by. A field the reads gain later is
+# refused here until it is named: erasure is permanent, so its selection
+# never widens by accident.
+_SELECTORS = frozenset({'id_prefix', 'state', 'created_by', 'contributed_by', 'recorded_from', 'recorded_to',
+                        'lifecycle', 'tier', 'origin_workspace', 'contains', 'match'})
 
 
 @dataclass(frozen=True)
@@ -208,7 +216,7 @@ def _compile(connection, raw):
     blank = words is None or (isinstance(words, str) and not words.strip())
     if not set(raw) - {'strict', 'match', 'id_prefix'} - ({'contains'} if blank else set()):
         raise ForgetError('filter needs a memory predicate; use state: all or --all for an unrestricted selection')
-    unsupported = set(raw) & {'links', 'source_provider', 'named_file', 'named_file_match', 'retired_how'}
+    unsupported = {key for key in raw if key in _READ_FIELDS and key not in _SELECTORS}
     if unsupported:
         raise ForgetError('forget does not support these filters: ' + ', '.join(sorted(unsupported)))
     if any(raw.get(key) == INAPPLICABLE for key in ('lifecycle', 'tier')):

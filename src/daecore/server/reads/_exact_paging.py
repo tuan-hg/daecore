@@ -9,7 +9,6 @@ from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.pagination import PageError, decode_cursor, digest
 from daecore.storage.database import sql_read_budget
 from daecore.storage.index.text_match import TextMatcher
-from daecore.time_utils import UTC_CALENDAR, Calendar
 
 from . import _exact_statistics as statistics
 from ._exact_documents import document_match, document_rows
@@ -186,9 +185,11 @@ def _request_binding(request, selection):
 class _PageRead:
     """One bound request, its shared confirmation budget and resumable frontier."""
 
-    def __init__(self, request, selection, cursor, limits, calendar):
+    def __init__(self, request, selection, cursor, limits):
         self.request, self.selection = request, selection
-        self.limits, self.calendar = limits, calendar
+        self.limits, self.calendar = limits, request.calendar
+        # The request as this read's instant answers it; a cursor binds the request as written.
+        self.asked = request
         self.binding = _request_binding(request, selection)
         self.decoded = decode_cursor(cursor, kind='browse', frozen_time=True, undated=True)
         if self.decoded and self.decoded['request'] != self.binding:
@@ -223,6 +224,7 @@ class _PageRead:
         if self.decoded and self.decoded['state'] != snapshot.state:
             raise PageError('cursor_stale', 'data or access changed; restart without a cursor')
         self.now_text = self.decoded['now'] if self.decoded else read_instant()
+        self.asked = self.request.at(self.now_text)
         matcher = stack.enter_context(TextMatcher()) if self.query else None
         connections = (snapshot.reader._connection() if snapshot.reader else None,
                        snapshot.searcher.conn if snapshot.searcher else None)
@@ -240,21 +242,21 @@ class _PageRead:
             self.deadline_exhausted = True
 
     def _open_lanes(self, snapshot, matcher):
-        filters = self.request.where
+        filters = self.asked.where
         sources = []
         if snapshot.reader is not None and filters.wants_memory:
             sources.append(_MemorySource(
-                snapshot, self.request, self.selection, now_text=self.now_text, matcher=matcher,
+                snapshot, self.asked, self.selection, now_text=self.now_text, matcher=matcher,
                 positions=self.positions,
             ))
         if snapshot.searcher is not None and filters.wants_corpus:
             sources.append(_CorpusSource(
-                snapshot, self.request, self.selection, matcher=matcher, calendar=self.calendar,
+                snapshot, self.asked, self.selection, matcher=matcher, calendar=self.calendar,
                 positions=self.positions,
             ))
         if snapshot.searcher is not None and filters.wants_documents:
             sources.append(_DocumentSource(
-                snapshot, self.request, self.selection, matcher=matcher, calendar=self.calendar,
+                snapshot, self.asked, self.selection, matcher=matcher, calendar=self.calendar,
             ))
         self.lanes = [_Lane(source, self.after, positions=self.positions, confirming=self.confirming)
                       for source in sources]
@@ -286,20 +288,19 @@ class _PageRead:
 
 
 def read_exact_page(request: Request, *, sources: Sources,
-                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS,
-                    calendar: Calendar = UTC_CALENDAR) -> ExactPage:
+                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS) -> ExactPage:
     """One detached page at the common confirmed frontier of all active lanes.
 
     A request that includes totals also counts the whole population in the
     same snapshot and clock, with fetch_stats' engine: exact counts, or why
     there are none. A passage dated only by its day sorts at its midnight in
-    calendar.
+    the request's calendar.
     """
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.database import ReadPoolRetired
 
-    read = _PageRead(request, sources.selection, cursor, limits, calendar)
+    read = _PageRead(request, sources.selection, cursor, limits)
     filters = request.where
     needs = Needs(memory=filters.wants_memory, corpus=filters.wants_sources, links=filters.links is not None,
                   labels=requires_labels(filters), support=True, names=filters.named_file is not None)
@@ -308,7 +309,7 @@ def read_exact_page(request: Request, *, sources: Sources,
         totals = None
         if 'totals' in request.include:
             counted = statistics.count_population(
-                snapshot, filters, sources.selection, now_text=read.now_text,
+                snapshot, read.asked, sources.selection, now_text=read.now_text,
                 deadline=current_read_budget().stop, clock=current_read_budget().clock,
             )
             totals = counted.totals if counted.complete else {'complete': False, 'reason': counted.reason}

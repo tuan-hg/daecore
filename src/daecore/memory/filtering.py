@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
-from datetime import date
+from dataclasses import dataclass, field, fields, replace
+from datetime import date, timedelta
 from types import MappingProxyType
 from typing import Any
 
@@ -95,6 +95,11 @@ class Filters:
     # contributed_by's from/to.
     recorded: DateSelection | None = None
     contributed: DateSelection | None = None
+    # Whether the record has a date of its own; memory always has one.
+    dated: bool | None = None
+    # A rolling span of days ending today. It names no dates until a read
+    # knows its instant, so :func:`at_read_day` turns it into ``recorded``.
+    recorded_within: str | None = None
     label: str | None = None
     # The cut a label filter selects with: the pinned classifier's contract
     # thresholds over each record's stored posteriors (strict), or the
@@ -178,6 +183,30 @@ def _asks_inapplicable(row: vocabulary.Field, value: Any) -> bool:
     """Whether a condition's value, or one of its values, selects the records that cannot carry its field."""
     return (vocabulary.INAPPLICABLE in row.values
             and vocabulary.INAPPLICABLE in (value if isinstance(value, tuple) else (value,)))
+
+
+def recorded_windows(today: date) -> dict[str, tuple[date, date]]:
+    """The first and last day of each rolling window, both included, for a read made on ``today``."""
+    first = {'past_week': today - timedelta(days=6), 'past_month': today - timedelta(days=29),
+             'past_year': today - timedelta(days=364), 'year_to_date': date(today.year, 1, 1)}
+    return {name: (first[name], today) for name in vocabulary.RECORDED_WINDOWS}
+
+
+def at_read_day(filters: Filters, today: date, calendar: Calendar) -> Filters:
+    """``filters`` with its rolling window resolved to the dates it means on ``today``.
+
+    A window and a named range must both hold, so the dates selected are the
+    ones they share; when they share none, nothing is selected.
+    """
+    if filters.recorded_within is None:
+        return filters
+    first, last = recorded_windows(today)[filters.recorded_within]
+    named_first, named_last = filters.recorded.days if filters.recorded is not None else (None, None)
+    if named_first is not None:
+        first = max(first, named_first)
+    if named_last is not None:
+        last = min(last, named_last)
+    return replace(filters, recorded=calendar.select(first, last))
 
 
 def _text(value: Any, name: str, *, limit: int = 200) -> str:
@@ -512,6 +541,9 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
         clauses.append(_CURRENT_SQL)
     elif filters.state == 'retired':
         clauses.append(f'NOT ({_CURRENT_SQL})')
+    if filters.dated is False:
+        # Every memory is dated by when it was saved or written.
+        clauses.append('0')
     if filters.recorded is not None:
         # A memory's timeline is always an instant, so its spans alone decide.
         clause, clause_params = filters.recorded.sql('r.timeline_at')

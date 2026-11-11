@@ -36,6 +36,10 @@ RETIRED_HOW = ('replaced', 'merged', 'retired_outright', 'unknown', INAPPLICABLE
 CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'corrected', 'reverted',
                         'cited')
 NAME_MATCHES = ('clear', 'possible')
+# Rolling spans of local days that end today: 7, 30 and 365 days, and the year so far.
+RECORDED_WINDOWS = ('past_week', 'past_month', 'past_year', 'year_to_date')
+# The calendar splits of a record's date, in local time; a week is named by its Monday.
+DATE_GROUPS = ('week', 'month', 'year')
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +73,8 @@ WHERE: tuple[Field, ...] = (
     Field('source_provider', 'text'),
     Field('recorded_from', 'day', KINDS),
     Field('recorded_to', 'day', KINDS),
+    Field('dated', 'flag', KINDS),
+    Field('recorded_within', 'choice', KINDS, values=RECORDED_WINDOWS),
     Field('lifecycle', 'choice', MEMORY, values=('active', 'dormant', INAPPLICABLE)),
     Field('tier', 'choice', MEMORY, values=('short', 'long', INAPPLICABLE)),
     Field('origin_workspace', 'workspace', KINDS),
@@ -98,8 +104,9 @@ LINK: tuple[Field, ...] = (
 )
 
 GROUP: tuple[str, ...] = (
-    'id_prefix', 'state', 'retired_how', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
-    'contributor_action', 'source_provider', 'lifecycle', 'tier', 'origin_workspace', 'named_file',
+    'id_prefix', 'state', 'retired_how', 'recorded_within', *DATE_GROUPS, 'creator_client', 'creator_model',
+    'contributor_client', 'contributor_model', 'contributor_action', 'source_provider', 'lifecycle', 'tier',
+    'origin_workspace', 'named_file',
 )
 GROUP_MAX = 2
 
@@ -131,6 +138,6 @@ def field(rows: Iterable[Field], name: str) -> Field:
     return next(row for row in rows if row.name == name)
 
 
-__all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DOCUMENT', 'GROUP', 'GROUP_MAX', 'INAPPLICABLE',
-           'KINDS', 'LINK', 'MEMORY', 'NAME_MATCHES', 'ORDERS', 'RECORDS', 'REQUEST', 'RETIRED_HOW', 'SOURCES',
-           'STATES', 'WHERE', 'Field', 'Shape', 'field', 'placed']
+__all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GROUPS', 'DOCUMENT', 'GROUP', 'GROUP_MAX',
+           'INAPPLICABLE', 'KINDS', 'LINK', 'MEMORY', 'NAME_MATCHES', 'ORDERS', 'RECORDED_WINDOWS', 'RECORDS',
+           'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape', 'field', 'placed']

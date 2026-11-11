@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from collections.abc import Callable
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
+from datetime import date
+from itertools import product
 from typing import Any
 
 from daecore.classifier.facets import CLASSIFIER_LABELS
@@ -28,6 +31,7 @@ from daecore.memory.filtering import (
 from daecore.memory.records.schema import workspace_origins
 from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE
 from daecore.request_deadline import ReadBudgetExceeded, current_read_budget
+from daecore.server.reads.dating import DATE_DIMENSIONS, DateBuckets
 from daecore.server.reads.pagination import (
     PageError,
     decode_cursor,
@@ -69,7 +73,9 @@ DEFAULT_STATS_LIMITS = StatsLimits()
 class _MemoryFactProjection:
     """Decode only the fields the requested memory reports will use."""
 
-    def __init__(self, include, dimensions, now_text):
+    def __init__(self, include, dimensions, now_text, dates=None):
+        self.dates = dates
+        self.date_dimensions = tuple(dimension for dimension in dimensions if dimension in DATE_DIMENSIONS)
         self.loose = 'labels' in include or 'classification' in include or 'label' in dimensions
         self.strict = 'labels' in include or 'strict_label' in dimensions
         self.classification = 'classification' in include
@@ -88,6 +94,8 @@ class _MemoryFactProjection:
         except ValueError:
             # A stored tier mode this version cannot read; a full read quarantines the record.
             return None
+        # A memory is always dated, by an instant.
+        day = self.dates.day(str(row['recorded_key']), 'instant') if self.date_dimensions else None
         facets = json.loads(row['content_types']) if self.loose and row['content_types'] else []
         posteriors = (json.loads(row['facet_posteriors'])
                       if (self.strict or self.classification) and row['facet_posteriors'] else None)
@@ -105,15 +113,16 @@ class _MemoryFactProjection:
             # The same predicate browse items and inspect derive from.
             'labeled': row['label_input_digest'] is not None if self.classification else None,
             'cited': int(row['citation_count'] or 0) > 0 if self.citations else None,
+            **{dimension: self.dates.keys(dimension, day) for dimension in self.date_dimensions},
         }
 
 
 def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float,
                   include: frozenset[str], dimensions: tuple[str, ...], link_read=None, name_read=None, clock=time.monotonic,
-                  contract: str | None = None):
+                  contract: str | None = None, dates: DateBuckets | None = None):
     """Confirm the memory population and gather facts, or explain why it is incomplete."""
     facts: list[dict[str, Any]] = []
-    projection = _MemoryFactProjection(include, dimensions, now_text)
+    projection = _MemoryFactProjection(include, dimensions, now_text, dates)
     if name_read is not None:
         name_read.prepare()
     with closing(memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
@@ -205,7 +214,8 @@ def _contributions(reader, record_ids: set[str], *, budget_deadline: float, incl
 
 
 def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, ...], *,
-                  include: frozenset[str], confirmed_ids=None, contract: str | None = None) -> dict[str, Any]:
+                  include: frozenset[str], confirmed_ids=None, contract: str | None = None,
+                  dates: DateBuckets | None = None) -> dict[str, Any]:
     conn = searcher.conn
     clauses, params = corpus_predicate(filters, selection, contract=contract)
     if confirmed_ids is not None:
@@ -214,7 +224,8 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
     where = ' AND '.join(clauses)
     relation, relation_params = corpus_relation(contract)
     total = int(conn.execute(f'SELECT COUNT(*) FROM {relation} WHERE {where}', (*relation_params, *params)).fetchone()[0])
-    groups = _corpus_group_counts(conn, where, params, dimensions, contract=contract) if dimensions else []
+    groups = (_corpus_group_counts(conn, where, params, dimensions, contract=contract, dates=dates)
+              if dimensions else [])
     if 'labels' not in include:
         return {'total': total, 'groups': groups}
     by_facet = {
@@ -330,12 +341,15 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
     return report, None
 
 
-def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, ...], *, contract: str | None = None) -> list[dict[str, Any]]:
+def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, ...], *, contract: str | None = None,
+                         dates: DateBuckets | None = None) -> list[dict[str, Any]]:
     """Count requested joint values on occurrences, under the existing SQL budget.
 
     Multi-label dimensions expand per occurrence before aggregation. Distinct
     identities prevent repeated stored labels from inflating a bucket; no
-    product of marginal counts can reconstruct this correlation.
+    product of marginal counts can reconstruct this correlation. A grouping
+    by date is counted per local day and each day then folded into its
+    buckets: a passage has one day, so the sums stay exact.
     """
     # A passage is always current; a fact it cannot carry counts as inapplicable.
     expressions = {'id_prefix': "'corp_'", 'state': "'current'", 'source_provider': 'c.source',
@@ -353,15 +367,24 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
             join_params.extend(strong_params)
         joins.append(f"LEFT JOIN json_each(json_array({', '.join(labels)})) strong ON strong.value IS NOT NULL")
         expressions['strict_label'] = 'strong.value'
+    by_date = [dimension in DATE_DIMENSIONS for dimension in dimensions]
+    if any(by_date):
+        expressions.update(dict.fromkeys(DATE_DIMENSIONS, dates.sql('c')))
     selected = [expressions.get(dimension, f"'{INAPPLICABLE}'") for dimension in dimensions]
     columns = ', '.join(str(index + 1) for index in range(len(dimensions)))
-    rows = conn.execute(
-        f"SELECT {', '.join(selected)}, COUNT(DISTINCT c.id) FROM {relation} "
-        f"{' '.join(joins)} WHERE {where} GROUP BY {columns}",
-        (*relation_params, *join_params, *params),
-    ).fetchall()
-    return [{'key': dict(zip(dimensions, tuple(row)[:-1], strict=True)), 'records': int(row[-1])}
-            for row in rows]
+    with dates.reading(conn) if any(by_date) else nullcontext():
+        rows = conn.execute(
+            f"SELECT {', '.join(selected)}, COUNT(DISTINCT c.id) FROM {relation} "
+            f"{' '.join(joins)} WHERE {where} GROUP BY {columns}",
+            (*relation_params, *join_params, *params),
+        ).fetchall()
+    counted: Counter[tuple] = Counter()
+    for row in rows:
+        values = [dates.keys(dimension, None if value is None else date.fromisoformat(value)) if dated else [value]
+                  for dimension, value, dated in zip(dimensions, tuple(row)[:-1], by_date, strict=True)]
+        for key in product(*values):
+            counted[key] += int(row[-1])
+    return [{'key': dict(zip(dimensions, key, strict=True)), 'records': records} for key, records in counted.items()]
 
 
 @dataclass
@@ -399,11 +422,13 @@ class _Count:
 class _PopulationCounter:
     """Own completeness and the shared SQL deadline across all requested counts."""
 
-    def __init__(self, snapshot, filters, selection, *, now_text, deadline, group_by, include, clock):
-        self.snapshot, self.filters, self.selection = snapshot, filters, selection
+    def __init__(self, snapshot, request, selection, *, now_text, deadline, clock):
+        self.snapshot, self.filters, self.selection = snapshot, request.where, selection
         self.now_text, self.deadline = now_text, deadline
-        self.group_by, self.include = group_by, include
+        self.group_by, self.include = request.group, request.reports
         self.clock = clock
+        self.dates = (DateBuckets(request.calendar, request.today(now_text))
+                      if DATE_DIMENSIONS & set(request.group) else None)
         self.count = _Count([], {}, None, None, True, None)
 
     def _availability(self):
@@ -430,7 +455,7 @@ class _PopulationCounter:
             budget_deadline=self.deadline, include=self.include, dimensions=self.group_by,
             link_read=snapshot.link_read(self.filters, self.selection), clock=self.clock,
             name_read=snapshot.name_read(self.filters, grouped='named_file' in self.group_by),
-            contract=snapshot.label_contract,
+            contract=snapshot.label_contract, dates=self.dates,
         )
 
     def _attribution(self):
@@ -457,7 +482,7 @@ class _PopulationCounter:
         count.corpus = _corpus_facts(
             snapshot.searcher, self.selection, self.filters,
             () if 'named_file' in self.group_by else self.group_by, include=self.include,
-            confirmed_ids=count.confirmed_ids, contract=snapshot.label_contract,
+            confirmed_ids=count.confirmed_ids, contract=snapshot.label_contract, dates=self.dates,
         )
         if 'named_file' in self.group_by and count.corpus is not None:
             count.corpus['groups'] = []
@@ -470,7 +495,7 @@ class _PopulationCounter:
             # A file is no named file's holder, so that grouping lists none of them.
             count.documents = count_documents(
                 snapshot, self.selection, self.filters,
-                () if 'named_file' in self.group_by else self.group_by, matcher=matcher,
+                () if 'named_file' in self.group_by else self.group_by, matcher=matcher, dates=self.dates,
             )
 
     def read(self):
@@ -492,14 +517,14 @@ class _PopulationCounter:
         return count
 
 
-def count_population(snapshot, filters: Filters, selection, *, now_text: str, deadline: float,
-                     group_by: tuple[str, ...] = (), include: frozenset[str] = frozenset(),
+def count_population(snapshot, request: Request, selection, *, now_text: str, deadline: float,
                      clock: Callable[[], float] = time.monotonic) -> _Count:
-    """Gather facts before the deadline. An unavailable lane is never counted as empty."""
-    return _PopulationCounter(
-        snapshot, filters, selection, now_text=now_text, deadline=deadline,
-        group_by=group_by, include=include, clock=clock,
-    ).read()
+    """Gather the facts ``request`` selects, groups and reports on, before the deadline.
+
+    ``request`` is the one this read's instant answers (:meth:`Request.at`).
+    An unavailable lane is never counted as empty.
+    """
+    return _PopulationCounter(snapshot, request, selection, now_text=now_text, deadline=deadline, clock=clock).read()
 
 
 def _confirmed_corpus(searcher, selection, filters, *, deadline, clock, contract: str | None = None):
@@ -588,15 +613,15 @@ def fetch_stats(request: Request, *, sources: Sources,
     def count_snapshot(snapshot, _stack):
         if decoded is not None and decoded['state'] != snapshot.state:
             raise PageError('cursor_stale', 'data or access changed; restart the groups without a cursor')
-        count = count_population(snapshot, filters, selection, now_text=now_text, deadline=deadline,
-                                 group_by=group_by, include=include, clock=clock)
+        asked = request.at(now_text)
+        count = count_population(snapshot, asked, selection, now_text=now_text, deadline=deadline, clock=clock)
         result = _stats_result(snapshot, filters, selection, count, group_by=group_by, include=include,
                                deadline=deadline, clock=clock)
         # Links can read the declared index even for a memory-only population.
         # Exhausting the remaining time omits only this optional report.
         if result['complete'] and 'links' in include:
             links, missing = _link_counts(
-                sources.searcher, snapshot, filters, selection, count.facts, deadline=deadline,
+                sources.searcher, snapshot, asked.where, selection, count.facts, deadline=deadline,
                 confirmed_ids=count.confirmed_ids, documents=count.documents, clock=clock,
             )
             if missing is not None:

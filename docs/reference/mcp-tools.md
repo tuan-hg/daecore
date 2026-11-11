@@ -183,8 +183,10 @@ What the schema cannot say:
   parts of contributed_by all match one retained event, or for annotated
   one current note.
 - recorded_from and recorded_to are inclusive local days, YYYY-MM-DD:
-  memory save time, imported text's write time or document date; undated
-  passages fall outside.
+  memory save time, imported text's write time or document date.
+  recorded_within is a span of such days ending today: 7, 30 or 365
+  days, or the year so far. Undated passages and documents fall outside
+  all of these; dated false selects them.
 - links selects memory by its links: kind is any and direction out unless
   given. status describes a citation the memory makes (cites, out) as
   the index last judged it; absent true means no such link.
@@ -319,6 +321,9 @@ ambiguous_name needs a longer path or one workspace.
               },
               "type": "object"
             },
+            "dated": {
+              "type": "boolean"
+            },
             "id_prefix": {
               "items": {
                 "enum": [
@@ -402,6 +407,15 @@ ambiguous_name needs a longer path or one workspace.
               "type": "string"
             },
             "recorded_to": {
+              "type": "string"
+            },
+            "recorded_within": {
+              "enum": [
+                "past_week",
+                "past_month",
+                "past_year",
+                "year_to_date"
+              ],
               "type": "string"
             },
             "retired_how": {
@@ -831,8 +845,11 @@ the task; an empty result alone is not one.
 
 What the schema cannot say:
 - A record counts once per bucket. Buckets of named_file,
-  origin_workspace and contributor dimensions overlap, so they may sum
-  above the total.
+  origin_workspace, recorded_within and contributor dimensions overlap,
+  so they may sum above the total.
+- week, month and year split by local date, a week named by its Monday.
+  Undated records form a null bucket, listed with dated false; list any
+  other date bucket with recorded_from and recorded_to.
 - Contributor dimensions refer to one retained event or note. named_file
   buckets count memory only and keep clear and possible matches apart.
 - Unknown attribution is a null bucket, and inapplicable means that kind
@@ -880,6 +897,10 @@ the built-in retry, retry.
               "id_prefix",
               "state",
               "retired_how",
+              "recorded_within",
+              "week",
+              "month",
+              "year",
               "creator_client",
               "creator_model",
               "contributor_client",
@@ -985,6 +1006,9 @@ the built-in retry, retry.
               },
               "type": "object"
             },
+            "dated": {
+              "type": "boolean"
+            },
             "id_prefix": {
               "items": {
                 "enum": [
@@ -1068,6 +1092,15 @@ the built-in retry, retry.
               "type": "string"
             },
             "recorded_to": {
+              "type": "string"
+            },
+            "recorded_within": {
+              "enum": [
+                "past_week",
+                "past_month",
+                "past_year",
+                "year_to_date"
+              ],
               "type": "string"
             },
             "retired_how": {

@@ -11,10 +11,12 @@ from __future__ import annotations
 import functools
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY
-from daecore.time_utils import UTC_CALENDAR, Calendar
+from daecore.memory.filtering import recorded_windows
+from daecore.read_vocabulary import DATE_GROUPS
+from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
 
 # The sort position of an undated passage: below every date when the newest
 # come first, above every date when the oldest do. A continuation can stop on
@@ -28,6 +30,10 @@ STORED_BASIS_SQL = "json_extract({alias}.metadata, '$." + CORPUS_DATE_BASIS_KEY 
 
 # The function a read registers so a date known only to the day sorts at its local midnight.
 _LOCAL_MIDNIGHT = 'daecore_local_midnight'
+# The function a count registers to read the local day a stored position falls on.
+_LOCAL_DAY = 'daecore_local_day'
+# The groupings that read a record's date.
+DATE_DIMENSIONS = frozenset({*DATE_GROUPS, 'recorded_within'})
 
 
 def dated_sql(alias: str) -> str:
@@ -63,11 +69,59 @@ def day_placement(conn, calendar: Calendar) -> Iterator[None]:
         conn.create_function(_LOCAL_MIDNIGHT, 1, None)
 
 
+class DateBuckets:
+    """Where a record's date falls for one read: its local day, and that day's week, month, year and rolling windows.
+
+    A date known only to the day is that day; an instant is the day its
+    calendar shows. One rule serves every kind of record, so a bucket and the
+    date range that lists it agree.
+    """
+
+    def __init__(self, calendar: Calendar, today: date):
+        self.calendar = calendar
+        self.windows = recorded_windows(today)
+
+    def day(self, at: str, precision: str) -> date:
+        """The local day of a dated record's timeline position."""
+        if precision == 'day':
+            return date.fromisoformat(at[:10])
+        return self.calendar.wall(parse_time(at)).date()
+
+    def keys(self, dimension: str, day: date | None) -> list[str | None]:
+        """The buckets of ``dimension`` holding ``day``; an undated record is in the null bucket of a
+        calendar split and in no rolling window."""
+        if dimension == 'recorded_within':
+            return [] if day is None else [name for name, (first, last) in self.windows.items() if first <= day <= last]
+        if day is None:
+            return [None]
+        if dimension == 'week':
+            return [(day - timedelta(days=day.weekday())).isoformat()]
+        return [f'{day.year:04d}-{day.month:02d}' if dimension == 'month' else f'{day.year:04d}']
+
+    def sql(self, alias: str) -> str:
+        """The local day of a passage or document under ``alias`` as text, null when it is undated.
+
+        It runs inside :meth:`reading`, which supplies the function it calls.
+        """
+        return (f'CASE WHEN {dated_sql(alias)} THEN '
+                f'{_LOCAL_DAY}({alias}.timeline_at, {alias}.timeline_precision) END')
+
+    @contextmanager
+    def reading(self, conn) -> Iterator[None]:
+        """Let ``conn`` run :meth:`sql` within the block."""
+        conn.create_function(_LOCAL_DAY, 2, lambda at, precision: self.day(at, precision).isoformat(),
+                             deterministic=True)
+        try:
+            yield
+        finally:
+            conn.create_function(_LOCAL_DAY, 2, None)
+
+
 # Kept for the process: a calendar's placements never change, and each page sorts every day-only row.
 @functools.lru_cache(maxsize=65_536)
 def _placed(calendar: Calendar, stored: str) -> str:
     return calendar.place(date.fromisoformat(stored[:10]))
 
 
-__all__ = ['STORED_BASIS_SQL', 'UNDATED_NEWEST_FIRST', 'UNDATED_OLDEST_FIRST',
-           'UNDATED_POSITIONS', 'dated_sql', 'day_placement', 'sort_key_sql']
+__all__ = ['DATE_DIMENSIONS', 'STORED_BASIS_SQL', 'UNDATED_NEWEST_FIRST', 'UNDATED_OLDEST_FIRST',
+           'UNDATED_POSITIONS', 'DateBuckets', 'dated_sql', 'day_placement', 'sort_key_sql']

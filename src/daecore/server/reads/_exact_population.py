@@ -349,6 +349,8 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
     allowed = ChunkSelection.corpus() & ChunkSelection.workspaces(selection.workspace_ids)
     clauses = [f'({allowed.sql})']
     params: list[Any] = list(allowed.parameters)
+    if filters.dated is not None:
+        clauses.append(dated_sql('c') if filters.dated else f"NOT ({dated_sql('c')})")
     if filters.recorded is not None:
         dated, dated_params = recorded_clauses('c', filters.recorded, by_words=filters.query is not None)
         clauses.extend(dated)

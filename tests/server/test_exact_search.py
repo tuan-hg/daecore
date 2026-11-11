@@ -19,6 +19,7 @@ from daecore.server.reads.exact import (
 )
 from daecore.server.reads.pagination import PageError
 from daecore.server.scoping import CorpusWorkspaceSelection
+from daecore.time_utils import UTC_CALENDAR
 from tests._helpers.labels import CONTRACT, label, put_label
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.retrieval.test_unique_text_ranking import _put
@@ -26,8 +27,9 @@ from tests.retrieval.test_unique_text_ranking import _put
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
-def read_browse(filters, *, order='newest_first', **dependencies):
-    return browse_projection(read_exact_page(Request(filters, order=order), **dependencies).prefix())
+def read_browse(filters, *, order='newest_first', calendar=UTC_CALENDAR, **dependencies):
+    request = Request(filters, order=order, calendar=calendar)
+    return browse_projection(read_exact_page(request, **dependencies).prefix())
 
 
 def words(raw):

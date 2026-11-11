@@ -5,7 +5,6 @@ import time
 from collections.abc import Callable
 
 from daecore.request_deadline import read_budget
-from daecore.time_utils import UTC_CALENDAR, Calendar
 
 from . import _exact_paging, _exact_snapshot, _exact_statistics
 from ._exact_request import GROUP_DIMENSIONS, Request, compile_request
@@ -29,13 +28,12 @@ from ._exact_types import (
 
 
 def read_exact_page(request: Request, *, searcher, memory_database, selection, policy_snapshot,
-                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS,
-                    calendar: Calendar = UTC_CALENDAR) -> ExactPage:
+                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS) -> ExactPage:
     """One detached page at the common confirmed frontier of all active lanes."""
     with read_budget():
         return _exact_paging.read_exact_page(
             request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot),
-            cursor=cursor, limits=limits, calendar=calendar,
+            cursor=cursor, limits=limits,
         )
 
 

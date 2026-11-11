@@ -456,6 +456,8 @@ def test_json_input_refuses_ambiguous_or_empty_filters(raw):
                                     # Read-only groupings are not erasure selections.
                                     {'state': 'all', 'retired_how': ['replaced']},
                                     {'lifecycle': 'inapplicable'}, {'tier': 'inapplicable'},
+                                    # A span that moves with today's date, and a fact every memory shares.
+                                    {'recorded_within': 'past_week'}, {'dated': True},
                                     # Words that filter nothing are no predicate either.
                                     {'contains': '   '}, {'contains': None}, {'contains': '', 'match': 'phrase'}])
 def test_unsupported_filters_never_select_a_larger_population(population, filters):
