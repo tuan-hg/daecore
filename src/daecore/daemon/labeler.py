@@ -510,11 +510,17 @@ class LabelerService:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            with labeling_lease() as held:
-                if held:
-                    while not self._stop.is_set():
-                        self._sleep(self._cycle())
-                    return
+            try:
+                with labeling_lease() as held:
+                    if held:
+                        while not self._stop.is_set():
+                            self._sleep(self._cycle())
+                        return
+            except Exception as exc:  # noqa: BLE001 - a lease fault is reported and retried, never fatal
+                logger.error('daecore labeler: the labeling lease raised %s', exception_text.type_name(exc))
+                self._set('failed', exception_text.reason(exc))
+                self._sleep(self._back_off())
+                continue
             self._set('elsewhere', 'another process is labeling')
             self._sleep(self._idle_seconds)
 

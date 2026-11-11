@@ -198,17 +198,66 @@ def test_shutdown_stops_helpers_even_while_registry_publication_is_blocked():
     assert pid not in {child.pid for child in multiprocessing.active_children()}
 
 
-def test_healthy_probe_does_not_clear_an_action_failure_or_drop_watch_proof(installation):
+def test_healthy_probe_does_not_clear_a_pending_removal_failure_or_drop_watch_proof(installation, monkeypatch):
+    from daecore.workspace.availability import request_removal
     from daecore.workspace.filesystem import RootObservation
 
+    first, _second, _base, _memory = installation
+    pending = request_removal(_identified(first))
+    monitor = _monitor([1.])
+    queued = []
+    monkeypatch.setattr(monitor, '_queue', lambda *args, **kwargs: queued.append((args, kwargs)))
+    try:
+        monitor._error(first.workspace_id, 'index cannot be published', source='removal')
+        monitor._observe(pending, RootObservation('present', pending.root_path, pending.root_identity))
+        # The removal is still owed, so its failure is not up for clearing.
+        assert monitor.snapshot()['errors'][first.workspace_id]['removal'] == 'index cannot be published'
+        assert queued == []
+        assert monitor.verified_for_watching(replace(pending, availability_revision=pending.availability_revision + 1))
+    finally:
+        monitor.close()
+
+
+def test_a_failed_action_that_is_no_longer_needed_stops_being_reported(installation):
     first, _second, _base, _memory = installation
     first = _identified(first)
     monitor = _monitor([1.])
     try:
-        monitor._error(first.workspace_id, 'index cannot be published')
-        monitor._observe(first, RootObservation('present', first.root_path, first.root_identity))
-        assert monitor.snapshot()['errors'][first.workspace_id]['action'] == 'index cannot be published'
-        assert monitor.verified_for_watching(replace(first, availability_revision=first.availability_revision + 1))
+        # The folder sits at its registered path, so no move is owed any more.
+        monitor._error(first.workspace_id, 'the move could not finish', source='move')
+        _wait(monitor, lambda: first.workspace_id not in monitor.snapshot()['errors'])
+    finally:
+        monitor.close()
+
+
+def test_a_failed_action_stays_reported_while_recovery_cannot_finish(installation):
+    from daecore.workspace.reattach import reattach_journal_path
+
+    first, _second, _base, _memory = installation
+    first = _identified(first)
+    reattach_journal_path().write_text('{', encoding='utf-8')
+    monitor = _monitor([1.])
+    try:
+        monitor._error(first.workspace_id, 'the move could not finish', source='move')
+        _wait(monitor, lambda: 'recovery is required' in monitor.snapshot()['errors'].get(
+            first.workspace_id, {}).get('move', ''))
+    finally:
+        monitor.close()
+
+
+def test_a_failed_move_and_a_failed_removal_are_each_reported_by_name(installation):
+    from daecore.workspace.availability import request_removal
+    from daecore.workspace.reattach import reattach_journal_path
+
+    first, second, _base, _memory = installation
+    first = _identified(first)
+    Path(first.root_path).rename(Path(first.root_path).with_name('moved-while-blocked'))
+    request_removal(_identified(second))
+    reattach_journal_path().write_text('{', encoding='utf-8')
+    monitor = _monitor([1.])
+    try:
+        _wait(monitor, lambda: {key: set(value) for key, value in monitor.snapshot()['errors'].items()} == {
+            first.workspace_id: {'move'}, second.workspace_id: {'removal'}})
     finally:
         monitor.close()
 

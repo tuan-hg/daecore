@@ -355,6 +355,83 @@ class TestCircuitBreaker:
         assert profile.should_attempt(role)
         assert profile.breaker_snapshots() == {}
 
+    def test_a_latched_role_retries_on_its_own_and_backs_off_when_it_still_fails(self, monkeypatch):
+        now = [1000.0]
+        monkeypatch.setattr(time, 'monotonic', lambda: now[0])
+        role = ModelRole.RERANKING
+        for index in range(profile.LATCH_AFTER_CONSECUTIVE_FAILURES):
+            snapshot = profile.note_failure(role, f'boom {index}')
+        assert snapshot.state == 'latched'
+        wait = profile.LATCHED_RETRY_SECONDS
+        now[0] += wait - 1
+        assert not profile.should_attempt(role)
+        now[0] += 1
+        # The next real use may try the model once the wait has passed.
+        assert profile.should_attempt(role)
+        assert profile.note_failure(role, 'still broken').state == 'latched'
+        # A failed retry doubles the wait, up to its cap.
+        for _ in range(12):
+            wait = min(profile.LATCHED_RETRY_CAP_SECONDS, wait * 2)
+            now[0] += wait - 1
+            assert not profile.should_attempt(role)
+            now[0] += 1
+            assert profile.should_attempt(role)
+            profile.note_failure(role, 'still broken')
+        assert wait == profile.LATCHED_RETRY_CAP_SECONDS
+        now[0] += wait
+        profile.note_success(role)
+        assert profile.should_attempt(role)
+        assert profile.breaker_snapshots() == {}
+
+    def _latch(self, monkeypatch):
+        now = [1000.0]
+        monkeypatch.setattr(time, 'monotonic', lambda: now[0])
+        for index in range(profile.LATCH_AFTER_CONSECUTIVE_FAILURES):
+            profile.note_failure(ModelRole.RERANKING, f'boom {index}')
+        return now
+
+    def test_calls_failing_together_in_one_retry_double_the_wait_once(self, monkeypatch):
+        role = ModelRole.RERANKING
+        now = self._latch(monkeypatch)
+        wait = profile.LATCHED_RETRY_SECONDS
+        now[0] += wait
+        # Calls already running share the retried session, so each may report its failure.
+        profile.note_failure(role, 'still broken')
+        now[0] += 1
+        profile.note_failure(role, 'still broken')
+        now[0] += 2 * wait - 2
+        assert not profile.should_attempt(role)
+        now[0] += 1
+        assert profile.should_attempt(role)
+
+    def test_memory_pressure_during_a_retry_pauses_it_without_counting_as_its_failure(self, monkeypatch):
+        from daecore.inference.execution import AcceleratorError
+
+        role = ModelRole.RERANKING
+        pressure = AcceleratorError('gpu_memory_insufficient', provider='CUDAExecutionProvider')
+        now = self._latch(monkeypatch)
+        wait = profile.LATCHED_RETRY_SECONDS
+        # Before the retry is due, pressure changes nothing.
+        now[0] += 10
+        profile.note_failure(role, pressure)
+        now[0] += wait - 10
+        assert profile.should_attempt(role)
+        # A retry refused for memory waits briefly instead of running on every call.
+        assert profile.note_failure(role, pressure).state == 'latched'
+        assert not profile.should_attempt(role)
+        now[0] += 1
+        # A real failure inside that pause is still the retry's failure.
+        profile.note_failure(role, 'still broken')
+        now[0] += 2 * wait - 1
+        assert not profile.should_attempt(role)
+        now[0] += 1
+        assert profile.should_attempt(role)
+        # After the pause alone, the same retry may run again.
+        profile.note_failure(role, pressure)
+        assert not profile.should_attempt(role)
+        now[0] += 2
+        assert profile.should_attempt(role)
+
     @pytest.mark.parametrize('code', [
         'gpu_memory_insufficient', 'gpu_allocation_failed', 'gpu_capacity_unknown', 'gpu_queue_timeout',
         'gpu_request_deadline', 'gpu_availability_timeout',

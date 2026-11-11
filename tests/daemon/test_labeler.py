@@ -319,6 +319,40 @@ def test_one_process_labels_at_a_time():
 
 
 
+def test_a_lease_fault_shows_in_status_and_the_worker_keeps_going(store, monkeypatch):
+    import errno
+    import time
+    from contextlib import contextmanager
+
+    from daecore.daemon import labeler as labeler_module
+    from daecore.daemon.labeler import LabelerService
+
+    classifier = FakeClassifier()
+    use_classifier(monkeypatch, classifier)
+    attempts = []
+
+    @contextmanager
+    def lease():
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise OSError(errno.EACCES, 'the labeling lease was denied')
+        yield False  # another process labels; the worker is alive and waiting
+
+    monkeypatch.setattr(labeler_module, 'labeling_lease', lease)
+    service = LabelerService(_labeler(store, classifier, pace_seconds=0), idle_seconds=60)
+    service.start()
+    try:
+        seen = []
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and service.status().state != 'elsewhere':
+            seen.append(service.status())
+            time.sleep(0.01)
+        assert any(status.state == 'failed' and 'denied' in (status.detail or '') for status in seen)
+        assert service.status().state == 'elsewhere'
+    finally:
+        service.stop()
+
+
 def test_background_service_reports_owed_work_and_wakes_for_new_text(store, monkeypatch):
     import time
 

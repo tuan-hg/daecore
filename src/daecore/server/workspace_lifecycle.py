@@ -3,6 +3,10 @@
 The daemon tick only wakes this owner. Filesystem calls live in bounded helper
 processes; generation work runs separately so a busy index never stops root
 observation. Durable registry states, not this queue, own restart recovery.
+
+Health names a failed move or removal until it succeeds. When the workspace no
+longer needs that action, the failure clears once recovery finds nothing left
+unfinished; a healthy root alone cannot prove that.
 """
 from __future__ import annotations
 
@@ -15,6 +19,11 @@ from daecore.workspace.availability import record_observation, removal_due
 from daecore.workspace.identity import root_key
 from daecore.workspace.probes import RootProbePool, probe_workspaces
 from daecore.workspace.registry import load_registry_cached
+
+
+def _other_fault(faults: dict, source: str) -> dict:
+    """What a report from ``source`` leaves alone: a probe keeps the action fault, an action the probe fault."""
+    return {key: value for key, value in faults.items() if (key == 'probe') != (source == 'probe')}
 
 
 class WorkspaceLifecycle:
@@ -65,16 +74,17 @@ class WorkspaceLifecycle:
             self._poll_lock.release()
 
     def _error(self, workspace_id: str, error: object, *, source: str = 'action') -> None:
+        """Keep the probe fault and the latest action's fault, named by that action."""
         detail = str(error)
         with self._lock:
             previous = self._errors.get(workspace_id, {})
-            self._errors[workspace_id] = {**previous, source: detail}
+            self._errors[workspace_id] = {**_other_fault(previous, source), source: detail}
         if previous.get(source) != detail:
             stderr_note(f'daecore workspace lifecycle: {workspace_id}: {detail}')
 
     def _clear_error(self, workspace_id: str, source: str) -> None:
         with self._lock:
-            remaining = {key: value for key, value in self._errors.get(workspace_id, {}).items() if key != source}
+            remaining = _other_fault(self._errors.get(workspace_id, {}), source)
             if remaining:
                 self._errors[workspace_id] = remaining
             else:
@@ -125,6 +135,15 @@ class WorkspaceLifecycle:
             self._queue(updated, observation)
         elif removal_due(updated, observation, now=self._clock()):
             self._queue(updated, None)
+        elif updated.availability != 'removing':
+            self._settle(updated)
+
+    def _settle(self, entry) -> None:
+        """Queue the recovery check that clears a failed action no longer needed."""
+        with self._lock:
+            failed = next((key for key in self._errors.get(entry.workspace_id, {}) if key != 'probe'), None)
+        if failed is not None:
+            self._queue(entry, None, settles=failed)
 
     def _schedule_ready_work(self, registry) -> None:
         from daecore.daemon.sync_policy import read_sync_policy
@@ -147,12 +166,16 @@ class WorkspaceLifecycle:
                     callback(entry.workspace_id)
                     self._dispatched.add(key)
 
-    def _queue(self, entry, observation) -> None:
+    def _queue(self, entry, observation, *, settles: str | None = None) -> None:
+        """Queue a move to the observed root, or with no observation a removal.
+
+        ``settles`` names a failed action to clear instead of acting.
+        """
         with self._lock:
             if (self._stop.is_set() or entry.workspace_id in self._inflight
                     or time.monotonic() < self._retry_after.get(entry.workspace_id, 0)):
                 return
-            self._actions[entry.workspace_id] = (entry, observation)
+            self._actions[entry.workspace_id] = (entry, observation, settles)
             self._start_actions()
         self._action_wake.set()
 
@@ -194,10 +217,12 @@ class WorkspaceLifecycle:
         while not self._stop.is_set():
             with self._lock:
                 coverage = False
+                kind = 'action'
                 workspace_id = next((key for key in self._actions
                                      if time.monotonic() >= self._retry_after.get(key, 0)), None)
                 if workspace_id is not None:
-                    entry, observation = self._actions.pop(workspace_id)
+                    entry, observation, settles = self._actions.pop(workspace_id)
+                    kind = settles or ('removal' if observation is None else 'move')
                     self._inflight.add(workspace_id)
                 elif self._coverage_pending and time.monotonic() >= self._coverage_after:
                     workspace_id = 'watch-coverage'
@@ -219,7 +244,7 @@ class WorkspaceLifecycle:
                                 self._coverage_pending = True
                         elif not self._stop.is_set():
                             with self._lock:
-                                self._actions.setdefault(workspace_id, (entry, observation))
+                                self._actions.setdefault(workspace_id, (entry, observation, settles))
                         continue
                     if coverage:
                         completed = self._on_watch()
@@ -227,11 +252,16 @@ class WorkspaceLifecycle:
                             with self._lock:
                                 self._coverage_pending = True
                         else:
-                            self._clear_error(workspace_id, 'action')
+                            self._clear_error(workspace_id, kind)
                         continue
                     recover_workspace_configuration()
                     registry = load_registry_cached()
                     if registry.get(workspace_id) != entry:
+                        continue
+                    if settles:
+                        # Recovery finished, so the action that failed left
+                        # nothing behind and nothing needs it any more.
+                        self._clear_error(workspace_id, kind)
                         continue
                     if observation is not None:
                         plan = plan_reattach(registry, workspace_id, observation.path,
@@ -251,11 +281,11 @@ class WorkspaceLifecycle:
                         with self._serving.index_updates():
                             finish_removal(entry, confirm_absence=self._confirm_absence)
                     self._on_change()
-                    self._clear_error(workspace_id, 'action')
+                    self._clear_error(workspace_id, kind)
             except ServingClosed:
                 return
             except Exception as exc:  # noqa: BLE001 - durable state remains pending for retry
-                self._error(workspace_id, exception_text.reason(exc))
+                self._error(workspace_id, exception_text.reason(exc), source=kind)
                 if coverage:
                     with self._lock:
                         self._coverage_pending = True

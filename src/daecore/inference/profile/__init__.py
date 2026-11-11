@@ -29,6 +29,8 @@ from pathlib import Path
 from daecore.inference.hardware import CPU_PROVIDER, CUDA_PROVIDER, WEBGPU_PROVIDER
 from daecore.inference.profile.circuit import (
     LATCH_AFTER_CONSECUTIVE_FAILURES,
+    LATCHED_RETRY_CAP_SECONDS,
+    LATCHED_RETRY_SECONDS,
     RETRY_COOLDOWN_SECONDS,
     BreakerSnapshot,
     ResidencyRefused,
@@ -353,6 +355,8 @@ __all__ = [
     "CLOSED",
     "HALF_OPEN",
     "LATCH_AFTER_CONSECUTIVE_FAILURES",
+    "LATCHED_RETRY_CAP_SECONDS",
+    "LATCHED_RETRY_SECONDS",
     "OPEN",
     "RETRY_COOLDOWN_SECONDS",
     "USE_CAMPAIGN",

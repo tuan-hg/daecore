@@ -2,8 +2,11 @@
 
 Retrieval roles share this policy; classification keeps its provider-incident
 owner. A native failure retires the session and opens a cooldown; repeated consecutive failures latch the
-role as suspect — visible in health, Doctor, and responses — until an
-explicit repair succeeds or the process restarts. The breaker never changes
+role as suspect — visible in health, Doctor, and responses. A latched role
+retries by itself: once 30 minutes have passed real use may try it again, a
+retry that fails doubles that wait, up to a day, and one refused for memory
+pauses briefly without counting. A success, an explicit repair or a restart
+clears the latch. The breaker never changes
 profiles, rebuilds indexes, or downloads anything: it only bounds retries
 and makes the degradation observable.
 Capacity, queue and request-budget exhaustion cool briefly without counting a
@@ -22,6 +25,10 @@ from daecore.relay_support.diagnostics import stderr_note
 RETRY_COOLDOWN_SECONDS = 60.0
 CAPACITY_RETRY_COOLDOWN_SECONDS = 2.0
 LATCH_AFTER_CONSECUTIVE_FAILURES = 5
+# The classifier's provider-incident timings: first retry after 30 minutes,
+# then each failed retry doubles the wait, up to a day.
+LATCHED_RETRY_SECONDS = 30 * 60.0
+LATCHED_RETRY_CAP_SECONDS = 24 * 3600.0
 
 
 class ResidencyRefused(RuntimeError):
@@ -63,6 +70,11 @@ class _Breaker:
         self.last_failure_at: float | None = None
         self.latched = False
         self.temporary = False
+        self.retry_wait = LATCHED_RETRY_SECONDS
+        self.retry_at: float | None = None
+        # A retry refused for capacity waits here; it never moves ``retry_at``,
+        # so a real failure that follows is still that retry's failure.
+        self.retry_paused_until = 0.0
 
     def state(self, now: float) -> str:
         if self.latched:
@@ -117,9 +129,16 @@ def _clear_persisted_suspect(role: ModelRole) -> None:
 
 
 def should_attempt(role: ModelRole) -> bool:
-    """Whether a (re)initialization or retry of ``role`` is currently allowed."""
+    """Whether a (re)initialization or retry of ``role`` is currently allowed.
+
+    Asking never claims the retry, so a caller may check more than once.
+    """
     with _lock:
-        return _breaker(role).state(time.monotonic()) == "closed"
+        breaker = _breaker(role)
+        now = time.monotonic()
+        if breaker.latched:
+            return breaker.retry_at is not None and now >= max(breaker.retry_at, breaker.retry_paused_until)
+        return breaker.state(now) == "closed"
 
 
 def note_failure(role: ModelRole, reason: str | BaseException, *, context: str | None = None) -> BreakerSnapshot:
@@ -141,6 +160,8 @@ def note_failure(role: ModelRole, reason: str | BaseException, *, context: str |
         # A concurrent pressure refusal cannot shorten a real provider-fault
         # cooldown or replace a latched fault's diagnosis.
         if temporary and breaker.consecutive_failures:
+            if breaker.latched and breaker.retry_at is not None and now >= breaker.retry_at:
+                breaker.retry_paused_until = now + CAPACITY_RETRY_COOLDOWN_SECONDS
             return _snapshot_locked(breaker, now)
         if not temporary:
             breaker.consecutive_failures += 1
@@ -153,6 +174,13 @@ def note_failure(role: ModelRole, reason: str | BaseException, *, context: str |
         )
         if newly_latched:
             breaker.latched = True
+            breaker.retry_wait = LATCHED_RETRY_SECONDS
+            breaker.retry_at = now + breaker.retry_wait
+        elif breaker.latched and breaker.retry_at is not None and now >= breaker.retry_at:
+            # This failure is the retry's. Calls that share the retried session
+            # report after the deadline moved, so they cannot double the wait again.
+            breaker.retry_wait = min(LATCHED_RETRY_CAP_SECONDS, breaker.retry_wait * 2)
+            breaker.retry_at = now + breaker.retry_wait
         snapshot = _snapshot_locked(breaker, now)
     if newly_latched:
         _persist_suspect(role, reason[:500])
@@ -169,6 +197,9 @@ def note_success(role: ModelRole) -> None:
         breaker.last_failure_at = None
         breaker.latched = False
         breaker.temporary = False
+        breaker.retry_wait = LATCHED_RETRY_SECONDS
+        breaker.retry_at = None
+        breaker.retry_paused_until = 0.0
     # The durable marker survives a process restart while the in-memory
     # breaker deliberately does not. A proven healthy use must therefore
     # clear the marker even when this process has no failure history yet.
@@ -209,6 +240,8 @@ def reset_breakers_for_tests() -> None:
 
 __all__ = [
     "BreakerSnapshot",
+    "LATCHED_RETRY_CAP_SECONDS",
+    "LATCHED_RETRY_SECONDS",
     "LATCH_AFTER_CONSECUTIVE_FAILURES",
     "RETRY_COOLDOWN_SECONDS",
     "ResidencyRefused",

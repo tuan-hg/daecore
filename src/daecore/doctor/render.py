@@ -210,7 +210,8 @@ _REASON_MESSAGES = {
     ),
     "profile_suspect_degraded": (
         "The execution profile is marked suspect after a runtime or "
-        "accelerator failure; see status for the repair."
+        "accelerator failure; a suspect search model retries on its own, "
+        "and status names the repair."
     ),
     "proof_checkpoint_failed": "The scan could not seal its recovery checkpoint.",
     "proof_persistence_failed": "The completed proof could not be written durably.",
