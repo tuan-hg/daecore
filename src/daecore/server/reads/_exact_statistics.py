@@ -26,6 +26,7 @@ from daecore.memory.filtering import (
     requires_labels,
 )
 from daecore.memory.records.schema import workspace_origins
+from daecore.read_vocabulary import INAPPLICABLE
 from daecore.request_deadline import ReadBudgetExceeded, current_read_budget
 from daecore.server.reads.pagination import (
     PageError,
@@ -72,6 +73,7 @@ class _MemoryFactProjection:
         self.strict = 'labels' in include or 'strict_label' in dimensions
         self.classification = 'classification' in include
         self.citations = 'citations' in include
+        self.retirement = 'retired_how' in dimensions
         self.now_text = now_text
 
     def project(self, row):
@@ -97,6 +99,7 @@ class _MemoryFactProjection:
                 'tau_version': row['tau_version'],
             }) if self.strict else None,
             'lifecycle': lifecycle, 'tier': tier, 'source_provider': row['source_provider'],
+            'retired_how': row['retired_how'] if self.retirement else None,
             'workspace_ids': workspace_origins(row['workspace_id'], json.loads(row['corroboration_origins'] or '[]')),
             # The same predicate browse items and inspect derive from.
             'labeled': row['label_input_digest'] is not None if self.classification else None,
@@ -115,7 +118,7 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     with closing(memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
                               after=None, limit=None,
                               include_body=filters.query is not None, include_citations='citations' in include,
-                              include_payload=filters.links is not None,
+                              include_payload=filters.links is not None, include_retirement=projection.retirement,
                               link_read=link_read, name_read=name_read, contract=contract)) as cursor, (
             TextMatcher() if filters.query else nullcontext()
     ) as matcher:
@@ -329,7 +332,8 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
     identities prevent repeated stored labels from inflating a bucket; no
     product of marginal counts can reconstruct this correlation.
     """
-    expressions = {'id_prefix': "'corp_'", 'source_provider': 'c.source',
+    # A passage is always current; a fact it cannot carry counts as inapplicable.
+    expressions = {'id_prefix': "'corp_'", 'state': "'current'", 'source_provider': 'c.source',
                    'origin_workspace': 'c.workspace_id'}
     relation, relation_params = corpus_relation(contract)
     joins, join_params = [], []
@@ -344,7 +348,7 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
             join_params.extend(strong_params)
         joins.append(f"LEFT JOIN json_each(json_array({', '.join(labels)})) strong ON strong.value IS NOT NULL")
         expressions['strict_label'] = 'strong.value'
-    selected = [expressions.get(dimension, "'inapplicable'") for dimension in dimensions]
+    selected = [expressions.get(dimension, f"'{INAPPLICABLE}'") for dimension in dimensions]
     columns = ', '.join(str(index + 1) for index in range(len(dimensions)))
     rows = conn.execute(
         f"SELECT {', '.join(selected)}, COUNT(DISTINCT c.id) FROM {relation} "

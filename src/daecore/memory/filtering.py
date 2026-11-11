@@ -10,6 +10,7 @@ from typing import Any
 from daecore import read_vocabulary as vocabulary
 from daecore.classifier import agent_contract as classifier
 from daecore.classifier.labels import label_expressions, scored_sql, strong_facet_sql
+from daecore.memory.canonical.correction_reads import RETIREMENT_KINDS, retirement_sql
 from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.memory.records.authoring import model_key, model_key_sql
 from daecore.storage.index.text_match import CompiledQuery, QueryError, QueryLimits, compile_query
@@ -45,6 +46,8 @@ NOTE_ACTION = 'annotated'
 
 if set(vocabulary.CONTRIBUTION_ACTIONS) != {*EVENT_ACTIONS, NOTE_ACTION}:
     raise RuntimeError('every contribution action needs the events that record it')
+if set(vocabulary.RETIRED_HOW) != {*RETIREMENT_KINDS, vocabulary.INAPPLICABLE}:
+    raise RuntimeError('every way a memory is retired needs the retained decision that names it')
 
 EVENT_TYPE_ACTION = {
     event_type: action for action, event_types in EVENT_ACTIONS.items() for event_type in event_types
@@ -78,6 +81,8 @@ class Filters:
 
     id_prefix: tuple[str, ...] = vocabulary.RECORDS
     state: str = 'current'
+    # How a retired memory ended; any of the named ways.
+    retired_how: tuple[str, ...] | None = None
     # Attribution predicates keep only the keys the caller supplied; a
     # supplied null matches unknown attribution explicitly.
     created_by: dict[str, Any] | None = None
@@ -148,12 +153,19 @@ class Filters:
         """The first supplied filter no corpus occurrence could ever match.
 
         Occurrences are always current, so a retired selection leaves that
-        lane out, and so does a condition on a field passages do not carry.
+        lane out, and so does a condition on a field passages do not carry,
+        unless it asks for exactly the records that cannot carry it.
         """
         if self.state == 'retired':
             return 'state: retired'
-        return next((row.name for row in FIELDS
-                     if 'corp_' not in row.carried_by and getattr(self, row.name) is not None), None)
+        return next((row.name for row in FIELDS if 'corp_' not in row.carried_by
+                     and (value := getattr(self, row.name)) is not None and not _asks_inapplicable(row, value)), None)
+
+
+def _asks_inapplicable(row: vocabulary.Field, value: Any) -> bool:
+    """Whether a condition's value, or one of its values, selects the records that cannot carry its field."""
+    return (vocabulary.INAPPLICABLE in row.values
+            and vocabulary.INAPPLICABLE in (value if isinstance(value, tuple) else (value,)))
 
 
 def _text(value: Any, name: str, *, limit: int = 200) -> str:
@@ -309,6 +321,12 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
             f'id_prefix corp_ alone cannot combine with {compiled.memory_only_filter}, which only '
             'memory carries; drop that filter or include mem_ and imp_',
         )
+    if compiled.state == 'current' and compiled.retired_how and vocabulary.INAPPLICABLE not in compiled.retired_how:
+        raise FilterError(
+            'invalid_filter',
+            'retired_how names how retired memory ended, and state is current unless given; '
+            'set state to retired or all',
+        )
     return compiled
 
 
@@ -444,6 +462,15 @@ def label_filter_sql(filters: Filters, *, input_expr: str, contract: str | None,
 
 # The SQL form of ``revision_is_current`` over the compact projection ``r``.
 _CURRENT_SQL = 'r.invalid_at IS NULL AND r.superseded_by IS NULL AND r.pending_winner_for IS NULL'
+# A memory that follows its lifecycle deadlines: owned and current. Mirrored
+# records have none and a retired memory keeps ones it no longer follows, so
+# attention and tier are inapplicable to both.
+_LIVE_SQL = f"rec.origin = 'authored' AND rec.dormant_at IS NOT NULL AND rec.tier_mode IS NOT NULL AND {_CURRENT_SQL}"
+
+
+def retired_how_sql(*, database: str = 'main') -> str:
+    """How the record of projection row ``r`` ended; a current one has no retirement."""
+    return f"CASE WHEN {_CURRENT_SQL} THEN '{vocabulary.INAPPLICABLE}' ELSE {retirement_sql(database=database)} END"
 
 
 def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main',
@@ -485,22 +512,26 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
     if filters.origin_workspace is not None:
         clauses.append(workspace_origin_sql())
         params.extend((filters.origin_workspace, filters.origin_workspace))
-    if filters.lifecycle is not None:
-        # Attention is derived from the stored deadline; mirrored records have
-        # none and a retired memory keeps one it no longer follows, so both are
-        # inapplicable rather than active or dormant. Deadlines are stored
+    if filters.retired_how is not None:
+        clauses.append(f"({retired_how_sql(database=database)}) IN ({','.join('?' for _ in filters.retired_how)})")
+        params.extend(filters.retired_how)
+    if filters.lifecycle == vocabulary.INAPPLICABLE:
+        clauses.append(f'NOT ({_LIVE_SQL})')
+    elif filters.lifecycle is not None:
+        # Attention is derived from the stored deadline. Deadlines are stored
         # times, so they compare through the same fixed-precision key as the
         # read instant.
         dormant_key = padded_time_sql('rec.dormant_at')
-        clauses.append(f"rec.origin = 'authored' AND rec.dormant_at IS NOT NULL AND {_CURRENT_SQL}")
+        clauses.append(_LIVE_SQL)
         clauses.append(f'{dormant_key} > ?' if filters.lifecycle == 'active' else f'{dormant_key} <= ?')
         params.append(now_text)
-    if filters.tier is not None:
+    if filters.tier == vocabulary.INAPPLICABLE:
+        clauses.append(f'NOT ({_LIVE_SQL})')
+    elif filters.tier is not None:
         # Tier is derived the way the lifecycle derivation does: long while
         # an automatic long period is still running at the instant of the
-        # read. Mirrored and retired records have no tier, and a stored tier
-        # mode this build cannot interpret has none either.
-        clauses.append(f"rec.origin = 'authored' AND rec.tier_mode = 'auto' AND {_CURRENT_SQL}")
+        # read. A stored tier mode this build cannot interpret has no tier.
+        clauses.append(f"{_LIVE_SQL} AND rec.tier_mode = 'auto'")
         long_now = ("(rec.auto_long_until IS NOT NULL AND "
                     f"{padded_time_sql('rec.auto_long_until')} > ?)")
         clauses.append(long_now if filters.tier == 'long' else 'NOT ' + long_now)

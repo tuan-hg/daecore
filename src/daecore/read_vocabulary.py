@@ -20,6 +20,12 @@ Shape = Literal['choice', 'choices', 'text', 'name', 'workspace', 'day', 'flag',
 MEMORY = ('mem_', 'imp_')
 RECORDS = (*MEMORY, 'corp_')
 
+# The value of a field for a record that cannot carry it: selectable and countable, and never the same as unknown.
+INAPPLICABLE = 'inapplicable'
+STATES = ('current', 'retired')
+# How a retired memory ended; anything current has no retirement. Only owned memory is retired.
+RETIRED_HOW = ('replaced', 'merged', 'retired_outright', 'unknown', INAPPLICABLE)
+
 # What a contribution did, as agents name it.
 CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'corrected', 'reverted',
                         'cited')
@@ -31,7 +37,8 @@ class Field:
     """One selectable fact.
 
     ``carried_by`` names the kinds of record that can hold the fact; a
-    condition on a field a kind cannot carry leaves that kind out. ``values``
+    condition on a field a kind cannot carry leaves that kind out, unless it
+    asks for ``inapplicable``, which selects exactly such records. ``values``
     closes a choice. ``requires`` names the field that must accompany this
     one, and ``part_of`` the field whose condition this one only shapes.
     ``agents`` says whether the schema served to agent hosts shows it.
@@ -49,14 +56,15 @@ class Field:
 
 WHERE: tuple[Field, ...] = (
     Field('id_prefix', 'choices', values=RECORDS),
-    Field('state', 'choice', values=('current', 'retired', 'all')),
+    Field('state', 'choice', values=(*STATES, 'all')),
+    Field('retired_how', 'choices', MEMORY, values=RETIRED_HOW),
     Field('created_by', 'author', MEMORY),
     Field('contributed_by', 'contribution', MEMORY),
     Field('source_provider', 'text'),
     Field('recorded_from', 'day'),
     Field('recorded_to', 'day'),
-    Field('lifecycle', 'choice', MEMORY, values=('active', 'dormant')),
-    Field('tier', 'choice', MEMORY, values=('short', 'long')),
+    Field('lifecycle', 'choice', MEMORY, values=('active', 'dormant', INAPPLICABLE)),
+    Field('tier', 'choice', MEMORY, values=('short', 'long', INAPPLICABLE)),
     Field('origin_workspace', 'workspace'),
     Field('contains', 'words', limit=2_000),
     Field('match', 'choice', values=('all', 'any', 'phrase'), part_of='contains'),
@@ -84,7 +92,7 @@ LINK: tuple[Field, ...] = (
 )
 
 GROUP: tuple[str, ...] = (
-    'id_prefix', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
+    'id_prefix', 'state', 'retired_how', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
     'contributor_action', 'source_provider', 'lifecycle', 'tier', 'origin_workspace', 'named_file',
 )
 GROUP_MAX = 2
@@ -117,5 +125,6 @@ def field(rows: Iterable[Field], name: str) -> Field:
     return next(row for row in rows if row.name == name)
 
 
-__all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'GROUP', 'GROUP_MAX', 'LINK', 'MEMORY', 'NAME_MATCHES',
-           'ORDERS', 'RECORDS', 'REQUEST', 'WHERE', 'Field', 'Shape', 'field', 'placed']
+__all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'GROUP', 'GROUP_MAX', 'INAPPLICABLE', 'LINK', 'MEMORY',
+           'NAME_MATCHES', 'ORDERS', 'RECORDS', 'REQUEST', 'RETIRED_HOW', 'STATES', 'WHERE', 'Field', 'Shape', 'field',
+           'placed']

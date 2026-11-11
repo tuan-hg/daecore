@@ -155,9 +155,10 @@ def browse(
 
     What the schema cannot say:
     - Every key in where must hold.
-    - state is current unless given; retired and all reach retired memory.
-      lifecycle and tier belong to current owned memory; dormant means
-      outside the working set, not wrong or erased.
+    - state is current unless given; retired and all reach retired memory,
+      and retired_how says how it ended. lifecycle and tier belong to current
+      owned memory; dormant means outside the working set, not wrong or
+      erased. inapplicable selects the records such a field cannot describe.
     - contains matches words in a record's own text, ignoring case, accents
       and punctuation; a word with _ . / or - matches only as that whole
       identifier. match is all unless given.
@@ -267,7 +268,8 @@ def fetch_stats(
     - To list a bucket, call browse with the same where plus the bucket's
       value: a creator or contributor bucket goes in created_by or
       contributed_by, a named_file bucket in named_file with its
-      named_file_match. An inapplicable bucket has no where value.
+      named_file_match. lifecycle, tier and retired_how take inapplicable as
+      a value; other inapplicable buckets have no where value.
     - reports: links counts citations by status and written links by what
       they resolve to; citations counts the selected owned memories citing
       at least one source; attribution separates known, unknown and

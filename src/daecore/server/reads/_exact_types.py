@@ -13,7 +13,6 @@ from ._exact_request import Request
 
 # The contributor dimensions keep one retained event's client, model and action together.
 _CONTRIBUTOR_DIMENSIONS = frozenset({'contributor_client', 'contributor_model', 'contributor_action'})
-_INAPPLICABLE = 'inapplicable'
 
 
 @dataclass(frozen=True)

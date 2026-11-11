@@ -20,6 +20,7 @@ from daecore.memory.filtering import (
     retained_origin_exists,
 )
 from daecore.memory.records.schema import workspace_origins
+from daecore.read_vocabulary import INAPPLICABLE
 from daecore.time_utils import sortable_time
 
 
@@ -207,9 +208,11 @@ def _compile(connection, raw):
     blank = words is None or (isinstance(words, str) and not words.strip())
     if not set(raw) - {'strict', 'match', 'id_prefix'} - ({'contains'} if blank else set()):
         raise ForgetError('filter needs a memory predicate; use state: all or --all for an unrestricted selection')
-    unsupported = set(raw) & {'links', 'source_provider', 'named_file', 'named_file_match'}
+    unsupported = set(raw) & {'links', 'source_provider', 'named_file', 'named_file_match', 'retired_how'}
     if unsupported:
         raise ForgetError('forget does not support these filters: ' + ', '.join(sorted(unsupported)))
+    if any(raw.get(key) == INAPPLICABLE for key in ('lifecycle', 'tier')):
+        raise ForgetError('forget does not select by an inapplicable lifecycle or tier; name the memories instead')
     if 'id_prefix' in raw and raw['id_prefix'] != ['mem_']:
         raise ForgetError('forget selects owned mem_ memory only; imported memories and file passages are source-owned')
     from daecore.time_utils import calendar

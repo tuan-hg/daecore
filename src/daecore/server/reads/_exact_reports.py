@@ -6,10 +6,10 @@ from collections import Counter
 from typing import Any
 
 from daecore.memory.records.authoring import model_key
-from daecore.read_vocabulary import NAME_MATCHES
+from daecore.read_vocabulary import INAPPLICABLE, NAME_MATCHES
 from daecore.request_deadline import check_read_budget
 
-from ._exact_types import _CONTRIBUTOR_DIMENSIONS, _INAPPLICABLE
+from ._exact_types import _CONTRIBUTOR_DIMENSIONS
 
 # A memory fact's kind, as the id prefix agents see.
 _FACT_PREFIXES = {'owned': 'mem_', 'imported': 'imp_'}
@@ -53,8 +53,12 @@ def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[
     """The values one record contributes to a dimension; several for overlapping ones."""
     if dimension == 'id_prefix':
         return [_FACT_PREFIXES[fact['type']]]
+    if dimension == 'state':
+        return ['current' if fact['current'] else 'retired']
+    if dimension == 'retired_how':
+        return [fact['retired_how']]
     if dimension == 'source_provider':
-        return [fact['source_provider'] if fact['type'] != 'owned' else _INAPPLICABLE]
+        return [fact['source_provider'] if fact['type'] != 'owned' else INAPPLICABLE]
     if dimension == 'label':
         # A record not labeled yet is an explicit null bucket, as a passage is.
         return list(dict.fromkeys(fact['facets'])) or [None]

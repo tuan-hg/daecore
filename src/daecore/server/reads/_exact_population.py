@@ -12,8 +12,9 @@ from daecore.memory.canonical.query_projection import (
     records_phrase_query,
     records_word_query,
 )
-from daecore.memory.filtering import Filters, label_filter_sql
+from daecore.memory.filtering import Filters, label_filter_sql, retired_how_sql
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY, recorded_time
+from daecore.read_vocabulary import INAPPLICABLE
 from daecore.server.reads.dating import (
     STORED_BASIS_SQL,
     dated_sql,
@@ -27,7 +28,6 @@ from daecore.storage.index.text_match import (
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
 from ._exact_types import (
-    _INAPPLICABLE,
     Creator,
     ExactMatch,
     Omission,
@@ -197,8 +197,9 @@ def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
 
 def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order: str,
                  after: tuple[str, str] | None, limit: int | None, include_payload: bool = False,
-                 include_body: bool = False, include_citations: bool = True, link_read=None, name_read=None,
-                 contract: str | None = None):
+                 include_body: bool = False, include_citations: bool = True, include_retirement: bool = False,
+                 link_read=None, name_read=None, contract: str | None = None):
+    """Ordered memory rows of the selection; ``include_retirement`` adds how each one ended."""
     if filters.links is not None and link_read is None:
         raise ValueError('a links filter requires the paired index and canonical snapshot')
     conn = link_read.conn if link_read is not None else reader._connection()
@@ -241,6 +242,7 @@ def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order
         from daecore.memory.citation_lookup import assertion_count_sql
 
         citations = ', ' + assertion_count_sql('rec.id', payload='rec.payload', database=database) + ' AS citation_count'
+    retirement = f', {retired_how_sql(database=database)} AS retired_how' if include_retirement else ''
     label_join, label_params = _label_join('rec.classifier_input_digest', contract, database=database)
     params.extend(label_params)
     if limit is not None:
@@ -249,7 +251,7 @@ def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order
         f'WITH page AS MATERIALIZED (SELECT r.id, {_RECORDED_KEY} AS recorded_key FROM {relation} '
         f'WHERE {predicate} ORDER BY recorded_key {direction}, r.id {direction}{bound}) '
         f'SELECT {"rec.payload, " if include_payload else ""}{_STORED_BODY if include_body else ""}'
-        f'{_MEMORY_COLUMNS}, {_label_columns(contract)}{citations} '
+        f'{_MEMORY_COLUMNS}, {_label_columns(contract)}{citations}{retirement} '
         f'FROM page CROSS JOIN {database}.record_queries r ON r.id = page.id '
         f'CROSS JOIN {database}.records rec ON rec.id = page.id {label_join} '
         f'ORDER BY page.recorded_key {direction}, page.id {direction}{bound}'
@@ -301,7 +303,7 @@ def lifecycle_and_tier(row, *, owned: bool, now_text: str) -> tuple[str, str]:
     current = revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
                                   pending_winner_for=row['pending_winner_for'])
     if not owned or not current or row['dormant_at'] is None or row['tier_mode'] is None:
-        return _INAPPLICABLE, _INAPPLICABLE
+        return INAPPLICABLE, INAPPLICABLE
     lifecycle = 'active' if str(row['dormant_at']) > now_text else 'dormant'
     auto_long = row['auto_long_until'] is not None and str(row['auto_long_until']) > now_text
     return lifecycle, tier_for_mode(str(row['tier_mode']), auto_long=auto_long).value

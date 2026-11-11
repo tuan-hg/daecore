@@ -65,6 +65,50 @@ _COMPONENT_SCOPE = """reached(memory, correction) AS MATERIALIZED (
     scoped_memories(id) AS (SELECT memory FROM reached WHERE memory IS NOT NULL),"""
 
 
+# The decision a retained correction event records. Events written before the
+# mode was stored say it by their merge flag and by whether a winner was named.
+_OPERATION_SQL = """COALESCE(json_extract(e.payload,'$.metadata.mode'),
+                    CASE WHEN json_extract(e.payload,'$.metadata.merge') THEN 'merge'
+                         WHEN json_type(e.payload,'$.metadata.winner_id')='null'
+                              AND COALESCE(json_extract(e.payload,'$.metadata.winner_erased'),0)<>1 THEN 'retire'
+                         ELSE 'replace' END)"""
+# The oldest events record neither a mode, a merge nor a winner field: they
+# state no decision. Lineage still reads one as a replacement whose winner is
+# not named; a retirement must not, because nothing says there was a winner.
+_UNDECIDED_SQL = """(json_extract(e.payload,'$.metadata.mode') IS NULL
+                     AND COALESCE(json_extract(e.payload,'$.metadata.merge'),0)=0
+                     AND json_type(e.payload,'$.metadata.winner_id') IS NULL)"""
+
+# How a retired record ended, by the decision that closed it.
+_RETIREMENTS = {'replace': 'replaced', 'merge': 'merged', 'retire': 'retired_outright'}
+RETIREMENT_KINDS = (*_RETIREMENTS.values(), 'unknown')
+
+
+def retirement_sql(*, database: str = 'main') -> str:
+    """How the retired record of projection row ``r`` ended, as one SQL value.
+
+    The retained closing decision names it, never a surviving successor: the
+    correction that closed the memory and was not undone. A retirement no
+    retained decision explains is ``unknown``. Only owned memory is retired:
+    an import its source withdrew is deleted.
+    """
+    if database not in ('main', 'canonical_memory'):
+        raise ValueError('unknown canonical memory database')
+    named = ' '.join(f"WHEN '{operation}' THEN '{kind}'" for operation, kind in _RETIREMENTS.items())
+    correction = "json_extract(e.payload,'$.metadata.correction_id')"
+    return f"""COALESCE((SELECT CASE WHEN {_UNDECIDED_SQL} THEN NULL ELSE CASE {_OPERATION_SQL} {named} END END
+            FROM {database}.events e INDEXED BY idx_events_record_id
+            WHERE e.record_id=r.id AND e.event_type='superseded'
+              AND ({correction}=r.closed_by
+                   OR r.closed_by IS NULL AND json_extract(e.payload,'$.created_at')=r.invalid_at)
+              AND (json_extract(e.payload,'$.metadata.snapshot.incarnation_id') IS NULL
+                   OR r.incarnation_id=json_extract(e.payload,'$.metadata.snapshot.incarnation_id'))
+              AND NOT EXISTS (SELECT 1 FROM {database}.events undo
+                  WHERE json_extract(undo.payload,'$.metadata.correction_id')={correction}
+                    AND undo.event_type='correction_reverted')
+            ORDER BY e.rowid DESC LIMIT 1), 'unknown')"""
+
+
 def _relations_sql(*, component: bool) -> str:
     """The retained relationships around ``:root``, ending in ``selected``.
 
@@ -84,11 +128,7 @@ def _relations_sql(*, component: bool) -> str:
         event_relations AS MATERIALIZED (
             SELECT e.rowid AS position,e.record_id AS predecessor,
                 json_extract(e.payload,'$.metadata.correction_id') AS correction_id,
-                COALESCE(json_extract(e.payload,'$.metadata.mode'),
-                    CASE WHEN json_extract(e.payload,'$.metadata.merge') THEN 'merge'
-                         WHEN json_type(e.payload,'$.metadata.winner_id')='null'
-                              AND COALESCE(json_extract(e.payload,'$.metadata.winner_erased'),0)<>1 THEN 'retire'
-                         ELSE 'replace' END) AS operation,
+                {_OPERATION_SQL} AS operation,
                 json_extract(e.payload,'$.created_at') AS at,e.reason AS reason,
                 json_extract(e.payload,'$.metadata.reason_citations') AS reason_citations,
                 w.id AS replacement,

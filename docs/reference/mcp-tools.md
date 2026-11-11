@@ -169,9 +169,10 @@ only for a reason in the task; an empty result alone is not one.
 
 What the schema cannot say:
 - Every key in where must hold.
-- state is current unless given; retired and all reach retired memory.
-  lifecycle and tier belong to current owned memory; dormant means
-  outside the working set, not wrong or erased.
+- state is current unless given; retired and all reach retired memory,
+  and retired_how says how it ended. lifecycle and tier belong to current
+  owned memory; dormant means outside the working set, not wrong or
+  erased. inapplicable selects the records such a field cannot describe.
 - contains matches words in a record's own text, ignoring case, accents
   and punctuation; a word with _ . / or - matches only as that whole
   identifier. match is all unless given.
@@ -329,7 +330,8 @@ ambiguous_name needs a longer path or one workspace.
             "lifecycle": {
               "enum": [
                 "active",
-                "dormant"
+                "dormant",
+                "inapplicable"
               ],
               "type": "string"
             },
@@ -398,6 +400,19 @@ ambiguous_name needs a longer path or one workspace.
             "recorded_to": {
               "type": "string"
             },
+            "retired_how": {
+              "items": {
+                "enum": [
+                  "replaced",
+                  "merged",
+                  "retired_outright",
+                  "unknown",
+                  "inapplicable"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
             "source_provider": {
               "type": "string"
             },
@@ -412,7 +427,8 @@ ambiguous_name needs a longer path or one workspace.
             "tier": {
               "enum": [
                 "short",
-                "long"
+                "long",
+                "inapplicable"
               ],
               "type": "string"
             }
@@ -820,7 +836,8 @@ What the schema cannot say:
 - To list a bucket, call browse with the same where plus the bucket's
   value: a creator or contributor bucket goes in created_by or
   contributed_by, a named_file bucket in named_file with its
-  named_file_match. An inapplicable bucket has no where value.
+  named_file_match. lifecycle, tier and retired_how take inapplicable as
+  a value; other inapplicable buckets have no where value.
 - reports: links counts citations by status and written links by what
   they resolve to; citations counts the selected owned memories citing
   at least one source; attribution separates known, unknown and
@@ -856,6 +873,8 @@ the built-in retry, retry.
           "items": {
             "enum": [
               "id_prefix",
+              "state",
+              "retired_how",
               "creator_client",
               "creator_model",
               "contributor_client",
@@ -975,7 +994,8 @@ the built-in retry, retry.
             "lifecycle": {
               "enum": [
                 "active",
-                "dormant"
+                "dormant",
+                "inapplicable"
               ],
               "type": "string"
             },
@@ -1044,6 +1064,19 @@ the built-in retry, retry.
             "recorded_to": {
               "type": "string"
             },
+            "retired_how": {
+              "items": {
+                "enum": [
+                  "replaced",
+                  "merged",
+                  "retired_outright",
+                  "unknown",
+                  "inapplicable"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
             "source_provider": {
               "type": "string"
             },
@@ -1058,7 +1091,8 @@ the built-in retry, retry.
             "tier": {
               "enum": [
                 "short",
-                "long"
+                "long",
+                "inapplicable"
               ],
               "type": "string"
             }

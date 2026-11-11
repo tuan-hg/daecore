@@ -453,6 +453,9 @@ def test_json_input_refuses_ambiguous_or_empty_filters(raw):
                                     {'named_file': 'config.py'}, {'named_file_match': 'possible'},
                                     {'id_prefix': ['imp_']}, {'id_prefix': ['corp_']}, {'unknown': True},
                                     {'strict': False}, {'id_prefix': ['mem_']},
+                                    # Read-only groupings are not erasure selections.
+                                    {'state': 'all', 'retired_how': ['replaced']},
+                                    {'lifecycle': 'inapplicable'}, {'tier': 'inapplicable'},
                                     # Words that filter nothing are no predicate either.
                                     {'contains': '   '}, {'contains': None}, {'contains': '', 'match': 'phrase'}])
 def test_unsupported_filters_never_select_a_larger_population(population, filters):
