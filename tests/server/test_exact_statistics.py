@@ -268,26 +268,6 @@ def test_aggregate_confirmation_does_not_stop_at_page_caps(exact_population):
     assert result['complete'] and result['totals']['corp_'] == 1
 
 
-def test_link_files_are_selected_from_confirmed_passages(exact_population, monkeypatch):
-    from daecore.server.reads import browse_links
-
-    searcher, database, deps = exact_population
-    commit_test_records(database, [make_record('unrelated memory')])
-    add_passage(searcher, 'match.md', 'as_of literal', '2026-09-01')
-    add_passage(searcher, 'miss.md', 'as of separate words', '2026-09-02')
-    calls = []
-    real = browse_links.written_link_counts
-
-    def observed(*args, **kwargs):
-        calls.append(kwargs['files'])
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(browse_links, 'written_link_counts', observed)
-    result = fetch_stats(Request(compile_filters({'contains': 'as_of'}, resolve_workspace=lambda value: value),
-                                 reports=frozenset(['links'])), **deps)
-    assert result['complete'] and calls == [[('a', 'match.md')]]
-
-
 def test_injected_deadline_applies_during_confirmation_and_closes_snapshots(exact_population):
     _, database, deps = exact_population
     commit_test_records(database, [make_record(f'as of candidate {i}') for i in range(30)])

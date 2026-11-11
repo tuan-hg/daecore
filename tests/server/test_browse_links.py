@@ -297,8 +297,12 @@ def test_stats_count_citations_by_status_and_written_links_by_resolution(served,
     assert links['written'] == {'held': 1, 'unresolved': 0, 'ambiguous': 0, 'outside': 1}
     narrowed = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['citations', 'links']}, workspaces=['test'])['links']
     assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 2
-    everything = _call(served.stats, workspaces=['test'], query={'reports': ['citations', 'links']})['links']
-    # The guide's link to the notes, which are gone, beside the memories' links.
+    # A passage writes no link, so the guide's link to the notes, which are gone, counts only when the
+    # guide is selected as a whole document.
+    with_passages = _call(served.stats, workspaces=['test'], query={'reports': ['citations', 'links']})['links']
+    assert with_passages == narrowed
+    everything = _call(served.stats, workspaces=['test'], query={
+        'where': {'id_prefix': ['mem_', 'imp_', 'corp_', 'doc_']}, 'reports': ['citations', 'links']})['links']
     assert everything['written'] == {'held': 1, 'unresolved': 1, 'ambiguous': 0, 'outside': 1}
 
 
@@ -354,8 +358,8 @@ def test_every_report_states_the_records_it_measured(served, monkeypatch):
     # The memory and the guide's passage; citations measure owned memory alone.
     assert packet['attribution']['population'] == packet['labels']['population'] == 2
     assert packet['citations']['population'] == 1
-    # Links read the memory and the file that holds the passage.
-    assert packet['links']['population'] == 2
+    # Links read the memory alone: a passage writes no link.
+    assert packet['links']['population'] == 1
 
 
 def test_a_written_link_two_selected_workspaces_could_mean_counts_as_ambiguous(served):

@@ -249,12 +249,14 @@ def test_a_document_is_dated_by_the_rule_that_dates_its_passages(served):
     assert odd['time_basis'] == 'first_indexed'
 
 
-def test_the_links_report_reads_the_files_selected_as_whole_documents(served):
-    """The guide links to the notes; selecting it as a document counts that link once, with or without its passage."""
-    def written(id_prefix):
-        packet = rendered(served.stats(query={'where': {'id_prefix': id_prefix}, 'reports': ['links']},
-                                       workspaces=['test']))
-        return packet['links']['written']
+def test_the_links_report_reads_whole_documents_and_never_passages(served):
+    """The guide links to the notes. Selected as a document it counts that link once, with or without its
+    passages; its passages alone write no link, so the report has nothing to measure."""
+    def report(id_prefix):
+        return rendered(served.stats(query={'where': {'id_prefix': id_prefix}, 'reports': ['links']},
+                                     workspaces=['test']))
 
-    assert written(['doc_']) == written(['corp_']) == written(['corp_', 'doc_'])
-    assert sum(value for value in written(['doc_']).values() if isinstance(value, int)) >= 1
+    assert report(['doc_'])['links'] == report(['corp_', 'doc_'])['links']
+    assert sum(value for value in report(['doc_'])['links']['written'].values() if isinstance(value, int)) >= 1
+    passages = report(['corp_'])
+    assert 'links' not in passages and [notice['code'] for notice in passages['notices']] == ['reports_empty']

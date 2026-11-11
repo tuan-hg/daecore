@@ -76,8 +76,7 @@ def served(monkeypatch):
         stamp_embedding_execution(conn)
         for (workspace, path), text in TEXTS.items():
             _write(conn, workspace, path, text)
-        # One source passage of the guide: the files holding the population's
-        # passages are the ones whose written links are counted.
+        # One source passage of the guide, which a memory can cite and a passage selection reads.
         passage = project_chunks([make_chunk(
             TEXTS[(WS, 'docs/guide.md')], source_path='docs/guide.md', section_path='# Guide', workspace_id=WS,
         )])[0]

@@ -302,32 +302,20 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
     return {**counted, 'by_facet': by_facet, 'by_strict_facet': by_strict_facet}
 
 
-def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[str, Any]], *,
-                 deadline: float, confirmed_ids=None, documents=None, clock=time.monotonic) -> dict[str, Any]:
+def _link_report(snapshot, conn, selection, facts: list[dict[str, Any]], *,
+                 deadline: float, documents=None, clock=time.monotonic) -> dict[str, Any]:
     """Citations by status and written links by what they resolve to, over
-    the population's memories, current and retired alike, and its files,
-    reading the index through ``conn``; raises LinkCountDeadline past
-    ``deadline``. A file counts once, whether its passages or the whole
-    document selected it."""
+    the population's memories, current and retired alike, and its whole
+    documents, reading the index through ``conn``; raises LinkCountDeadline
+    past ``deadline``. A passage writes no link: its file's links count only
+    when the file is selected as a whole document."""
     from daecore.memory.policy import consented_source_ids
     from daecore.server.reads.browse_links import citation_counts, written_link_counts
 
     memories = [fact['id'] for fact in facts]
     retired = frozenset(fact['id'] for fact in facts if not fact['current'])
     consent = snapshot.policy['consent']
-    files: list[tuple[str, str]] = []
-    if snapshot.searcher is not None and filters.wants_corpus and selection.workspace_ids:
-        clauses, params = corpus_predicate(filters, selection, contract=snapshot.label_contract)
-        if confirmed_ids is not None:
-            clauses.append('c.id IN (SELECT value FROM json_each(?))')
-            params.append(json.dumps(confirmed_ids))
-        files = [(str(row[0]), str(row[1])) for row in conn.execute(
-            'SELECT DISTINCT ch.workspace_id, ch.source_path FROM search_occurrences c '
-            f'JOIN chunks ch ON ch.id = c.id WHERE {" AND ".join(clauses)}',
-            tuple(params),
-        )]
-    if documents is not None:
-        files = list(dict.fromkeys((*files, *documents['files'])))
+    files: list[tuple[str, str]] = documents['files'] if documents is not None else []
     return {
         'citations': citation_counts(
             snapshot.reader._connection() if snapshot.reader is not None else None, conn,
@@ -345,14 +333,14 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
         'unit': ('citations the memories of the population make in their bodies and standing reasons, by status: '
                  'for a current memory as the index last judged it for this reader (pending: not judged yet; '
                  'moved: judged where the cited file probably moved), for a retired one as judged when read; '
-                 'written links in the bodies and notes of those memories, current or retired, and in the files '
-                 'holding the population\'s passages or selected as whole documents, by what each resolves to '
-                 'here; population: the memories and files read'),
+                 'written links in the bodies and notes of those memories, current or retired, and in the '
+                 'whole documents selected, by what each resolves to here; population: the memories and '
+                 'documents read'),
     }
 
 
-def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[dict[str, Any]], *,
-                 deadline: float, confirmed_ids=None, documents=None,
+def _link_counts(searcher, snapshot, selection, facts: list[dict[str, Any]], *,
+                 deadline: float, documents=None,
                  clock=time.monotonic) -> tuple[dict[str, Any] | None, str | None]:
     """The links block and None, or None and the notice naming why it is
     missing: the index could not be read, or counting ran out of time. The
@@ -377,8 +365,8 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
             ):
                 snapshot.reader.attach_query_snapshot(conn, include_metadata=True)
             with sql_read_budget((store, conn)):
-                report = _link_report(snapshot, conn, filters, selection, facts, deadline=deadline,
-                                      confirmed_ids=confirmed_ids, documents=documents, clock=clock)
+                report = _link_report(snapshot, conn, selection, facts, deadline=deadline,
+                                      documents=documents, clock=clock)
     except (LinkCountDeadline, ReadBudgetExceeded):
         return None, 'links_incomplete'
     except (MemoryQueryChanged, ReadPoolRetired, RetrievalStateChanged, OSError, *DB_ERRORS):
@@ -688,8 +676,8 @@ def fetch_stats(request: Request, *, sources: Sources,
         # Exhausting the remaining time omits only this optional report.
         if result['complete'] and 'links' in include:
             links, missing = _link_counts(
-                sources.searcher, snapshot, asked.where, selection, count.facts, deadline=deadline,
-                confirmed_ids=count.confirmed_ids, documents=count.documents, clock=clock,
+                sources.searcher, snapshot, selection, count.facts, deadline=deadline,
+                documents=count.documents, clock=clock,
             )
             if missing is not None:
                 snapshot.degradations.append(missing)
