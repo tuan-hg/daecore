@@ -36,6 +36,8 @@ from ._exact_types import (
 )
 
 _RECORDED_KEY = 'r.timeline_at'
+# The path of the file a passage ``c`` of the search view comes from; the view itself carries no path.
+PASSAGE_PATH_SQL = '(SELECT passage.source_path FROM chunks passage WHERE passage.id = c.id)'
 
 # A record's stored words, their revision binding and its mirrored frame, read
 # without decoding the whole payload. A payload naming another record or other
@@ -367,6 +369,9 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
     if filters.origin_workspace is not None:
         clauses.append('c.workspace_id = ?')
         params.append(filters.origin_workspace)
+    if filters.source_path is not None:
+        clauses.append(f'{PASSAGE_PATH_SQL} = ?')
+        params.append(filters.source_path)
     return clauses, params
 
 

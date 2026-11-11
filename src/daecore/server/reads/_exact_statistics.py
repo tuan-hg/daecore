@@ -46,6 +46,7 @@ from daecore.storage.index.text_match import (
 from . import _exact_reports as reports
 from ._exact_documents import count_documents
 from ._exact_population import (
+    PASSAGE_PATH_SQL,
     corpus_predicate,
     corpus_relation,
     corpus_rows,
@@ -353,7 +354,7 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
     """
     # A passage is always current; a fact it cannot carry counts as inapplicable.
     expressions = {'id_prefix': "'corp_'", 'state': "'current'", 'source_provider': 'c.source',
-                   'origin_workspace': 'c.workspace_id'}
+                   'origin_workspace': 'c.workspace_id', 'document': PASSAGE_PATH_SQL}
     relation, relation_params = corpus_relation(contract)
     joins, join_params = [], []
     if 'label' in dimensions:

@@ -30,7 +30,7 @@ from ._exact_types import ExactMatch, Position, RecordFacts
 
 # What a document says of itself for each grouping; every other fact is one it cannot carry.
 _GROUP_VALUES = {'id_prefix': lambda row: DOCUMENT, 'state': lambda row: 'current',
-                 'origin_workspace': lambda row: row['workspace_id']}
+                 'origin_workspace': lambda row: row['workspace_id'], 'format': lambda row: row['format']}
 
 
 def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest_first',
@@ -54,13 +54,23 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
     if filters.origin_workspace is not None:
         clauses.append('d.workspace_id = ?')
         params.append(filters.origin_workspace)
+    if filters.source_path is not None:
+        clauses.append('d.source_path = ?')
+        params.append(filters.source_path)
+    if filters.format is not None:
+        clauses.append(f"d.format IN ({','.join('?' for _ in filters.format)})")
+        params.extend(filters.format)
+    if filters.heading is not None:
+        # The outline's first row is the file itself and has no title.
+        clauses.append('EXISTS (SELECT 1 FROM document_outline o WHERE o.document_id = d.id AND o.title = ?)')
+        params.append(filters.heading)
     descending = order == 'newest_first'
     direction = 'DESC' if descending else 'ASC'
     key = sort_key_sql('d', descending=descending, calendar=calendar)
     if after is not None:
         clauses.append(f'({key}, d.id) {"<" if descending else ">"} (?, ?)')
         params.extend(after)
-    sql = (f'WITH d AS (SELECT documents.id, documents.workspace_id, documents.source_path, '
+    sql = (f'WITH d AS (SELECT documents.id, documents.workspace_id, documents.source_path, documents.format, '
            f'{document_timeline_sql("documents")} FROM documents WHERE documents.id IN ({admitted})) '
            f'SELECT d.*, {key} AS recorded_key FROM d'
            + (' WHERE ' + ' AND '.join(clauses) if clauses else '')

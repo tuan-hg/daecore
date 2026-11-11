@@ -77,6 +77,9 @@ def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[
         return list(fact.get('named_files', {}))
     if dimension in DATE_DIMENSIONS:
         return fact[dimension]
+    if dimension in ('document', 'format'):
+        # Facts of a file: its passages name their document, and a whole document its format.
+        return [INAPPLICABLE]
     if dimension in ('creator_client', 'creator_model'):
         creators = [item for item in contributions if item['creator']]
         if not creators:

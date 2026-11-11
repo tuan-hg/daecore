@@ -119,6 +119,11 @@ class Filters:
     links: dict[str, Any] | None = None
     named_file: str | None = None
     named_file_match: str | None = None
+    # The file a passage or a whole document comes from, by its exact path.
+    source_path: str | None = None
+    # How a whole document was read, and the exact title of a heading it holds.
+    format: tuple[str, ...] | None = None
+    heading: str | None = None
     public: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -129,7 +134,7 @@ class Filters:
 
     @property
     def wants_memory(self) -> bool:
-        return any(prefix in self.id_prefix for prefix in vocabulary.MEMORY)
+        return any(prefix in self.lanes for prefix in vocabulary.MEMORY)
 
     @property
     def wants_corpus(self) -> bool:
@@ -153,22 +158,22 @@ class Filters:
     def lanes(self) -> tuple[str, ...]:
         """The id prefixes this population selects.
 
-        A condition no passage or document could meet leaves that kind out
-        of the question entirely, so naming it would claim those records were
+        A condition no record of a kind could meet leaves that kind out of
+        the question entirely, so naming it would claim those records were
         considered. A lane that was asked for but could not be opened stays
         named here and is explained by its own notice instead.
         """
-        return tuple(prefix for prefix in self.id_prefix
-                     if prefix not in vocabulary.SOURCES or self.excluded_by(prefix) is None)
+        return tuple(prefix for prefix in self.id_prefix if self.excluded_by(prefix) is None)
 
     def excluded_by(self, kind: str) -> str | None:
-        """The first supplied condition no passage or document, whichever ``kind`` names, could meet.
+        """The first supplied condition no record of ``kind`` could meet.
 
-        Both are always current, so a retired selection leaves them out, and
-        so does a condition on a field the kind does not carry, unless it
-        asks for exactly the records that cannot carry it.
+        A passage or a document is always current, so a retired selection
+        leaves both out. Any kind is left out by a condition on a field it
+        does not carry, unless the condition asks for exactly the records
+        that cannot carry it.
         """
-        if self.state == 'retired':
+        if kind in vocabulary.SOURCES and self.state == 'retired':
             return 'state: retired'
         return next((row.name for row in FIELDS if kind not in row.carried_by
                      and (value := getattr(self, row.name)) not in (None, _UNSET.get(row.name))
@@ -323,6 +328,11 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
             values[row.name] = public[row.name] = value
         elif row.shape == 'text':
             values[row.name] = public[row.name] = _text(value, row.name, limit=row.limit)
+        elif row.shape == 'exact':
+            if not isinstance(value, str) or not value or len(value) > row.limit:
+                raise FilterError('invalid_filter',
+                                  f'{row.name} must be non-empty text of at most {row.limit} characters')
+            values[row.name] = public[row.name] = value
         elif row.shape == 'workspace':
             public[row.name] = _text(value, row.name, limit=row.limit)
             values[row.name] = resolve_workspace(public[row.name])
@@ -357,14 +367,15 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
         )
     compiled = Filters(public=public, **values)
     if not compiled.lanes:
-        # Only passages or documents were asked for, and a condition leaves each of them out.
+        # A condition leaves out every kind the request reads; name it and the kinds that could meet it.
         name = compiled.excluded_by(compiled.id_prefix[0])
+        carriers = next((row.carried_by for row in FIELDS if row.name == name), ('mem_',))
         raise FilterError(
             'invalid_filter',
-            f'id_prefix {" and ".join(compiled.id_prefix)} alone cannot combine with {name}, which '
-            + ('only memory carries; drop that filter or include mem_ and imp_'
-               if compiled.excluded_by('corp_') == name
-               else 'a whole document does not carry; drop that filter or include corp_'),
+            f'{name} can hold only for {" and ".join(carriers)} records, and id_prefix '
+            f'{"names" if "id_prefix" in raw else "reads"} {" and ".join(compiled.id_prefix)}'
+            f'{"" if "id_prefix" in raw else " unless given"}; drop that condition or name '
+            f'{" or ".join(carriers)} in id_prefix',
         )
     if compiled.state == 'current' and compiled.retired_how and vocabulary.INAPPLICABLE not in compiled.retired_how:
         raise FilterError(

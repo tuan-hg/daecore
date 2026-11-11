@@ -15,7 +15,7 @@ from typing import Literal
 from daecore.link_contract import CITATION_STATUSES, DEFAULT_LINK_KINDS, LINK_DIRECTIONS
 
 Shape = Literal['choice', 'choices', 'text', 'name', 'workspace', 'day', 'flag', 'words', 'author',
-                'contribution', 'links']
+                'contribution', 'links', 'exact']
 
 MEMORY = ('mem_', 'imp_')
 # What a read selects when it names no kind: memory and source passages.
@@ -36,6 +36,8 @@ RETIRED_HOW = ('replaced', 'merged', 'retired_outright', 'unknown', INAPPLICABLE
 CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'corrected', 'reverted',
                         'cited')
 NAME_MATCHES = ('clear', 'possible')
+# How a whole document was read into the index.
+FORMATS = ('markdown', 'text', 'records')
 # Rolling spans of local days that end today: 7, 30 and 365 days, and the year so far.
 RECORDED_WINDOWS = ('past_week', 'past_month', 'past_year', 'year_to_date')
 # The calendar splits of a record's date, in local time; a week is named by its Monday.
@@ -83,6 +85,10 @@ WHERE: tuple[Field, ...] = (
     Field('links', 'links', MEMORY),
     Field('named_file', 'text', MEMORY, limit=4096),
     Field('named_file_match', 'choice', MEMORY, values=NAME_MATCHES, requires='named_file'),
+    # A path is matched as stored, spaces included, so it is never trimmed as other text is.
+    Field('source_path', 'exact', SOURCES, limit=4096),
+    Field('format', 'choices', (DOCUMENT,), values=FORMATS),
+    Field('heading', 'text', (DOCUMENT,), limit=1000),
 )
 
 # The parts of an author condition; a null name selects records whose client or model is unknown.
@@ -106,7 +112,7 @@ LINK: tuple[Field, ...] = (
 GROUP: tuple[str, ...] = (
     'id_prefix', 'state', 'retired_how', 'recorded_within', *DATE_GROUPS, 'creator_client', 'creator_model',
     'contributor_client', 'contributor_model', 'contributor_action', 'source_provider', 'lifecycle', 'tier',
-    'origin_workspace', 'named_file',
+    'origin_workspace', 'named_file', 'document', 'format',
 )
 GROUP_MAX = 2
 
@@ -139,5 +145,5 @@ def field(rows: Iterable[Field], name: str) -> Field:
 
 
 __all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GROUPS', 'DOCUMENT', 'GROUP', 'GROUP_MAX',
-           'INAPPLICABLE', 'KINDS', 'LINK', 'MEMORY', 'NAME_MATCHES', 'ORDERS', 'RECORDED_WINDOWS', 'RECORDS',
+           'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'MEMORY', 'NAME_MATCHES', 'ORDERS', 'RECORDED_WINDOWS', 'RECORDS',
            'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape', 'field', 'placed']

@@ -73,6 +73,7 @@ _ANNOTATIONS = {
     'choice': lambda row: Literal[row.values],
     'choices': lambda row: list[Literal[row.values]],
     'text': lambda row: str,
+    'exact': lambda row: str,
     'name': lambda row: _UnknownOrName,
     'workspace': lambda row: str,
     'day': lambda row: str,

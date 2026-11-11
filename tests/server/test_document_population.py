@@ -121,11 +121,11 @@ def test_a_retired_selection_holds_no_document_and_says_which_kinds_it_read(serv
 
 def test_a_condition_no_document_carries_is_refused_when_only_documents_are_asked():
     resolve = {'resolve_workspace': lambda name: name}
-    with pytest.raises(FilterError, match='only memory carries'):
+    with pytest.raises(FilterError, match='can hold only for mem_ and imp_ records, and id_prefix names doc_'):
         compile_filters({**DOCUMENTS, 'lifecycle': 'active'}, **resolve)
-    with pytest.raises(FilterError, match='id_prefix corp_ and doc_ alone cannot combine with named_file'):
+    with pytest.raises(FilterError, match='named_file can hold only for mem_ and imp_ records, and id_prefix names corp_ and doc_'):
         compile_filters({'id_prefix': ['corp_', 'doc_'], 'named_file': 'guide.md'}, **resolve)
-    with pytest.raises(FilterError, match='a whole document does not carry; drop that filter or include corp_'):
+    with pytest.raises(FilterError, match='name mem_ or imp_ or corp_ in id_prefix'):
         compile_filters({**DOCUMENTS, 'source_provider': 'codex'}, **resolve)
     # Passages carry it, so they are read and the documents are left out.
     assert compile_filters({'id_prefix': ['corp_', 'doc_'], 'source_provider': 'codex'}, **resolve).lanes == ('corp_',)

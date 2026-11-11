@@ -77,6 +77,13 @@ local date, naming a week by its Monday. A passage or file with no date of its
 own is outside every date range and window; `dated: false` selects those
 records, and a calendar grouping counts them in a null bucket.
 
+To read one file, give its exact path as `source_path`: it selects the file's
+passages, and the file itself when `doc_` is named. Statistics can group
+passages by `document`, the path of their file. Two conditions hold for whole
+files only, so they need `doc_` in `id_prefix`: `format` (`markdown`, `text`
+or `records`, how the file was read) and `heading`, the exact title of one of
+the file's headings.
+
 Read `recorded_at` together with `time_basis`: owned memory uses when it was
 saved, imported memory its section's source write time (`source_written`), and
 a passage its own or its document's date. A passage known only by

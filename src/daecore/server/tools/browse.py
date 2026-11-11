@@ -179,6 +179,9 @@ def browse(
     - named_file is a path or filename in the selected workspaces; a bare
       name in a memory applies only to its own workspace. named_file_match
       selects clear or possible matches.
+    - source_path is the exact path of a passage's or document's file.
+      format and heading hold for whole documents only: how the file was
+      read, and the exact title of one of its headings.
     - order is by recorded_at; undated passages come last either way.
     - include: record_facts adds citation count, lifecycle and tier;
       full_text gives whole bodies and fewer items per page; totals sizes
@@ -271,14 +274,16 @@ def fetch_stats(
       other date bucket with recorded_from and recorded_to.
     - Contributor dimensions refer to one retained event or note. named_file
       buckets count memory only and keep clear and possible matches apart.
+      document splits passages by their file, format whole documents.
     - Unknown attribution is a null bucket, and inapplicable means that kind
       of record cannot carry the fact. Model names ignore case and
       separators; the most frequent spelling is shown.
     - To list a bucket, call browse with the same where plus the bucket's
       value: a creator or contributor bucket goes in created_by or
       contributed_by, a named_file bucket in named_file with its
-      named_file_match. lifecycle, tier and retired_how take inapplicable as
-      a value; other inapplicable buckets have no where value.
+      named_file_match, a document bucket in source_path. lifecycle, tier
+      and retired_how take inapplicable as a value; other inapplicable
+      buckets have no where value.
     - reports: links counts citations by status and written links by what
       they resolve to; citations counts the selected owned memories citing
       at least one source; attribution separates known, unknown and
