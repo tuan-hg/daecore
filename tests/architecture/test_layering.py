@@ -57,6 +57,8 @@ LEAF_IMPORTABLE_LEAVES = {
 LEAF_FOUNDATIONS = {
     # Coverage proofs reuse the ignore matcher and name eligibility rules.
     'name_coverage': {'ignore_policy', 'name_presence'},
+    # The fields of exact reads name link kinds, directions and citation conditions.
+    'read_vocabulary': {'link_contract'},
     'input_budget': {'disk_capacity'},
     'named_references': {'document_formats'},
     'private_files': {'file_probe'},

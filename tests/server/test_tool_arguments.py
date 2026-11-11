@@ -16,7 +16,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 from pydantic import ConfigDict, TypeAdapter, ValidationError, with_config
 
-from daecore.classifier.facets import CLASSIFIER_LABELS
+from daecore import read_vocabulary as vocabulary
 from daecore.classifier.labels import FOCUS_VALUES
 from daecore.memory import filtering
 from daecore.memory.records.citations import _CITATION_INPUT_FIELDS
@@ -67,23 +67,18 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
     contribution = _branch(filters['contributed_by'], 'object')['properties']
     for schema, owner in (
         (served['recall']['properties']['focus'], FOCUS_VALUES),
-        (served['recall']['properties']['id_prefix'], filtering.ID_PREFIXES),
+        (served['recall']['properties']['id_prefix'], vocabulary.RECORDS),
         (served['browse']['properties']['order'], exact.ORDERS),
         (served['browse']['properties']['include'], reply_contracts.include_sections('browse')),
         (served['fetch_stats']['properties']['include'], reply_contracts.include_sections('fetch_stats')),
         (served['fetch_stats']['properties']['group_by'], exact.GROUP_DIMENSIONS),
-        (filters['id_prefix'], filtering.ID_PREFIXES),
-        (filters['state'], filtering.STATES),
-        (filters['label'], CLASSIFIER_LABELS),
-        (filters['lifecycle'], filtering.LIFECYCLES),
-        (filters['tier'], filtering.TIERS),
-        (filters['match'], filtering.MATCH_MODES),
-        (contribution['action'], filtering.CONTRIBUTION_ACTIONS),
-        (links['kind'], filtering.LINK_KINDS),
-        (links['direction'], filtering.LINK_DIRECTIONS),
-        (links['status'], filtering.CITATION_STATUSES),
+        (contribution['action'], vocabulary.CONTRIBUTION_ACTIONS),
+        # Every closed field of the vocabulary, the classifier's included, is served with its own values.
+        *((filters[row.name], row.values) for row in filtering.FIELDS if row.values),
+        *((links[row.name], row.values) for row in vocabulary.LINK if row.values),
     ):
         assert _values(schema) == tuple(owner), schema
+    assert list(filters) == [row.name for row in filtering.FIELDS if row.agents]
     # Inspect publishes both lanes' sections and refuses a name from the other one.
     lanes = {*reply_contracts.include_sections('inspect', 'mem_'), *reply_contracts.include_sections('inspect', 'corp_')}
     assert set(_values(served['inspect']['properties']['include'])) == lanes
@@ -91,11 +86,13 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
 
 def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
     filters = _branch(served['browse']['properties']['filters'], 'object')
-    assert filters['additionalProperties'] is False and set(filters['properties']) == filtering._FILTER_KEYS
-    for name, owner in (('created_by', filtering._ATTRIBUTION_KEYS),
-                        ('contributed_by', filtering._CONTRIBUTION_KEYS), ('links', filtering._LINK_KEYS)):
+    assert filters['additionalProperties'] is False
+    assert set(filters['properties']) == {row.name for row in filtering.FIELDS if row.agents}
+    for name, owner in (('created_by', [row.name for row in vocabulary.AUTHOR]),
+                        ('contributed_by', [row.name for row in vocabulary.CONTRIBUTION]),
+                        ('links', [row.name for row in vocabulary.LINK])):
         nested = _branch(filters['properties'][name], 'object')
-        assert nested['additionalProperties'] is False and set(nested['properties']) == owner, name
+        assert nested['additionalProperties'] is False and set(nested['properties']) == set(owner), name
     # The same closed object; each tool describes it in its own words.
     shared = {key: value for key, value in filters.items() if key != 'description'}
     stats = _branch(served['fetch_stats']['properties']['filters'], 'object')

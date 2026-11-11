@@ -41,6 +41,12 @@ writer and target identities; traversal steps separately describe the direction
 and item followed from a selected file, heading, passage or memory. Map walks,
 root counts and detailed inspection consume that same traversal context.
 
+The `read_vocabulary` module is the one list of what exact reads select and
+group by: each field with its shape, the kinds of record that carry it and its
+allowed values. The filter compiler, the grouping dimensions and the argument
+types served to agents are built from those rows, and the optional classifier
+adds its own rows at a stated place, so a field is declared once.
+
 ## A shared serving lifetime
 
 One serving context owns the searcher, model resources, memory store, file

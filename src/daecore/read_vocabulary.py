@@ -1,0 +1,112 @@
+"""The one list of what exact reads select and group by.
+
+Each row names a field, its shape, the kinds of record that carry it and,
+where its values are closed, what they are. The selection compiler, the
+grouping dimensions and the argument schema served to agents all read these
+rows, so no reader restates a field. Rows hold no SQL and import no storage:
+readers register their behavior by field name.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Literal
+
+from daecore.link_contract import CITATION_STATUSES, DEFAULT_LINK_KINDS, LINK_DIRECTIONS
+
+Shape = Literal['choice', 'choices', 'text', 'name', 'workspace', 'day', 'flag', 'words', 'author',
+                'contribution', 'links']
+
+MEMORY = ('mem_', 'imp_')
+RECORDS = (*MEMORY, 'corp_')
+
+# What a contribution did, as agents name it.
+CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'corrected', 'reverted',
+                        'cited')
+NAME_MATCHES = ('clear', 'possible')
+
+
+@dataclass(frozen=True, slots=True)
+class Field:
+    """One selectable fact.
+
+    ``carried_by`` names the kinds of record that can hold the fact; a
+    condition on a field a kind cannot carry leaves that kind out. ``values``
+    closes a choice. ``requires`` names the field that must accompany this
+    one, and ``part_of`` the field whose condition this one only shapes.
+    ``agents`` says whether the schema served to agent hosts shows it.
+    """
+
+    name: str
+    shape: Shape
+    carried_by: tuple[str, ...] = RECORDS
+    values: tuple[str, ...] = ()
+    requires: str | None = None
+    part_of: str | None = None
+    agents: bool = True
+    limit: int = 200
+
+
+WHERE: tuple[Field, ...] = (
+    Field('id_prefix', 'choices', values=RECORDS),
+    Field('state', 'choice', values=('current', 'retired', 'all')),
+    Field('created_by', 'author', MEMORY),
+    Field('contributed_by', 'contribution', MEMORY),
+    Field('source_provider', 'text'),
+    Field('recorded_from', 'day'),
+    Field('recorded_to', 'day'),
+    Field('lifecycle', 'choice', MEMORY, values=('active', 'dormant')),
+    Field('tier', 'choice', MEMORY, values=('short', 'long')),
+    Field('origin_workspace', 'workspace'),
+    Field('contains', 'words', limit=2_000),
+    Field('match', 'choice', values=('all', 'any', 'phrase'), part_of='contains'),
+    Field('links', 'links', MEMORY),
+    Field('named_file', 'text', MEMORY, limit=4096),
+    Field('named_file_match', 'choice', MEMORY, values=NAME_MATCHES, requires='named_file'),
+)
+
+# The parts of an author condition; a null name selects records whose client or model is unknown.
+AUTHOR: tuple[Field, ...] = (Field('client', 'name', MEMORY), Field('model', 'name', MEMORY))
+# The parts of a contribution condition, which all match one retained event.
+CONTRIBUTION: tuple[Field, ...] = (
+    *AUTHOR,
+    Field('action', 'choice', MEMORY, values=CONTRIBUTION_ACTIONS),
+    Field('from', 'day', MEMORY),
+    Field('to', 'day', MEMORY),
+)
+
+# The keys of one link condition.
+LINK: tuple[Field, ...] = (
+    Field('kind', 'choice', MEMORY, values=(*DEFAULT_LINK_KINDS, 'any')),
+    Field('direction', 'choice', MEMORY, values=LINK_DIRECTIONS),
+    Field('status', 'choice', MEMORY, values=CITATION_STATUSES),
+    Field('absent', 'flag', MEMORY),
+)
+
+GROUP: tuple[str, ...] = (
+    'id_prefix', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
+    'contributor_action', 'source_provider', 'lifecycle', 'tier', 'origin_workspace', 'named_file',
+)
+
+
+def placed(rows: Iterable, added: Iterable, *, after: str) -> tuple:
+    """``rows`` with ``added`` inserted behind the row named ``after``.
+
+    A package that widens the list, as the classifier does, states where its
+    rows sit, so every reader sees one order.
+    """
+    rows, added = tuple(rows), tuple(added)
+    names = [getattr(row, 'name', row) for row in rows]
+    if names.count(after) != 1:
+        raise ValueError(f'the read vocabulary has no single row named {after!r}')
+    at = names.index(after) + 1
+    return (*rows[:at], *added, *rows[at:])
+
+
+def field(rows: Iterable[Field], name: str) -> Field:
+    """The row named ``name``."""
+    return next(row for row in rows if row.name == name)
+
+
+__all__ = ['AUTHOR', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'GROUP', 'LINK', 'MEMORY', 'NAME_MATCHES', 'RECORDS', 'WHERE', 'Field', 'Shape',
+           'field', 'placed']

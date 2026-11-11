@@ -11,41 +11,24 @@ import inspect
 import operator
 import types
 from functools import reduce, wraps
-from typing import Annotated, Literal, TypedDict, Union, get_args, get_origin, get_type_hints
+from typing import Annotated, Literal, Union, get_args, get_origin, get_type_hints
 
-from pydantic import ConfigDict, with_config
 from pydantic.fields import FieldInfo
 
+from daecore import read_vocabulary as vocabulary
 from daecore.agent_use.features import AgentFeatures
 from daecore.classifier import agent_contract as classifier
 from daecore.server import reply_contracts
 from daecore.server.tools import _arguments as arguments
 
-
-def _with_labels() -> type:
-    """The core filters with the label keys in their place, in one closed type."""
-    fields = {}
-    for key, value in get_type_hints(arguments.Filters, include_extras=True).items():
-        fields[key] = value
-        if key == classifier.LABEL_FILTERS_FOLLOW:
-            fields.update(get_type_hints(classifier.LabelFilters, include_extras=True))
-    return with_config(ConfigDict(extra='forbid'))(TypedDict('Filters', fields, total=False))
-
-
-def _with_groups():
-    values = []
-    for value in get_args(arguments.GroupDimension):
-        values.append(value)
-        if value == classifier.GROUP_DIMENSIONS_FOLLOW:
-            values.extend(classifier.GROUP_DIMENSIONS)
-    return Literal[tuple(values)]
-
-
 # Core type -> the classifier's wider one. There is no second copy of the
-# ordinary keys and values: each wider type is the core type plus its additions.
+# ordinary keys and values: each wider type is the vocabulary's rows with the
+# classifier's rows in their place.
 _WIDER = {
-    arguments.Filters: _with_labels(),
-    arguments.GroupDimension: _with_groups(),
+    arguments.Filters: arguments.conditions_type('Filters', vocabulary.placed(
+        vocabulary.WHERE, classifier.READ_FIELDS, after=classifier.LABEL_FILTERS_FOLLOW)),
+    arguments.GroupDimension: Literal[vocabulary.placed(
+        vocabulary.GROUP, classifier.GROUP_DIMENSIONS, after=classifier.GROUP_DIMENSIONS_FOLLOW)],
     arguments.StatsSection: reply_contracts.StatsSection,
     arguments.InspectSection: reply_contracts.InspectSection,
 }

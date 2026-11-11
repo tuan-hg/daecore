@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, NotRequired, TypedDict
 
+from daecore import read_vocabulary as vocabulary
+from daecore.classifier import agent_contract as classifier
 from daecore.memory.filtering import (
     Filters,
     plain_filter,
@@ -19,11 +21,8 @@ from daecore.storage.index.text_match import (
 
 ORDERS = ('newest_first', 'oldest_first')
 # Contribution actions name the retained event types they stand for.
-GROUP_DIMENSIONS = (
-    'id_prefix', 'creator_client', 'creator_model', 'contributor_client',
-    'contributor_model', 'contributor_action', 'source_provider', 'label',
-    'strict_label', 'lifecycle', 'tier', 'origin_workspace', 'named_file',
-)
+GROUP_DIMENSIONS = vocabulary.placed(vocabulary.GROUP, classifier.GROUP_DIMENSIONS,
+                                     after=classifier.GROUP_DIMENSIONS_FOLLOW)
 GROUP_DIMENSIONS_MAX = 2
 _CONTRIBUTOR_DIMENSIONS = frozenset({'contributor_client', 'contributor_model', 'contributor_action'})
 _INAPPLICABLE = 'inapplicable'

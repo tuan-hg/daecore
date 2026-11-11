@@ -19,11 +19,10 @@ from typing import Annotated, Literal, NotRequired, TypedDict, get_args
 
 from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, with_config
 
+from daecore import read_vocabulary as vocabulary
 from daecore.classifier.agent_contract import CLASSIFIER_ONLY_SECTIONS
-from daecore.link_contract import DEFAULT_LINK_KINDS
 from daecore.link_contract import CitationStatus as CitationStatus
 from daecore.link_contract import LinkDirection as LinkDirection
-from daecore.memory.name_state import FileNameMatch
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 from daecore.server import reply_contracts
 from daecore.server.reply_contracts import BrowseSection
@@ -36,18 +35,10 @@ StatsSection = Literal[tuple(section for section in get_args(reply_contracts.Sta
                              if section not in CLASSIFIER_ONLY_SECTIONS)]
 InspectSection = Literal[tuple(section for section in get_args(reply_contracts.InspectSection)
                                if section not in CLASSIFIER_ONLY_SECTIONS)]
-IdPrefix = Literal['mem_', 'imp_', 'corp_']
-RecordState = Literal['current', 'retired', 'all']
-Lifecycle = Literal['active', 'dormant']
-Tier = Literal['short', 'long']
-MatchMode = Literal['all', 'any', 'phrase']
-ContributionAction = Literal['created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'corrected', 'reverted', 'cited']
-LinkKind = Literal[*DEFAULT_LINK_KINDS, 'any']
+IdPrefix = Literal[vocabulary.RECORDS]
+ContributionAction = Literal[vocabulary.CONTRIBUTION_ACTIONS]
 Order = Literal['newest_first', 'oldest_first']
-GroupDimension = Literal[
-    'id_prefix', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
-    'contributor_action', 'source_provider', 'lifecycle', 'tier', 'origin_workspace', 'named_file',
-]
+GroupDimension = Literal[vocabulary.GROUP]
 AnnotationOperation = Literal['add', 'edit', 'withdraw', 'acknowledge']
 CorrectionOperation = Literal['replace', 'retire', 'merge']
 
@@ -70,47 +61,32 @@ class Readopt(TypedDict):
     ))]
 
 
-@with_config(ConfigDict(extra='forbid'))
-class AttributionFilter(TypedDict, total=False):
-    client: _UnknownOrName
-    model: _UnknownOrName
+def conditions_type(name: str, rows) -> type:
+    """The closed argument type for a set of vocabulary rows that agents see, in their order."""
+    return with_config(ConfigDict(extra='forbid'))(TypedDict(name, {
+        row.name: _ANNOTATIONS[row.shape](row) for row in rows if row.agents
+    }, total=False))
 
 
-# `from` is a keyword, so this one is declared by its keys.
-ContributionFilter = with_config(ConfigDict(extra='forbid'))(TypedDict('ContributionFilter', {
-    'client': NotRequired[_UnknownOrName],
-    'model': NotRequired[_UnknownOrName],
-    'action': NotRequired[ContributionAction],
-    'from': NotRequired[str],
-    'to': NotRequired[str],
-}))
+# How each shape of field is written by a caller.
+_ANNOTATIONS = {
+    'choice': lambda row: Literal[row.values],
+    'choices': lambda row: list[Literal[row.values]],
+    'text': lambda row: str,
+    'name': lambda row: _UnknownOrName,
+    'workspace': lambda row: str,
+    'day': lambda row: str,
+    'flag': lambda row: bool,
+    'words': lambda row: str | None,
+    'author': lambda row: AttributionFilter,
+    'contribution': lambda row: ContributionFilter,
+    'links': lambda row: LinksFilter,
+}
 
-
-@with_config(ConfigDict(extra='forbid'))
-class LinksFilter(TypedDict, total=False):
-    kind: LinkKind
-    direction: LinkDirection
-    status: CitationStatus
-    absent: bool
-
-
-@with_config(ConfigDict(extra='forbid'))
-class Filters(TypedDict, total=False):
-    id_prefix: list[IdPrefix]
-    state: RecordState
-    created_by: AttributionFilter
-    contributed_by: ContributionFilter
-    source_provider: str
-    recorded_from: str
-    recorded_to: str
-    lifecycle: Lifecycle
-    tier: Tier
-    origin_workspace: str
-    contains: str | None
-    match: MatchMode
-    links: LinksFilter
-    named_file: str
-    named_file_match: FileNameMatch
+AttributionFilter = conditions_type('AttributionFilter', vocabulary.AUTHOR)
+ContributionFilter = conditions_type('ContributionFilter', vocabulary.CONTRIBUTION)
+LinksFilter = conditions_type('LinksFilter', vocabulary.LINK)
+Filters = conditions_type('Filters', vocabulary.WHERE)
 
 
 def _without_json_quotes(choice):
@@ -218,6 +194,6 @@ __all__ = [
     'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'CarriedCitations', 'Citation', 'CitationEdit',
     'CitationEdits', 'CitationList', 'CitationStatus', 'Citations', 'CorrectionOperation', 'CorrectionTarget',
     'ContributionAction', 'ContributionFilter', 'Filters', 'GroupDimension', 'IdPrefix',
-    'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkKind', 'LinksFilter', 'MatchMode', 'Model', 'Order',
-    'MemoryRevision', 'Readopt', 'ReplacementRevision', 'RecordState', 'StatsSection', 'Tier', 'Workspaces',
+    'InspectSection', 'LinkDirection', 'LinksFilter', 'Model', 'Order',
+    'MemoryRevision', 'Readopt', 'ReplacementRevision', 'StatsSection', 'Workspaces', 'conditions_type',
 ]

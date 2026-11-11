@@ -17,9 +17,10 @@ from daecore.memory.records.origin_rights import recorded_time
 from daecore.memory.records.schema import parse_time
 from daecore.name_coverage import NameCoverage
 from daecore.named_references import NamedReference, extract_names
+from daecore.read_vocabulary import NAME_MATCHES
 
 ABSENCE_SECONDS = 24 * 60 * 60
-FileNameMatch = Literal['clear', 'possible']
+FileNameMatch = Literal[NAME_MATCHES]
 ASSERTION_BASIS_EVENT_TYPES = ASSERTION_EVENT_TYPES | {
     MemoryEventType.ARRIVED, MemoryEventType.CORRECTION_REVERTED, MemoryEventType.HOLD_RELEASED,
 }

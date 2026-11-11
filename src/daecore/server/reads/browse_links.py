@@ -15,7 +15,7 @@ from contextlib import closing
 from itertools import batched
 from typing import Any
 
-from daecore.memory.filtering import CITATION_STATUSES
+from daecore.link_contract import CITATION_STATUSES
 from daecore.storage.index.memory_links import current_link_owner_sql, incoming_memory_mentions_sql
 
 _CHUNK = 500

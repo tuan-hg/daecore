@@ -13,7 +13,7 @@ from daecore.classifier.agent_contract import FocusArgument
 from daecore.classifier.labels import DEFAULT_FOCUS, FOCUS_VALUES
 
 # mcp is bound before tools is imported
-from daecore.memory.filtering import ID_PREFIXES
+from daecore.read_vocabulary import RECORDS
 from daecore.request_deadline import ReadBudgetExceeded
 from daecore.server.attribution import extract_agent_attribution
 from daecore.server.attribution import request_cwd as extract_request_cwd
@@ -173,7 +173,7 @@ def recall(
     id_prefix: Annotated[Sequence[IdPrefix], Field(description=(
         'Distinct kinds to search and rank, by the id prefix items carry (default all three): `mem_` owned '
         'memory, `imp_` imported memory, `corp_` source passages.'
-    ))] = ID_PREFIXES,
+    ))] = RECORDS,
     recorded_from: Annotated[str | None, Field(description=(
         'Inclusive YYYY-MM-DD local day of when text was written, not of what it describes: owned memory when '
         "saved, imported text its source write time, passages their own or document date; undated passages "

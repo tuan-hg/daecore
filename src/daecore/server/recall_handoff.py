@@ -70,17 +70,18 @@ def _terms(query: str) -> list[str]:
 
 
 def _contains(terms: list[str]) -> str | None:
-    from daecore.memory.filtering import CONTAINS_MAX_CHARS
+    from daecore.read_vocabulary import WHERE, field
     from daecore.storage.index.text_match import QueryError, QueryLimits, compile_query
 
+    limit = field(WHERE, 'contains').limit
     chosen: list[str] = []
     for term in terms:
-        if len(' '.join([*chosen, term])) <= CONTAINS_MAX_CHARS:
+        if len(' '.join([*chosen, term])) <= limit:
             chosen.append(term)
     # The suggestion must itself be a valid search, word limit included.
     while chosen:
         try:
-            compile_query(' '.join(chosen), mode='all', limits=QueryLimits(max_chars=CONTAINS_MAX_CHARS))
+            compile_query(' '.join(chosen), mode='all', limits=QueryLimits(max_chars=limit))
         except QueryError:
             chosen.pop()
         else:

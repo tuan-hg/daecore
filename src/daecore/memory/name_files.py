@@ -5,19 +5,15 @@ import posixpath
 import re
 from dataclasses import asdict
 from datetime import UTC, datetime
-from typing import get_args
 
 from daecore.documents.resolution import fold_path
 from daecore.memory.name_state import (
     ASSERTION_BASIS_EVENT_TYPES,
-    FileNameMatch,
     assertion_basis,
     read_assertion_targets,
 )
 from daecore.request_deadline import check_read_budget
 from daecore.time_utils import format_time
-
-NAME_MATCHES = get_args(FileNameMatch)
 
 
 class NameFileError(ValueError):

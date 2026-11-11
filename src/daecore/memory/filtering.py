@@ -7,11 +7,10 @@ from datetime import date
 from types import MappingProxyType
 from typing import Any
 
-from daecore.classifier.facets import CLASSIFIER_LABELS
+from daecore import read_vocabulary as vocabulary
+from daecore.classifier import agent_contract as classifier
 from daecore.classifier.labels import label_expressions, scored_sql, strong_facet_sql
-from daecore.link_contract import CITATION_STATUSES, DEFAULT_LINK_KINDS, LINK_DIRECTIONS
 from daecore.memory.canonical.query_projection import padded_time_sql
-from daecore.memory.name_files import NAME_MATCHES
 from daecore.memory.records.authoring import model_key, model_key_sql
 from daecore.storage.index.text_match import CompiledQuery, QueryError, QueryLimits, compile_query
 from daecore.time_utils import UTC_CALENDAR, Calendar, DateSelection, civil_date
@@ -25,18 +24,10 @@ class FilterError(ValueError):
         self.code = code
 
 
-CONTAINS_MAX_CHARS = 2_000
-
-MATCH_MODES = ('all', 'any', 'phrase')
-
-ID_PREFIXES = ('mem_', 'imp_', 'corp_')
-
-STATES = ('current', 'retired', 'all')
-
-
-LIFECYCLES = ('active', 'dormant')
-
-TIERS = ('short', 'long')
+# Every field a selection can name, the classifier's among them, in one order.
+FIELDS = vocabulary.placed(vocabulary.WHERE, classifier.READ_FIELDS, after=classifier.LABEL_FILTERS_FOLLOW)
+# The field that only shapes another's condition, by the field it shapes.
+_PARTS = {row.part_of: row for row in FIELDS if row.part_of is not None}
 
 # Contributions a retained event records, by the public action naming them.
 EVENT_ACTIONS: dict[str, tuple[str, ...]] = {
@@ -52,18 +43,8 @@ EVENT_ACTIONS: dict[str, tuple[str, ...]] = {
 # their last writer and write time; a withdrawn note no longer counts.
 NOTE_ACTION = 'annotated'
 
-CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', NOTE_ACTION, 'corrected', 'reverted',
-                        'cited')
-
-_FILTER_KEYS = frozenset({
-    'id_prefix', 'state', 'created_by', 'contributed_by', 'source_provider',
-    'recorded_from', 'recorded_to', 'label', 'strict', 'scored', 'lifecycle', 'tier', 'origin_workspace',
-    'contains', 'match', 'links', 'named_file', 'named_file_match',
-})
-
-_ATTRIBUTION_KEYS = frozenset({'client', 'model'})
-
-_CONTRIBUTION_KEYS = _ATTRIBUTION_KEYS | {'action', 'from', 'to'}
+if set(vocabulary.CONTRIBUTION_ACTIONS) != {*EVENT_ACTIONS, NOTE_ACTION}:
+    raise RuntimeError('every contribution action needs the events that record it')
 
 EVENT_TYPE_ACTION = {
     event_type: action for action, event_types in EVENT_ACTIONS.items() for event_type in event_types
@@ -95,7 +76,7 @@ def note_field(key: str) -> str:
 class Filters:
     """One compiled, closed filter set. Absent predicates are unrestricted."""
 
-    id_prefixes: tuple[str, ...] = ID_PREFIXES
+    id_prefix: tuple[str, ...] = vocabulary.RECORDS
     state: str = 'current'
     # Attribution predicates keep only the keys the caller supplied; a
     # supplied null matches unknown attribution explicitly.
@@ -138,11 +119,11 @@ class Filters:
 
     @property
     def wants_memory(self) -> bool:
-        return any(prefix in self.id_prefixes for prefix in ('mem_', 'imp_'))
+        return any(prefix in self.id_prefix for prefix in vocabulary.MEMORY)
 
     @property
     def wants_corpus(self) -> bool:
-        return 'corp_' in self.id_prefixes and self.memory_only_filter is None
+        return 'corp_' in self.id_prefix and self.memory_only_filter is None
 
     @property
     def needs_confirmation(self) -> bool:
@@ -158,29 +139,21 @@ class Filters:
         considered. A lane that was asked for but could not be opened stays
         named here and is explained by its own notice instead.
         """
-        if self.wants_corpus or 'corp_' not in self.id_prefixes:
-            return self.id_prefixes
-        return tuple(prefix for prefix in self.id_prefixes if prefix != 'corp_')
+        if self.wants_corpus or 'corp_' not in self.id_prefix:
+            return self.id_prefix
+        return tuple(prefix for prefix in self.id_prefix if prefix != 'corp_')
 
     @property
     def memory_only_filter(self) -> str | None:
         """The first supplied filter no corpus occurrence could ever match.
 
-        Occurrences are always current and carry no creator, contributor,
-        lifecycle or tier, so a predicate on those leaves that lane out.
+        Occurrences are always current, so a retired selection leaves that
+        lane out, and so does a condition on a field passages do not carry.
         """
-        for name, excludes in (
-            ('state: retired', self.state == 'retired'),
-            ('created_by', self.created_by is not None),
-            ('contributed_by', self.contributed_by is not None),
-            ('lifecycle', self.lifecycle is not None),
-            ('tier', self.tier is not None),
-            ('links', self.links is not None),
-            ('named_file', self.named_file is not None),
-        ):
-            if excludes:
-                return name
-        return None
+        if self.state == 'retired':
+            return 'state: retired'
+        return next((row.name for row in FIELDS
+                     if 'corp_' not in row.carried_by and getattr(self, row.name) is not None), None)
 
 
 def _text(value: Any, name: str, *, limit: int = 200) -> str:
@@ -207,34 +180,47 @@ def _days(raw: Mapping, keys: tuple[str, str], label) -> dict[str, date]:
     return days
 
 
-def _attribution(raw: Any, name: str, allowed: frozenset[str],
+def _attribution(raw: Any, name: str, rows: tuple[vocabulary.Field, ...],
                  calendar: Calendar) -> tuple[dict[str, Any], DateSelection | None]:
+    """One author or contribution condition, checked by the rows of its parts; its days bound one span."""
     if not isinstance(raw, dict) or not raw:
         raise FilterError('invalid_filter', f'{name} must be an object with at least one predicate field')
-    unknown = set(raw) - allowed
+    unknown = set(raw) - {row.name for row in rows}
     if unknown:
         raise FilterError('invalid_filter', f'{name} carries unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
     out: dict[str, Any] = {}
-    for key in ('client', 'model'):
-        if key in raw:
-            out[key] = None if raw[key] is None else _text(raw[key], f'{name}.{key}')
-    if 'action' in raw:
-        action = raw['action']
-        if not isinstance(action, str) or action not in CONTRIBUTION_ACTIONS:
-            raise FilterError('invalid_filter', f'{name}.action must be one of ' + ', '.join(CONTRIBUTION_ACTIONS))
-        out['action'] = action
-    days = _days(raw, ('from', 'to'), lambda key: f'{name}.{key}')
-    selection = calendar.select(days.get('from'), days.get('to')) if days else None
+    for row in rows:
+        if row.name not in raw or row.shape == 'day':
+            continue
+        value = raw[row.name]
+        if row.shape == 'name':
+            # A null name selects unknown attribution.
+            out[row.name] = None if value is None else _text(value, f'{name}.{row.name}')
+        else:
+            if not isinstance(value, str) or value not in row.values:
+                raise FilterError('invalid_filter', f'{name}.{row.name} must be one of ' + ', '.join(row.values))
+            out[row.name] = value
+    bounds = tuple(row.name for row in rows if row.shape == 'day')
+    days = _days(raw, bounds, lambda key: f'{name}.{key}') if bounds else {}
+    selection = calendar.select(*(days.get(bound) for bound in bounds)) if days else None
     hull = (selection and selection.hull) or (None, None)
-    out.update({key: bound for key, bound in zip(('from', 'to'), hull, strict=True) if key in days})
+    out.update({key: bound for key, bound in zip(bounds, hull, strict=False) if key in days})
     return out, selection
+
+
+def _choice(row: vocabulary.Field, value: Any) -> str:
+    if not isinstance(value, str) or value not in row.values:
+        raise FilterError('invalid_filter', f'{row.name} must be one of ' + ', '.join(row.values))
+    return value
 
 
 def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = None) -> Filters:
     """Validate the closed public filter shape; ``resolve_workspace`` maps a public name.
 
-    ``calendar`` resolves date filters: an agent's request passes the one it
-    captured, and other callers select UTC days.
+    Each supplied field is checked by its row's shape, in the vocabulary's
+    order, and then the rules that span fields. ``calendar`` resolves date
+    filters: an agent's request passes the one it captured, and other callers
+    select UTC days.
     """
     if calendar is None:
         calendar = UTC_CALENDAR
@@ -242,103 +228,80 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
         return Filters()
     if not isinstance(raw, dict):
         raise FilterError('invalid_filter', 'filters must be an object')
-    unknown = set(raw) - _FILTER_KEYS
+    unknown = set(raw) - {row.name for row in FIELDS}
     if unknown:
         raise FilterError('invalid_filter', 'filters carry unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
     values: dict[str, Any] = {}
     public: dict[str, Any] = {}
-    if 'id_prefix' in raw:
-        prefixes = raw['id_prefix']
-        if (
-            not isinstance(prefixes, list) or not prefixes
-            or any(prefix not in ID_PREFIXES for prefix in prefixes)
-            or len(set(prefixes)) != len(prefixes)
-        ):
-            raise FilterError('invalid_filter', 'id_prefix must be a nonempty subset of mem_, imp_, corp_')
-        values['id_prefixes'] = tuple(prefix for prefix in ID_PREFIXES if prefix in prefixes)
-        public['id_prefix'] = list(values['id_prefixes'])
-    if 'state' in raw:
-        if raw['state'] not in STATES:
-            raise FilterError('invalid_filter', 'state must be current, retired, or all')
-        values['state'] = raw['state']
-        public['state'] = raw['state']
-    if 'created_by' in raw:
-        values['created_by'], _ = _attribution(raw['created_by'], 'created_by', _ATTRIBUTION_KEYS, calendar)
-        public['created_by'] = dict(values['created_by'])
-    if 'contributed_by' in raw:
-        values['contributed_by'], values['contributed'] = _attribution(
-            raw['contributed_by'], 'contributed_by', _CONTRIBUTION_KEYS, calendar)
-        public['contributed_by'] = dict(values['contributed_by'])
-    if 'source_provider' in raw:
-        values['source_provider'] = _text(raw['source_provider'], 'source_provider')
-        public['source_provider'] = values['source_provider']
-    days = _days(raw, ('recorded_from', 'recorded_to'), str)
-    if days:
-        values['recorded'] = calendar.select(days.get('recorded_from'), days.get('recorded_to'))
-        hull = values['recorded'].hull or (None, None)
-        for key, bound in zip(('recorded_from', 'recorded_to'), hull, strict=True):
-            if key in days:
-                values[key] = bound
-                public[key] = raw[key]
-    if 'label' in raw:
-        if raw['label'] not in CLASSIFIER_LABELS:
-            raise FilterError('invalid_filter', 'label must be one of ' + ', '.join(CLASSIFIER_LABELS))
-        values['label'] = raw['label']
-        public['label'] = raw['label']
-    if 'strict' in raw:
-        if not isinstance(raw['strict'], bool):
-            raise FilterError('invalid_filter', 'strict must be true or false')
-        values['strict'] = raw['strict']
-        public['strict'] = raw['strict']
-    if 'scored' in raw:
-        if not isinstance(raw['scored'], bool):
-            raise FilterError('invalid_filter', 'scored must be true or false')
-        values['scored'] = raw['scored']
-        public['scored'] = raw['scored']
+    # The two day fields bound one span, first day then last; both are read where the first stands.
+    first, last = (row.name for row in FIELDS if row.shape == 'day')
+    for row in FIELDS:
+        if row.part_of is not None:
+            continue
+        # A part shapes its owner's condition and selects nothing alone; it is checked where its
+        # owner stands, before the owner reads it.
+        part = _PARTS.get(row.name)
+        shaped = _choice(part, raw[part.name]) if part is not None and raw.get(part.name) is not None else None
+        if row.name == first:
+            days = _days(raw, (first, last), str)
+            if days:
+                values['recorded'] = calendar.select(days.get(first), days.get(last))
+                for key, bound in zip((first, last), values['recorded'].hull or (None, None), strict=True):
+                    if key in days:
+                        values[key] = bound
+                        public[key] = raw[key]
+        if row.name not in raw or row.shape == 'day':
+            continue
+        if row.requires is not None and row.requires not in raw:
+            raise FilterError('invalid_filter', f'{row.name} requires {row.requires}')
+        value = raw[row.name]
+        if row.shape == 'choice':
+            values[row.name] = public[row.name] = _choice(row, value)
+        elif row.shape == 'choices':
+            if (not isinstance(value, list) or not value or any(item not in row.values for item in value)
+                    or len(set(value)) != len(value)):
+                raise FilterError('invalid_filter',
+                                  f'{row.name} must be a nonempty subset of ' + ', '.join(row.values))
+            values[row.name] = tuple(item for item in row.values if item in value)
+            public[row.name] = list(values[row.name])
+        elif row.shape == 'flag':
+            if not isinstance(value, bool):
+                raise FilterError('invalid_filter', f'{row.name} must be true or false')
+            values[row.name] = public[row.name] = value
+        elif row.shape == 'text':
+            values[row.name] = public[row.name] = _text(value, row.name, limit=row.limit)
+        elif row.shape == 'workspace':
+            public[row.name] = _text(value, row.name, limit=row.limit)
+            values[row.name] = resolve_workspace(public[row.name])
+        elif row.shape == 'author':
+            values[row.name], _ = _attribution(value, row.name, vocabulary.AUTHOR, calendar)
+            public[row.name] = dict(values[row.name])
+        elif row.shape == 'contribution':
+            values[row.name], values['contributed'] = _attribution(value, row.name, vocabulary.CONTRIBUTION, calendar)
+            public[row.name] = dict(values[row.name])
+        elif row.shape == 'words':
+            # Omitted, null or blank words filter nothing, and their mode then has none to shape.
+            if value is not None and not (isinstance(value, str) and not value.strip()):
+                words = _text(value, row.name, limit=row.limit)
+                try:
+                    values['query'] = compile_query(words, mode=shaped or 'all', limits=QueryLimits(row.limit))
+                except QueryError as exc:
+                    raise FilterError('invalid_filter', str(exc)) from exc
+                public.update({row.name: words, 'match': values['query'].mode})
+        elif row.shape == 'links':
+            try:
+                values[row.name] = compile_links(value)
+            except ValueError as exc:
+                raise FilterError('invalid_filter', f'{row.name}: {exc}') from exc
+            public[row.name] = dict(values[row.name])
+        else:
+            raise RuntimeError(f'the read vocabulary names a shape no compiler handles: {row.shape}')
     if values.get('scored') is False and 'label' in values and values.get('strict', True):
         raise FilterError(
             'invalid_filter',
             'scored: false cannot combine with a label under the strict cut, which only scored records '
             'can match; use strict: false to match unscored records by their stored labels',
         )
-    if 'lifecycle' in raw:
-        if raw['lifecycle'] not in LIFECYCLES:
-            raise FilterError('invalid_filter', 'lifecycle must be active or dormant')
-        values['lifecycle'] = raw['lifecycle']
-        public['lifecycle'] = raw['lifecycle']
-    if 'tier' in raw:
-        if raw['tier'] not in TIERS:
-            raise FilterError('invalid_filter', 'tier must be short or long')
-        values['tier'] = raw['tier']
-        public['tier'] = raw['tier']
-    if 'origin_workspace' in raw:
-        name = _text(raw['origin_workspace'], 'origin_workspace')
-        values['origin_workspace'] = resolve_workspace(name)
-        public['origin_workspace'] = name
-    mode = raw.get('match')
-    if mode is not None and mode not in MATCH_MODES:
-        raise FilterError('invalid_filter', 'match must be one of ' + ', '.join(MATCH_MODES))
-    words = raw.get('contains')
-    # Omitted, null or blank words filter nothing, and `match` then has none to shape.
-    if words is not None and not (isinstance(words, str) and not words.strip()):
-        text = _text(words, 'contains', limit=CONTAINS_MAX_CHARS)
-        try:
-            values['query'] = compile_query(text, mode=mode or 'all', limits=QueryLimits(CONTAINS_MAX_CHARS))
-        except QueryError as exc:
-            raise FilterError('invalid_filter', str(exc)) from exc
-        public.update(contains=text, match=values['query'].mode)
-    if 'links' in raw:
-        try:
-            values['links'] = compile_links(raw['links'])
-        except ValueError as exc:
-            raise FilterError('invalid_filter', f'links: {exc}') from exc
-        public['links'] = dict(values['links'])
-    if 'named_file' in raw:
-        values['named_file'] = public['named_file'] = _text(raw['named_file'], 'named_file', limit=4096)
-    if 'named_file_match' in raw:
-        if raw['named_file_match'] not in NAME_MATCHES or 'named_file' not in values:
-            raise FilterError('invalid_filter', 'named_file_match must be clear or possible and requires named_file')
-        values['named_file_match'] = public['named_file_match'] = raw['named_file_match']
     compiled = Filters(public=public, **values)
     if not compiled.wants_memory and not compiled.wants_corpus:
         raise FilterError(
@@ -365,28 +328,25 @@ def plain_filter(value):
     return value
 
 
-LINK_KINDS = (*DEFAULT_LINK_KINDS, 'any')
-
-_LINK_KEYS = frozenset({'kind', 'direction', 'status', 'absent'})
-
-
 def compile_links(raw: Any) -> dict[str, Any]:
     """One graph vocabulary for exact filters; no legacy spellings are accepted."""
     if not isinstance(raw, dict):
         raise ValueError('links must be an object')
-    unknown = set(raw) - _LINK_KEYS
+    unknown = set(raw) - {row.name for row in vocabulary.LINK}
     if unknown:
         raise ValueError('unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
-    kind, direction = raw.get('kind', 'any'), raw.get('direction', 'out')
-    if kind not in LINK_KINDS:
-        raise ValueError('kind must be one of ' + ', '.join(LINK_KINDS))
-    if direction not in LINK_DIRECTIONS:
-        raise ValueError('direction must be one of ' + ', '.join(LINK_DIRECTIONS))
-    status, absent = raw.get('status'), raw.get('absent', False)
-    if status is not None and status not in CITATION_STATUSES:
-        raise ValueError('status must be one of ' + ', '.join(CITATION_STATUSES))
-    if not isinstance(absent, bool):
-        raise ValueError('absent must be true or false')
+    # A condition left unsaid reads links of any kind that the memory writes; a null status is one left unsaid.
+    given = {'kind': 'any', 'direction': 'out', 'absent': False, **raw}
+    if given.get('status') is None:
+        given.pop('status', None)
+    for row in vocabulary.LINK:
+        if row.name not in given:
+            continue
+        if row.shape == 'flag' and not isinstance(given[row.name], bool):
+            raise ValueError(f'{row.name} must be true or false')
+        if row.shape == 'choice' and given[row.name] not in row.values:
+            raise ValueError(f'{row.name} must be one of ' + ', '.join(row.values))
+    kind, direction, status, absent = (given.get(row.name) for row in vocabulary.LINK)
     if status is not None and (kind != 'cites' or direction != 'out'):
         raise ValueError('status describes a citation a memory makes: use kind cites with direction out')
     if status is not None and absent:
@@ -501,7 +461,7 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
     params: list[Any] = []
     # The compact query projection mirrors origin and retirement, so these
     # filters read no record rows; only the page's records are read whole.
-    prefixes = [prefix for prefix in filters.id_prefixes if prefix != 'corp_']
+    prefixes = [prefix for prefix in filters.id_prefix if prefix != 'corp_']
     origins = {'mem_': 'authored', 'imp_': 'imported'}
     clauses.append('r.origin IN (' + ','.join('?' for _ in prefixes) + ')')
     params.extend(origins[prefix] for prefix in prefixes)

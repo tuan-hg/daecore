@@ -9,22 +9,23 @@ two cannot drift apart.
 """
 from __future__ import annotations
 
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Literal
 
 from pydantic import Field
 
+from daecore import read_vocabulary as vocabulary
 from daecore.classifier.facets import CLASSIFIER_LABELS
 from daecore.classifier.labels import FOCUS_PROFILES
 
-Facet = Literal[CLASSIFIER_LABELS]
 Focus = Literal[tuple(FOCUS_PROFILES)]
 
 
-class LabelFilters(TypedDict, total=False):
-    label: Facet
-    strict: bool
-    scored: bool
-
+# The classifier's rows of the read vocabulary. Labels describe passages as well as memory.
+READ_FIELDS = (
+    vocabulary.Field('label', 'choice', values=CLASSIFIER_LABELS),
+    vocabulary.Field('strict', 'flag'),
+    vocabulary.Field('scored', 'flag'),
+)
 
 # Where each addition sits in the core contract, so the installed one reads as one list.
 LABEL_FILTERS_FOLLOW = 'recorded_to'
@@ -139,7 +140,6 @@ __all__ = [
     'GROUP_DIMENSIONS_FOLLOW',
     'LABEL_FILTERS_FOLLOW',
     'TOOL_TEXT',
-    'Facet',
     'FocusArgument',
-    'LabelFilters',
+    'READ_FIELDS',
 ]

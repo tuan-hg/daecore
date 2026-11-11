@@ -59,15 +59,15 @@ def _recorded_days(request):
 
 def _id_prefixes(request):
     if request.id_prefix is not None:
-        from daecore.memory.filtering import ID_PREFIXES
+        from daecore.read_vocabulary import RECORDS
 
         prefixes = request.id_prefix
         if (not isinstance(prefixes, list | tuple) or not prefixes
-                or any(prefix not in ID_PREFIXES for prefix in prefixes) or len(set(prefixes)) != len(prefixes)):
+                or any(prefix not in RECORDS for prefix in prefixes) or len(set(prefixes)) != len(prefixes)):
             raise RetrievalContractError('id_prefix must be a nonempty subset of mem_, imp_, corp_')
-        chosen = tuple(prefix for prefix in ID_PREFIXES if prefix in prefixes)
+        chosen = tuple(prefix for prefix in RECORDS if prefix in prefixes)
         # Every kind has one spelling, whether named in full or left out.
-        object.__setattr__(request, 'id_prefix', None if chosen == ID_PREFIXES else chosen)
+        object.__setattr__(request, 'id_prefix', None if chosen == RECORDS else chosen)
 
 
 def _workspaces(request):

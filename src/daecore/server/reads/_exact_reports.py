@@ -5,8 +5,8 @@ import json
 from collections import Counter
 from typing import Any
 
-from daecore.memory.name_files import NAME_MATCHES
 from daecore.memory.records.authoring import model_key
+from daecore.read_vocabulary import NAME_MATCHES
 from daecore.request_deadline import check_read_budget
 
 from ._exact_types import _CONTRIBUTOR_DIMENSIONS, _INAPPLICABLE

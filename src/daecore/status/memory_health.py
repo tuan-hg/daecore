@@ -182,7 +182,7 @@ def _changes(store, today) -> dict:
     one windowed count by kind would also count each matching memory's older
     changes, so a memory saved long ago and annotated today would read as saved.
     """
-    from daecore.memory.filtering import CONTRIBUTION_ACTIONS
+    from daecore.read_vocabulary import CONTRIBUTION_ACTIONS
 
     if store is None:
         return {'days': CHANGE_DAYS, 'actions': {}}
