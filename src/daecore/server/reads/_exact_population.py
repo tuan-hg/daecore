@@ -309,6 +309,39 @@ def lifecycle_and_tier(row, *, owned: bool, now_text: str) -> tuple[str, str]:
     return lifecycle, tier_for_mode(str(row['tier_mode']), auto_long=auto_long).value
 
 
+def recorded_clauses(alias: str, recorded, *, by_words: bool) -> tuple[list[str], list[Any]]:
+    """Whether a passage or document under ``alias`` is dated within ``recorded``.
+
+    One known only by when it was first indexed has no date to bound. A date
+    known only to the day matches by that day, at its stored position; any
+    other time by the selection's spans. One range covering both keeps a
+    single seek on the timeline index, which an OR of the two would split in
+    two. With a word filter the matched words drive the lookup instead: a
+    unary plus keeps the bounds off that index, which, without planner
+    statistics, SQLite would otherwise rescan once per matched word.
+    """
+    column = f'+{alias}.timeline_at' if by_words else f'{alias}.timeline_at'
+    clauses, params = [dated_sql(alias)], []
+    first_day, last_day = (None if day is None else day_position(day.isoformat()) for day in recorded.days)
+    covered = [(first_day, last_day), *([recorded.hull] if recorded.hull else [])]
+
+    def within(low, high, *parts):
+        for operator, bound in (('>=', low), ('<=', high)):
+            if bound is not None:
+                parts += (f'{column} {operator} ?',)
+                params.append(bound)
+        # A range open at both ends restricts nothing.
+        return ' AND '.join(parts) or '1'
+
+    lows, highs = [low for low, _ in covered], [high for _, high in covered]
+    clauses.append(within(None if None in lows else min(lows), None if None in highs else max(highs)))
+    day_arm = within(first_day, last_day, f"{alias}.timeline_precision = 'day'")
+    instants, instant_params = recorded.sql(column)
+    params.extend(instant_params)
+    clauses.append(f"(({day_arm}) OR ({alias}.timeline_precision <> 'day' AND {instants}))")
+    return clauses, params
+
+
 def corpus_predicate(filters: Filters, selection, *, contract: str | None = None) -> tuple[list[str], list[Any]]:
     """The WHERE clauses a corpus page and its statistics share, over alias ``c``."""
     from daecore.retrieval.selection import ChunkSelection
@@ -316,35 +349,10 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
     allowed = ChunkSelection.corpus() & ChunkSelection.workspaces(selection.workspace_ids)
     clauses = [f'({allowed.sql})']
     params: list[Any] = list(allowed.parameters)
-    recorded = filters.recorded
-    if recorded is not None:
-        # A passage known only by when it was first indexed has no date to bound.
-        # A date known only to the day matches by that day, at its stored
-        # position; any other time by the selection's spans. One range covering
-        # both keeps a single seek on the timeline index, which an OR of the
-        # two would split in two. With a word filter the matched words drive
-        # the lookup instead: a unary plus keeps the bounds off that index,
-        # which, without planner statistics, SQLite would otherwise rescan once
-        # per matched word.
-        column = 'c.timeline_at' if filters.query is None else '+c.timeline_at'
-        clauses.append(dated_sql('c'))
-        first_day, last_day = (None if day is None else day_position(day.isoformat()) for day in recorded.days)
-        covered = [(first_day, last_day), *([recorded.hull] if recorded.hull else [])]
-
-        def within(low, high, *parts):
-            for operator, bound in (('>=', low), ('<=', high)):
-                if bound is not None:
-                    parts += (f'{column} {operator} ?',)
-                    params.append(bound)
-            # A range open at both ends restricts nothing.
-            return ' AND '.join(parts) or '1'
-
-        lows, highs = [low for low, _ in covered], [high for _, high in covered]
-        clauses.append(within(None if None in lows else min(lows), None if None in highs else max(highs)))
-        day_arm = within(first_day, last_day, "c.timeline_precision = 'day'")
-        instants, instant_params = recorded.sql(column)
-        params.extend(instant_params)
-        clauses.append(f"(({day_arm}) OR (c.timeline_precision <> 'day' AND {instants}))")
+    if filters.recorded is not None:
+        dated, dated_params = recorded_clauses('c', filters.recorded, by_words=filters.query is not None)
+        clauses.extend(dated)
+        params.extend(dated_params)
     label_clauses, label_params = label_filter_sql(
         filters, input_expr='(SELECT classifier_input_digest FROM chunks WHERE id = c.id)',
         contract=contract, database='canonical_memory',
