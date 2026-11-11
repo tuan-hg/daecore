@@ -72,8 +72,9 @@ class _Breaker:
         self.temporary = False
         self.retry_wait = LATCHED_RETRY_SECONDS
         self.retry_at: float | None = None
-        # A retry refused for capacity waits here; it never moves ``retry_at``,
-        # so a real failure that follows is still that retry's failure.
+        # An attempt refused for capacity after a real fault pauses the next
+        # one here. It never moves ``retry_at`` or the fault's cooldown, so a
+        # real failure that follows still counts as that attempt's failure.
         self.retry_paused_until = 0.0
 
     def state(self, now: float) -> str:
@@ -136,8 +137,10 @@ def should_attempt(role: ModelRole) -> bool:
     with _lock:
         breaker = _breaker(role)
         now = time.monotonic()
+        if now < breaker.retry_paused_until:
+            return False
         if breaker.latched:
-            return breaker.retry_at is not None and now >= max(breaker.retry_at, breaker.retry_paused_until)
+            return breaker.retry_at is not None and now >= breaker.retry_at
         return breaker.state(now) == "closed"
 
 
@@ -157,11 +160,10 @@ def note_failure(role: ModelRole, reason: str | BaseException, *, context: str |
     now = time.monotonic()
     with _lock:
         breaker = _breaker(role)
-        # A concurrent pressure refusal cannot shorten a real provider-fault
-        # cooldown or replace a latched fault's diagnosis.
+        # Pressure after a real provider fault cannot shorten that fault's
+        # cooldown or replace its diagnosis; it only pauses the next attempt.
         if temporary and breaker.consecutive_failures:
-            if breaker.latched and breaker.retry_at is not None and now >= breaker.retry_at:
-                breaker.retry_paused_until = now + CAPACITY_RETRY_COOLDOWN_SECONDS
+            breaker.retry_paused_until = now + CAPACITY_RETRY_COOLDOWN_SECONDS
             return _snapshot_locked(breaker, now)
         if not temporary:
             breaker.consecutive_failures += 1

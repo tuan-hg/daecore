@@ -315,6 +315,30 @@ class UpdateStateTests:
         ) is False
         assert update_state.read_update_state(path) == replacement
 
+    def test_a_notice_shown_while_a_check_runs_is_not_shown_again(self, tmp_path, monkeypatch):
+        path = tmp_path / "update-state.json"
+        monkeypatch.setattr(update_state, "update_state_path", lambda: path)
+        monkeypatch.setattr("daecore.paths.home", lambda: tmp_path)
+        (tmp_path / 'daecore.toml').write_bytes(b'schema_version = 2\n[updates]\ncheck = true\n')
+        update_state.write_update_state(UpdateState(
+            source_kind="published", installed_version="1.0.0",
+            runtime_target=str(tmp_path / "runtime"), latest_version="1.1.0",
+        ), path)
+        shown = []
+
+        def poll_while_a_command_shows_the_notice(*_args, **_kwargs):
+            shown.append(release_notices.claim_human_release_notice(now=150.0))
+            return _pypi_response({"1.1.0": [{"yanked": False}]})
+
+        assert release_notices.refresh_release_notice(
+            now=200.0,
+            urlopen=poll_while_a_command_shows_the_notice,
+        ) is True
+        assert shown[0] is not None and "1.1.0" in shown[0]
+        assert release_notices.claim_human_release_notice(now=250.0) is None
+        state = update_state.read_update_state(path)
+        assert (state.checked_at, state.latest_version, state.human_notified_at) == (200.0, "1.1.0", 150.0)
+
 
 class UpdateNoticeTests:
     @pytest.mark.parametrize("action", ["refresh", "claim"])

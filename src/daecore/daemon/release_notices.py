@@ -261,8 +261,10 @@ def refresh_release_notice(
     """Refresh passive notice state without ever installing code.
 
     The network/Git probe runs before taking ``update.lock``. Publication then
-    re-reads provenance under the lock and drops a stale result if an explicit
-    update changed the active source while the probe was in flight.
+    re-reads the state under the lock, drops a stale result if an explicit
+    update changed the active source while the probe was in flight, and
+    otherwise adds the result to what it read, so a notice claimed meanwhile
+    stays claimed.
     """
     observed_at = time.time() if now is None else float(now)
     try:
@@ -281,17 +283,10 @@ def refresh_release_notice(
             state.source_path or '',
             state.source_revision,
         )
-        candidate = replace(
-            state,
-            checked_at=observed_at,
-            latest_revision=latest_revision,
-            check_error=check_error,
-        )
+        found = dict(latest_revision=latest_revision, check_error=check_error)
     else:
         poll = poll_pypi_latest(urlopen=urlopen)
-        candidate = replace(
-            state,
-            checked_at=observed_at,
+        found = dict(
             latest_version=(
                 poll.latest_version
                 if poll.latest_version is not None
@@ -312,7 +307,8 @@ def refresh_release_notice(
             return False
         if not update_state.same_update_provenance(current, prior):
             return False
-        update_state.write_update_state(candidate)
+        # With no saved state yet, the receipt built before the probe is the base.
+        update_state.write_update_state(replace(current or state, checked_at=observed_at, **found))
         return True
     finally:
         lock.release()

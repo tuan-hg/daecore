@@ -465,6 +465,22 @@ class TestCircuitBreaker:
         profile.note_success(role)
         assert profile.should_attempt(role) and profile.breaker_snapshots() == {}
 
+    def test_memory_pressure_after_a_real_fault_still_pauses_the_next_try(self, monkeypatch):
+        from daecore.inference.execution import AcceleratorError
+
+        clock = [100.]
+        monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+        role = ModelRole.RERANKING
+        pressure = AcceleratorError('gpu_memory_insufficient', provider='CUDAExecutionProvider')
+        profile.note_failure(role, RuntimeError('device lost'))
+        clock[0] += profile.RETRY_COOLDOWN_SECONDS
+        assert profile.should_attempt(role)
+        profile.note_failure(role, pressure)
+        # Without the pause, every request would load the model again while memory stays short.
+        assert not profile.should_attempt(role)
+        clock[0] += CAPACITY_COOLDOWN_SECONDS
+        assert profile.should_attempt(role)
+
     def test_latching_persists_a_suspect_marker_when_a_record_exists(
         self, tmp_path, monkeypatch,
     ):
