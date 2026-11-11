@@ -479,7 +479,7 @@ class LinkFilterRead:
 
 
 def cited_memories(conn, memory_ids: Collection[str], *, consent: dict) -> set[str]:
-    """Targets cited by a current visible body or standing correction reason."""
+    """Targets a current visible memory's body cites."""
     from daecore.memory.citation_lookup import cited_targets
     from daecore.memory.policy import canonical_selection_sql
 

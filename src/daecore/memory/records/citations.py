@@ -468,7 +468,7 @@ def _require_citation_time(at):
         raise ValueError('citation timestamp must use the canonical UTC format')
 
 
-def _validate_citation_entry(entry, record_id):
+def _validate_citation_entry(entry, record_id: str):
     if not isinstance(entry, dict) or set(entry) != CITATION_ENTRY_FIELDS:
         raise ValueError(
             'citation entry must contain exactly edge_id, target_id, target_binding, '
@@ -478,7 +478,7 @@ def _validate_citation_entry(entry, record_id):
     target = require_canonical_kind(
         entry['target_id'], _CITED_KINDS, operation='durable citation storage',
     )
-    if record_id is not None and target.text == record_id:
+    if target.text == record_id:
         raise ValueError('a citation cannot target its own record')
     for quote_key, span_key in (('source_quote', 'source_span'), ('target_quote', 'target_span')):
         _validate_quoted_span(entry[quote_key], entry[span_key], quote_key=quote_key, span_key=span_key)
@@ -486,11 +486,10 @@ def _validate_citation_entry(entry, record_id):
     _require_citation_time(entry['at'])
 
 
-def validate_citation_entries(raw: object, *, record_id: str | None) -> list[dict[str, Any]]:
+def validate_citation_entries(raw: object, *, record_id: str) -> list[dict[str, Any]]:
     """Enforce the closed citation entry shape wherever it is durably embedded.
 
-    ``record_id`` names the citing body; ``None`` validates entries a
-    correction reason asserts, which have no body to protect from itself.
+    ``record_id`` names the citing body, which no entry may target.
     """
     if not isinstance(raw, list):
         raise ValueError('citations must be a list')

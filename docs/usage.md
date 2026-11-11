@@ -132,7 +132,7 @@ Exact document and passage inspection checks enabled-workspace access and import
 consent; it does not narrow a known id to the request's current workspace.
 Inspect's `workspaces` selection applies only with `links: true`. Use that mode
 for connections and unresolved targets, or `explore_link` to follow them.
-With `links: true`, `history: true` also admits retired memories. A `corp_` graph item keeps its exact passage identity and text.
+A `corp_` graph item keeps its exact passage identity and text.
 
 Ids written in an owned memory body or active note are mentions: `mem_`, `imp_`,
 `corp_` and `doc_`, followed by 8–64 lowercase hexadecimal characters. Prose
