@@ -168,9 +168,12 @@ def emit_call_audit(audit: CallAudit, ctx: Any | None, *, result: Any, failure: 
             row['arguments'] = _audit_names(name for name in audit.arguments if name not in rejected)
             if audit.rejected:
                 row['rejected_arguments'] = _audit_names(audit.rejected)
-            filters = audit.arguments.get('filters')
-            if isinstance(filters, Mapping):
-                row['filter_keys'] = _audit_names(filters)
+            # An exact read's query: its keys, and the fields its conditions name.
+            query = audit.arguments.get('query')
+            if isinstance(query, Mapping):
+                row['query_keys'] = _audit_names(query)
+                if isinstance(query.get('where'), Mapping):
+                    row['filter_keys'] = _audit_names(query['where'])
             if tool == 'annotate_memory':
                 operation = audit.arguments.get('operation', 'add')
                 row['operation'] = (operation if isinstance(operation, str) and operation in _ANNOTATION_OPERATIONS

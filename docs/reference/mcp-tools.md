@@ -153,65 +153,56 @@ them in `names`; inspect with include ["names"] again.
 Description:
 
 ```text
-List saved memory and document passages that exactly match filters,
-20 per page in date order. Use for exhaustive lists, authorship or history.
-Use recall for relevant answers, fetch_stats for counts, and inspect for
-one item in full.
+List saved memory and document passages that exactly match a query, 20
+per page in date order, with ids and memory_revision tokens; no relevance
+ranking. Use when the answer is the records themselves: every record
+holding given words, what a host or model recorded, how a decision
+changed, which memories have a broken citation. Use fetch_stats when the
+answer is a number or a split, recall for the best few answers, and
+inspect for one item in full.
 
-Arguments: filters defaults to none and accepts only the keys below.
-workspaces defaults to current; use all or enabled workspace names to
-select document and named-file evidence. Memory itself comes from every
-workspace. order is newest_first (default) or oldest_first by recorded_at;
-equal times sort by id and undated passages come last. include accepts
-record_facts (citation count, lifecycle, tier), full_text (whole bodies;
-fewer items per page), and totals (exact counts or why unavailable).
-cursor continues a page with the same filters, order and workspaces;
-include may change. Omit cursor to start.
+query holds where, order and include; the schema names every key and its
+allowed values. Without a query it lists current memory and the selected
+workspaces' passages, newest first. workspaces selects whose documents
+and named files count; memory comes from every workspace. Broaden it
+only for a reason in the task; an empty result alone is not one.
 
-Filters: id_prefix selects mem_, imp_, corp_; state is current (default),
-retired or all. created_by accepts client and/or model; null matches unknown
-attribution. contributed_by also takes action and from/to dates, all
-matching one retained event, or one current note for annotated. Actions:
-created, reaffirmed, readopted, reinforced, annotated, corrected, reverted,
-cited. source_provider names an imported provider. origin_workspace names
-memory attribution or corpus membership. lifecycle (active, dormant) and
-tier (short, long) apply to current owned memory; dormant means outside
-the working set, not wrong or erased.
+What the schema cannot say:
+- Every key in where must hold.
+- state is current unless given; retired and all reach retired memory.
+  lifecycle and tier belong to current owned memory; dormant means
+  outside the working set, not wrong or erased.
+- contains matches words in a record's own text, ignoring case, accents
+  and punctuation; a word with _ . / or - matches only as that whole
+  identifier. match is all unless given.
+- In created_by and contributed_by, null matches unknown attribution; the
+  parts of contributed_by all match one retained event, or for annotated
+  one current note.
+- recorded_from and recorded_to are inclusive local days, YYYY-MM-DD:
+  memory save time, imported text's write time or document date; undated
+  passages fall outside.
+- links selects memory by its links: kind is any and direction out unless
+  given. status describes a citation the memory makes (cites, out) as
+  the index last judged it; absent true means no such link.
+- named_file is a path or filename in the selected workspaces; a bare
+  name in a memory applies only to its own workspace. named_file_match
+  selects clear or possible matches.
+- order is by recorded_at; undated passages come last either way.
+- include: record_facts adds citation count, lifecycle and tier;
+  full_text gives whole bodies and fewer items per page; totals sizes
+  the listing exactly before paging it, or says why it cannot.
 
-contains matches the body's words, ignoring case, accents and punctuation:
-up to 2,000 characters and 32 distinct words. An identifier containing _,
-., / or - matches only as a whole. match is all (default), any or phrase;
-blank contains adds no restriction. recorded_from/to are inclusive local
-days: memory save time, imported text's write time or document date;
-undated passages fall outside. links is memory-only: kind (cites,
-points_to, mentions, replaces, any), direction (out by default, in or both),
-status for outgoing cites (current, changed, gone, moved, pending,
-unresolved), or absent:true to find records without that relationship.
+Reading the reply: items carry id, memory_revision, a preview, and
+recorded_at with its time_basis. A retired item shows state retired,
+retired_at and replaced_by. Passages name source_path and section_path;
+owned memories name created_by, imports source_provider. inspect or
+full_text opens shortened text. A cursor means more may remain, even
+after a short or empty page. No cursor ends the listing; its notices name
+what it could not read, and nothing outside the selection was searched.
 
-named_file is a path or filename in the selected workspaces, including code
-files; a name is not a link. Bare names in memory apply only to its own
-workspace; unscoped memory needs a path. Results include clear and possible
-matches. With named_file, named_file_match selects clear or possible.
-
-Replies: items carry id, memory_revision for edits, content, recorded_at
-and time_basis. Passages name source_path and section_path; owned memories
-name created_by, imports source_provider. Retired items show state:retired,
-retired_at and replaced_by. correction shows recorded decisions separately
-from the current replacement; support offers citation repair handles;
-annotations holds notes. inspect or full_text opens shortened text;
-oversized bodies show original_chars.
-File matches show named_file and named_file_match; use the memory's context
-to judge possible matches. names_as_of is the oldest finished scan used;
-a notice counts unchecked memories, whose missing matches remain unknown.
-
-A `cursor` means more may remain, even after a short or empty page.
-No cursor ends the scan; its notices name what it could not read, and
-nothing outside the selection was searched. Request totals before a long
-listing. Refusals name invalid arguments/filters/sections to fix.
-ambiguous_name needs a longer path or one workspace. names_unavailable needs
-a finished background scan, usually a few minutes after startup. Restart
-without a stale or mismatched cursor. Unavailable data is disclosed; an empty
-page with notices is not proof of absence.
+Refusals name the key, value or rule to fix. Restart a stale or mismatched
+cursor without it. names_unavailable needs a finished background scan;
+ambiguous_name needs a longer path or one workspace.
 ```
 
 <details>
@@ -222,211 +213,214 @@ page with notices is not proof of absence.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "description": "The `cursor` the previous page returned, with the same filters, order and workspaces; `include` may change. Omit to start.",
+      "description": "The previous page's `cursor`, with the same `where`, `order` and workspaces; `include` may change. Omit to start.",
       "type": "string"
     },
-    "filters": {
+    "query": {
       "additionalProperties": false,
-      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event, or for `annotated` one current note by its last writer and write time. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: current owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `kind` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, including moved and pending; `absent: true` lists memory without such a link. `named_file`: a file path or filename in the selected workspaces; matches may be clear or possible. With it, `named_file_match` selects `clear` or `possible`.",
+      "description": "What to list: conditions that must all hold, the order and what to show beside each item.",
       "properties": {
-        "contains": {
-          "type": "string"
-        },
-        "contributed_by": {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "enum": [
-                "created",
-                "reaffirmed",
-                "readopted",
-                "reinforced",
-                "annotated",
-                "corrected",
-                "reverted",
-                "cited"
-              ],
-              "type": "string"
-            },
-            "client": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "from": {
-              "type": "string"
-            },
-            "model": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "to": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "created_by": {
-          "additionalProperties": false,
-          "properties": {
-            "client": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "model": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "type": "object"
-        },
-        "id_prefix": {
+        "include": {
           "items": {
             "enum": [
-              "mem_",
-              "imp_",
-              "corp_"
+              "record_facts",
+              "full_text",
+              "totals"
             ],
             "type": "string"
           },
           "type": "array"
         },
-        "lifecycle": {
+        "order": {
           "enum": [
-            "active",
-            "dormant"
+            "newest_first",
+            "oldest_first"
           ],
           "type": "string"
         },
-        "links": {
+        "where": {
           "additionalProperties": false,
           "properties": {
-            "absent": {
-              "type": "boolean"
+            "contains": {
+              "type": "string"
             },
-            "direction": {
+            "contributed_by": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "enum": [
+                    "created",
+                    "reaffirmed",
+                    "readopted",
+                    "reinforced",
+                    "annotated",
+                    "corrected",
+                    "reverted",
+                    "cited"
+                  ],
+                  "type": "string"
+                },
+                "client": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "from": {
+                  "type": "string"
+                },
+                "model": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "to": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "created_by": {
+              "additionalProperties": false,
+              "properties": {
+                "client": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "model": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "id_prefix": {
+              "items": {
+                "enum": [
+                  "mem_",
+                  "imp_",
+                  "corp_"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "lifecycle": {
               "enum": [
-                "out",
-                "in",
-                "both"
+                "active",
+                "dormant"
               ],
               "type": "string"
             },
-            "kind": {
+            "links": {
+              "additionalProperties": false,
+              "properties": {
+                "absent": {
+                  "type": "boolean"
+                },
+                "direction": {
+                  "enum": [
+                    "out",
+                    "in",
+                    "both"
+                  ],
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "cites",
+                    "points_to",
+                    "mentions",
+                    "replaces",
+                    "any"
+                  ],
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "current",
+                    "changed",
+                    "gone",
+                    "moved",
+                    "pending",
+                    "unresolved"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "match": {
               "enum": [
-                "cites",
-                "points_to",
-                "mentions",
-                "replaces",
-                "any"
+                "all",
+                "any",
+                "phrase"
               ],
               "type": "string"
             },
-            "status": {
+            "named_file": {
+              "type": "string"
+            },
+            "named_file_match": {
+              "enum": [
+                "clear",
+                "possible"
+              ],
+              "type": "string"
+            },
+            "origin_workspace": {
+              "type": "string"
+            },
+            "recorded_from": {
+              "type": "string"
+            },
+            "recorded_to": {
+              "type": "string"
+            },
+            "source_provider": {
+              "type": "string"
+            },
+            "state": {
               "enum": [
                 "current",
-                "changed",
-                "gone",
-                "moved",
-                "pending",
-                "unresolved"
+                "retired",
+                "all"
+              ],
+              "type": "string"
+            },
+            "tier": {
+              "enum": [
+                "short",
+                "long"
               ],
               "type": "string"
             }
           },
           "type": "object"
-        },
-        "match": {
-          "enum": [
-            "all",
-            "any",
-            "phrase"
-          ],
-          "type": "string"
-        },
-        "named_file": {
-          "type": "string"
-        },
-        "named_file_match": {
-          "enum": [
-            "clear",
-            "possible"
-          ],
-          "type": "string"
-        },
-        "origin_workspace": {
-          "type": "string"
-        },
-        "recorded_from": {
-          "type": "string"
-        },
-        "recorded_to": {
-          "type": "string"
-        },
-        "source_provider": {
-          "type": "string"
-        },
-        "state": {
-          "enum": [
-            "current",
-            "retired",
-            "all"
-          ],
-          "type": "string"
-        },
-        "tier": {
-          "enum": [
-            "short",
-            "long"
-          ],
-          "type": "string"
         }
       },
       "type": "object"
-    },
-    "include": {
-      "description": "Distinct names. `record_facts` adds, by item id in item order, each applicable citation count, lifecycle and tier. `full_text` adds each item's whole body in place of its preview, so a page may hold fewer items. `totals` counts every page exactly, or says why it could not.",
-      "items": {
-        "enum": [
-          "record_facts",
-          "full_text",
-          "totals"
-        ],
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "order": {
-      "default": "newest_first",
-      "description": "By `recorded_at`; equal times go by id the same way, and undated passages come last either way.",
-      "enum": [
-        "newest_first",
-        "oldest_first"
-      ],
-      "type": "string"
     },
     "workspaces": {
       "anyOf": [
@@ -445,7 +439,7 @@ page with notices is not proof of absence.
         }
       ],
       "default": "current",
-      "description": "Whose source documents count: `current` (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
+      "description": "`current` (default), `all`, or a list of enabled workspace names: whose documents count."
     }
   },
   "type": "object"
@@ -799,64 +793,48 @@ retrieval_changed and read_incomplete are retryable.
 Description:
 
 ```text
-Count matching memory and document passages exactly, optionally grouped
-by up to two dimensions. Use for how many, who recorded it, or how records
-split; use browse with the same filters to list them. For relevant answers
-use recall instead.
+Count saved memory and document passages exactly, optionally grouped by
+up to two dimensions; it returns numbers, never the records. Use when the
+answer is a number or a split: how many match, how they divide by author,
+kind, state or workspace, how many citations are broken. Use browse with
+the same where to list what a count counted, and recall for relevant
+answers.
 
-Arguments: filters defaults to none and takes the same closed keys as
-browse. state defaults to current; retired revisions require retired or
-all. workspaces defaults to current, or use all/enabled workspace names
-for document and named-file evidence; memory comes from every workspace.
-group_by defaults to none and accepts up to two distinct dimensions:
-id_prefix, creator_client, creator_model, contributor_client,
-contributor_model, contributor_action, source_provider, lifecycle, tier,
-origin_workspace, named_file. include defaults to none; choose attribution,
-citations, links or snapshot. cursor continues a group page with every
-other argument unchanged; omit it to start.
+query holds where, group and reports; the schema names every key and its
+allowed values. where means what it means in browse: every key must hold,
+and state is current unless given, so retired memory counts only under
+retired or all. Without a query it counts current memory and the selected
+workspaces' passages. workspaces selects whose documents and named files
+count; memory comes from every workspace. Broaden it only for a reason in
+the task; an empty result alone is not one.
 
-Filters include id_prefix (mem_, imp_, corp_), created_by and contributed_by
-(client/model, null for unknown; contributions also take action and from/to
-dates), source_provider, origin_workspace, lifecycle (active/dormant),
-tier (short/long), contains, match, recorded_from/to, links, named_file and
-named_file_match. contains matches body words case/accent/punctuation
-insensitively; identifiers containing _, ., / or - match only whole.
-match is all (default), any or phrase. Date bounds are inclusive local days
-by memory save time, imported text's write time or document date; undated
-passages fall outside. links selects memory by kind, direction, outgoing
-citation status or absence. named_file is a path or filename; with it,
-named_file_match selects clear or possible matches.
+What the schema cannot say:
+- A record counts once per bucket. Buckets of named_file,
+  origin_workspace and contributor dimensions overlap, so they may sum
+  above the total.
+- Contributor dimensions refer to one retained event or note. named_file
+  buckets count memory only and keep clear and possible matches apart.
+- Unknown attribution is a null bucket, and inapplicable means that kind
+  of record cannot carry the fact. Model names ignore case and
+  separators; the most frequent spelling is shown.
+- To list a bucket, call browse with the same where plus the bucket's
+  value: a creator or contributor bucket goes in created_by or
+  contributed_by, a named_file bucket in named_file with its
+  named_file_match. An inapplicable bucket has no where value.
+- reports: links counts citations by status and written links by what
+  they resolve to; citations counts the selected owned memories citing
+  at least one source; attribution separates known, unknown and
+  inapplicable creators; snapshot names the revisions read. Each report
+  states its population.
 
-Reading the reply: totals counts records by id prefix. Each group bucket
-counts records once; overlapping dimensions may sum above the total.
-Contributor dimensions refer to the same event or note. Unknown attribution
-is null; inapplicable means the record kind cannot carry that fact. Model
-names ignore case/separators; the most frequent spelling is shown.
-Named-file buckets count memory only and separate clear from possible
-matches. Use a bucket's path with named_file_match in browse to list either
-set. A possible match needs investigation, not a guessed destination.
-Files with no matching memory form no bucket. names_as_of gives the oldest
-finished scan used; a notice counts unchecked memories rather than calling
-their names absent.
+Reading the reply: totals counts records by kind. Group pages hold at
+most 100 buckets, largest first, and a cursor reaches the rest. complete
+false means the count could not finish, and no partial total is given. A
+notice names a report left out for size.
 
-Reports state their population. attribution separates known, unknown and
-inapplicable creators; a generic host-agent fallback is unknown without an
-explicit retained author. citations counts the selected owned bodies with a
-citation. links counts citation conditions and written references, including
-outside references; pending means no cached judgment yet. snapshot names
-the memory/index revisions read. more names available optional reports.
-
-Counts are exact for the reported population and snapshot. complete:false
-means the aggregate could not finish and returns no partial total. A large
-report may be omitted with a notice. Group pages hold at most 100 buckets,
-largest first, and a cursor reaches every remaining bucket. A change between
-pages makes that cursor stale. No cursor means the group listing is complete.
-
-Refusals name invalid arguments, filters or groups to fix. ambiguous_name
-needs a longer file path or one workspace; names_unavailable needs a finished
-background scan. Restart stale/mismatched cursors without the cursor.
-Changing data retries within the original deadline; if snapshot_changed or
-retrieval_changed remains, retry. Other notices state unavailable evidence.
+Refusals name the key, value or rule to fix. Restart a stale or mismatched
+cursor without it. If snapshot_changed or retrieval_changed remains after
+the built-in retry, retry.
 ```
 
 <details>
@@ -867,223 +845,228 @@ retrieval_changed remains, retry. Other notices state unavailable evidence.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "description": "Continue the previous group page with every other argument unchanged.",
+      "description": "The previous group page's `cursor`, with the same query and workspaces. Omit to start.",
       "type": "string"
     },
-    "filters": {
+    "query": {
       "additionalProperties": false,
-      "description": "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired revisions count only under `retired` or `all`.",
+      "description": "What to count: conditions that must all hold, up to two groupings and reports.",
       "properties": {
-        "contains": {
-          "type": "string"
-        },
-        "contributed_by": {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "enum": [
-                "created",
-                "reaffirmed",
-                "readopted",
-                "reinforced",
-                "annotated",
-                "corrected",
-                "reverted",
-                "cited"
-              ],
-              "type": "string"
-            },
-            "client": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "from": {
-              "type": "string"
-            },
-            "model": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "to": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "created_by": {
-          "additionalProperties": false,
-          "properties": {
-            "client": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "model": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            }
-          },
-          "type": "object"
-        },
-        "id_prefix": {
+        "group": {
           "items": {
             "enum": [
-              "mem_",
-              "imp_",
-              "corp_"
+              "id_prefix",
+              "creator_client",
+              "creator_model",
+              "contributor_client",
+              "contributor_model",
+              "contributor_action",
+              "source_provider",
+              "lifecycle",
+              "tier",
+              "origin_workspace",
+              "named_file"
+            ],
+            "type": "string"
+          },
+          "maxItems": 2,
+          "type": "array"
+        },
+        "reports": {
+          "items": {
+            "enum": [
+              "attribution",
+              "citations",
+              "links",
+              "snapshot"
             ],
             "type": "string"
           },
           "type": "array"
         },
-        "lifecycle": {
-          "enum": [
-            "active",
-            "dormant"
-          ],
-          "type": "string"
-        },
-        "links": {
+        "where": {
           "additionalProperties": false,
           "properties": {
-            "absent": {
-              "type": "boolean"
+            "contains": {
+              "type": "string"
             },
-            "direction": {
+            "contributed_by": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "enum": [
+                    "created",
+                    "reaffirmed",
+                    "readopted",
+                    "reinforced",
+                    "annotated",
+                    "corrected",
+                    "reverted",
+                    "cited"
+                  ],
+                  "type": "string"
+                },
+                "client": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "from": {
+                  "type": "string"
+                },
+                "model": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "to": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "created_by": {
+              "additionalProperties": false,
+              "properties": {
+                "client": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "model": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "id_prefix": {
+              "items": {
+                "enum": [
+                  "mem_",
+                  "imp_",
+                  "corp_"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "lifecycle": {
               "enum": [
-                "out",
-                "in",
-                "both"
+                "active",
+                "dormant"
               ],
               "type": "string"
             },
-            "kind": {
+            "links": {
+              "additionalProperties": false,
+              "properties": {
+                "absent": {
+                  "type": "boolean"
+                },
+                "direction": {
+                  "enum": [
+                    "out",
+                    "in",
+                    "both"
+                  ],
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "cites",
+                    "points_to",
+                    "mentions",
+                    "replaces",
+                    "any"
+                  ],
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "current",
+                    "changed",
+                    "gone",
+                    "moved",
+                    "pending",
+                    "unresolved"
+                  ],
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "match": {
               "enum": [
-                "cites",
-                "points_to",
-                "mentions",
-                "replaces",
-                "any"
+                "all",
+                "any",
+                "phrase"
               ],
               "type": "string"
             },
-            "status": {
+            "named_file": {
+              "type": "string"
+            },
+            "named_file_match": {
+              "enum": [
+                "clear",
+                "possible"
+              ],
+              "type": "string"
+            },
+            "origin_workspace": {
+              "type": "string"
+            },
+            "recorded_from": {
+              "type": "string"
+            },
+            "recorded_to": {
+              "type": "string"
+            },
+            "source_provider": {
+              "type": "string"
+            },
+            "state": {
               "enum": [
                 "current",
-                "changed",
-                "gone",
-                "moved",
-                "pending",
-                "unresolved"
+                "retired",
+                "all"
+              ],
+              "type": "string"
+            },
+            "tier": {
+              "enum": [
+                "short",
+                "long"
               ],
               "type": "string"
             }
           },
           "type": "object"
-        },
-        "match": {
-          "enum": [
-            "all",
-            "any",
-            "phrase"
-          ],
-          "type": "string"
-        },
-        "named_file": {
-          "type": "string"
-        },
-        "named_file_match": {
-          "enum": [
-            "clear",
-            "possible"
-          ],
-          "type": "string"
-        },
-        "origin_workspace": {
-          "type": "string"
-        },
-        "recorded_from": {
-          "type": "string"
-        },
-        "recorded_to": {
-          "type": "string"
-        },
-        "source_provider": {
-          "type": "string"
-        },
-        "state": {
-          "enum": [
-            "current",
-            "retired",
-            "all"
-          ],
-          "type": "string"
-        },
-        "tier": {
-          "enum": [
-            "short",
-            "long"
-          ],
-          "type": "string"
         }
       },
       "type": "object"
-    },
-    "group_by": {
-      "description": "At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, lifecycle, tier, origin_workspace, named_file. File buckets separate clear and possible memory matches. Contributor dimensions keep same-event or same-note correlation and can overlap, so their buckets need not sum to the total. Unknown attribution is an explicit null bucket; a value a record kind cannot carry is `inapplicable`.",
-      "items": {
-        "enum": [
-          "id_prefix",
-          "creator_client",
-          "creator_model",
-          "contributor_client",
-          "contributor_model",
-          "contributor_action",
-          "source_provider",
-          "lifecycle",
-          "tier",
-          "origin_workspace",
-          "named_file"
-        ],
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "include": {
-      "description": "Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic host-agent fallback is unknown unless a retained event names the client); citations (owned bodies of the population with at least one citation); links (body citations by indexed status, including pending and probable moves, and written links in owned bodies, active notes and selected source files by what they resolve to for this reader); snapshot (the memory and index revisions read). Each report's `population` field is its denominator; `more` names omitted reports. Duplicates are invalid_request.",
-      "items": {
-        "enum": [
-          "attribution",
-          "citations",
-          "links",
-          "snapshot"
-        ],
-        "type": "string"
-      },
-      "type": "array"
     },
     "workspaces": {
       "anyOf": [
@@ -1102,7 +1085,7 @@ retrieval_changed remains, retry. Other notices state unavailable evidence.
         }
       ],
       "default": "current",
-      "description": "Whose source documents count: `current` (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
+      "description": "`current` (default), `all`, or a list of enabled workspace names: whose documents count."
     }
   },
   "type": "object"

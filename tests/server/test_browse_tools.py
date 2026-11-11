@@ -110,14 +110,14 @@ def _ids(packet) -> set[str]:
 def test_totals_count_the_listed_population_as_fetch_stats_does(population, filters):
     from tests._helpers.replies import rendered
 
-    reply = rendered(population.tools['browse'](filters=filters, workspaces='all', include=['totals']))
-    stats = _call(population.tools['fetch_stats'], filters=filters, workspaces='all')
+    reply = rendered(population.tools['browse'](query={'where': filters, 'include': ['totals']}, workspaces='all'))
+    stats = _call(population.tools['fetch_stats'], query={'where': filters}, workspaces='all')
     if stats.get('complete') is False:
         assert reply['totals'] == {'complete': False, 'reason': stats['reason']}
     else:
         assert reply['totals'] == stats['totals'] and reply['totals']['records'] >= len(reply['items'])
     # Unasked, there are no totals and nothing says more could be asked for.
-    plain = rendered(population.tools['browse'](filters=filters, workspaces='all'))
+    plain = rendered(population.tools['browse'](query={'where': filters}, workspaces='all'))
     assert 'totals' not in plain and 'totals' not in plain.get('more', {})
 
 
@@ -134,7 +134,7 @@ def test_totals_out_of_time_say_why_and_give_no_number(population, monkeypatch):
         return count(*args, **kwargs)
 
     monkeypatch.setattr(statistics, 'count_population', expired)
-    reply = rendered(population.tools['browse'](filters=MEMORY_ONLY, workspaces='all', include=['totals']))
+    reply = rendered(population.tools['browse'](query={'where': MEMORY_ONLY, 'include': ['totals']}, workspaces='all'))
     assert reply['totals'] == {'complete': False, 'reason': 'the aggregate exceeded its time budget'}
     assert reply['items']
 
@@ -145,7 +145,7 @@ def test_items_name_their_workspace_publicly_and_a_removed_one_by_its_id(populat
 
     removed = mint_workspace_id(set())
     kept = population.store.remember('kept after its workspace was removed', author=MemoryAuthor(workspace_id=removed)).record
-    reply = rendered(population.tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all'))
+    reply = rendered(population.tools['browse'](query={'where': {'id_prefix': ['mem_']}}, workspaces='all'))
     # Its id is the one name that still selects the memory, as origin_workspace.
     assert {item['id']: item.get('workspace') for item in reply['items']}[shown(kept.id)] == removed
     assert 'workspace_id' not in json.dumps(reply)
@@ -163,13 +163,13 @@ def test_origin_filter_resolves_a_removed_id_from_retained_memory(population, na
     before = load_registry()
     assert before.get(retired) is None
     tool = population.tools[name]
-    packet = _call(tool, filters={'id_prefix': ['mem_'], 'origin_workspace': retired}, workspaces='all')
+    packet = _call(tool, query={'where': {'id_prefix': ['mem_'], 'origin_workspace': retired}}, workspaces='all')
     assert packet['ok'], packet
     if name == 'browse':
         assert _ids(packet) == {shown(record.id)}
     else:
         assert packet['totals']['mem_'] == 1
-    absent = _call(tool, filters={'id_prefix': ['mem_'], 'origin_workspace': missing}, workspaces='all')
+    absent = _call(tool, query={'where': {'id_prefix': ['mem_'], 'origin_workspace': missing}}, workspaces='all')
     assert absent['code'] == 'invalid_filter'
     assert load_registry() == before
 
@@ -187,7 +187,7 @@ def test_registered_corpus_origin_does_not_scan_retained_memory_origins(populati
     # origin resolver must still use the known registry entry directly.
     monkeypatch.setattr('daecore.memory.filtering.retained_origin_exists', unavailable)
     packet = _call(population.tools[name],
-                   filters={'id_prefix': ['corp_'], 'origin_workspace': entry.display_name}, workspaces='all')
+                   query={'where': {'id_prefix': ['corp_'], 'origin_workspace': entry.display_name}}, workspaces='all')
     assert packet['ok'], packet
 
 
@@ -198,7 +198,7 @@ def test_browse_lists_the_exact_current_population_with_attribution(population):
     # occurrences says so; a memory-only population is served in full.
     assert packet['outcome'] == 'degraded' and packet['cursor'] is None
     assert [notice['code'] for notice in packet['notices']] == ['corpus_index_unavailable']
-    memory_only = _call(browse, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all')
+    memory_only = _call(browse, query={'where': {'id_prefix': ['mem_', 'imp_']}}, workspaces='all')
     assert memory_only['outcome'] == 'served' and 'notices' not in memory_only
     assert _ids(memory_only) == _ids(packet)
     assert _ids(packet) == {population.a, population.b, population.d, population.e}
@@ -211,9 +211,9 @@ def test_browse_lists_the_exact_current_population_with_attribution(population):
     assert all(item['current'] for item in packet['items'])
     recorded = [item['recorded_at'] for item in packet['items']]
     assert recorded == sorted(recorded, reverse=True), 'newest_first'
-    ascending = _call(browse, workspaces='all', order='oldest_first')
+    ascending = _call(browse, workspaces='all', query={'order': 'oldest_first'})
     assert [item['id'] for item in ascending['items']] == [item['id'] for item in packet['items']][::-1]
-    assert packet['population'] == {'state': 'current', 'id_prefix': ['mem_', 'imp_', 'corp_'], 'workspaces': ['ws-test'], 'filters': {}}
+    assert packet['population'] == {'state': 'current', 'id_prefix': ['mem_', 'imp_', 'corp_'], 'workspaces': ['ws-test'], 'where': {}}
 
 
 def test_memory_only_browse_survives_an_unavailable_support_index(population, monkeypatch):
@@ -224,7 +224,7 @@ def test_memory_only_browse_survives_an_unavailable_support_index(population, mo
         raise OSError('the optional support index cannot be opened')
 
     monkeypatch.setattr(serving_context(), 'searcher', unavailable_index)
-    packet = _call(population.tools['browse'], filters=MEMORY_ONLY, workspaces='all')
+    packet = _call(population.tools['browse'], query={'where': MEMORY_ONLY}, workspaces='all')
     assert packet['ok'], packet
     assert attempts == [{'allow_build': False}]
 
@@ -237,10 +237,10 @@ def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(p
         raise OSError('the index cannot be opened')
 
     monkeypatch.setattr(serving_context(), 'searcher', unavailable_index)
-    packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
+    packet = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY}, workspaces='all')
     assert packet['ok'] and packet['complete'] and packet['totals']['corp_'] == 0
     assert attempts == [] and 'notices' not in packet
-    packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all', include=['links'])
+    packet = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY, 'reports': ['links']}, workspaces='all')
     assert packet['complete'] and attempts == [True]
     assert 'links' not in packet
     assert [notice['code'] for notice in packet['notices']] == ['links_unavailable']
@@ -268,12 +268,12 @@ def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(p
     ({'source_provider': 'codex'}, {'e'}),
 ])
 def test_closed_filters_select_exactly(population, filters, expected):
-    packet = _call(population.tools['browse'], filters=filters, workspaces='all')
+    packet = _call(population.tools['browse'], query={'where': filters}, workspaces='all')
     assert _ids(packet) == {getattr(population, name) for name in expected}
 
 
 def test_an_unknown_origin_workspace_is_refused_without_repeating_it(population):
-    packet = _call(population.tools['browse'], filters={'origin_workspace': 'SECRET-7f3a sentence'}, workspaces='all')
+    packet = _call(population.tools['browse'], query={'where': {'origin_workspace': 'SECRET-7f3a sentence'}}, workspaces='all')
     assert packet['code'] == 'invalid_filter' and 'SECRET' not in json.dumps(packet)
     assert packet['error'].startswith('origin_workspace names no workspace; registered workspaces: ')
 
@@ -293,10 +293,10 @@ def test_an_unknown_origin_workspace_is_refused_without_repeating_it(population)
     ({'origin_workspace': 'no-such-workspace'}, 'invalid_filter'),
 ])
 def test_invalid_filters_refuse_before_any_read(population, filters, code):
-    packet = _call(population.tools['browse'], filters=filters, workspaces='all')
+    packet = _call(population.tools['browse'], query={'where': filters}, workspaces='all')
     assert packet['ok'] is False and packet['code'] == code and packet['items'] == []
     assert _call(population.tools['browse'], workspaces='nope')['code'] == 'invalid_request'
-    assert _call(population.tools['browse'], workspaces='all', order='sideways')['code'] == 'invalid_request'
+    assert _call(population.tools['browse'], workspaces='all', query={'order': 'sideways'})['code'] == 'invalid_request'
 
 
 def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
@@ -310,7 +310,7 @@ def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
     assert not (_ids(first) & _ids(second)) and len(_ids(first) | _ids(second)) == PAGE_SIZE + 4
     recorded = [item['recorded_at'] for item in first['items'] + second['items']]
     assert recorded == sorted(recorded, reverse=True)
-    assert _call(browse, workspaces='all', order='oldest_first', cursor=first['cursor'])['code'] == 'invalid_cursor'
+    assert _call(browse, workspaces='all', query={'order': 'oldest_first'}, cursor=first['cursor'])['code'] == 'invalid_cursor'
     assert _call(browse, workspaces='all', cursor='not-a-cursor')['code'] == 'invalid_cursor'
     _call(remember, content='a write after the first page', model='claude-test', ctx=None)
     stale = _call(browse, workspaces='all', cursor=first['cursor'])
@@ -320,7 +320,7 @@ def test_pages_continue_the_same_snapshot_and_refuse_after_it_moves(population):
 
 @pytest.mark.parametrize('arguments', [
     {'workspaces': 'all'},
-    {'filters': {'contains': 'filler record'}, 'workspaces': 'all', 'order': 'oldest_first'},
+    {'query': {'where': {'contains': 'filler record'}, 'order': 'oldest_first'}, 'workspaces': 'all'},
 ])
 def test_continuations_survive_sync_bookkeeping_but_restart_when_access_changes(population, tmp_path, arguments):
     """A completed native sync rewrites only when it ran and how much it
@@ -366,7 +366,7 @@ def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(popu
 
     monkeypatch.setattr(population.store.database, 'query_snapshot', tracked)
     filters = {**MEMORY_ONLY, **({'contains': contains} if contains is not None else {})}
-    packet = _call(population.tools['browse'], filters=filters, workspaces='all')
+    packet = _call(population.tools['browse'], query={'where': filters}, workspaces='all')
     expected = {population.b} if contains is not None else {population.a, population.b, population.d, population.e}
     assert _ids(packet) == expected
     assert all(item['content'] for item in packet['items'])
@@ -391,8 +391,8 @@ def test_corrupt_stored_metadata_is_not_reported_as_an_invalid_request(populatio
     conn.execute('UPDATE facet_labels SET content_types=? WHERE contract=?', ('not-json', CONTRACT))
     conn.execute('PRAGMA ignore_check_constraints=OFF')
     conn.commit()
-    packet = _call(population.tools[tool_name], filters=MEMORY_ONLY, workspaces='all',
-                   include=['labels'] if tool_name == 'fetch_stats' else None)
+    packet = _call(population.tools[tool_name], workspaces='all',
+                   query={'where': MEMORY_ONLY, **({'reports': ['labels']} if tool_name == 'fetch_stats' else {})})
     assert not packet['ok'] and packet['code'] == 'metadata_unavailable'
     assert any(record.exc_info is not None for record in caplog.records)
 
@@ -408,7 +408,7 @@ def test_browse_cursor_refuses_after_label_arrival_changes_its_population(popula
                for index in range(PAGE_SIZE)]
     filters = {'id_prefix': ['mem_'], 'scored': False}
     browse = population.tools['browse']
-    first = _call(browse, filters=filters, workspaces='all')
+    first = _call(browse, query={'where': filters}, workspaces='all')
     assert len(first['items']) == PAGE_SIZE and first['cursor']
     database = population.store.database
     query_revision, record_revision, label_revision = (database.query_revision(), database.record_revision(),
@@ -416,7 +416,7 @@ def test_browse_cursor_refuses_after_label_arrival_changes_its_population(popula
     put_label(population.store, records[0], label('decision'))
     assert database.query_revision() == query_revision and database.record_revision() == record_revision
     assert database.label_revision() > label_revision
-    stale = _call(browse, filters=filters, workspaces='all', cursor=first['cursor'])
+    stale = _call(browse, query={'where': filters}, workspaces='all', cursor=first['cursor'])
     assert stale['code'] == 'cursor_stale' and stale['items'] == []
 
 
@@ -424,7 +424,7 @@ def test_stats_and_browse_agree_on_current_contract_membership(population):
     older = remember_labeled(population.store, 'the cache ttl is ninety seconds',
                              content_types=['decision'], contract=OLD_CONTRACT).record
     sound = remember_labeled(population.store, 'the queue depth is forty', content_types=['decision']).record
-    stats = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all', include=['classification'])
+    stats = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY, 'reports': ['classification']}, workspaces='all')
     assert stats['classification'] == {
         'labeled': 1, 'unlabeled': 5, 'population': 6,
         'unit': 'current records whose text is labeled under the current classifier'}
@@ -447,13 +447,13 @@ def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeyp
         return fetch(*args, **kwargs)
 
     monkeypatch.setattr(exact, 'fetch_stats', expired)
-    packet = _call(population.tools['fetch_stats'], filters={**MEMORY_ONLY, **extra_filters}, workspaces='all', include=['snapshot'])
+    packet = _call(population.tools['fetch_stats'], query={'where': {**MEMORY_ONLY, **extra_filters}, 'reports': ['snapshot']}, workspaces='all')
     assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False
     assert packet['reason'] == 'the aggregate exceeded its time budget'
     assert not {'totals', 'attribution', 'classification', 'citations', 'groups'} & set(packet), 'no partial numbers'
     assert packet['population']['state'] == 'current' and 'memory_store_revision' in packet['snapshot']
     monkeypatch.setattr(exact, 'fetch_stats', fetch)
-    next_call = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all', include=['snapshot'])
+    next_call = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY, 'reports': ['snapshot']}, workspaces='all')
     assert next_call['ok'] and next_call['complete'] and next_call['totals']['records'] == 4
 
 
@@ -502,8 +502,7 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
             yield Reader(reader)
 
     monkeypatch.setattr(population.store.database, 'query_snapshot', snapshot)
-    packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all',
-                   include=['attribution'] if stop == 'contribution_budget' else [])
+    packet = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY, 'reports': ['attribution'] if stop == 'contribution_budget' else []}, workspaces='all')
     assert packet['ok'] and not packet['complete'] and 'totals' not in packet
     assert len(retained) == (2 if stop == 'contribution_budget' else 1)
     for cursor in retained:
@@ -515,11 +514,11 @@ def test_stats_page_every_group_without_truncating_counts(population, monkeypatc
     from daecore.server.reads import exact
 
     tool = population.tools['fetch_stats']
-    whole = _call(tool, filters=MEMORY_ONLY, workspaces='all', group_by=['creator_model'])
+    whole = _call(tool, query={'where': MEMORY_ONLY, 'group': ['creator_model']}, workspaces='all')
     monkeypatch.setattr(exact, 'fetch_stats', partial(exact.fetch_stats, limits=exact.StatsLimits(groups=2)))
     cursor, buckets = None, []
     for _ in range(10):
-        packet = _call(tool, filters=MEMORY_ONLY, workspaces='all', group_by=['creator_model'], cursor=cursor)
+        packet = _call(tool, query={'where': MEMORY_ONLY, 'group': ['creator_model']}, workspaces='all', cursor=cursor)
         assert packet['ok'] and packet['complete'] and packet['totals'] == whole['totals']
         assert len(packet['groups']['buckets']) <= 2
         buckets.extend(packet['groups']['buckets'])
@@ -530,8 +529,8 @@ def test_stats_page_every_group_without_truncating_counts(population, monkeypatc
         pytest.fail('group pages did not finish')
     assert buckets == whole['groups']['buckets']
     narrowed = _call(population.tools['fetch_stats'],
-                     filters={**MEMORY_ONLY, 'created_by': {'model': 'gpt-test'}},
-                     workspaces='all', group_by=['creator_model'])
+                     query={'where': {**MEMORY_ONLY, 'created_by': {'model': 'gpt-test'}}, 'group': ['creator_model']},
+                     workspaces='all')
     assert narrowed['ok'] and narrowed['groups']['buckets'] == [
         {'key': {'creator_model': 'gpt-test'}, 'records': 1}]
 
@@ -542,14 +541,14 @@ def test_group_cursors_bind_the_request_and_the_observed_population(population, 
 
     monkeypatch.setattr(exact, 'fetch_stats', partial(exact.fetch_stats, limits=exact.StatsLimits(groups=1)))
     tool = population.tools['fetch_stats']
-    first = _call(tool, filters=MEMORY_ONLY, workspaces='all', group_by=['creator_model'])
+    first = _call(tool, query={'where': MEMORY_ONLY, 'group': ['creator_model']}, workspaces='all')
     assert first.get('cursor')
     filters = MEMORY_ONLY
     if change == 'write':
         population.store.remember('A new fact changes the grouped population.')
     else:
         filters = {**MEMORY_ONLY, 'state': 'all'}
-    next_page = _call(tool, filters=filters, workspaces='all', group_by=['creator_model'], cursor=first['cursor'])
+    next_page = _call(tool, query={'where': filters, 'group': ['creator_model']}, workspaces='all', cursor=first['cursor'])
     assert not next_page['ok'] and next_page['code'] == ('cursor_stale' if change == 'write' else 'invalid_cursor')
 
 
@@ -557,7 +556,7 @@ def test_rendered_group_pages_fit_multibyte_names_without_losing_buckets(populat
     from tests._helpers.replies import rendered
 
     tool = population.tools['fetch_stats']
-    initial = _call(tool, filters=MEMORY_ONLY, workspaces='all', group_by=['creator_model'])
+    initial = _call(tool, query={'where': MEMORY_ONLY, 'group': ['creator_model']}, workspaces='all')
     expected = {json.dumps(bucket['key'], sort_keys=True): bucket['records'] for bucket in initial['groups']['buckets']}
     for index in range(60):
         model = '字' * 85 + str(index)
@@ -565,8 +564,7 @@ def test_rendered_group_pages_fit_multibyte_names_without_losing_buckets(populat
         expected[json.dumps({'creator_model': model}, sort_keys=True)] = 1
     cursor, found, pages = None, {}, 0
     for _ in range(10):
-        reply = tool(filters=MEMORY_ONLY, workspaces='all', group_by=['creator_model'],
-                     include=['attribution', 'snapshot'], cursor=cursor)
+        reply = tool(query={'where': MEMORY_ONLY, 'reports': ['attribution', 'snapshot'], 'group': ['creator_model']}, workspaces='all', cursor=cursor)
         packet = rendered(reply)
         assert not reply.is_error and packet.get('complete') is not False
         assert len(reply.content[0].text.encode('utf-8')) <= 16_000
@@ -638,7 +636,7 @@ def test_a_multibyte_aggregate_is_bounded_in_bytes_not_characters():
 
 def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     stats = population.tools['fetch_stats']
-    packet = _call(stats, filters=MEMORY_ONLY, workspaces='all', include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
+    packet = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot']}, workspaces='all')
     assert packet['ok'] and packet['complete'] is True and packet['unit'] == 'records'
     assert packet['totals'] == {'records': 4, 'mem_': 3, 'imp_': 1, 'corp_': 0}
     assert packet['attribution']['creator_model'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
@@ -651,15 +649,14 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
                                 'unit': 'records carrying the label under each cut; a record can carry several'}
     assert isinstance(packet['snapshot']['memory_store_revision'], int) and 'groups' not in packet
 
-    retired = _call(stats, filters={**MEMORY_ONLY, 'state': 'all'}, workspaces='all', include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
+    retired = _call(stats, query={'where': {**MEMORY_ONLY, 'state': 'all'}, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot']}, workspaces='all')
     assert retired['totals']['records'] == 5 and retired['attribution']['creator_model']['unknown'] == 2
 
-    by_type = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['id_prefix'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
+    by_type = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['id_prefix']}, workspaces='all')
     assert by_type['groups'] == {'dimensions': ['id_prefix'], 'overlapping': False, 'buckets': [
         {'key': {'id_prefix': 'mem_'}, 'records': 3}, {'key': {'id_prefix': 'imp_'}, 'records': 1}]}
 
-    contributors = _call(stats, filters=MEMORY_ONLY, workspaces='all',
-                         group_by=['contributor_client', 'contributor_model'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
+    contributors = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['contributor_client', 'contributor_model']}, workspaces='all')
     buckets = {(bucket['key']['contributor_client'], bucket['key']['contributor_model']): bucket['records']
                for bucket in contributors['groups']['buckets']}
     assert contributors['groups']['overlapping'] is True
@@ -668,19 +665,19 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert buckets[(None, None)] == 1, 'the imported record with no events remains in an unknown bucket'
     assert (population.codex_client, 'gpt-test') in buckets and ('claude-code', 'gpt-test') not in buckets
 
-    action = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['contributor_action', 'id_prefix'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
+    action = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['contributor_action', 'id_prefix']}, workspaces='all')
     keyed = {(b['key']['contributor_action'], b['key']['id_prefix']): b['records'] for b in action['groups']['buckets']}
     assert keyed[('created', 'mem_')] == 3 and keyed[('annotated', 'mem_')] == 1 and keyed[('cited', 'mem_')] == 1
     assert ('created', 'imp_') not in keyed, 'a record installed without events has no contributions'
     assert keyed[(None, 'imp_')] == 1, 'missing events cannot silently drop a record from grouping'
 
-    lifecycle = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['lifecycle'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
+    lifecycle = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['lifecycle']}, workspaces='all')
     assert {b['key']['lifecycle']: b['records'] for b in lifecycle['groups']['buckets']} == {'active': 3, 'inapplicable': 1}
 
-    assert _call(stats, workspaces='all', group_by=['label', 'lifecycle', 'id_prefix'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])['code'] == 'group_cardinality'
-    assert _call(stats, workspaces='all', group_by=['colour'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])['code'] == 'invalid_group'
-    assert _call(stats, workspaces='all', group_by=['corroboration_count'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])['code'] == 'invalid_group'
-    assert _call(stats, filters={'state': 'nope'}, workspaces='all', include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])['code'] == 'invalid_filter'
+    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['label', 'lifecycle', 'id_prefix']})['code'] == 'group_cardinality'
+    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['colour']})['code'] == 'invalid_group'
+    assert _call(stats, workspaces='all', query={'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['corroboration_count']})['code'] == 'invalid_group'
+    assert _call(stats, query={'where': {'state': 'nope'}, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot']}, workspaces='all')['code'] == 'invalid_filter'
 
 
 def test_tier_is_a_filter_a_dimension_and_an_item_label(tmp_path):
@@ -708,25 +705,25 @@ def test_tier_is_a_filter_a_dimension_and_an_item_label(tmp_path):
     set_exact_record_state(serving_context().memory_store(), records)
     promoted, plain, mirrored = (shown(record.id) for record in records)
 
-    by_id = {item['id']: item for item in _call(browse, filters=MEMORY_ONLY, workspaces='all')['items']}
+    by_id = {item['id']: item for item in _call(browse, query={'where': MEMORY_ONLY}, workspaces='all')['items']}
     assert (by_id[promoted]['tier'], by_id[plain]['tier']) == ('long', 'short')
     assert by_id[promoted]['lifecycle'] == 'active' and 'tier' not in by_id[mirrored]
-    assert _ids(_call(browse, filters={'tier': 'long'}, workspaces='all')) == {promoted}
-    assert _ids(_call(browse, filters={'tier': 'short'}, workspaces='all')) == {plain}
-    assert _call(browse, filters={'tier': 'long'}, workspaces='all')['outcome'] == 'served', 'no corpus lane is read'
-    grouped = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['tier'])
+    assert _ids(_call(browse, query={'where': {'tier': 'long'}}, workspaces='all')) == {promoted}
+    assert _ids(_call(browse, query={'where': {'tier': 'short'}}, workspaces='all')) == {plain}
+    assert _call(browse, query={'where': {'tier': 'long'}}, workspaces='all')['outcome'] == 'served', 'no corpus lane is read'
+    grouped = _call(stats, query={'where': MEMORY_ONLY, 'group': ['tier']}, workspaces='all')
     assert {b['key']['tier']: b['records'] for b in grouped['groups']['buckets']} == {'long': 1, 'short': 1, 'inapplicable': 1}
-    assert _call(browse, filters={'tier': 'medium'}, workspaces='all')['code'] == 'invalid_filter'
+    assert _call(browse, query={'where': {'tier': 'medium'}}, workspaces='all')['code'] == 'invalid_filter'
 
 
 def test_stats_over_a_lane_that_cannot_be_opened_are_incomplete_not_zero(population):
     """No corpus index exists here: counting everything is incomplete and says why; memory alone is exact."""
-    packet = _call(population.tools['fetch_stats'], workspaces='all', include=['snapshot'])
+    packet = _call(population.tools['fetch_stats'], workspaces='all', query={'reports': ['snapshot']})
     assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False
     assert packet['reason'].startswith('the source index could not be opened')
     assert [notice['code'] for notice in packet['notices']] == ['corpus_index_unavailable'] and 'totals' not in packet
     assert 'index_revision' in packet['snapshot'] and 'index_generation' not in packet['snapshot']
-    memory = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all', include=['snapshot', 'links'])
+    memory = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY, 'reports': ['snapshot', 'links']}, workspaces='all')
     assert memory['complete'] is True and memory['totals']['records'] == 4 and 'links' not in memory
     # Only the link counts need the index; the notice names what is missing.
     assert [notice['code'] for notice in memory['notices']] == ['links_unavailable']
@@ -755,21 +752,21 @@ def test_strict_facets_apply_the_contract_cut_and_stats_report_both_cuts(populat
         facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other', contract=OLD_CONTRACT,
     ).record
 
-    assert _ids(_call(browse, filters={'label': 'decision'}, workspaces='all')) == {shown(strong.id)}
-    assert _ids(_call(browse, filters={'label': 'observation'}, workspaces='all')) == {shown(broad.id)}
-    loose = _call(browse, filters={'label': 'decision', 'strict': False}, workspaces='all')
+    assert _ids(_call(browse, query={'where': {'label': 'decision'}}, workspaces='all')) == {shown(strong.id)}
+    assert _ids(_call(browse, query={'where': {'label': 'observation'}}, workspaces='all')) == {shown(broad.id)}
+    loose = _call(browse, query={'where': {'label': 'decision', 'strict': False}}, workspaces='all')
     assert _ids(loose) == {shown(strong.id), shown(broad.id)}
     assert shown(foreign.id) not in _ids(loose)
-    assert loose['population']['filters'] == {'label': 'decision', 'strict': False}
+    assert loose['population']['where'] == {'label': 'decision', 'strict': False}
 
-    report = _call(stats, filters=MEMORY_ONLY, workspaces='all', include=['labels'])
+    report = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['labels']}, workspaces='all')
     assert report['labels']['loose'] == {'decision': 2}
     assert report['labels']['strict'] == {'decision': 1, 'observation': 1} and report['labels']['unscored'] == 5
-    by_strict = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['strict_label'], include=['labels'])['groups']['buckets']
+    by_strict = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['labels'], 'group': ['strict_label']}, workspaces='all')['groups']['buckets']
     assert {b['key']['strict_label']: b['records'] for b in by_strict} == {'decision': 1, 'observation': 1, None: 5}
-    by_loose = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['label'], include=['labels'])['groups']['buckets']
+    by_loose = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['labels'], 'group': ['label']}, workspaces='all')['groups']['buckets']
     assert {b['key']['label']: b['records'] for b in by_loose} == {'decision': 2, None: 5}
-    narrowed = _call(stats, filters={**MEMORY_ONLY, 'label': 'decision'}, workspaces='all', include=['labels'])
+    narrowed = _call(stats, query={'where': {**MEMORY_ONLY, 'label': 'decision'}, 'reports': ['labels']}, workspaces='all')
     assert narrowed['totals']['records'] == 1 and narrowed['labels']['strict'] == {'decision': 1}
 
 
@@ -790,20 +787,20 @@ def test_scored_filter_lists_exactly_what_stats_count_as_unscored(population):
     ).record
     partial = population.store.remember('the cache warms in under a minute').record
 
-    assert _ids(_call(browse, filters={'scored': True}, workspaces='all')) == {shown(scored.id)}
-    listed = _call(browse, filters={'scored': False}, workspaces='all')
-    assert listed['population']['filters'] == {'scored': False}
+    assert _ids(_call(browse, query={'where': {'scored': True}}, workspaces='all')) == {shown(scored.id)}
+    listed = _call(browse, query={'where': {'scored': False}}, workspaces='all')
+    assert listed['population']['where'] == {'scored': False}
     assert _ids(listed) == {shown(foreign.id), shown(partial.id), population.a, population.b, population.d, population.e}
     # A label under an older contract is pending under the current one.
     by_id = {item['id']: item for item in listed['items']}
     assert by_id[shown(foreign.id)]['classification'] == 'pending'
-    report = _call(stats, filters={**MEMORY_ONLY, 'scored': False}, workspaces='all', include=['classification', 'labels'])
+    report = _call(stats, query={'where': {**MEMORY_ONLY, 'scored': False}, 'reports': ['classification', 'labels']}, workspaces='all')
     assert report['totals']['records'] == len(_ids(listed)) == report['labels']['unscored']
     assert report['labels']['strict'] == {}
-    assert _call(stats, filters={**MEMORY_ONLY, 'scored': True}, workspaces='all', include=['classification', 'labels'])['labels']['unscored'] == 0
-    loose = _call(browse, filters={'scored': False, 'label': 'decision', 'strict': False}, workspaces='all')
+    assert _call(stats, query={'where': {**MEMORY_ONLY, 'scored': True}, 'reports': ['classification', 'labels']}, workspaces='all')['labels']['unscored'] == 0
+    loose = _call(browse, query={'where': {'scored': False, 'label': 'decision', 'strict': False}}, workspaces='all')
     assert _ids(loose) == set()
-    contradiction = _call(browse, filters={'scored': False, 'label': 'decision'}, workspaces='all')
+    contradiction = _call(browse, query={'where': {'scored': False, 'label': 'decision'}}, workspaces='all')
     assert contradiction['code'] == 'invalid_filter' and 'strict: false' in contradiction['error']
 
 def test_whole_second_record_times_are_inside_their_day_and_ordered(population):
@@ -819,8 +816,8 @@ def test_whole_second_record_times_are_inside_their_day_and_ordered(population):
         'the export finishes shortly after', now=datetime(2026, 1, 5, 23, 59, 59, 250, tzinfo=UTC),
     ).record
 
-    day = _call(browse, filters={'recorded_from': '2026-01-05', 'recorded_to': '2026-01-05'},
-                workspaces='all', order='oldest_first')
+    day = _call(browse, query={'where': {'recorded_from': '2026-01-05', 'recorded_to': '2026-01-05'}, 'order': 'oldest_first'},
+                workspaces='all')
 
     assert [item['id'] for item in day['items']] == [shown(whole.id), shown(later.id)]
     assert day['items'][0]['recorded_at'] == '2026-01-05T23:59:59+00:00'
@@ -847,14 +844,13 @@ def test_a_deadline_on_a_whole_second_is_compared_as_a_time_not_as_text(monkeypa
     set_exact_record_state(store, [record])
     monkeypatch.setattr(schema, 'utc_now', lambda: deadline.replace(microsecond=500_000))
 
-    (item,) = _call(tools['browse'], filters=MEMORY_ONLY, workspaces='all')['items']
+    (item,) = _call(tools['browse'], query={'where': MEMORY_ONLY}, workspaces='all')['items']
     assert item['id'] == shown(record.id)
     assert (item['lifecycle'], item['tier']) == ('dormant', 'short'), 'both deadlines have passed'
-    assert _ids(_call(tools['browse'], filters={'lifecycle': 'dormant'}, workspaces='all')) == {shown(record.id)}
-    assert _ids(_call(tools['browse'], filters={'lifecycle': 'active'}, workspaces='all')) == set()
-    assert _ids(_call(tools['browse'], filters={'tier': 'short'}, workspaces='all')) == {shown(record.id)}
-    buckets = _call(tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all',
-                    group_by=['lifecycle'])['groups']['buckets']
+    assert _ids(_call(tools['browse'], query={'where': {'lifecycle': 'dormant'}}, workspaces='all')) == {shown(record.id)}
+    assert _ids(_call(tools['browse'], query={'where': {'lifecycle': 'active'}}, workspaces='all')) == set()
+    assert _ids(_call(tools['browse'], query={'where': {'tier': 'short'}}, workspaces='all')) == {shown(record.id)}
+    buckets = _call(tools['fetch_stats'], query={'where': MEMORY_ONLY, 'group': ['lifecycle']}, workspaces='all')['groups']['buckets']
     assert {bucket['key']['lifecycle']: bucket['records'] for bucket in buckets} == {'dormant': 1}
 
 
@@ -865,37 +861,37 @@ def test_contains_matches_the_words_of_each_records_own_text_by_mode(population)
     and source passages are searched alike, so a text filter keeps every lane.
     """
     browse, stats = population.tools['browse'], population.tools['fetch_stats']
-    packet = _call(browse, filters={'contains': 'retry budget'}, workspaces='all')
+    packet = _call(browse, query={'where': {'contains': 'retry budget'}}, workspaces='all')
     assert _ids(packet) == {population.b}
     assert packet['population']['id_prefix'] == ['mem_', 'imp_', 'corp_'], 'source passages were searched too'
-    assert packet['population']['filters']['contains'] == 'retry budget'
+    assert packet['population']['where']['contains'] == 'retry budget'
 
-    assert _ids(_call(browse, filters={'contains': 'THE  Retry, Budget!'}, workspaces='all')) == {population.b}
-    assert _ids(_call(browse, filters={'contains': 'budget retry'}, workspaces='all')) == {population.b}, (
+    assert _ids(_call(browse, query={'where': {'contains': 'THE  Retry, Budget!'}}, workspaces='all')) == {population.b}
+    assert _ids(_call(browse, query={'where': {'contains': 'budget retry'}}, workspaces='all')) == {population.b}, (
         'every word, in any order')
-    assert _ids(_call(browse, filters={'contains': 'budget retry', 'match': 'phrase'}, workspaces='all')) == set()
-    assert _ids(_call(browse, filters={'contains': 'budget pool', 'match': 'any'}, workspaces='all')) == {
+    assert _ids(_call(browse, query={'where': {'contains': 'budget retry', 'match': 'phrase'}}, workspaces='all')) == set()
+    assert _ids(_call(browse, query={'where': {'contains': 'budget pool', 'match': 'any'}}, workspaces='all')) == {
         population.a, population.b}
-    assert _ids(_call(browse, filters={'contains': 'retry-budget'}, workspaces='all')) == set(), (
+    assert _ids(_call(browse, query={'where': {'contains': 'retry-budget'}}, workspaces='all')) == set(), (
         'a hyphenated term is an identifier, matched only whole')
-    assert _ids(_call(browse, filters={'contains': 'pool size'}, workspaces='all')) == {population.a}
-    assert _ids(_call(browse, filters={'contains': 'Imported host'}, workspaces='all')) == {population.e}
-    assert _ids(_call(browse, filters={'contains': 'retry', 'created_by': {'model': 'gpt-test'}},
+    assert _ids(_call(browse, query={'where': {'contains': 'pool size'}}, workspaces='all')) == {population.a}
+    assert _ids(_call(browse, query={'where': {'contains': 'Imported host'}}, workspaces='all')) == {population.e}
+    assert _ids(_call(browse, query={'where': {'contains': 'retry', 'created_by': {'model': 'gpt-test'}}},
                       workspaces='all')) == {population.b}
 
     # This installation has no source index, so only memory can be counted exactly.
-    counted = _call(stats, filters={'contains': 'retry budget'}, workspaces='all')
+    counted = _call(stats, query={'where': {'contains': 'retry budget'}}, workspaces='all')
     assert counted['complete'] is False and 'id_prefix mem_ and imp_' in counted['reason']
-    counted = _call(stats, filters={**MEMORY_ONLY, 'contains': 'retry budget'}, workspaces='all')
+    counted = _call(stats, query={'where': {**MEMORY_ONLY, 'contains': 'retry budget'}}, workspaces='all')
     assert counted['complete'] and counted['totals']['records'] == 1
 
     for bad in ({'contains': '...'}, {'contains': 'x' * 2_001}, {'contains': 7}, {'match': 'some'},
                 {'contains': 'retry', 'match': 'some'}):
-        assert _call(browse, filters=bad, workspaces='all')['code'] == 'invalid_filter', bad
+        assert _call(browse, query={'where': bad}, workspaces='all')['code'] == 'invalid_filter', bad
     # Omitted, null or blank words filter nothing, whatever `match` says.
-    everything = _ids(_call(browse, filters=MEMORY_ONLY, workspaces='all'))
+    everything = _ids(_call(browse, query={'where': MEMORY_ONLY}, workspaces='all'))
     for blank in ({'contains': ' '}, {'contains': None}, {'match': 'phrase'}):
-        assert _ids(_call(browse, filters={**MEMORY_ONLY, **blank}, workspaces='all')) == everything, blank
+        assert _ids(_call(browse, query={'where': {**MEMORY_ONLY, **blank}}, workspaces='all')) == everything, blank
 
 
 def test_a_population_reports_the_lanes_it_actually_read(population):
@@ -903,10 +899,10 @@ def test_a_population_reports_the_lanes_it_actually_read(population):
     browse = population.tools['browse']
     for filters in ({'lifecycle': 'active'}, {'tier': 'short'}, {'state': 'retired'},
                     {'created_by': {'model': 'gpt-test'}}):
-        read = _call(browse, filters=filters, workspaces='all')['population']['id_prefix']
+        read = _call(browse, query={'where': filters}, workspaces='all')['population']['id_prefix']
         assert read == ['mem_', 'imp_'], filters
     for filters in (None, {'contains': 'retry budget'}):
-        read = _call(browse, filters=filters, workspaces='all')['population']['id_prefix']
+        read = _call(browse, query={'where': filters}, workspaces='all')['population']['id_prefix']
         assert read == ['mem_', 'imp_', 'corp_'], filters
 
 
@@ -937,10 +933,10 @@ def test_a_continuation_keeps_the_instant_its_lifecycle_filters_were_read_at(mon
     clock = [start]
     monkeypatch.setattr(schema, 'utc_now', lambda: clock[0])
 
-    first = _call(tools['browse'], filters={'lifecycle': 'active'}, workspaces='all')
+    first = _call(tools['browse'], query={'where': {'lifecycle': 'active'}}, workspaces='all')
     assert len(first['items']) == PAGE_SIZE and first['cursor']
     clock[0] = start + timedelta(minutes=5)  # every deadline has now passed
-    second = _call(tools['browse'], filters={'lifecycle': 'active'}, workspaces='all',
+    second = _call(tools['browse'], query={'where': {'lifecycle': 'active'}}, workspaces='all',
                    cursor=first['cursor'])
     assert second['ok'], second
     seen = _ids(first) | _ids(second)
@@ -961,7 +957,7 @@ def test_an_identifier_built_from_common_words_reaches_its_matches_on_the_first_
              for index in range(300)]
     set_exact_record_state(serving_context().memory_store(), [target, *newer])
 
-    page = _call(tools['browse'], filters={'contains': 'as_of'}, workspaces='all')
+    page = _call(tools['browse'], query={'where': {'contains': 'as_of'}}, workspaces='all')
 
     assert _ids(page) == {shown(target.id)}
 
@@ -979,7 +975,7 @@ def test_full_text_changes_how_many_items_a_page_holds_never_which_items_a_walk_
     def walk(include):
         rows, cursor = [], None
         while True:
-            reply = tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all', include=include,
+            reply = tools['browse'](query={'where': {'id_prefix': ['mem_']}, 'include': include}, workspaces='all',
                                     cursor=cursor)
             body = text_of(reply)
             assert len(body.encode('utf-8')) <= BROWSE_BUDGET_BYTES
@@ -1018,7 +1014,7 @@ def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_pa
     (notice,) = [notice for notice in listed.get('notices') or [] if notice['code'] == 'corpus_workspace_unresolved']
     assert '; enabled workspaces: test;' in notice['message'], 'the names a request could select instead'
     assert listed['outcome'] == 'degraded'
-    passages = _call(tools['browse'], filters={'id_prefix': ['corp_']}, ctx=_ctx('Codex'))
+    passages = _call(tools['browse'], query={'where': {'id_prefix': ['corp_']}}, ctx=_ctx('Codex'))
     assert passages['outcome'] == 'degraded' and not passages['items']
     assert 'not proof of absence' in passages['next'], 'an unread lane is not an empty listing'
 
@@ -1055,7 +1051,7 @@ def test_unexpected_metadata_failures_keep_a_local_diagnosis(name, monkeypatch, 
         raise RuntimeError('unexpected reader failure')
 
     monkeypatch.setattr(exact, 'read_exact_page' if name == 'browse' else 'fetch_stats', fail)
-    packet = _call(tools[name], filters=MEMORY_ONLY, workspaces='all')
+    packet = _call(tools[name], query={'where': MEMORY_ONLY}, workspaces='all')
 
     assert packet['code'] == 'metadata_unavailable' and not packet['ok']
     assert 'unexpected reader failure' not in json.dumps(packet)
@@ -1072,8 +1068,8 @@ def test_the_description_never_lets_an_empty_page_read_as_absence():
     from daecore.server.tools.browse import browse
 
     description = ' '.join(browse.__doc__.split())
-    assert 'A `cursor` means more may remain, even after a short or empty page' in description
-    assert ('No cursor ends the scan; its notices name what it could not read, and nothing outside the '
+    assert 'A cursor means more may remain, even after a short or empty page' in description
+    assert ('No cursor ends the listing; its notices name what it could not read, and nothing outside the '
             'selection was searched.') in description
 
 
@@ -1083,9 +1079,8 @@ def test_a_cursor_continues_when_only_the_optional_sections_change():
     tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
     records = [make_record(f'paged record {index}') for index in range(25)]
     set_exact_record_state(serving_context().memory_store(), records)
-    first = json.loads(text_of(tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all')))
-    second = json.loads(text_of(tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all',
-                                                include=['totals', 'full_text'], cursor=first['cursor'])))
+    first = json.loads(text_of(tools['browse'](query={'where': {'id_prefix': ['mem_']}}, workspaces='all')))
+    second = json.loads(text_of(tools['browse'](query={'where': {'id_prefix': ['mem_']}, 'include': ['totals', 'full_text']}, workspaces='all', cursor=first['cursor'])))
     assert second['outcome'] != 'refused', second
     listed = [item['id'] for item in first['items']] + [row['id'] for row in second['full_text']]
     assert sorted(listed) == sorted(shown(record.id) for record in records)

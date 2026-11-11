@@ -74,7 +74,7 @@ def named_files(served):
 
 @pytest.mark.parametrize('spelling', ['src/worker.py', 'worker.py', 'alias/worker.py'])
 def test_each_spelling_finds_the_same_file_without_other_workspaces_bare_names(served, named_files, spelling):
-    result = served.browse(filters={'named_file': spelling}, workspaces=['test'])
+    result = served.browse(query={'where': {'named_file': spelling}}, workspaces=['test'])
     packet = rendered(result)
     assert not result.is_error, packet
     assert {item['id'] for item in packet.get('items', [])} == {
@@ -86,14 +86,14 @@ def test_each_spelling_finds_the_same_file_without_other_workspaces_bare_names(s
 
 
 def test_a_bare_document_name_is_searchable_even_when_it_forms_no_link(served, named_files):
-    result = served.browse(filters={'named_file': 'guide.md'}, workspaces=['test'])
+    result = served.browse(query={'where': {'named_file': 'guide.md'}}, workspaces=['test'])
     packet = rendered(result)
     assert not result.is_error, packet
     assert {item['id'] for item in packet.get('items', [])} == {shown(named_files['document'])}
 
 
 def test_an_ambiguous_name_reports_the_files_instead_of_combining_them(served, named_files):
-    result = served.browse(filters={'named_file': 'worker.py'}, workspaces='all')
+    result = served.browse(query={'where': {'named_file': 'worker.py'}}, workspaces='all')
     packet = rendered(result)
     assert result.is_error
     assert packet['error']['code'] == 'ambiguous_name', packet
@@ -107,7 +107,7 @@ def test_an_alias_cannot_silently_select_a_colliding_physical_suffix(served, nam
     served.store.remember('Vendor code lives in `vendor/alias/worker.py`.', author=MemoryAuthor(workspace_id=WS))
     _finish_scans(served)
     for tool in (served.browse, served.stats):
-        result = tool(filters={'named_file': 'alias/worker.py'}, workspaces=['test'])
+        result = tool(query={'where': {'named_file': 'alias/worker.py'}}, workspaces=['test'])
         packet = rendered(result)
         assert result.is_error and packet['error']['code'] == 'ambiguous_name', packet
 
@@ -118,7 +118,7 @@ def test_grouped_clear_and_possible_counts_have_exact_browse_memberships(served,
     (root / 'extra/worker.py').write_text('other = True\n', encoding='utf-8')
     _finish_scans(served)
     filters = {'named_file': 'src/worker.py'}
-    result = served.stats(filters=filters, group_by=['named_file'], workspaces=['test'])
+    result = served.stats(query={'where': filters, 'group': ['named_file']}, workspaces=['test'])
     packet = rendered(result)
     assert not result.is_error, packet
     assert packet['totals']['records'] == 3
@@ -129,8 +129,8 @@ def test_grouped_clear_and_possible_counts_have_exact_browse_memberships(served,
                 'possible': {shown(named_files['bare'])}}
     for match, ids in expected.items():
         selected = {'named_file': bucket['key']['named_file'], 'named_file_match': match}
-        listing = rendered(served.browse(filters=selected, workspaces=['test'], include=['totals']))
-        counted = rendered(served.stats(filters=selected, workspaces=['test']))
+        listing = rendered(served.browse(query={'where': selected, 'include': ['totals']}, workspaces=['test']))
+        counted = rendered(served.stats(query={'where': selected}, workspaces=['test']))
         assert {item['id'] for item in listing['items']} == ids
         assert listing['totals']['records'] == counted['totals']['records'] == bucket['matches'][match]
         assert {item['named_file_match'] for item in listing['items']} == {match}
@@ -139,7 +139,7 @@ def test_grouped_clear_and_possible_counts_have_exact_browse_memberships(served,
 def test_new_memories_are_counted_as_unchecked_without_claiming_absence(served, named_files):
     fresh = served.store.remember('A fresh assertion names `src/worker.py`.', author=MemoryAuthor(workspace_id=WS)).record
     for tool in (served.browse, served.stats):
-        result = tool(filters={'named_file': 'src/worker.py'}, workspaces=['test'])
+        result = tool(query={'where': {'named_file': 'src/worker.py'}}, workspaces=['test'])
         packet = rendered(result)
         assert not result.is_error, packet
         notice, = [notice for notice in packet['notices'] if notice['code'] == 'names_unchecked']
@@ -153,9 +153,9 @@ def test_physical_names_remain_readable_while_alias_resolution_waits_for_a_scan(
         scan = read_scan(conn, WS)
         InventoryWriter(conn, WS, started_at=scan.finished_at + 1, boot_id='running',
                         policy_hash=scan.policy_hash, root_identity=scan.root_identity)
-    physical = served.browse(filters={'named_file': 'src/worker.py'}, workspaces=['test'])
+    physical = served.browse(query={'where': {'named_file': 'src/worker.py'}}, workspaces=['test'])
     assert not physical.is_error and len(rendered(physical)['items']) == 3
-    alias = served.browse(filters={'named_file': 'alias/worker.py'}, workspaces=['test'])
+    alias = served.browse(query={'where': {'named_file': 'alias/worker.py'}}, workspaces=['test'])
     assert alias.is_error and rendered(alias)['error']['code'] == 'names_unavailable'
 
 
@@ -164,7 +164,7 @@ def test_cursor_binds_each_observation_batch_in_its_selected_workspaces(served, 
     for index in range(23):
         served.store.remember(f'File `src/worker.py` needs review number {index}.', author=MemoryAuthor(workspace_id=WS))
     _finish_scans(served)
-    arguments = {'filters': {'named_file': 'src/worker.py'}, 'workspaces': ['test']}
+    arguments = {'query': {'where': {'named_file': 'src/worker.py'}}, 'workspaces': ['test']}
     first = rendered(served.browse(**arguments))
     assert first.get('cursor') and len(first['items']) == 20
     database = served.store.database

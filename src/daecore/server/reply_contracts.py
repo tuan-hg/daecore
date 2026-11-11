@@ -199,7 +199,8 @@ def include_sections(tool: str, reference: str | None = None, *,
     return sections
 
 
-def validate_include(tool: str, include, reference: str | None = None) -> frozenset[str]:
+def validate_include(tool: str, include, reference: str | None = None, *, key: str = 'include') -> frozenset[str]:
+    """The requested optional parts of a reply; ``key`` is the name the caller wrote them under."""
     allowed = include_sections(tool, reference, features=current_features())
     if include is None:
         return frozenset()
@@ -207,7 +208,7 @@ def validate_include(tool: str, include, reference: str | None = None) -> frozen
              and len(set(include)) == len(include) and all(name in allowed for name in include))
     if not valid:
         lane = f' ({reference.split("_", 1)[0]} reference)' if tool == 'inspect' and isinstance(reference, str) else ''
-        raise IncludeError(f'{tool}{lane} include must be a list of distinct section names; '
+        raise IncludeError(f'{tool}{lane} {key} must be a list of distinct section names; '
                            f'accepted: {", ".join(allowed) or "none for this reference"}')
     return frozenset(include)
 

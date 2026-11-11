@@ -990,7 +990,7 @@ def test_browse_threads_dates_and_scope_without_inference(fused_recall, monkeypa
         index.commit()
     monkeypatch.setattr(serving_context(), 'embed', lambda *_: pytest.fail('browse must not embed'))
     output = shown_packet(browse.__wrapped__(
-        filters={'contains': 'corpus', 'recorded_from': '2026-09-02', 'recorded_to': '2026-09-02'}, ctx=None,
+        query={'where': {'contains': 'corpus', 'recorded_from': '2026-09-02', 'recorded_to': '2026-09-02'}}, ctx=None,
     ).serialize(time.perf_counter()))
     assert output['ok'] is True
     assert len(output['items']) == 6
@@ -1017,8 +1017,8 @@ def test_browse_previews_leave_out_each_passage_parser_frame(fused_recall, monke
         index.commit()
 
     def excerpts() -> dict[str, str]:
-        result = browse.__wrapped__(filters={'contains': 'passage', 'recorded_from': '2026-09-02',
-                                             'recorded_to': '2026-09-02'}, ctx=None)
+        result = browse.__wrapped__(query={'where': {'contains': 'passage', 'recorded_from': '2026-09-02',
+                                             'recorded_to': '2026-09-02'}}, ctx=None)
         items = internal_packet(result.serialize(time.perf_counter()))['items']
         assert not any(item.get('shortened') for item in items)
         return {item['id']: item['content'] for item in items}

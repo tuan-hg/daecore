@@ -297,7 +297,7 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
 
 def _exact_metadata(packet: dict) -> dict:
     population = packet.get('population') or {}
-    requested = (population.get('filters') or {}).get('id_prefix', ['mem_', 'imp_', 'corp_'])
+    requested = (population.get('where') or {}).get('id_prefix', ['mem_', 'imp_', 'corp_'])
     lanes = population.get('id_prefix')
     result = {'population': {'id_prefix': lanes}} if lanes is not None and set(lanes) != set(requested) else {}
     if packet.get('names_as_of') is not None:

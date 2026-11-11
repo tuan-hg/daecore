@@ -38,17 +38,17 @@ def mirror(served, tmp_path):
 def test_browse_sorts_filters_and_names_the_source_date(mirror):
     tools, _base, store, record = mirror
     local = store.remember('Owned clock evidence about retries.', now=datetime(2026, 9, 10, tzinfo=UTC)).record
-    page = rendered(tools['browse'](order='oldest_first', filters={'id_prefix': ['mem_', 'imp_']}))
+    page = rendered(tools['browse'](query={'where': {'id_prefix': ['mem_', 'imp_']}, 'order': 'oldest_first'}))
     assert [item['id'] for item in page['items']] == [shown(record.id), shown(local.id)]
     first = page['items'][0]
     assert first['recorded_at'] == '2026-09-05T10:00:00+00:00' and first['time_basis'] == 'source_written'
-    selected = rendered(tools['browse'](filters={'id_prefix': ['imp_'], 'recorded_from': '2026-09-05',
-                                                'recorded_to': '2026-09-05'}, include=['totals']))
+    selected = rendered(tools['browse'](query={'where': {'id_prefix': ['imp_'], 'recorded_from': '2026-09-05',
+                                                'recorded_to': '2026-09-05'}, 'include': ['totals']}))
     assert [item['id'] for item in selected['items']] == [shown(record.id)]
-    counted = rendered(tools['fetch_stats'](filters={'id_prefix': ['imp_'], 'recorded_from': '2026-09-05',
-                                                    'recorded_to': '2026-09-05'}))
+    counted = rendered(tools['fetch_stats'](query={'where': {'id_prefix': ['imp_'], 'recorded_from': '2026-09-05',
+                                                    'recorded_to': '2026-09-05'}}))
     assert selected['totals'] == counted['totals']
-    outside = rendered(tools['browse'](filters={'id_prefix': ['imp_'], 'recorded_from': '2026-10-21'}))
+    outside = rendered(tools['browse'](query={'where': {'id_prefix': ['imp_'], 'recorded_from': '2026-10-21'}}))
     assert outside['outcome'] == 'empty' and not outside.get('items')
 
 
@@ -98,11 +98,11 @@ def test_every_reader_selects_the_local_day_of_an_evening_source_time(mirror, mo
     assert [item['id'] for item in rendered(tools['recall']('Source clock', id_prefix=['imp_'], **evening))
             .get('pending', [])] == [shown(record.id)]
     assert not rendered(tools['recall']('Source clock', id_prefix=['imp_'], **morning)).get('pending')
-    page = rendered(tools['browse'](filters={'id_prefix': ['imp_'], **evening}, include=['totals']))
+    page = rendered(tools['browse'](query={'where': {'id_prefix': ['imp_'], **evening}, 'include': ['totals']}))
     assert [item['id'] for item in page['items']] == [shown(record.id)]
     assert page['items'][0]['recorded_at'] == '2026-09-04T22:00:00-05:00'
-    assert page['totals'] == rendered(tools['fetch_stats'](filters={'id_prefix': ['imp_'], **evening}))['totals']
-    assert rendered(tools['browse'](filters={'id_prefix': ['imp_'], **morning}))['outcome'] == 'empty'
+    assert page['totals'] == rendered(tools['fetch_stats'](query={'where': {'id_prefix': ['imp_'], **evening}}))['totals']
+    assert rendered(tools['browse'](query={'where': {'id_prefix': ['imp_'], **morning}}))['outcome'] == 'empty'
     with closing(connections.open_db(base)) as conn:
         index_projection.project_record(conn, record, [1., 0., 0.], consent=consent_state())
         conn.commit()
@@ -132,8 +132,8 @@ def test_source_dates_are_filtered_by_their_instant_not_their_written_day(mirror
     # Written on September 5 at +05:30, which is September 4 in the tests' UTC calendar.
     record.metadata[SOURCE_WRITTEN_AT_KEY] = '2026-09-05T01:30:00+05:30'
     set_exact_record_state(store, [record])
-    result = rendered(tools['browse'](filters={'id_prefix': ['imp_'], 'recorded_from': '2026-09-04',
-                                              'recorded_to': '2026-09-04'}))
+    result = rendered(tools['browse'](query={'where': {'id_prefix': ['imp_'], 'recorded_from': '2026-09-04',
+                                              'recorded_to': '2026-09-04'}}))
     assert result['items'][0]['recorded_at'] == '2026-09-04T20:00:00+00:00'
     assert result['items'][0]['time_basis'] == 'source_written'
     pending = rendered(tools['recall']('Source clock', id_prefix=['imp_'],
@@ -145,7 +145,7 @@ def test_a_missing_source_stamp_is_not_presented_as_source_written(mirror):
     tools, _base, store, record = mirror
     record.metadata.pop(SOURCE_WRITTEN_AT_KEY)
     set_exact_record_state(store, [record])
-    result = rendered(tools['browse'](filters={'id_prefix': ['imp_']}))
+    result = rendered(tools['browse'](query={'where': {'id_prefix': ['imp_']}}))
     assert result['items'][0]['recorded_at'] == '2026-10-21T00:00:00+00:00'
     assert result['items'][0]['time_basis'] == 'recorded'
 
@@ -194,7 +194,7 @@ def test_imported_openings_drop_blank_lines_in_browse_and_pending_recall(mirror)
     record.correction_revision_identity = correction_revision_identity(record.id, record.content)
     set_exact_record_state(store, [record])
     before = store.get(record.id).to_dict()
-    browse = rendered(tools['browse'](filters={'id_prefix': ['imp_'], 'contains': 'source fact'}))
+    browse = rendered(tools['browse'](query={'where': {'id_prefix': ['imp_'], 'contains': 'source fact'}}))
     assert browse['items'][0]['content'] == '   Indented source fact.'
     recall = rendered(tools['recall']('source fact', id_prefix=['imp_']))
     assert recall['pending'][0]['content'] == '   Indented source fact.'
@@ -205,6 +205,6 @@ def test_an_owned_body_without_a_frame_keeps_its_blank_lines_whole(mirror):
     tools, _base, store, _record = mirror
     body = '\n\nPreserve this body exactly.'
     store.remember(body)
-    page = rendered(tools['browse'](filters={'id_prefix': ['mem_']}, include=['full_text']))
+    page = rendered(tools['browse'](query={'where': {'id_prefix': ['mem_']}, 'include': ['full_text']}))
     (row,) = page['full_text']
     assert row['content'] == body and not row.get('shortened')

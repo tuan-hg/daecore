@@ -632,13 +632,13 @@ def render_compact_capability_summary(snapshot: AdoptionSnapshot) -> str:
 COMMON_ROUTES = (
     "Prior decisions, reasons or lessons: `recall` one question; `inspect` any `shortened` item before "
     "relying on or editing it; if recall misses exact terms or returns a full 20, `browse` the key words.",
-    'Every record holding given words or an identifier: `browse` with filters {"contains": "..."} and '
-    'include ["totals"]; past about 60, narrow by date or workspace; follow `cursor` until none returns.',
-    'What another host or model recorded: `browse` with filters {"created_by": {"client": "..."}} or '
-    '{"created_by": {"model": "..."}}, newest first; `inspect` what matters.',
-    'How a decision changed: `browse` order "oldest_first" with filters {"contains": "...", "state": '
-    '"all"}, or `inspect` a corrected memory with include ["lineage", "bodies"].',
-    "Exact counts: `fetch_stats` with the same filters, grouped by up to two dimensions.",
+    'Every record holding given words or an identifier: `browse` with query {"where": {"contains": "..."}, '
+    '"include": ["totals"]}; past about 60, narrow by date or workspace; follow `cursor` until none returns.',
+    'What another host or model recorded: `browse` with query {"where": {"created_by": {"client": "..."}}} or '
+    '{"where": {"created_by": {"model": "..."}}}, newest first; `inspect` what matters.',
+    'How a decision changed: `browse` with query {"where": {"contains": "...", "state": "all"}, "order": '
+    '"oldest_first"}, or `inspect` a corrected memory with include ["lineage", "bodies"].',
+    'Exact counts: `fetch_stats` with the same "where", and a "group" of up to two dimensions.',
     "What changed since the last session: `recent_context`, then `inspect` what matters.",
     'Where a memory came from: `inspect` it with include ["provenance", "events"]; a passage\'s source: '
     'include ["occurrence"]; what relies on a file: `explore_link` from its path with direction "in".',

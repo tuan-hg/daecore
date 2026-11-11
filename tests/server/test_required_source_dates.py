@@ -49,7 +49,7 @@ def test_all_source_reads_use_their_own_date_scope(served, own_date, file_date, 
     passage_basis = 'dated_in_document' if own_date else basis
     reads = [rendered(tools['inspect'](id=passage))]
     for tool, packet in (('recall', rendered(tools['recall']('date evidence policy', workspaces='all'))),
-                         ('browse', rendered(tools['browse'](filters={'id_prefix': ['corp_']}, workspaces='all'))),
+                         ('browse', rendered(tools['browse'](query={'where': {'id_prefix': ['corp_']}}, workspaces='all'))),
                          ('explore', rendered(tools['explore_link'](root=passage, workspaces='all')))):
         # A walk with no outgoing evidence still returns its root, as empty.
         assert packet['outcome'] == ('empty' if tool == 'explore' else 'served'), packet

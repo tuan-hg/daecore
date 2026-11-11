@@ -29,7 +29,7 @@ class BrowseReadPage(TypedDict):
 
 def _empty_next(filters: Filters, *, cursor: str | None, degraded: bool) -> str:
     if cursor:
-        return 'Continue browse with the returned cursor and the same filters; this page does not exhaust the listing.'
+        return 'Continue browse with the returned cursor and the same query; this page does not exhaust the listing.'
     if degraded:
         return 'The notices say what this listing could not read, so an empty page is not proof of absence.'
     changes = []
@@ -38,15 +38,15 @@ def _empty_next(filters: Filters, *, cursor: str | None, degraded: bool) -> str:
         # changing all to any cannot relax it.
         if len(filters.query.parts) > 1:
             if filters.query.mode != 'any':
-                changes.append('try filters.match: "any" for records containing any of those words')
-            changes.append('use fewer words in filters.contains')
+                changes.append('try where.match: "any" for records containing any of those words')
+            changes.append('use fewer words in where.contains')
         else:
-            changes.append('try another spelling in filters.contains')
+            changes.append('try another spelling in where.contains')
     if filters.wants_memory and filters.state != 'all':
-        changes.append('if other memory revisions matter, set filters.state: "all"')
+        changes.append('if other memory revisions matter, set where.state: "all"')
     if not changes:
-        changes.append('review the filters and remove a restriction only if the task allows it')
-    return 'No records matched these filters. To change the listing, ' + '; '.join(changes) + '.'
+        changes.append('review where and remove a condition only if the task allows it')
+    return 'No records matched this query. To change the listing, ' + '; '.join(changes) + '.'
 
 
 def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) -> BrowseReadPage:

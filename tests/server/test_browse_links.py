@@ -64,8 +64,8 @@ def test_a_links_page_does_not_materialize_all_matching_ids(served, monkeypatch)
                 searcher.conn.set_trace_callback(None)
 
     monkeypatch.setattr(SemanticSearcher, 'read_snapshot', traced)
-    first = _call(served.browse, filters={'links': {'kind': 'points_to'}}, workspaces='all')
-    second = _call(served.browse, filters={'links': {'kind': 'points_to'}}, workspaces='all', cursor=first['cursor'])
+    first = _call(served.browse, query={'where': {'links': {'kind': 'points_to'}}}, workspaces='all')
+    second = _call(served.browse, query={'where': {'links': {'kind': 'points_to'}}}, workspaces='all', cursor=first['cursor'])
     assert first['ok'] and second['ok']
     assert len(first['items']) == 20 and len(second['items']) == 5
     assert {item['id'] for item in first['items'] + second['items']} == {shown(record_id) for record_id in ids}
@@ -84,10 +84,10 @@ def test_link_filters_share_phrase_attribution_order_and_count_semantics(served)
     _remember(served, 'Unrelated words: [the guide](docs/guide.md).')
     filters = {'links': {'kind': 'points_to'}, 'contains': 'exact phrase', 'created_by': {'client': None},
                'contributed_by': {'action': 'created', 'client': None}}
-    page = _call(served.browse, filters=filters, workspaces='all', order='oldest_first')
+    page = _call(served.browse, query={'where': filters, 'order': 'oldest_first'}, workspaces='all')
     assert page['ok'], page
     assert [item['id'] for item in page['items']] == [shown(first), shown(second)]
-    counted = _call(served.stats, filters=filters, workspaces='all', include=['links'])
+    counted = _call(served.stats, query={'where': filters, 'reports': ['links']}, workspaces='all')
     assert counted['ok'] and counted['complete'], counted
     assert counted['totals']['records'] == 2
 
@@ -130,11 +130,12 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     filters = {'id_prefix': ['mem_']}
     if surface != 'stats':
         filters['links'] = {'kind': 'cites'}
-    packet = _call(tool, filters=filters, workspaces='all', include=reports if surface != 'browse' else None)
+    query = {'where': filters, **({'reports': reports} if surface != 'browse' else {})}
+    packet = _call(tool, query=query, workspaces='all')
     assert changed
     # The paired snapshot is admitted before counting, even for an optional
     # link report. Its initial agreement check retries the conflicting join.
-    stable = _call(tool, filters=filters, workspaces='all', include=reports if surface != 'browse' else None)
+    stable = _call(tool, query=query, workspaces='all')
     assert packet['ok'] and stable['ok']
     if surface == 'browse':
         assert [item['id'] for item in packet['items']] == [shown(memory)]
@@ -143,7 +144,7 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
         assert packet['complete'] is True and packet['totals']['records'] == 1
         for field in ('totals', 'citations', 'labels', 'attribution', 'links'):
             assert packet[field] == stable[field]
-    fresh = _call(tool, filters=filters, workspaces='all')
+    fresh = _call(tool, query={'where': filters}, workspaces='all')
     assert fresh['ok'], fresh
     if surface == 'browse':
         assert [item['id'] for item in fresh['items']] == [shown(memory)]
@@ -201,7 +202,7 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
     )
     assert _listed(served, {'kind': 'cites', 'status': 'current'}) == set()
     assert _listed(served, {'kind': 'points_to'}) == set()
-    assert _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=['links'])['links']['written']['resolved'] == 0
+    assert _call(served.stats, query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']}, workspaces='all')['links']['written']['resolved'] == 0
 
 
 @pytest.mark.parametrize('absent', [False, True])
@@ -220,7 +221,7 @@ def test_incoming_filter_ignores_an_edited_notes_stale_projection(served, absent
                     expected_revisions=reviewed_revisions(served.store, source))
     selected = _listed(served, {'kind': 'mentions', 'direction': 'in', 'absent': absent})
     assert (target in selected) is absent
-    counted = _call(served.stats, filters={'links': {'kind': 'mentions', 'direction': 'in', 'absent': absent}},
+    counted = _call(served.stats, query={'where': {'links': {'kind': 'mentions', 'direction': 'in', 'absent': absent}}},
                     workspaces='all')
     assert counted['complete'] and counted['totals']['records'] == len(selected)
 
@@ -245,7 +246,7 @@ def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(serve
     )
     assert served.store.get(cited).citations[0]['edge_id'] == before
     assert _listed(served, {'kind': 'cites', 'status': 'changed'}) == set()
-    counts = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=['citations', 'links'])['links']['citations']
+    counts = _call(served.stats, query={'where': {'id_prefix': ['mem_']}, 'reports': ['citations', 'links']}, workspaces='all')['links']['citations']
     assert counts['changed'] == 0 and counts['pending'] == 1
     assert _listed(served, {'kind': 'cites', 'status': 'pending'}) == {cited}
 
@@ -263,7 +264,7 @@ def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(serve
     {'kind': 'cites', 'status': 'modified'},
 ])
 def test_combinations_without_a_meaning_are_refused(served, links):
-    packet = _call(served.browse, filters={'links': links}, workspaces='all')
+    packet = _call(served.browse, query={'where': {'links': links}}, workspaces='all')
     assert (packet['ok'], packet['code']) == (False, 'invalid_filter')
     assert packet['error'].startswith('links: ')
 
@@ -282,16 +283,16 @@ def test_incoming_id_mentions_filter_before_paging_and_ignore_stale_source_revis
 
 
 def test_stats_count_citations_by_status_and_written_links_by_resolution(served, graph):
-    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['citations', 'links'])
+    packet = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['citations', 'links']}, workspaces='all')
     assert packet['ok'] and packet['complete'], packet
     links = packet['links']
     assert links['citations'] == {
         'current': 3, 'changed': 0, 'gone': 2, 'unresolved': 0, 'pending': 0, 'moved': 1,
     }
     assert links['written'] == {'resolved': 1, 'not available here': 0, 'ambiguous': 0, 'outside': 1}
-    narrowed = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces=['test'], include=['citations', 'links'])['links']
+    narrowed = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['citations', 'links']}, workspaces=['test'])['links']
     assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 2
-    everything = _call(served.stats, workspaces=['test'], include=['citations', 'links'])['links']
+    everything = _call(served.stats, workspaces=['test'], query={'reports': ['citations', 'links']})['links']
     # The guide's link to the notes, which are gone, beside the memories' links.
     assert everything['written'] == {'resolved': 1, 'not available here': 1, 'ambiguous': 0, 'outside': 1}
 
@@ -341,7 +342,7 @@ def test_stats_include_local_annotation_links_on_consented_imported_memories(ser
     )
     _project(served, record.id, consent=consent)
     assert _listed(served, {'kind': 'points_to'}) == {record.id}
-    packet = _call(served.stats, filters={'id_prefix': ['imp_']}, workspaces='all', include=['links'])
+    packet = _call(served.stats, query={'where': {'id_prefix': ['imp_']}, 'reports': ['links']}, workspaces='all')
     assert packet['ok'] and packet['complete']
     assert packet['links']['written']['resolved'] == 1
 
@@ -360,13 +361,13 @@ def test_a_citation_status_filter_works_once_an_imported_source_is_consented(ser
 def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, graph, monkeypatch):
     from daecore.server.reads import browse_links
 
-    exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['citations', 'links'])
+    exact = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['citations', 'links']}, workspaces='all')
 
     def late(*_args, **_kwargs):
         raise browse_links.LinkCountDeadline
 
     monkeypatch.setattr(browse_links, 'written_link_counts', late)
-    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['citations', 'links'])
+    packet = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['citations', 'links']}, workspaces='all')
     assert packet['ok'] and packet['complete'] is True and 'links' not in packet
     assert [notice['code'] for notice in packet['notices']] == ['links_incomplete']
     assert (packet['totals'], packet['citations']) == (exact['totals'], exact['citations'])
@@ -405,7 +406,7 @@ def test_a_busy_index_leaves_memory_counts_exact(served, graph, monkeypatch):
 
     from daecore.storage.database import ReadPoolRetired
 
-    exact = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['links'])
+    exact = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['links']}, workspaces='all')
 
     @contextmanager
     def busy(**_kwargs):
@@ -413,7 +414,7 @@ def test_a_busy_index_leaves_memory_counts_exact(served, graph, monkeypatch):
         yield
 
     monkeypatch.setattr(serving_context().searcher(allow_build=False), 'read_snapshot', busy)
-    packet = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['links'])
+    packet = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['links']}, workspaces='all')
     assert packet['ok'] and packet['complete'] is True and 'links' not in packet
     assert [notice['code'] for notice in packet['notices']] == ['links_unavailable']
     assert packet['totals'] == exact['totals']
@@ -425,7 +426,7 @@ def test_an_addition_preserves_counts_when_an_optional_link_attachment_conflicts
     attach = CanonicalDatabase.attach_query_snapshot
     attempted = []
     filters = {'id_prefix': ['mem_', 'imp_']}
-    baseline = _call(served.stats, filters=filters, workspaces='all')
+    baseline = _call(served.stats, query={'where': filters}, workspaces='all')
 
     def changed(reader, conn, **kwargs):
         served.store.remember(f'A newly eligible memory changes the population being counted: {len(attempted)}.')
@@ -433,10 +434,10 @@ def test_an_addition_preserves_counts_when_an_optional_link_attachment_conflicts
         return attach(reader, conn, **kwargs)
 
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', changed)
-    packet = _call(served.stats, filters=filters, workspaces='all', include=['links'])
+    packet = _call(served.stats, query={'where': filters, 'reports': ['links']}, workspaces='all')
     assert len(attempted) == 1
     assert packet['ok'] and packet['complete'] and packet['totals'] == baseline['totals']
     assert 'links' not in packet and [notice['code'] for notice in packet['notices']] == ['links_unavailable']
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
-    after = _call(served.stats, filters=filters, workspaces='all')
+    after = _call(served.stats, query={'where': filters}, workspaces='all')
     assert after['totals']['records'] == baseline['totals']['records'] + 1

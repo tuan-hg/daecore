@@ -6,6 +6,12 @@ means and which values it takes. Codex removes argument descriptions from an
 input schema over 5,000 bytes, so the description restates the essentials and
 argument detail stays within that budget.
 
+The two exact reads divide the work the other way. Their `query` names every
+key and allowed value once, in the schema's own structure, and carries no
+text per key; their descriptions say when to use the tool and what the schema
+cannot say. The query types are built from the read vocabulary, so a field is
+served exactly as the code that reads it declares it.
+
 Every object argument is closed and every closed value set is an enum, so an
 agent reads the accepted shape instead of guessing it. The value sets restate
 the constants of the code that reads them, and the key sets the keys it reads;
@@ -25,20 +31,14 @@ from daecore.link_contract import CitationStatus as CitationStatus
 from daecore.link_contract import LinkDirection as LinkDirection
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 from daecore.server import reply_contracts
-from daecore.server.reply_contracts import BrowseSection
 from daecore.server.tool_inventory import KEEP_NULL
 
 # A null that matches records whose attribution is unknown.
 _UnknownOrName = Annotated[str | None, Field(json_schema_extra=KEEP_NULL)]
 
-StatsSection = Literal[tuple(section for section in get_args(reply_contracts.StatsSection)
-                             if section not in CLASSIFIER_ONLY_SECTIONS)]
 InspectSection = Literal[tuple(section for section in get_args(reply_contracts.InspectSection)
                                if section not in CLASSIFIER_ONLY_SECTIONS)]
 IdPrefix = Literal[vocabulary.RECORDS]
-ContributionAction = Literal[vocabulary.CONTRIBUTION_ACTIONS]
-Order = Literal[vocabulary.ORDERS]
-GroupDimension = Literal[vocabulary.GROUP]
 AnnotationOperation = Literal['add', 'edit', 'withdraw', 'acknowledge']
 CorrectionOperation = Literal['replace', 'retire', 'merge']
 
@@ -86,7 +86,34 @@ _ANNOTATIONS = {
 AttributionFilter = conditions_type('AttributionFilter', vocabulary.AUTHOR)
 ContributionFilter = conditions_type('ContributionFilter', vocabulary.CONTRIBUTION)
 LinksFilter = conditions_type('LinksFilter', vocabulary.LINK)
-Filters = conditions_type('Filters', vocabulary.WHERE)
+
+
+def query_type(tool: str, *, where, group, parts) -> type:
+    """The closed request ``tool`` takes: the keys the vocabulary gives it, each with its allowed values.
+
+    ``where`` is the rows a condition may name, ``group`` the dimensions a
+    count may split by, and ``parts`` the optional parts of the answer. A null
+    selection, grouping or list of parts reads as one left out.
+    """
+    parts = list[Literal[tuple(parts)]] | None
+    keys = {
+        'where': conditions_type('Where', where) | None,
+        'order': Literal[vocabulary.ORDERS],
+        'include': parts,
+        'group': Annotated[list[Literal[tuple(group)]] | None, Field(max_length=vocabulary.GROUP_MAX)],
+        'reports': parts,
+    }
+    return with_config(ConfigDict(extra='forbid'))(TypedDict(
+        f'{tool}_query', {key: keys[key] for key in vocabulary.REQUEST[tool]}, total=False))
+
+
+def _core_parts(tool: str) -> tuple[str, ...]:
+    return tuple(part for part in reply_contracts.include_sections(tool) if part not in CLASSIFIER_ONLY_SECTIONS)
+
+
+BrowseQuery = query_type('browse', where=vocabulary.WHERE, group=vocabulary.GROUP, parts=_core_parts('browse'))
+StatsQuery = query_type('fetch_stats', where=vocabulary.WHERE, group=vocabulary.GROUP,
+                        parts=_core_parts('fetch_stats'))
 
 
 def _without_json_quotes(choice):
@@ -106,17 +133,26 @@ def _own_workspace_when_null(choice):
     return 'current' if choice is None else choice
 
 
-Workspaces = Annotated[
-    Literal['current', 'all'] | list[str] | None,
-    BeforeValidator(_without_json_quotes),
-    AfterValidator(_own_workspace_when_null),
-    Field(description=(
-        "Whose source documents count: `current` (default: the request's own workspace, named in the "
-        "reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. "
-        "Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory "
-        "are installation-global whatever this says."
-    )),
-]
+def _workspaces(description: str):
+    """The one workspace choice every read takes, said in ``description``."""
+    return Annotated[
+        Literal['current', 'all'] | list[str] | None,
+        BeforeValidator(_without_json_quotes),
+        AfterValidator(_own_workspace_when_null),
+        Field(description=description),
+    ]
+
+
+Workspaces = _workspaces(
+    "Whose source documents count: `current` (default: the request's own workspace, named in the "
+    "reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. "
+    "Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory "
+    "are installation-global whatever this says."
+)
+# The exact reads say what the choice means in their descriptions, and keep their schema for the query.
+ReadWorkspaces = _workspaces(
+    '`current` (default), `all`, or a list of enabled workspace names: whose documents count.'
+)
 
 # Every argument that takes memory text ends with this: it binds at the moment of writing,
 # on every host, and two of those tools have no room left in their own descriptions.
@@ -191,9 +227,10 @@ CitationEdits = Annotated[list[CitationEdit] | None, Field(description=(
 ))]
 
 __all__ = [
-    'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'CarriedCitations', 'Citation', 'CitationEdit',
+    'AnnotationOperation', 'AttributionFilter', 'BrowseQuery', 'CarriedCitations', 'Citation', 'CitationEdit',
     'CitationEdits', 'CitationList', 'CitationStatus', 'Citations', 'CorrectionOperation', 'CorrectionTarget',
-    'ContributionAction', 'ContributionFilter', 'Filters', 'GroupDimension', 'IdPrefix',
-    'InspectSection', 'LinkDirection', 'LinksFilter', 'Model', 'Order',
-    'MemoryRevision', 'Readopt', 'ReplacementRevision', 'StatsSection', 'Workspaces', 'conditions_type',
+    'ContributionFilter', 'IdPrefix',
+    'InspectSection', 'LinkDirection', 'LinksFilter', 'Model',
+    'MemoryRevision', 'ReadWorkspaces', 'Readopt', 'ReplacementRevision', 'StatsQuery', 'Workspaces',
+    'conditions_type', 'query_type',
 ]

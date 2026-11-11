@@ -58,7 +58,7 @@ def test_browse_previews_notes_within_its_page_and_counts_the_rest(served):
     records = [remember(served, f'Installer rule {number}.') for number in range(12)]
     for record in records:
         _annotate(store, record, *(f'Note {position} on rule {record.id[-4:]}. ' + 'x' * 480 for position in range(4)))
-    reply = rendered(tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all'))
+    reply = rendered(tools['browse'](query={'where': {'id_prefix': ['mem_']}}, workspaces='all'))
     assert len(json.dumps(reply, separators=(',', ':')).encode()) <= BROWSE_BUDGET_BYTES
     blocks = [item['annotations'] for item in reply['items']]
     assert len(blocks) == 12 and all(block['total'] == 4 for block in blocks)

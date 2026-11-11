@@ -143,7 +143,7 @@ def test_browse_completes_selected_short_bodies_without_duplicate_full_text(serv
     tools, _base, store = served
     content = 'A precise installer requirement. ' * 30
     record = store.remember(content).record
-    reply = rendered(tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all'))
+    reply = rendered(tools['browse'](query={'where': {'id_prefix': ['mem_']}}, workspaces='all'))
     (item,) = reply['items']
     assert item['id'] == shown(record.id) and item['content'] == record.content
     assert 'shortened' not in item and 'full_text' not in reply

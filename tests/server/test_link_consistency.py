@@ -87,7 +87,7 @@ def test_a_walk_reaches_the_event_only_chain_from_either_end(served, event_chain
 
 
 def test_the_replacement_filter_finds_event_only_relationships(served, event_chain):
-    packet = read(served, 'browse', filters={'state': 'retired', 'links': {'kind': 'replaces', 'direction': 'in'}},
+    packet = read(served, 'browse', query={'where': {'state': 'retired', 'links': {'kind': 'replaces', 'direction': 'in'}}},
                   workspaces='all')
     assert {item['id'] for item in packet.get('items', [])} == {shown(record_id) for record_id in event_chain[:-1]}
 
@@ -115,7 +115,7 @@ def test_a_moved_citation_counts_in_exactly_one_condition(served):
         delete_document(conn, WS, 'docs/moving.md')
         _write(conn, WS, 'docs/archive/moving.md', TEXTS[(WS, 'docs/moving.md')])
         conn.commit()
-    packet = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
+    packet = read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']}, workspaces='all')
     statuses = packet['links']['citations']
     assert statuses['moved'] == 1
     assert sum(statuses.values()) == 1, statuses
@@ -125,7 +125,7 @@ def test_a_held_citation_target_is_unresolved_in_health_as_in_statistics(served)
     target = _remember(served, 'The original evidence.')
     _remember(served, 'This assertion depends on that evidence.', target)
     hold(served, target)
-    statistics = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
+    statistics = read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']}, workspaces='all')
     assert statistics['links']['citations']['unresolved'] == 1
     health = read(served, 'health')
     assert health['citations'].get('unresolved') == 1, health['citations']
@@ -137,18 +137,19 @@ def test_a_correction_reason_is_counted_as_a_citation(served, surface):
     winner = _remember(served, 'The revised installation account.')
     correct(served, prior, winner, reason_citations=(CitationInput(document_id(WS, 'docs/guide.md')),))
     if surface == 'browse':
-        packet = read(served, surface, filters={'links': {'kind': 'cites'}}, workspaces='all')
+        packet = read(served, surface, query={'where': {'links': {'kind': 'cites'}}}, workspaces='all')
         assert {item['id'] for item in packet.get('items', [])} == {shown(winner)}
     else:
-        packet = read(served, surface, filters={'id_prefix': ['mem_']}, include=['citations'], workspaces='all')
+        packet = read(served, surface, query={'where': {'id_prefix': ['mem_']}, 'reports': ['citations']},
+                      workspaces='all')
         assert packet['citations']['cited'] == 1, packet['citations']
 
 
 def test_body_citation_coverage_counts_the_records_its_filter_lists(served):
     source = _remember(served, 'The guide supports this body.', (WS, 'docs/guide.md'))
     _remember(served, 'This body carries no citation.')
-    counted = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['citations'], workspaces='all')
-    listed = read(served, 'browse', filters={'links': {'kind': 'cites'}}, workspaces='all')
+    counted = read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['citations']}, workspaces='all')
+    listed = read(served, 'browse', query={'where': {'links': {'kind': 'cites'}}}, workspaces='all')
     assert {item['id'] for item in listed['items']} == {shown(source)}
     assert counted['citations'] == {'cited': 1, 'population': 2}
 
@@ -164,12 +165,12 @@ def test_health_counts_reason_evidence_without_offering_a_body_citation_repair(s
     after = read(served, 'health')['citations']
     assert after['gone'] == 1 and after['needs_rechecking'] == 1
     assert not after.get('recheck')
-    listed = read(served, 'browse', filters={'links': {'kind': 'cites', 'status': 'gone'}}, workspaces='all')
+    listed = read(served, 'browse', query={'where': {'links': {'kind': 'cites', 'status': 'gone'}}}, workspaces='all')
     assert {item['id'] for item in listed['items']} == {shown(winner)}
 @pytest.mark.parametrize('absent', [False, True])
 def test_positive_and_absent_filters_agree_that_an_unindexed_path_is_not_a_held_link(served, absent):
     record_id = _remember(served, 'The implementation lives in `src/missing.py`.')
-    packet = read(served, 'browse', filters={'links': {'kind': 'points_to', 'absent': absent}}, workspaces='all')
+    packet = read(served, 'browse', query={'where': {'links': {'kind': 'points_to', 'absent': absent}}}, workspaces='all')
     assert {item['id'] for item in packet.get('items', [])} == ({shown(record_id)} if absent else set())
 
 
@@ -195,7 +196,7 @@ def test_a_retired_root_reads_its_own_written_links_without_index_projection(ser
 def test_retired_memories_keep_their_citation_population(served):
     source = _remember(served, 'The historical guide is still cited here.', (WS, 'docs/guide.md'))
     correct(served, source)
-    packet = read(served, 'fetch_stats', filters={'state': 'retired'}, include=['citations'], workspaces='all')
+    packet = read(served, 'fetch_stats', query={'where': {'state': 'retired'}, 'reports': ['citations']}, workspaces='all')
     assert packet['totals']['records'] == 1
     assert packet['citations']['population'] == 1, packet['citations']
     assert packet['citations']['cited'] == 1, packet['citations']
@@ -205,7 +206,7 @@ def test_retired_memories_keep_their_citation_population(served):
 def test_retired_memories_have_no_live_lifecycle_or_tier_bucket(served, dimension):
     source = _remember(served, 'This retained wording is no longer current.')
     correct(served, source)
-    packet = read(served, 'fetch_stats', filters={'state': 'retired'}, group_by=[dimension], workspaces='all')
+    packet = read(served, 'fetch_stats', query={'where': {'state': 'retired'}, 'group': [dimension]}, workspaces='all')
     assert packet['groups']['buckets'] == [{'key': {dimension: 'inapplicable'}, 'records': 1}]
 
 
@@ -214,18 +215,17 @@ def test_a_lifecycle_or_tier_filter_lists_what_its_bucket_counted_in_any_state(s
     _remember(served, 'This wording stays current.')
     correct(served, _remember(served, 'This wording is retired while its deadlines stay stored.'))
     everything = {'state': 'all', 'id_prefix': ['mem_']}
-    buckets = read(served, 'fetch_stats', filters=everything, group_by=[dimension], workspaces='all')['groups']['buckets']
+    buckets = read(served, 'fetch_stats', query={'where': everything, 'group': [dimension]}, workspaces='all')['groups']['buckets']
     counted = {bucket['key'][dimension]: bucket['records'] for bucket in buckets}
     assert counted.pop('inapplicable') == 1 and sum(counted.values()) == 1, buckets
     for value, records in counted.items():
-        listed = read(served, 'browse', filters={**everything, dimension: value}, include=['totals'], workspaces='all')
+        listed = read(served, 'browse', query={'where': {**everything, dimension: value}, 'include': ['totals']}, workspaces='all')
         assert listed['totals']['records'] == records == len(listed['items']), (value, listed['totals'])
 
 
 def test_a_memory_only_link_report_names_the_index_revision_it_read(served):
     _remember(served, 'Read [the guide](docs/guide.md).')
-    packet = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']},
-                  include=['links', 'snapshot'], workspaces='all')
+    packet = read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links', 'snapshot']}, workspaces='all')
     assert packet['snapshot'].get('index_revision') is not None, packet['snapshot']
 
 
@@ -258,7 +258,7 @@ def test_two_owners_linking_to_one_target_keep_both_relationships(served):
 
 def test_a_citation_outside_the_selected_workspace_is_unresolved_in_browse_support(served):
     source = _remember(served, 'Other workspace evidence supports this claim.', (OTHER, 'docs/other.md'))
-    packet = read(served, 'browse', filters={'id_prefix': ['mem_']}, workspaces=['test'])
+    packet = read(served, 'browse', query={'where': {'id_prefix': ['mem_']}}, workspaces=['test'])
     item, = packet['items']
     assert item['id'] == shown(source)
     assert item.get('support', {}).get('status') == 'unresolved', item
@@ -275,12 +275,12 @@ def test_fresh_walk_judgments_do_not_relabel_an_unjudged_cached_citation(served)
     source = served.store.remember('This unprojected claim cites the guide.',
         citations=(CitationInput(document_id(WS, 'docs/guide.md')),), corpus_resolver=_resolve,
     ).record.id
-    before = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
+    before = read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']}, workspaces='all')
     assert before['links']['citations']['pending'] == 1
     walked = read(served, 'explore_link', root=source, max_depth=1, direction='out', workspaces='all')
     citations = [edge for edge in walked['links'] if edge[1] == 'cites']
     assert len(citations) == 1 and (len(citations[0]) == 3 or 'status' not in citations[0][3])
-    after = read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
+    after = read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']}, workspaces='all')
     assert after['links']['citations'] == before['links']['citations']
 
 

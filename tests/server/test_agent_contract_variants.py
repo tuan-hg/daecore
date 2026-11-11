@@ -60,19 +60,22 @@ def test_constructing_another_variant_cannot_change_a_contract(order):
     absent = listed(apps[order.index(False)])
     assert set(absent) == set(installed)
     assert set(absent['recall'].input_schema['properties']) == set(installed['recall'].input_schema['properties']) - {'focus'}
+    def query(tools, tool):
+        return branch(tools[tool].input_schema['properties']['query'], 'object')['properties']
+
     for tool in ('browse', 'fetch_stats'):
-        original = branch(installed[tool].input_schema['properties']['filters'], 'object')
-        narrowed = branch(absent[tool].input_schema['properties']['filters'], 'object')
+        original, narrowed = query(installed, tool)['where'], query(absent, tool)['where']
         assert narrowed['additionalProperties'] is False
         assert narrowed['properties'] == {key: value for key, value in original['properties'].items()
                                          if key not in {'label', 'strict', 'scored'}}
-    for tool, parameter, excluded in (
-        ('fetch_stats', 'group_by', {'label', 'strict_label'}),
-        ('fetch_stats', 'include', {'labels', 'classification'}),
-        ('inspect', 'include', {'scores'}),
+    for original, narrowed, excluded in (
+        (query(installed, 'fetch_stats')['group'], query(absent, 'fetch_stats')['group'], {'label', 'strict_label'}),
+        (query(installed, 'fetch_stats')['reports'], query(absent, 'fetch_stats')['reports'],
+         {'labels', 'classification'}),
+        (installed['inspect'].input_schema['properties']['include'],
+         absent['inspect'].input_schema['properties']['include'], {'scores'}),
     ):
-        original = values(installed[tool].input_schema['properties'][parameter])
-        assert values(absent[tool].input_schema['properties'][parameter]) == [item for item in original if item not in excluded]
+        assert values(narrowed) == [item for item in values(original) if item not in excluded]
     text = json.dumps([tool.model_dump() for tool in absent.values()])
     assert not re.search(r'\b(classifier|classification|facets?|roles|focus|focus_strength|unscored)\b', text)
 
@@ -111,7 +114,7 @@ def test_only_the_classifier_contract_names_its_concepts(installed):
 
 @pytest.mark.parametrize('tool, arguments', [
     ('inspect', {'id': 'mem_12345678', 'include': ['context']}),
-    ('fetch_stats', {'include': ['citations', 'citations']}),
+    ('fetch_stats', {'query': {'reports': ['citations', 'citations']}}),
 ])
 def test_a_refusal_offers_only_what_this_contract_accepts(tool, arguments):
     async def refusal(installed):
@@ -184,16 +187,20 @@ def test_stale_arguments_are_rejected_and_valid_calls_stay_isolated(dispatch_app
                 assert error.value.data['unknown_arguments'] == ['focus']
                 assert 'focus' not in error.value.data['accepted_arguments']
             invalid = [
-                (tool, {'filters': {key: value}})
+                (tool, {'query': {'where': {key: value}}})
                 for tool in ('browse', 'fetch_stats')
                 for key, valid in (('label', 'trap'), ('strict', False), ('scored', True))
                 for value in (valid, None)
             ] + [
-                ('fetch_stats', {'group_by': ['label']}), ('fetch_stats', {'group_by': ['strict_label']}),
-                ('fetch_stats', {'include': ['classification']}), ('fetch_stats', {'include': ['labels']}),
+                ('fetch_stats', {'query': {'group': ['label']}}),
+                ('fetch_stats', {'query': {'group': ['strict_label']}}),
+                ('fetch_stats', {'query': {'reports': ['classification']}}),
+                ('fetch_stats', {'query': {'reports': ['labels']}}),
                 ('inspect', {'id': 'mem_12345678', 'include': ['scores']}),
-                ('browse', {'filters': {'created_by': {'label': 'trap'}}}),
-                ('browse', {'filters': {'links': {'strict': False}}}),
+                ('browse', {'query': {'where': {'created_by': {'label': 'trap'}}}}),
+                ('browse', {'query': {'where': {'links': {'strict': False}}}}),
+                # A list is not grouped, and a count is not ordered.
+                ('browse', {'query': {'group': ['tier']}}), ('fetch_stats', {'query': {'order': 'oldest_first'}}),
             ]
             for name, arguments in invalid:
                 result = await absent.call_tool(name, arguments)
@@ -204,10 +211,10 @@ def test_stale_arguments_are_rejected_and_valid_calls_stay_isolated(dispatch_app
             calls = [
                 (installed, 'recall', {'query': 'why', 'focus': 'trap'}),
                 (absent, 'recall', {'query': 'why', 'workspaces': None}),
-                (installed, 'browse', {'filters': {'label': 'constraint', 'strict': True, 'scored': True}}),
-                (absent, 'browse', {'filters': {'created_by': {'model': None}, 'contains': None}}),
-                (installed, 'fetch_stats', {'group_by': ['label'], 'include': ['labels', 'classification']}),
-                (absent, 'fetch_stats', {'filters': None, 'group_by': ['lifecycle'], 'include': ['citations']}),
+                (installed, 'browse', {'query': {'where': {'label': 'constraint', 'strict': True, 'scored': True}}}),
+                (absent, 'browse', {'query': {'where': {'created_by': {'model': None}, 'contains': None}}}),
+                (installed, 'fetch_stats', {'query': {'group': ['label'], 'reports': ['labels', 'classification']}}),
+                (absent, 'fetch_stats', {'query': {'where': None, 'group': ['lifecycle'], 'reports': ['citations']}}),
                 (installed, 'inspect', {'id': 'mem_12345678', 'include': ['scores']}),
                 (absent, 'inspect', {'id': 'mem_12345678', 'include': ['hashes']}),
             ]

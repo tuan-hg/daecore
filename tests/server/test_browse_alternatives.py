@@ -20,7 +20,7 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 ])
 def test_empty_browse_suggests_only_applicable_filter_changes(served, filters, expected, absent):
     tools, _base, _store = served
-    reply = rendered(tools['browse'](filters=filters, workspaces='all' if 'corp_' in filters.get('id_prefix', ['corp_']) else 'current'))
+    reply = rendered(tools['browse'](query={'where': filters}, workspaces='all' if 'corp_' in filters.get('id_prefix', ['corp_']) else 'current'))
     assert reply['outcome'] == 'empty', reply
     hint = reply['next']
     assert all(word in hint for word in expected), hint
@@ -39,9 +39,9 @@ def test_an_empty_page_with_a_cursor_continues_before_suggesting_changed_filters
     monkeypatch.setattr(exact, 'read_exact_page', partial(exact.read_exact_page,
                                                        limits=PageLimits(ordinary_confirmations=2, identifier_confirmations=2)))
     filters = {'id_prefix': ['mem_'], 'contains': 'as_of'}
-    page = rendered(tools['browse'](filters=filters))
+    page = rendered(tools['browse'](query={'where': filters}))
     assert not page.get('items') and page['cursor']
-    assert 'cursor' in page['next'] and 'same filters' in page['next'] and '"any"' not in page['next']
+    assert 'cursor' in page['next'] and 'same query' in page['next'] and '"any"' not in page['next']
     while page.get('cursor') and not page.get('items'):
-        page = rendered(tools['browse'](filters=filters, cursor=page['cursor']))
+        page = rendered(tools['browse'](query={'where': filters}, cursor=page['cursor']))
     assert [item['id'] for item in page['items']] == [shown(target.id)]

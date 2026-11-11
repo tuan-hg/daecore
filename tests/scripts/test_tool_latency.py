@@ -40,14 +40,14 @@ class _Session:
 
 def test_a_refused_page_is_counted_never_timed_and_ends_its_walk():
     session = _Session()
-    case = {'name': 'walk', 'tool': 'browse', 'arguments': {'filters': {}}, 'pages': 2}
+    case = {'name': 'walk', 'tool': 'browse', 'arguments': {'query': {}}, 'pages': 2}
 
     result = anyio.run(partial(_harness()._measure, session, case, repeat=3, warmup=1))
 
     first, second = result['latency_ms']
     assert first['samples'] == first['reached'] == 3 and second['samples'] == second['reached'] == 0
     assert result['failures'] == {'cursor_stale': 3} and result['first_page_ids'] == ['mem_1']
-    assert session.calls[:3] == [{'filters': {}}, {'filters': {}}, {'filters': {}, 'cursor': 'next'}]
+    assert session.calls[:3] == [{'query': {}}, {'query': {}}, {'query': {}, 'cursor': 'next'}]
 
 
 def test_compare_rejects_pages_missing_from_either_run(tmp_path, capsys):

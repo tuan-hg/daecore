@@ -130,6 +130,7 @@ _TOOL_CALL_AUDIT = {
     'records_read': INT,
     'arguments': LIST,
     'rejected_arguments': LIST,
+    'query_keys': LIST,
     'filter_keys': LIST,
     # Retired with recall's `as_of` (2026-10-21) and no longer written. Rows
     # from earlier runtimes still carry it; it stays readable until the

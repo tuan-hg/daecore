@@ -378,10 +378,10 @@ def test_model_spellings_meet_in_filters_and_groups_but_stay_as_declared(tools):
         packet = _packet(tools['remember'].fn(content=f'Settled decision number {index} for the queue.',
                                               model=model, ctx=_codex_ctx()))
         assert packet['ok'], packet
-    found = _packet(tools['browse'].fn(filters={'id_prefix': ['mem_'], 'created_by': {'model': 'CLAUDE-OPUS 5.5'}},
+    found = _packet(tools['browse'].fn(query={'where': {'id_prefix': ['mem_'], 'created_by': {'model': 'CLAUDE-OPUS 5.5'}}},
                                        workspaces='all'))
     assert sorted(item['created_by']['model'] for item in found['items']) == sorted(spellings)
-    stats = _packet(tools['fetch_stats'].fn(filters={'id_prefix': ['mem_']}, group_by=['creator_model'],
+    stats = _packet(tools['fetch_stats'].fn(query={'where': {'id_prefix': ['mem_']}, 'group': ['creator_model']},
                                             workspaces='all'))
     buckets = {bucket['key']['creator_model']: bucket['records'] for bucket in stats['groups']['buckets']}
     # One model in several spellings is one group, shown in its first-sorting

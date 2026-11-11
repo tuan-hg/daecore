@@ -196,7 +196,7 @@ def test_a_cursor_binds_the_dates_it_was_issued_for_as_well_as_their_spans(eveni
     assert through_skipped.recorded.spans == through_before.recorded.spans
     page = read_browse(through_before, order='oldest_first', limits=PageLimits(1), **dependencies)
     assert page['cursor']
-    with pytest.raises(PageError, match='different query'):
+    with pytest.raises(PageError, match='different where'):
         read_browse(through_skipped, order='oldest_first', cursor=page['cursor'], limits=PageLimits(1),
                     **dependencies)
 

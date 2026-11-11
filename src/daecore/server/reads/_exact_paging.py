@@ -171,7 +171,7 @@ class _PageRead:
         self.decoded = decode_cursor(cursor, kind='browse', frozen_time=True, undated=True)
         if self.decoded and self.decoded['request'] != self.binding:
             raise PageError('invalid_cursor',
-                            'the cursor belongs to a different query, filters, order or workspace; restart without it')
+                            'the cursor belongs to a different where, order or workspace; restart without it')
         self.after = Position(*self.decoded['after']) if self.decoded else None
         self.query = request.where.query
         self.confirming = request.where.needs_confirmation

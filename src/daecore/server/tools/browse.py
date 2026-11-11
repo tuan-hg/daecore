@@ -1,8 +1,9 @@
 """MCP tools for exact search, metadata browsing and statistics.
 
-``browse`` and ``fetch_stats`` share one filter compiler and the exact-search
-engine's confirmed population (``daecore.server.reads.exact``). Nothing is
-ranked: no relevance search, no return credit, no automatic context.
+``browse`` and ``fetch_stats`` take one ``query`` each, read by one request
+compiler, and share the exact-search engine's confirmed population
+(``daecore.server.reads.exact``). Nothing is ranked: no relevance search, no
+return credit, no automatic context.
 """
 from __future__ import annotations
 
@@ -29,14 +30,7 @@ from daecore.server.packets import (
 from daecore.server.rendering import reply_view
 from daecore.server.scoping import resolve_workspace_selection
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import (
-    BrowseSection,
-    Filters,
-    GroupDimension,
-    Order,
-    StatsSection,
-    Workspaces,
-)
+from daecore.server.tools._arguments import BrowseQuery, ReadWorkspaces, StatsQuery
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
 _RETRYABLE_CODES = frozenset({'retrieval_changed', 'snapshot_changed', 'cursor_stale', 'links_unavailable', 'names_unavailable', 'read_incomplete'})
@@ -135,99 +129,66 @@ def _lanes(filters, *, links: bool, support: bool = False, names: bool = False):
 @mcp_tool_guard('browse', breach_check=True)
 @read_budget()
 def browse(
-    filters: Annotated[Filters | None, Field(description=(
-        'Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. '
-        '`created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; '
-        '`contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event, or '
-        'for `annotated` one current note by its last writer and write time. '
-        '`source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / '
-        '`recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was '
-        'written, passages by document date (undated ones fall outside). `lifecycle` (`dormant`: outside the '
-        'active working set, not wrong or erased) and `tier`: current owned memory only. `origin_workspace`: a '
-        'workspace name, meaning memory '
-        "attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 "
-        'characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` '
-        'or `-` matches only that whole identifier; blank adds no word filter. `match`, with '
-        '`contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in '
-        'order). `links` (memory only): `kind` (default any) and `direction` (default out); for citations a '
-        'memory makes (cites, out) `status` as the index last judged it, including moved and pending; `absent: true` '
-        'lists memory without such a link. `named_file`: a file path or filename in the selected workspaces; '
-        'matches may be clear or possible. With it, `named_file_match` selects `clear` or `possible`.'
+    query: Annotated[BrowseQuery | None, Field(description=(
+        'What to list: conditions that must all hold, the order and what to show beside each item.'
     ))] = None,
-    workspaces: Workspaces = 'current',
-    order: Annotated[Order, Field(description=(
-        'By `recorded_at`; equal times go by id the same way, and undated passages come last either way.'
-    ))] = 'newest_first',
-    include: Annotated[list[BrowseSection] | None, Field(description=(
-        'Distinct names. `record_facts` adds, by item id in item order, each applicable citation count, '
-        'lifecycle and tier. `full_text` adds each item\'s whole body in place of its preview, so a page may '
-        'hold fewer items. `totals` counts every page exactly, or says why it could not.'
-    ))] = None,
+    workspaces: ReadWorkspaces = 'current',
     cursor: Annotated[str | None, Field(description=(
-        'The `cursor` the previous page returned, with the same filters, order and workspaces; `include` may '
-        'change. Omit to start.'
+        "The previous page's `cursor`, with the same `where`, `order` and workspaces; `include` may change. "
+        'Omit to start.'
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """List saved memory and document passages that exactly match filters,
-    20 per page in date order. Use for exhaustive lists, authorship or history.
-    Use recall for relevant answers, fetch_stats for counts, and inspect for
-    one item in full.
+    """List saved memory and document passages that exactly match a query, 20
+    per page in date order, with ids and memory_revision tokens; no relevance
+    ranking. Use when the answer is the records themselves: every record
+    holding given words, what a host or model recorded, how a decision
+    changed, which memories have a broken citation. Use fetch_stats when the
+    answer is a number or a split, recall for the best few answers, and
+    inspect for one item in full.
 
-    Arguments: filters defaults to none and accepts only the keys below.
-    workspaces defaults to current; use all or enabled workspace names to
-    select document and named-file evidence. Memory itself comes from every
-    workspace. order is newest_first (default) or oldest_first by recorded_at;
-    equal times sort by id and undated passages come last. include accepts
-    record_facts (citation count, lifecycle, tier), full_text (whole bodies;
-    fewer items per page), and totals (exact counts or why unavailable).
-    cursor continues a page with the same filters, order and workspaces;
-    include may change. Omit cursor to start.
+    query holds where, order and include; the schema names every key and its
+    allowed values. Without a query it lists current memory and the selected
+    workspaces' passages, newest first. workspaces selects whose documents
+    and named files count; memory comes from every workspace. Broaden it
+    only for a reason in the task; an empty result alone is not one.
 
-    Filters: id_prefix selects mem_, imp_, corp_; state is current (default),
-    retired or all. created_by accepts client and/or model; null matches unknown
-    attribution. contributed_by also takes action and from/to dates, all
-    matching one retained event, or one current note for annotated. Actions:
-    created, reaffirmed, readopted, reinforced, annotated, corrected, reverted,
-    cited. source_provider names an imported provider. origin_workspace names
-    memory attribution or corpus membership. lifecycle (active, dormant) and
-    tier (short, long) apply to current owned memory; dormant means outside
-    the working set, not wrong or erased.
+    What the schema cannot say:
+    - Every key in where must hold.
+    - state is current unless given; retired and all reach retired memory.
+      lifecycle and tier belong to current owned memory; dormant means
+      outside the working set, not wrong or erased.
+    - contains matches words in a record's own text, ignoring case, accents
+      and punctuation; a word with _ . / or - matches only as that whole
+      identifier. match is all unless given.
+    - In created_by and contributed_by, null matches unknown attribution; the
+      parts of contributed_by all match one retained event, or for annotated
+      one current note.
+    - recorded_from and recorded_to are inclusive local days, YYYY-MM-DD:
+      memory save time, imported text's write time or document date; undated
+      passages fall outside.
+    - links selects memory by its links: kind is any and direction out unless
+      given. status describes a citation the memory makes (cites, out) as
+      the index last judged it; absent true means no such link.
+    - named_file is a path or filename in the selected workspaces; a bare
+      name in a memory applies only to its own workspace. named_file_match
+      selects clear or possible matches.
+    - order is by recorded_at; undated passages come last either way.
+    - include: record_facts adds citation count, lifecycle and tier;
+      full_text gives whole bodies and fewer items per page; totals sizes
+      the listing exactly before paging it, or says why it cannot.
 
-    contains matches the body's words, ignoring case, accents and punctuation:
-    up to 2,000 characters and 32 distinct words. An identifier containing _,
-    ., / or - matches only as a whole. match is all (default), any or phrase;
-    blank contains adds no restriction. recorded_from/to are inclusive local
-    days: memory save time, imported text's write time or document date;
-    undated passages fall outside. links is memory-only: kind (cites,
-    points_to, mentions, replaces, any), direction (out by default, in or both),
-    status for outgoing cites (current, changed, gone, moved, pending,
-    unresolved), or absent:true to find records without that relationship.
+    Reading the reply: items carry id, memory_revision, a preview, and
+    recorded_at with its time_basis. A retired item shows state retired,
+    retired_at and replaced_by. Passages name source_path and section_path;
+    owned memories name created_by, imports source_provider. inspect or
+    full_text opens shortened text. A cursor means more may remain, even
+    after a short or empty page. No cursor ends the listing; its notices name
+    what it could not read, and nothing outside the selection was searched.
 
-    named_file is a path or filename in the selected workspaces, including code
-    files; a name is not a link. Bare names in memory apply only to its own
-    workspace; unscoped memory needs a path. Results include clear and possible
-    matches. With named_file, named_file_match selects clear or possible.
-
-    Replies: items carry id, memory_revision for edits, content, recorded_at
-    and time_basis. Passages name source_path and section_path; owned memories
-    name created_by, imports source_provider. Retired items show state:retired,
-    retired_at and replaced_by. correction shows recorded decisions separately
-    from the current replacement; support offers citation repair handles;
-    annotations holds notes. inspect or full_text opens shortened text;
-    oversized bodies show original_chars.
-    File matches show named_file and named_file_match; use the memory's context
-    to judge possible matches. names_as_of is the oldest finished scan used;
-    a notice counts unchecked memories, whose missing matches remain unknown.
-
-    A `cursor` means more may remain, even after a short or empty page.
-    No cursor ends the scan; its notices name what it could not read, and
-    nothing outside the selection was searched. Request totals before a long
-    listing. Refusals name invalid arguments/filters/sections to fix.
-    ambiguous_name needs a longer path or one workspace. names_unavailable needs
-    a finished background scan, usually a few minutes after startup. Restart
-    without a stale or mismatched cursor. Unavailable data is disclosed; an empty
-    page with notices is not proof of absence.
+    Refusals name the key, value or rule to fix. Restart a stale or mismatched
+    cursor without it. names_unavailable needs a finished background scan;
+    ambiguous_name needs a longer path or one workspace.
     """
     from daecore.memory.filtering import FilterError
     from daecore.server.reads.browse import browse_projection
@@ -245,8 +206,7 @@ def browse(
 
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
-        request = compile_request('browse', {'where': filters, 'order': order, 'include': include},
-                                  resolve_workspace=resolve_workspace, calendar=calendar)
+        request = compile_request('browse', query, resolve_workspace=resolve_workspace, calendar=calendar)
         store, searcher = _lanes(request.where, links=request.where.links is not None, support=True)
         page = read_exact_page(
             request, searcher=searcher, memory_database=store.database if store else None,
@@ -271,89 +231,57 @@ def browse(
 @mcp_tool_guard('fetch_stats', breach_check=True)
 @read_budget()
 def fetch_stats(
-    filters: Annotated[Filters | None, Field(description=(
-        "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired "
-        'revisions count only under `retired` or `all`.'
+    query: Annotated[StatsQuery | None, Field(description=(
+        'What to count: conditions that must all hold, up to two groupings and reports.'
     ))] = None,
-    workspaces: Workspaces = 'current',
-    cursor: Annotated[str | None, Field(description='Continue the previous group page with every other argument unchanged.')] = None,
-    group_by: Annotated[list[GroupDimension] | None, Field(description=(
-        'At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, '
-        'contributor_action, source_provider, lifecycle, '
-        'tier, origin_workspace, named_file. File buckets separate clear and possible memory matches. '
-        'Contributor dimensions keep same-event or same-note correlation and can '
-        'overlap, so their buckets need not sum to the total. Unknown attribution is an explicit null bucket; '
-        'a value a record kind cannot carry is `inapplicable`.'
-    ))] = None,
-    include: Annotated[list[StatsSection] | None, Field(description=(
-        'Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic '
-        'host-agent fallback is unknown unless a retained event names the client); citations (owned '
-        'bodies of the population with at least one citation); links (body citations '
-        'by indexed status, including pending and probable moves, and written links in owned bodies, active '
-        'notes and selected source files by what they resolve to for this reader); snapshot (the memory and '
-        'index revisions read). Each report\'s `population` field is its denominator; `more` names omitted reports. '
-        'Duplicates are invalid_request.'
+    workspaces: ReadWorkspaces = 'current',
+    cursor: Annotated[str | None, Field(description=(
+        "The previous group page's `cursor`, with the same query and workspaces. Omit to start."
     ))] = None,
     ctx: Context | None = None,
 ) -> StatsPacket:
-    """Count matching memory and document passages exactly, optionally grouped
-    by up to two dimensions. Use for how many, who recorded it, or how records
-    split; use browse with the same filters to list them. For relevant answers
-    use recall instead.
+    """Count saved memory and document passages exactly, optionally grouped by
+    up to two dimensions; it returns numbers, never the records. Use when the
+    answer is a number or a split: how many match, how they divide by author,
+    kind, state or workspace, how many citations are broken. Use browse with
+    the same where to list what a count counted, and recall for relevant
+    answers.
 
-    Arguments: filters defaults to none and takes the same closed keys as
-    browse. state defaults to current; retired revisions require retired or
-    all. workspaces defaults to current, or use all/enabled workspace names
-    for document and named-file evidence; memory comes from every workspace.
-    group_by defaults to none and accepts up to two distinct dimensions:
-    id_prefix, creator_client, creator_model, contributor_client,
-    contributor_model, contributor_action, source_provider, lifecycle, tier,
-    origin_workspace, named_file. include defaults to none; choose attribution,
-    citations, links or snapshot. cursor continues a group page with every
-    other argument unchanged; omit it to start.
+    query holds where, group and reports; the schema names every key and its
+    allowed values. where means what it means in browse: every key must hold,
+    and state is current unless given, so retired memory counts only under
+    retired or all. Without a query it counts current memory and the selected
+    workspaces' passages. workspaces selects whose documents and named files
+    count; memory comes from every workspace. Broaden it only for a reason in
+    the task; an empty result alone is not one.
 
-    Filters include id_prefix (mem_, imp_, corp_), created_by and contributed_by
-    (client/model, null for unknown; contributions also take action and from/to
-    dates), source_provider, origin_workspace, lifecycle (active/dormant),
-    tier (short/long), contains, match, recorded_from/to, links, named_file and
-    named_file_match. contains matches body words case/accent/punctuation
-    insensitively; identifiers containing _, ., / or - match only whole.
-    match is all (default), any or phrase. Date bounds are inclusive local days
-    by memory save time, imported text's write time or document date; undated
-    passages fall outside. links selects memory by kind, direction, outgoing
-    citation status or absence. named_file is a path or filename; with it,
-    named_file_match selects clear or possible matches.
+    What the schema cannot say:
+    - A record counts once per bucket. Buckets of named_file,
+      origin_workspace and contributor dimensions overlap, so they may sum
+      above the total.
+    - Contributor dimensions refer to one retained event or note. named_file
+      buckets count memory only and keep clear and possible matches apart.
+    - Unknown attribution is a null bucket, and inapplicable means that kind
+      of record cannot carry the fact. Model names ignore case and
+      separators; the most frequent spelling is shown.
+    - To list a bucket, call browse with the same where plus the bucket's
+      value: a creator or contributor bucket goes in created_by or
+      contributed_by, a named_file bucket in named_file with its
+      named_file_match. An inapplicable bucket has no where value.
+    - reports: links counts citations by status and written links by what
+      they resolve to; citations counts the selected owned memories citing
+      at least one source; attribution separates known, unknown and
+      inapplicable creators; snapshot names the revisions read. Each report
+      states its population.
 
-    Reading the reply: totals counts records by id prefix. Each group bucket
-    counts records once; overlapping dimensions may sum above the total.
-    Contributor dimensions refer to the same event or note. Unknown attribution
-    is null; inapplicable means the record kind cannot carry that fact. Model
-    names ignore case/separators; the most frequent spelling is shown.
-    Named-file buckets count memory only and separate clear from possible
-    matches. Use a bucket's path with named_file_match in browse to list either
-    set. A possible match needs investigation, not a guessed destination.
-    Files with no matching memory form no bucket. names_as_of gives the oldest
-    finished scan used; a notice counts unchecked memories rather than calling
-    their names absent.
+    Reading the reply: totals counts records by kind. Group pages hold at
+    most 100 buckets, largest first, and a cursor reaches the rest. complete
+    false means the count could not finish, and no partial total is given. A
+    notice names a report left out for size.
 
-    Reports state their population. attribution separates known, unknown and
-    inapplicable creators; a generic host-agent fallback is unknown without an
-    explicit retained author. citations counts the selected owned bodies with a
-    citation. links counts citation conditions and written references, including
-    outside references; pending means no cached judgment yet. snapshot names
-    the memory/index revisions read. more names available optional reports.
-
-    Counts are exact for the reported population and snapshot. complete:false
-    means the aggregate could not finish and returns no partial total. A large
-    report may be omitted with a notice. Group pages hold at most 100 buckets,
-    largest first, and a cursor reaches every remaining bucket. A change between
-    pages makes that cursor stale. No cursor means the group listing is complete.
-
-    Refusals name invalid arguments, filters or groups to fix. ambiguous_name
-    needs a longer file path or one workspace; names_unavailable needs a finished
-    background scan. Restart stale/mismatched cursors without the cursor.
-    Changing data retries within the original deadline; if snapshot_changed or
-    retrieval_changed remains, retry. Other notices state unavailable evidence.
+    Refusals name the key, value or rule to fix. Restart a stale or mismatched
+    cursor without it. If snapshot_changed or retrieval_changed remains after
+    the built-in retry, retry.
     """
     from daecore.memory.filtering import FilterError
     from daecore.server.reads.exact import compile_request
@@ -369,8 +297,8 @@ def fetch_stats(
 
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
-        request = compile_request('fetch_stats', {'where': filters, 'group': group_by, 'reports': include},
-                                  resolve_workspace=resolve_workspace, calendar=process_calendar())
+        request = compile_request('fetch_stats', query, resolve_workspace=resolve_workspace,
+                                  calendar=process_calendar())
         selected = request.where
         store, searcher = _lanes(selected, links=selected.links is not None or 'links' in request.reports,
                                  names=selected.named_file is not None or 'named_file' in request.group)

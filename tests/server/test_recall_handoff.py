@@ -10,7 +10,7 @@ from daecore.server.recall_handoff import recall_next
 from daecore.storage.index.text_match import QueryLimits, TextMatcher, compile_query
 
 _LINE = re.compile(r"(?:Nothing matched by relevance|No result reached the relevance threshold|Relevance is "
-                   r"unconfirmed)\. browse\(filters=(\{.*?\})(?:, workspaces=(.+))?\) lists records whose "
+                   r"unconfirmed)\. browse\(query=(\{.*?\})(?:, workspaces=(.+))?\) lists records whose "
                    r"text contains all these words\. Browse cannot apply the question's meaning as a filter; "
                    r"an empty result is not proof\.")
 
@@ -19,18 +19,18 @@ def _browse_arguments(line: str) -> dict:
     """The arguments the `next` line hands to browse, read back as an agent would."""
     match = _LINE.fullmatch(line)
     assert match, line
-    return {'filters': json.loads(match[1]), **({'workspaces': json.loads(match[2])} if match[2] else {})}
+    return {'query': json.loads(match[1]), **({'workspaces': json.loads(match[2])} if match[2] else {})}
 
 
 def _contains(query: str) -> str:
-    return _browse_arguments(recall_next(query, workspaces='current', id_prefix=None))['filters']['contains']
+    return _browse_arguments(recall_next(query, workspaces='current', id_prefix=None))['query']['where']['contains']
 
 
 def test_identifiers_and_distinctive_spellings_lead_the_search():
     line = recall_next('Why does as_of skip retired revisions in MemoryStore?', workspaces='current',
                        id_prefix=None)
 
-    assert _browse_arguments(line) == {'filters': {'contains': 'as_of MemoryStore', 'match': 'all'}}
+    assert _browse_arguments(line) == {'query': {'where': {'contains': 'as_of MemoryStore', 'match': 'all'}}}
     # Capitals past the first letter and digits mark a name even without an identifier.
     assert _contains('When did the LongMemEval decision change?') == 'LongMemEval'
     assert _contains('Why did BM25 lose to the dense lane?') == 'BM25'
@@ -52,7 +52,7 @@ def test_the_search_keeps_the_request_date_bounds():
     line = recall_next('retry budget', workspaces='current', id_prefix=None,
                        recorded_from='2026-09-01', recorded_to='2026-09-30')
 
-    assert _browse_arguments(line)['filters'] == {'contains': 'retry budget', 'match': 'all',
+    assert _browse_arguments(line)['query']['where'] == {'contains': 'retry budget', 'match': 'all',
                                                   'recorded_from': '2026-09-01', 'recorded_to': '2026-09-30'}
 
 
@@ -94,7 +94,7 @@ def test_the_search_keeps_the_request_scope(workspaces, id_prefix, expected):
     arguments = _browse_arguments(recall_next('retry budget', workspaces=workspaces, id_prefix=id_prefix))
 
     assert arguments.get('workspaces') == expected.get('workspaces')
-    assert arguments['filters'].get('id_prefix') == expected.get('id_prefix')
+    assert arguments['query']['where'].get('id_prefix') == expected.get('id_prefix')
 
 
 def test_the_terms_form_one_valid_search_within_the_contains_bound():

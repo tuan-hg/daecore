@@ -227,10 +227,10 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
     if raw is None:
         return Filters()
     if not isinstance(raw, dict):
-        raise FilterError('invalid_filter', 'filters must be an object')
+        raise FilterError('invalid_filter', 'the selection must be an object')
     unknown = set(raw) - {row.name for row in FIELDS}
     if unknown:
-        raise FilterError('invalid_filter', 'filters carry unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
+        raise FilterError('invalid_filter', 'unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
     values: dict[str, Any] = {}
     public: dict[str, Any] = {}
     # The two day fields bound one span, first day then last; both are read where the first stands.

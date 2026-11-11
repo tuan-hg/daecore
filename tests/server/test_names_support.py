@@ -199,7 +199,7 @@ def test_memory_flag_does_not_depend_on_resolving_a_document_workspace(served, t
     record = remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
     ctx, _ = request_context(meta={'cwd': str(tmp_path)})
-    for tool, arguments in [('browse', {'filters': {'id_prefix': ['mem_']}}),
+    for tool, arguments in [('browse', {'query': {'where': {'id_prefix': ['mem_']}}}),
                             ('recent_context', {})]:
         page = rendered(tools[tool](**arguments, ctx=ctx))
         item = next(item for item in page['items'] if item['id'] == shown(record.id))

@@ -20,20 +20,22 @@ choice depends on what the task needs:
 | Evidence connected to one item by citations or written links | `explore_link` |
 | Recent document and memory changes when resuming work | `recent_context` |
 
-`browse` is the first choice for exact selection and chronology. Its
-`filters.contains` searches each record's own text; `filters.match` selects
-`all`, `any` or `phrase` matching. For example, to trace a topic's saved versions,
-use these arguments:
+`browse` is the first choice for exact selection and chronology. Its `query`
+says what to list: `where.contains` searches each record's own text, and
+`where.match` selects `all`, `any` or `phrase` matching. For example, to trace a
+topic's saved versions, use these arguments:
 
 ```json
 {
-  "filters": {
-    "contains": "preview build",
-    "match": "all",
-    "id_prefix": ["mem_"],
-    "state": "all"
-  },
-  "order": "oldest_first"
+  "query": {
+    "where": {
+      "contains": "preview build",
+      "match": "all",
+      "id_prefix": ["mem_"],
+      "state": "all"
+    },
+    "order": "oldest_first"
+  }
 }
 ```
 
@@ -41,14 +43,16 @@ The default order is `newest_first` and the default memory state is `current`.
 Retired revisions show `retired_at` and, when present, `replaced_by`. Continue with
 the returned `cursor` and unchanged options, even after a short or empty page.
 If a cursor is stale, restart without it. An empty listing's `next` suggests
-applicable filter changes; it is not evidence that no relevant information exists.
+applicable changes to the query; it is not evidence that no relevant information
+exists.
 
-Use `fetch_stats` for counting and grouping. If a listing also needs its total
-size, request `include: ["totals"]` on `browse`. Both count the same filtered
-population; `complete: false` means the count did not finish, not an estimate.
+Use `fetch_stats` for counting and grouping; its `query` takes the same `where`.
+If a listing also needs its total size, add `"include": ["totals"]` to the
+`browse` query. Both count the same selected population; `complete: false` means
+the count did not finish, not an estimate.
 
-`query` belongs to semantic `recall`; literal text belongs in `filters.contains`
-on `browse` and `fetch_stats`. Recall's `next` can suggest a listing that keeps
+A question in words belongs to semantic `recall`; literal text belongs in
+`where.contains` on `browse` and `fetch_stats`. Recall's `next` can suggest a listing that keeps
 the date bounds, record kinds and workspace selection. That listing requires
 the chosen words, not the meaning of the question. An empty result is not proof
 of absence. Broaden workspace selection only for a reason in the task.
@@ -56,7 +60,7 @@ of absence. Broaden workspace selection only for a reason in the task.
 ### Dates and record kinds
 
 Use `id_prefix` to select `mem_` owned memory, `imp_` imported memory or `corp_`
-source passages. Browse and statistics take it inside `filters`; recall takes
+source passages. Browse and statistics take it inside `where`; recall takes
 it at the top level. The same placement applies to `recorded_from` and
 `recorded_to`, which are inclusive calendar days in the machine's local time,
 from 1601-01-03 through 9999-12-28. Times show in local time to the second,

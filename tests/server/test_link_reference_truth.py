@@ -51,7 +51,7 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
     assert after['skipped'] == {'outside': 2, 'unresolved': 1}
     assert not any(item['code'] == 'names_unchecked' for item in after.get('notices', []))
     assert [item['id'] for item in after['items']] == [item['id'] for item in before['items']]
-    counted = _read(served, 'fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'])
+    counted = _read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']})
     assert counted['links']['written'] == {'resolved': 1, 'outside': 2, 'not available here': 1, 'ambiguous': 0}
     listed = _read(served, 'inspect', id=source, links=True)
     assert sum(row.get('outside', False) for row in listed['inspection']['links']['items']) == 2
@@ -68,8 +68,8 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
 
 def test_inline_paths_to_outside_and_missing_files_stay_out_of_link_filters(served):
     source = _remember(served, 'The implementation lives in `src/worker.py`.')
-    absent = _read(served, 'browse', filters={'links': {'kind': 'points_to', 'absent': True}})
-    present = _read(served, 'browse', filters={'links': {'kind': 'points_to'}})
+    absent = _read(served, 'browse', query={'where': {'links': {'kind': 'points_to', 'absent': True}}})
+    present = _read(served, 'browse', query={'where': {'links': {'kind': 'points_to'}}})
     walked = _read(served, 'explore_link', root=source, direction='out')
     assert len(absent['items']) == 1
     assert present.get('items', []) == []

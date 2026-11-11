@@ -74,11 +74,11 @@ def test_remember_distinguishes_applicability_dates_from_its_write_time():
     assert 'only when the decision predates' not in description
 
 
-def test_fetch_stats_states_the_filter_defaults_an_agent_needs_without_browse():
-    """An agent can load fetch_stats alone, so its filters must say what an omitted state counts."""
+def test_fetch_stats_states_the_state_default_an_agent_needs_without_browse():
+    """An agent can load fetch_stats alone, so its description must say what an omitted state counts."""
     tool = next(tool for tool in _served_tools() if tool.name == 'fetch_stats')
-    description = tool.input_schema['properties']['filters']['description']
-    assert '`state` defaults to `current`' in description and '`all`' in description
+    description = ' '.join(tool.description.split())
+    assert 'state is current unless given' in description and 'only under retired or all' in description
 
 
 def test_every_workspaces_argument_offers_the_same_choices():
@@ -116,7 +116,7 @@ def test_a_null_workspace_choice_arrives_as_the_requests_own_workspace():
 MEANINGFUL_NULLS = {
     *((tool, 'model') for tool in ('annotate_memory', 'correct_memory', 'remember', 'revert_correction',
                                     'update_citations')),
-    *((tool, f'filters.{holder}.{field}') for tool in ('browse', 'fetch_stats')
+    *((tool, f'query.where.{holder}.{field}') for tool in ('browse', 'fetch_stats')
       for holder in ('created_by', 'contributed_by') for field in ('client', 'model')),
 }
 

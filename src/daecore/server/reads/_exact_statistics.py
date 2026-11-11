@@ -492,7 +492,7 @@ def _confirmed_corpus(searcher, selection, filters, *, deadline, clock, contract
 def _stats_result(snapshot, filters, selection, count, *, group_by, include, deadline, clock):
     result: dict[str, Any] = {
         'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
-                       'workspaces': list(selection.workspace_ids), 'filters': plain_filter(filters.public)},
+                       'workspaces': list(selection.workspace_ids), 'where': plain_filter(filters.public)},
         'unit': 'records',
         'snapshot': {'memory_store_revision': snapshot.memory_store_revision, 'index_revision': snapshot.index_revision},
         'complete': count.complete,
@@ -533,7 +533,7 @@ def fetch_stats(request: Request, *, sources: Sources,
     offset = 0
     if decoded is not None:
         if not group_by or decoded['request'] != binding:
-            raise PageError('invalid_cursor', 'the cursor belongs to different filters, reports or grouping')
+            raise PageError('invalid_cursor', 'the cursor belongs to a different query or workspace; restart without it')
         position = decoded['after']
         if position[1] != 'groups' or not position[0].isascii() or not position[0].isdecimal():
             raise PageError('invalid_cursor', 'invalid group continuation')
@@ -584,7 +584,7 @@ def fetch_stats(request: Request, *, sources: Sources,
     except ReadBudgetExceeded:
         return {
             'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
-                           'workspaces': list(selection.workspace_ids), 'filters': plain_filter(filters.public)},
+                           'workspaces': list(selection.workspace_ids), 'where': plain_filter(filters.public)},
             'unit': 'records', 'snapshot': {'memory_store_revision': None, 'index_revision': None},
             'complete': False, 'reason': 'the aggregate exceeded its time budget', 'degradations': [],
         }

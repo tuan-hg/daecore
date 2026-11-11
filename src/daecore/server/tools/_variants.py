@@ -22,14 +22,15 @@ from daecore.server import reply_contracts
 from daecore.server.tools import _arguments as arguments
 
 # Core type -> the classifier's wider one. There is no second copy of the
-# ordinary keys and values: each wider type is the vocabulary's rows with the
+# ordinary keys and values: each wider query is the vocabulary's rows with the
 # classifier's rows in their place.
+_WHERE = vocabulary.placed(vocabulary.WHERE, classifier.READ_FIELDS, after=classifier.LABEL_FILTERS_FOLLOW)
+_GROUP = vocabulary.placed(vocabulary.GROUP, classifier.GROUP_DIMENSIONS, after=classifier.GROUP_DIMENSIONS_FOLLOW)
 _WIDER = {
-    arguments.Filters: arguments.conditions_type('Filters', vocabulary.placed(
-        vocabulary.WHERE, classifier.READ_FIELDS, after=classifier.LABEL_FILTERS_FOLLOW)),
-    arguments.GroupDimension: Literal[vocabulary.placed(
-        vocabulary.GROUP, classifier.GROUP_DIMENSIONS, after=classifier.GROUP_DIMENSIONS_FOLLOW)],
-    arguments.StatsSection: reply_contracts.StatsSection,
+    arguments.BrowseQuery: arguments.query_type(
+        'browse', where=_WHERE, group=_GROUP, parts=reply_contracts.include_sections('browse')),
+    arguments.StatsQuery: arguments.query_type(
+        'fetch_stats', where=_WHERE, group=_GROUP, parts=reply_contracts.include_sections('fetch_stats')),
     arguments.InspectSection: reply_contracts.InspectSection,
 }
 

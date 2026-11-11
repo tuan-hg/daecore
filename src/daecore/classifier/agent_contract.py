@@ -47,32 +47,6 @@ ARGUMENTS = {'recall': frozenset({'focus'})}
 
 # Per argument: (exact core clause, installed clause).
 ARGUMENT_TEXT = {
-    ('browse', 'filters'): ((
-        '(undated ones fall outside). ',
-        "(undated ones fall outside). `label`, with `strict` (default true: the current classifier's contract "
-        'cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the '
-        'current classifier scored the record; with a `label`, false needs `strict: false`. '),),
-    ('browse', 'include'): ((
-        'each applicable citation count, lifecycle and tier.',
-        'each applicable classification state, citation count, lifecycle and tier; a complete classification '
-        'is a stored stamp, not a claim about truth or currency.'),),
-    ('fetch_stats', 'filters'): ((
-        'count only under `retired` or `all`.',
-        'count only under `retired` or `all`. Its `strict` decides which records a `label` filter selects; '
-        'the report counts both cuts either way.'),),
-    ('fetch_stats', 'group_by'): (
-        ('source_provider, lifecycle, ', 'source_provider, label (stored labels), strict_label (contract cut), lifecycle, '),
-        ('Unknown attribution is', 'Unknown attribution, or the strict label of a record the current classifier '
-                                   'never scored, is'),
-    ),
-    ('fetch_stats', 'include'): (
-        ('names the client); citations',
-         'names the client); classification (labeled and unlabeled counts under the current classifier contract); '
-         'citations'),
-        ('at least one citation); links',
-         'at least one citation); labels (loose stored labels, strict current-classifier contract labels and '
-         'unscored records; one record can carry several); links'),
-    ),
     ('inspect', 'include'): (
         ('lifecycle-credit flags); lineage',
          'lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage'),
@@ -82,23 +56,28 @@ ARGUMENT_TEXT = {
 # Per tool description: (exact core clause, installed clause).
 TOOL_TEXT = {
     'browse': (
-        ('Filters: id_prefix', 'Filters: label selects a facet; strict (default true) uses the current\n'
-                              "classifier's cut; false uses stored labels. scored selects whether this\n"
-                              'classifier scored the record; scored:false with label requires strict:false.\n'
-                              'id_prefix'),
-        ('and time_basis. Passages', 'and time_basis. Labels are strongest first: observation when none clears\n'
-                                    'the cut, null when unscored. Passages'),
-        ('record_facts (citation count, lifecycle, tier)', 'record_facts (classification, citation count, lifecycle, tier)'),
+        ('- In created_by', "- label selects a facet; strict (default true) uses the current classifier's\n"
+                            '  cut, false the stored labels. scored selects whether this classifier\n'
+                            '  scored the record; scored false with a label needs strict false.\n'
+                            '- In created_by'),
+        ('with its time_basis. A retired', 'with its time_basis. labels are strongest first: observation when none\n'
+                                          'clears the cut, null when unscored. A retired'),
+        ('record_facts adds citation count', 'record_facts adds classification, citation count'),
     ),
     'fetch_stats': (
-        ('source_provider, lifecycle, tier,\norigin_workspace, named_file.',
-         'source_provider, label, strict_label, lifecycle, tier,\norigin_workspace, named_file.'),
-        ('choose attribution,\ncitations, links or snapshot.', 'choose attribution,\nclassification, citations, labels, links or snapshot.'),
-        ('Filters include id_prefix', "Filters also accept label, strict (default true: the current classifier's\n"
-                                     'cut; false: stored labels), and scored; scored:false with label needs\n'
-                                     'strict:false. Filters include id_prefix'),
-        ('Reports state their population.', 'Reports state their population. classification counts labeled/unlabeled;\n'
-                                           'labels counts loose and strict labels plus unscored records.'),
+        ('- A record counts once per bucket.',
+         "- label selects a facet; strict (default true) uses the current classifier's\n"
+         '  cut, false the stored labels. label groups by stored labels and\n'
+         '  strict_label by that cut; a record with several labels counts in each.\n'
+         '  To list a label bucket, browse with that label and strict false; a\n'
+         '  strict_label bucket lists with the label alone.\n'
+         '- A record counts once per bucket.'),
+        ('Unknown attribution is a null bucket', 'Unknown attribution, or the strict_label of a record the classifier\n'
+                                                 '  never scored, is a null bucket'),
+        ('snapshot names the revisions read.',
+         'classification counts labeled and unlabeled records; labels counts loose\n'
+         '  and strict labels and unscored records, and one record can carry\n'
+         '  several; snapshot names the revisions read.'),
     ),
     'inspect': (
         ('events, delivered_queries, lineage', 'events, delivered_queries, scores, lineage'),

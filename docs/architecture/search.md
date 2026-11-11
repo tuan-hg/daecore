@@ -247,9 +247,9 @@ does not prove that no relevant evidence exists.
 ## Use exact reads for exact questions
 
 If you already know a phrase, identifier or date range, use `browse` first.
-It matches text and metadata without relevance ranking; `query` is reserved for
-semantic recall. Literal words go in `filters.contains`, with `filters.match`
-choosing `all`, `any` or `phrase`. An omitted, null or blank `contains` adds no
+It matches text and metadata without relevance ranking; a question in words is
+for semantic recall. Literal words go in the query's `where.contains`, with
+`where.match` choosing `all`, `any` or `phrase`. An omitted, null or blank `contains` adds no
 word filter. Ordinary words ignore case and accents; terms containing `_`, `.`,
 `/` or `-` use whole-identifier matching. Internal capitals alone do not make an
 identifier. That difference matters when looking for a particular configuration
@@ -258,7 +258,7 @@ topic. The [browse reference](../reference/mcp-tools.md#browse) specifies the
 matching options.
 
 Exact results are paged with `order: "newest_first"` by default. To follow how a
-topic changed, use `order: "oldest_first"` and `filters.state: "all"`: retired
+topic changed, use `order: "oldest_first"` and `where.state: "all"`: retired
 revisions show `retired_at` and, when present, `replaced_by`.
 
 `recorded_at` has a `time_basis`: owned memory uses when it was saved, imported
@@ -267,7 +267,7 @@ own or its document's date. A passage without such a date shows `first_indexed`,
 sorts last in both directions and falls outside date bounds. A date known only
 to the day carries `time_precision: "day"` and sorts at its local midnight.
 Recall, browse and statistics use the same inclusive local-day bounds,
-`recorded_from` and `recorded_to`; those bounds belong inside `filters` for the
+`recorded_from` and `recorded_to`; those bounds belong inside `where` for the
 exact tools. Dates mentioned in a
 memory's prose do not change its recorded date, and replacement wording counts by
 the day it was saved. An end date therefore also leaves out replacements and

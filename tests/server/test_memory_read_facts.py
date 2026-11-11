@@ -25,7 +25,7 @@ def _views(tools, identity):
     yield 'inspect', rendered(tools['inspect'](id=identity, ctx=ctx))
     for name, args in (
         ('recall', {'query': 'installer', 'workspaces': 'all', 'id_prefix': ['mem_']}),
-        ('browse', {'filters': {'id_prefix': ['mem_']}, 'workspaces': 'all'}),
+        ('browse', {'query': {'where': {'id_prefix': ['mem_']}}, 'workspaces': 'all'}),
         ('recent_context', {}),
         ('explore_link', {'root': identity, 'workspaces': 'all'}),
     ):

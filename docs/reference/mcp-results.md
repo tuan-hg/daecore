@@ -48,7 +48,7 @@ warning does not certify evidence as current when some citation checks failed.
 Source passages are indexed snapshots, not live file reads.
 
 `fetch_stats` keeps exact totals while paging its groups. Follow `cursor` with
-the same filters, grouping, workspace selection and requested reports; a data
+the same query and workspace selection; a data
 change between pages retires the cursor. A page holds at most 100 groups and
 as many as fit the reply. An unfinished count reports `complete: false` and
 its reason instead of partial totals. If an optional report cannot fit, a
@@ -88,7 +88,9 @@ sections keep priority. Automatic additions do not change ranking, selected IDs,
 saved text or edit tokens.
 
 `more` lists available sections that were omitted; it is not a set of object-key
-counts. Follow it with the tool's `include` parameter. `include: []` makes no
+counts. Follow it where the tool takes optional parts: `include` on `inspect`,
+`include` inside the `browse` query and `reports` inside the `fetch_stats` query.
+`include: []` makes no
 explicit expansion request, but still permits useful automatic detail. Diagnostic
 hashes, raw scores and delivery logs require their `include` sections even in a
 small reply. Inspecting any retained memory directly returns its own full body,

@@ -564,7 +564,7 @@ def test_imported_citation_keeps_its_retired_target_and_marks_support_gone(serve
     assert flags[citer.id]['status'] == 'gone'
     assert hints == {citer.id: {'cites': 'out'}}
     if surface == 'stats':
-        result = tools['fetch_stats'](filters={'id_prefix': ['mem_']}, include=['links'], workspaces='all')
+        result = tools['fetch_stats'](query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']}, workspaces='all')
         counted = rendered(result)
         assert not result.is_error, counted
         assert counted['links']['citations']['gone'] == 1, counted['links']['citations']

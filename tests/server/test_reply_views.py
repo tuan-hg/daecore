@@ -465,7 +465,7 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
               'citations': {'cited': 0, 'population': 0, 'unit': 'current'},
               'labels': {'strict': {}, 'unscored': 0, 'unit': 'labels'},
               'links': {'counts': {}, 'note': 'explanation'}, 'snapshot': {'index_revision': None},
-              'population': {'id_prefix': ['mem_', 'imp_'], 'filters': {'created_by': {'client': 'Codex'}}}}
+              'population': {'id_prefix': ['mem_', 'imp_'], 'where': {'created_by': {'client': 'Codex'}}}}
     packet = stats_packet(source, duration_ms=1)
     before = copy.deepcopy(packet)
     hidden = stats_view(packet, include=frozenset(), workspace_names={})
@@ -497,7 +497,7 @@ def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
          'workspace_id': None},
     ]
     packet = browse_packet({'items': rows, 'cursor': None, 'order': 'newest_first',
-                            'population': {'id_prefix': ['mem_', 'imp_', 'corp_'], 'filters': {}}}, duration_ms=1)
+                            'population': {'id_prefix': ['mem_', 'imp_', 'corp_'], 'where': {}}}, duration_ms=1)
     before = copy.deepcopy(packet)
     hidden = browse_view(packet, include=frozenset(), classifier_installed=True)
     full = browse_view(packet, include=frozenset({'record_facts'}), classifier_installed=True)

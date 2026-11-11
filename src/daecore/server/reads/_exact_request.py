@@ -42,18 +42,18 @@ def compile_request(tool: str, raw: Any, *, resolve_workspace, calendar: Calenda
     keys = vocabulary.REQUEST[tool]
     raw = {} if raw is None else raw
     if not isinstance(raw, dict):
-        raise PageError('invalid_request', 'the request must be an object')
+        raise PageError('invalid_request', 'query must be an object')
     unknown = set(raw) - set(keys)
     if unknown:
-        raise PageError('invalid_request',
-                        f'{tool} takes no request key(s): ' + ', '.join(sorted(map(str, unknown))))
+        raise PageError('invalid_request', f'{tool} query takes {", ".join(keys)}; not '
+                        + ', '.join(sorted(map(str, unknown))))
     given = {key: raw[key] for key in keys if raw.get(key) is not None}
     compiled: dict[str, Any] = {}
     # The optional parts of the answer: sections of a list, reports of a count.
     for key in ('include', 'reports'):
         if key in keys:
             try:
-                compiled[key] = validate_include(tool, given.get(key))
+                compiled[key] = validate_include(tool, given.get(key), key=key)
             except IncludeError as exc:
                 raise PageError('invalid_request', str(exc)) from exc
     compiled['where'] = compile_filters(given.get('where'), resolve_workspace=resolve_workspace, calendar=calendar)
@@ -69,7 +69,7 @@ def compile_request(tool: str, raw: Any, *, resolve_workspace, calendar: Calenda
 def _group(raw: Any) -> tuple[str, ...]:
     if (not isinstance(raw, list) or not raw or any(dimension not in GROUP_DIMENSIONS for dimension in raw)
             or len(set(raw)) != len(raw)):
-        raise PageError('invalid_group', 'group_by must name distinct dimensions from ' + ', '.join(GROUP_DIMENSIONS))
+        raise PageError('invalid_group', 'group must name distinct dimensions from ' + ', '.join(GROUP_DIMENSIONS))
     if len(raw) > vocabulary.GROUP_MAX:
-        raise PageError('group_cardinality', f'group_by accepts at most {vocabulary.GROUP_MAX} dimensions')
+        raise PageError('group_cardinality', f'group accepts at most {vocabulary.GROUP_MAX} dimensions')
     return tuple(raw)

@@ -32,7 +32,7 @@ def test_retired_state_and_correction_actions_are_public_while_events_stay_store
     inspected = _read(served, 'inspect', id=prior)
     assert inspected['state'] == 'retired' and 'current' not in inspected
     assert inspected['correction']['current_id'] == shown(winner)
-    listed = _read(served, 'browse', filters={'state': 'retired'})
+    listed = _read(served, 'browse', query={'where': {'state': 'retired'}})
     assert listed['items'][0]['state'] == 'retired'
     walked = _read(served, 'explore_link', root=winner, direction='out')
     older = next(item for item in walked['items'] if item['id'] == shown(prior))
@@ -41,7 +41,7 @@ def test_retired_state_and_correction_actions_are_public_while_events_stay_store
     assert edge == [shown(winner), 'replaces', shown(prior)]
     recent = _read(served, 'recent_context')
     assert any(item.get('activity_kind') == 'replaced' for item in recent['items'])
-    counts = _read(served, 'fetch_stats', filters={'state': 'all'}, group_by=['contributor_action'])
+    counts = _read(served, 'fetch_stats', query={'where': {'state': 'all'}, 'group': ['contributor_action']})
     assert any(item['key']['contributor_action'] == 'corrected' for item in counts['groups']['buckets'])
     assert served.store.database._connection().execute(
         "SELECT COUNT(*) FROM events WHERE event_type='superseded' AND record_id=?", (prior,),
@@ -58,5 +58,5 @@ def test_written_forms_keep_their_kinds_in_walks_inspection_and_filters(served):
     inspected = _read(served, 'inspect', id=source, links=True)
     assert {row['kind'] for row in inspected['inspection']['links']['items']} == {'points_to', 'mentions'}
     for kind in ('points_to', 'mentions'):
-        listed = _read(served, 'browse', filters={'links': {'kind': kind}})
+        listed = _read(served, 'browse', query={'where': {'links': {'kind': kind}}})
         assert {item['id'] for item in listed['items']} == {shown(source)}

@@ -145,10 +145,10 @@ def frozen_world(monkeypatch):
 def arguments(world, case):
     return {
         'recall': {'query': 'cache', 'workspaces': 'all'},
-        'browse': {'filters': {'id_prefix': ['mem_'], 'lifecycle': 'active'},
-                   'include': ['record_facts', 'full_text']},
+        'browse': {'query': {'where': {'id_prefix': ['mem_'], 'lifecycle': 'active'},
+                             'include': ['record_facts', 'full_text']}},
         # Exact words read the pinned index as well as the memory snapshot.
-        'browse_words': {'filters': {'contains': 'cache'}, 'workspaces': 'all', 'order': 'oldest_first'},
+        'browse_words': {'query': {'where': {'contains': 'cache'}, 'order': 'oldest_first'}, 'workspaces': 'all'},
         'inspect': {'id': world.record.id, 'include': ['lifecycle_details', 'events', 'delivered_queries']},
         'health': {},
     }[case]
@@ -730,7 +730,7 @@ def test_a_frozen_cursor_cannot_cross_a_source_revision(frozen_world):
         for chunk in chunks:
             chunk_projection.insert_chunk(connection, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
         connection.commit()
-    args = {'filters': {'id_prefix': ['corp_']}, 'workspaces': 'all'}
+    args = {'query': {'where': {'id_prefix': ['corp_']}}, 'workspaces': 'all'}
     cap = FrozenReadCapability('first-page', 'd' * 64, world.at, None, 20)
     with FrozenReads.open(world.serving, cap) as first:
         page = internal_packet(first.call('browse', **args))

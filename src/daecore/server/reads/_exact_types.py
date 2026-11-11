@@ -117,7 +117,7 @@ class ExactPrefix:
     def population(self) -> dict:
         filters = self.request.where
         return {'state': filters.state, 'id_prefix': list(filters.lanes),
-                'workspaces': list(self.workspace_ids), 'filters': plain_filter(filters.public)}
+                'workspaces': list(self.workspace_ids), 'where': plain_filter(filters.public)}
 
 
 @dataclass(frozen=True)

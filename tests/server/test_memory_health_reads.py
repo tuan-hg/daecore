@@ -92,12 +92,12 @@ def test_counts_match_what_fetch_stats_gives_agents(served):
     _call(remember, content='the old port was 3001', model=None, ctx=None)
 
     report = build_memory_health(store=served.store)
-    stats = _call(served.tools['fetch_stats'], filters={'id_prefix': ['mem_']}, include=['citations'])
+    stats = _call(served.tools['fetch_stats'], query={'where': {'id_prefix': ['mem_']}, 'reports': ['citations']})
     assert report_complete(report)
     assert report['composition']['saved']['current'] == stats['totals']['records'] == 3
     assert report['composition']['cited'] == stats['citations']['cited']
     for dimension, section in (('creator_client', 'clients'), ('creator_model', 'models')):
-        grouped = _call(served.tools['fetch_stats'], filters={'id_prefix': ['mem_']}, group_by=[dimension])
+        grouped = _call(served.tools['fetch_stats'], query={'where': {'id_prefix': ['mem_']}, 'group': [dimension]})
         buckets = {bucket['key'][dimension]: bucket['records'] for bucket in grouped['groups']['buckets']}
         assert {item['name']: item['count'] for item in report[section]['counts']} == {
             name: count for name, count in buckets.items() if name is not None}

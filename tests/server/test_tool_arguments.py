@@ -61,17 +61,27 @@ def _values(schema: dict) -> tuple:
     raise AssertionError(schema)
 
 
+def _query(served, tool) -> dict:
+    """The keys of the one query an exact read takes."""
+    return _branch(served[tool]['properties']['query'], 'object')['properties']
+
+
 def test_a_published_value_set_is_the_one_its_reader_accepts(served):
-    filters = _branch(served['browse']['properties']['filters'], 'object')['properties']
+    listed, counted = _query(served, 'browse'), _query(served, 'fetch_stats')
+    # Each read takes exactly the request keys the vocabulary gives it.
+    assert {tool: set(_query(served, tool)) for tool in vocabulary.REQUEST} == {
+        tool: set(keys) for tool, keys in vocabulary.REQUEST.items()}
+    assert counted['group']['maxItems'] == vocabulary.GROUP_MAX
+    filters = _branch(listed['where'], 'object')['properties']
     links = _branch(filters['links'], 'object')['properties']
     contribution = _branch(filters['contributed_by'], 'object')['properties']
     for schema, owner in (
         (served['recall']['properties']['focus'], FOCUS_VALUES),
         (served['recall']['properties']['id_prefix'], vocabulary.RECORDS),
-        (served['browse']['properties']['order'], vocabulary.ORDERS),
-        (served['browse']['properties']['include'], reply_contracts.include_sections('browse')),
-        (served['fetch_stats']['properties']['include'], reply_contracts.include_sections('fetch_stats')),
-        (served['fetch_stats']['properties']['group_by'], exact.GROUP_DIMENSIONS),
+        (listed['order'], vocabulary.ORDERS),
+        (listed['include'], reply_contracts.include_sections('browse')),
+        (counted['reports'], reply_contracts.include_sections('fetch_stats')),
+        (counted['group'], exact.GROUP_DIMENSIONS),
         (contribution['action'], vocabulary.CONTRIBUTION_ACTIONS),
         # Every closed field of the vocabulary, the classifier's included, is served with its own values.
         *((filters[row.name], row.values) for row in filtering.FIELDS if row.values),
@@ -85,7 +95,9 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
 
 
 def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
-    filters = _branch(served['browse']['properties']['filters'], 'object')
+    assert all(_branch(served[tool]['properties']['query'], 'object')['additionalProperties'] is False
+               for tool in vocabulary.REQUEST)
+    filters = _branch(_query(served, 'browse')['where'], 'object')
     assert filters['additionalProperties'] is False
     assert set(filters['properties']) == {row.name for row in filtering.FIELDS if row.agents}
     for name, owner in (('created_by', [row.name for row in vocabulary.AUTHOR]),
@@ -93,10 +105,8 @@ def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
                         ('links', [row.name for row in vocabulary.LINK])):
         nested = _branch(filters['properties'][name], 'object')
         assert nested['additionalProperties'] is False and set(nested['properties']) == set(owner), name
-    # The same closed object; each tool describes it in its own words.
-    shared = {key: value for key, value in filters.items() if key != 'description'}
-    stats = _branch(served['fetch_stats']['properties']['filters'], 'object')
-    assert {key: value for key, value in stats.items() if key != 'description'} == shared
+    # A count selects with the same closed object as a list.
+    assert _branch(_query(served, 'fetch_stats')['where'], 'object') == filters
     for tool, argument in (('remember', 'citations'), ('correct_memory', 'citations'),
                            ('correct_memory', 'reason_citations'), ('update_citations', 'add')):
         citation = _branch(served[tool]['properties'][argument], 'array')['items']
@@ -162,10 +172,34 @@ def test_a_tool_call_carrying_a_quoted_workspace_choice_reaches_the_tool(monkeyp
     assert asyncio.run(tool_requests.ToolRequestMiddleware(app.tool_arguments)(ctx, call_next)) == 'dispatched'
 
 
+@pytest.mark.parametrize(('tool', 'query'), [
+    ('browse', None), ('browse', {'where': None, 'include': None}), ('browse', {'where': {'contains': None}}),
+    ('fetch_stats', {'where': None, 'group': None, 'reports': None}),
+])
+def test_a_null_inside_a_query_reads_as_a_key_left_out(monkeypatch, tmp_path, tool, query):
+    """A host that sends null for what it leaves out still reaches the tool, as with any other argument."""
+    import daecore.server.application as srv
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
+
+    async def call_next(_ctx):
+        return 'dispatched'
+
+    ctx = SimpleNamespace(method='tools/call', params={'name': tool, 'arguments': {'query': query}})
+    assert asyncio.run(tool_requests.ToolRequestMiddleware(app.tool_arguments)(ctx, call_next)) == 'dispatched'
+
+
 @pytest.mark.parametrize(('tool', 'sent', 'message'), [
-    ('browse', {'filters': {'state': 'gone'}}, "filters.state: Input should be 'current', 'retired' or 'all'"),
-    ('browse', {'filters': {'stat': 'current'}}, 'filters.stat: Extra inputs are not permitted'),
-    ('fetch_stats', {'group_by': ['creator']}, 'group_by.0: Input should be '),
+    ('browse', {'query': {'where': {'state': 'gone'}}},
+     "query.where.state: Input should be 'current', 'retired' or 'all'"),
+    ('browse', {'query': {'where': {'stat': 'current'}}}, 'query.where.stat: Extra inputs are not permitted'),
+    ('fetch_stats', {'query': {'group': ['creator']}}, 'query.group.0: Input should be '),
+    # A list is not grouped, a count is not ordered, and a count splits by at most two dimensions.
+    ('browse', {'query': {'group': ['tier']}}, 'query.group: Extra inputs are not permitted'),
+    ('fetch_stats', {'query': {'order': 'oldest_first'}}, 'query.order: Extra inputs are not permitted'),
+    ('fetch_stats', {'query': {'group': ['tier', 'lifecycle', 'id_prefix']}},
+     'query.group: List should have at most 2 items'),
     ('remember', {'content': 'A note.', 'model': None, 'citations': [{'target_id': 'mem_1', 'note': 'x'}]},
      'citations.0.note: Extra inputs are not permitted'),
     ('annotate_memory', {'id': 'mem_1', 'content': None, 'model': None, 'operation': 'remove',

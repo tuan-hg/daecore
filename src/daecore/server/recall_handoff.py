@@ -101,16 +101,16 @@ def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str
     contains = _contains(_terms(query))
     if contains is None:
         return None
-    filters: dict = {'contains': contains, 'match': 'all'}
+    where: dict = {'contains': contains, 'match': 'all'}
     if id_prefix is not None:
-        filters['id_prefix'] = list(id_prefix)
+        where['id_prefix'] = list(id_prefix)
     # Browse reads both bounds as recall does: the day a memory was saved, a
     # passage's own or document date, undated passages left out.
     if recorded_from is not None:
-        filters['recorded_from'] = recorded_from
+        where['recorded_from'] = recorded_from
     if recorded_to is not None:
-        filters['recorded_to'] = recorded_to
-    arguments = f'filters={json.dumps(filters, ensure_ascii=False)}'
+        where['recorded_to'] = recorded_to
+    arguments = f'query={json.dumps({"where": where}, ensure_ascii=False)}'
     if workspaces != 'current':
         arguments += f', workspaces={json.dumps(workspaces, ensure_ascii=False)}'
     return (f"{_LEADS[state]} browse({arguments}) lists records whose text contains all these words. "

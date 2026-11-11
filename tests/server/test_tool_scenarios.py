@@ -285,7 +285,7 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         assert historical_root['root'] == wrong['id'] and historical_root['items'][0]['state'] == 'retired'
         history = await call('explore_link', root=wrong['id'], kinds=['replaces'], workspaces='all')
         assert 'code' not in history and history['items'][0]['id'] == wrong['id']
-        retired = await call('browse', filters={'state': 'retired', 'id_prefix': ['mem_']})
+        retired = await call('browse', query={'where': {'state': 'retired', 'id_prefix': ['mem_']}})
         assert [(item['id'], item['state']) for item in retired['items']] == [(wrong['id'], 'retired')]
         assert 'cursor' not in retired
 
@@ -302,11 +302,11 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
                             new_content='Cache rebuilds start at 02:00 every night.',
                             correction_reason='Two memories stated the same start time.')
         assert merged['outcome'] == 'merged' and sorted(merged['retired']) == sorted([first['id'], second['id']])
-        counted = await call('fetch_stats', filters={'id_prefix': ['mem_']})
+        counted = await call('fetch_stats', query={'where': {'id_prefix': ['mem_']}})
         # Current owned memory: the restored claim and the merged record.
         assert 'complete' not in counted and counted['totals']['records'] == 2
         # The topic's history, oldest first, keeps each retired revision and what replaced it.
-        dated = await call('browse', filters={'contains': 'cache rebuild', 'state': 'all'}, order='oldest_first')
+        dated = await call('browse', query={'where': {'contains': 'cache rebuild', 'state': 'all'}, 'order': 'oldest_first'})
         entries = {item['id']: item for item in dated['items']}
         assert entries[first['id']]['state'] == 'retired' and entries[first['id']]['replaced_by'] == merged['id']
         assert entries[first['id']]['retired_at'] and 'cursor' not in dated
@@ -353,15 +353,15 @@ def test_a_file_in_an_archive_folder_is_an_ordinary_document(world):
     _write(world.base, '# Old cache\n\nRebuild the cache weekly.\n', path=path)
 
     async def scenario(call):
-        listed = await call('browse', filters={'contains': 'rebuild cache'}, workspaces='all')
+        listed = await call('browse', query={'where': {'contains': 'rebuild cache'}}, workspaces='all')
         assert sorted(item['source_path'] for item in listed['items']) == sorted([PATH, path])
         assert not any('archived' in item for item in listed['items'])
-        counted = await call('fetch_stats', filters={'id_prefix': ['corp_']}, workspaces='all')
+        counted = await call('fetch_stats', query={'where': {'id_prefix': ['corp_']}}, workspaces='all')
         assert counted['totals']['records'] == 2
         (old,) = [item['id'] for item in listed['items'] if item['source_path'] == path]
         read = await call('inspect', id=old)
         assert 'archived' not in read and 'weekly' in read['content']
-        refused = await call('browse', filters={'archived': True})
+        refused = await call('browse', query={'where': {'archived': True}})
         assert refused['code'] == 'invalid_arguments'
 
     _run(scenario, SCENARIO_TOOLS['archive folders'])
@@ -375,7 +375,7 @@ def test_twelve_mixed_calls_match_serial_calls_with_workers_and_readers_full(wor
     from daecore.storage.database import READ_POOL_CAPACITY
 
     inputs = [('recall', {'query': 'cache', 'workspaces': 'all'}),
-              ('browse', {'filters': {'contains': 'cache'}, 'workspaces': 'all'}),
+              ('browse', {'query': {'where': {'contains': 'cache'}}, 'workspaces': 'all'}),
               ('inspect', {'id': shown(GUIDE_ID)})] * 3
     texts = [f'Unrelated observation number {number} about astronomy.' for number in range(3)]
     inputs += [('remember', {'content': text, 'model': MODEL}) for text in texts]

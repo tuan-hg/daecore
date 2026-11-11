@@ -247,7 +247,7 @@ shared under either choice. Inspect a known reference with
 
 An agent should use `browse` first for exact words, identifiers, dates or a
 topic's retained revisions, and `fetch_stats` for counts. An empty browse page
-can still have a cursor; continue before changing the filters. Otherwise its
+can still have a cursor; continue before changing the query. Otherwise its
 `next` suggests applicable changes, such as any-word matching, fewer words,
 or other memory states. An unresolved-workspace notice names
 serving workspaces the request can select; with no workspace registered, memory
@@ -264,7 +264,7 @@ The [evaluation page](evaluation.md) explains what ranking measurements establis
 `query_too_long` means the question exceeds a model's query window. The refusal
 says the measured size and limit; shorten it without losing important names,
 dates or conditions, or ask independent questions separately. For a literal
-text condition, use `filters.contains` on browse instead of a semantic query.
+text condition, use `where.contains` on browse instead of a semantic question.
 
 ## MCP wiring
 
