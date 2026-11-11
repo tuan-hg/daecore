@@ -159,7 +159,6 @@ def corpus_match(row, *, contract, labels_readable, matcher, query):
         classification=(classification_state(contract=contract, labeled=row['label_input_digest'] is not None).value
                         if labels_readable else None),
         workspace_id=row['workspace_id'], source_path=row['source_path'], section_path=row['section_path'],
-        source_provider=row['source'],
     )
     return ExactMatch(position.id, position, body, span, facts)
 
@@ -378,9 +377,6 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
     )
     clauses.extend(label_clauses)
     params.extend(label_params)
-    if filters.source_provider is not None:
-        clauses.append('c.source = ?')
-        params.append(filters.source_provider)
     if filters.origin_workspace is not None:
         clauses.append('c.workspace_id = ?')
         params.append(filters.origin_workspace)

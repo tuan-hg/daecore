@@ -64,18 +64,18 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
                 'content': text, 'shortened': shortened,
                 'workspace_id': facts.workspace_id}
         if match.id.startswith(SOURCES):
-            item.update(source_path=facts.source_path, section_path=facts.section_path,
-                        source_provider=facts.source_provider)
+            item.update(source_path=facts.source_path, section_path=facts.section_path)
         else:
             item.update(facts.memory_facts or {})
             item['memory_revision'] = facts.memory_revision
-            creator = facts.created_by
-            item['created_by'] = {'client': creator.client if creator else None,
-                                  'model': creator.model if creator else None}
             if facts.kind == 'source_projection':
+                # An import has the tool it came from, never an author.
                 item['source_provider'] = facts.source_provider
             else:
-                item.update(classification=facts.classification, citations=facts.citations,
+                creator = facts.created_by
+                item.update(created_by={'client': creator.client if creator else None,
+                                        'model': creator.model if creator else None},
+                            classification=facts.classification, citations=facts.citations,
                             lifecycle=facts.lifecycle, tier=facts.tier)
             # A retired revision says when it stopped being current and what replaced it.
             if not facts.current:

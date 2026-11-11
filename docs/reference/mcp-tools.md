@@ -171,8 +171,7 @@ What the schema cannot say:
 - Every key in where must hold; a kind of record that cannot carry a
   key is left out.
 - id_prefix names the kinds to read. A whole document (doc_) is read
-  only when named, beside its own passages only if both are named;
-  contains then searches its whole text.
+  only when named; contains then searches its whole text.
 - state is current unless given; retired and all reach retired memory,
   and retired_how says how it ended. lifecycle and tier belong to current
   owned memory; dormant means outside the working set, not wrong or
@@ -180,9 +179,11 @@ What the schema cannot say:
 - contains matches words in a record's own text, ignoring case, accents
   and punctuation; a word with _ . / or - matches only as that whole
   identifier. match is all unless given.
-- In created_by and contributed_by, null matches unknown attribution; the
-  parts of contributed_by all match one retained event, or for annotated
-  one current note.
+- created_by is who recorded an owned memory; source_provider is the
+  tool an import came from. A client matches its stored name or that
+  name's first word, or with exact true that name alone; null matches
+  unknown attribution. The parts of contributed_by all match one retained
+  event, or for annotated one current note.
 - recorded_from and recorded_to are inclusive local days, YYYY-MM-DD:
   memory save time, imported text's write time or document date.
   recorded_within spans 7, 30 or 365 such days ending today, or the year
@@ -318,6 +319,9 @@ ambiguous_name needs a longer path or one workspace.
                     }
                   ]
                 },
+                "exact": {
+                  "type": "boolean"
+                },
                 "from": {
                   "type": "string"
                 },
@@ -349,6 +353,9 @@ ambiguous_name needs a longer path or one workspace.
                       "type": "null"
                     }
                   ]
+                },
+                "exact": {
+                  "type": "boolean"
                 },
                 "model": {
                   "anyOf": [
@@ -985,10 +992,10 @@ What the schema cannot say:
   separators; the most frequent spelling is shown.
 - To list a bucket, call browse with the same where plus the bucket's
   value: a creator or contributor bucket goes in created_by or
-  contributed_by, a named_file bucket in named_file with its
+  contributed_by with exact true, a named_file bucket in named_file with its
   named_file_match, a document bucket in source_path. lifecycle, tier
-  and retired_how take inapplicable as a value; other inapplicable
-  buckets have no where value.
+  and retired_how take inapplicable as a value; any other inapplicable
+  bucket is the kinds that cannot carry the fact, listed by id_prefix.
 - reports: links counts citations by status and written links by what
   they resolve to; citations counts the selected owned memories citing
   at least one source; attribution separates known, unknown and
@@ -1134,6 +1141,9 @@ the built-in retry, retry.
                     }
                   ]
                 },
+                "exact": {
+                  "type": "boolean"
+                },
                 "from": {
                   "type": "string"
                 },
@@ -1165,6 +1175,9 @@ the built-in retry, retry.
                       "type": "null"
                     }
                   ]
+                },
+                "exact": {
+                  "type": "boolean"
                 },
                 "model": {
                   "anyOf": [

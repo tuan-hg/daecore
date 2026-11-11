@@ -1,6 +1,7 @@
 """Closed evidence filters shared by exact reads and deliberate memory selection."""
 from __future__ import annotations
 
+import string
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
 from datetime import date, timedelta
@@ -53,6 +54,9 @@ EVENT_TYPE_ACTION = {
     event_type: action for action, event_types in EVENT_ACTIONS.items() for event_type in event_types
 }
 
+# What ends a word of a client name: a space or an ASCII punctuation mark. A name of one word also matches a
+# stored name whose first word it is, so codex finds codex-mcp-client and cursor finds cursor-vscode.
+_WORD_ENDS = ' ' + string.punctuation
 # The attribution fields of a contribution event ``e`` and of a note ``n``.
 _EVENT_FIELD = "json_extract(e.payload, '$.metadata.{key}')"
 _NOTE_FIELD = "CASE WHEN n.type = 'object' THEN json_extract(n.value, '$.{key}') END"
@@ -261,10 +265,16 @@ def _attribution(raw: Any, name: str, rows: tuple[vocabulary.Field, ...],
     for row in rows:
         if row.name not in raw or row.shape == 'day':
             continue
+        if row.requires is not None and row.requires not in raw:
+            raise FilterError('invalid_filter', f'{name}.{row.name} needs {name}.{row.requires}')
         value = raw[row.name]
         if row.shape == 'name':
             # A null name selects unknown attribution.
             out[row.name] = None if value is None else _text(value, f'{name}.{row.name}')
+        elif row.shape == 'flag':
+            if not isinstance(value, bool):
+                raise FilterError('invalid_filter', f'{name}.{row.name} must be true or false')
+            out[row.name] = value
         else:
             if not isinstance(value, str) or value not in row.values:
                 raise FilterError('invalid_filter', f'{name}.{row.name} must be one of ' + ', '.join(row.values))
@@ -522,10 +532,21 @@ def _attribution_sql(field: str, predicate: dict[str, Any]) -> tuple[list[str], 
             # One model declared in several spellings is one model.
             clauses.append(f'{model_key_sql(expression)} = ?')
             params.append(model_key(predicate[key]))
+        elif not predicate.get('exact') and _one_word(name := predicate[key]):
+            # The stored name itself, or a stored name whose first word it is. A client stored as a
+            # number or a flag is never text, so it never begins with a name.
+            clauses.append(f"({expression} = ? OR (typeof({expression}) = 'text' AND length({expression}) > ? "
+                           f'AND substr({expression}, 1, ?) = ? AND instr(?, substr({expression}, ? + 1, 1)) > 0))')
+            params.extend((name, len(name), len(name), name, _WORD_ENDS, len(name)))
         else:
             clauses.append(f'{expression} = ?')
             params.append(predicate[key])
     return clauses, params
+
+
+def _one_word(name: str) -> bool:
+    """Whether a client name is one word: no space and no ASCII punctuation mark in it."""
+    return not any(character in _WORD_ENDS or character.isspace() for character in name)
 
 
 def requires_labels(filters: Filters) -> bool:
@@ -654,6 +675,7 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
     clauses.extend(label_clauses)
     params.extend(label_params)
     if filters.source_provider is not None:
+        # Only an import names the tool it came from; the read holds no other kind.
         clauses.append("json_extract(rec.payload, '$.metadata._daecore_source_kind') = ?")
         params.append(filters.source_provider)
     if filters.origin_workspace is not None:
@@ -709,32 +731,44 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
     return ' AND '.join(clauses), params
 
 
+def contribution_sql(filters: Filters, source: str) -> tuple[str, list[Any]] | None:
+    """SQL that holds for one contribution ``contributed_by`` asks for, or None when ``source`` holds none.
+
+    ``source`` is ``event``, a retained event ``e``, or ``note``, a current
+    note ``n``. The selection and the contributor split both read it, so a
+    split counts the contribution its condition matched.
+    """
+    predicate = filters.contributed_by
+    action = predicate.get('action')
+    if source == 'event':
+        if action == NOTE_ACTION:
+            return None
+        clauses, params = _attribution_sql(_EVENT_FIELD, predicate)
+        event_types = EVENT_ACTIONS[action] if action else tuple(EVENT_TYPE_ACTION)
+        clauses.append('e.event_type IN (' + ','.join('?' for _ in event_types) + ')')
+        params.extend(event_types)
+        at = padded_time_sql('e.created_at')
+    else:
+        if action not in (None, NOTE_ACTION):
+            return None
+        clauses, params = _attribution_sql(_NOTE_FIELD, predicate)
+        at = padded_time_sql(note_field('at'))
+    if filters.contributed is not None:
+        clause, clause_params = filters.contributed.sql(at)
+        clauses.append(clause)
+        params.extend(clause_params)
+    return ' AND '.join(clauses) or '1', params
+
+
 def _contribution_sql(filters: Filters, *, database: str) -> tuple[str, list[Any]]:
     """True when ``rec`` has one contribution meeting every ``contributed_by`` field:
     a retained event or, for ``annotated``, a current note."""
-    predicate = filters.contributed_by
-    action = predicate.get('action')
     sources: list[str] = []
     params: list[Any] = []
-    if action != NOTE_ACTION:
-        inner, inner_params = _attribution_sql(_EVENT_FIELD, predicate)
-        event_types = EVENT_ACTIONS[action] if action else tuple(EVENT_TYPE_ACTION)
-        inner.append('e.event_type IN (' + ','.join('?' for _ in event_types) + ')')
-        inner_params.extend(event_types)
-        if filters.contributed is not None:
-            clause, clause_params = filters.contributed.sql(padded_time_sql('e.created_at'))
-            inner.append(clause)
-            inner_params.extend(clause_params)
-        sources.append(f'EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id'
-                       + ''.join(' AND ' + clause for clause in inner) + ')')
-        params.extend(inner_params)
-    if action in (None, NOTE_ACTION):
-        inner, inner_params = _attribution_sql(_NOTE_FIELD, predicate)
-        if filters.contributed is not None:
-            clause, clause_params = filters.contributed.sql(padded_time_sql(note_field('at')))
-            inner.append(clause)
-            inner_params.extend(clause_params)
-        sources.append(f"EXISTS (SELECT 1 FROM {note_rows('rec.payload')}"
-                       + (' WHERE ' + ' AND '.join(inner) if inner else '') + ')')
-        params.extend(inner_params)
+    if (event := contribution_sql(filters, 'event')) is not None:
+        sources.append(f'EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id AND {event[0]})')
+        params.extend(event[1])
+    if (note := contribution_sql(filters, 'note')) is not None:
+        sources.append(f"EXISTS (SELECT 1 FROM {note_rows('rec.payload')} WHERE {note[0]})")
+        params.extend(note[1])
     return '(' + ' OR '.join(sources) + ')', params

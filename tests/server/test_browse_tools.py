@@ -205,8 +205,8 @@ def test_browse_lists_the_exact_current_population_with_attribution(population):
     by_id = {item['id']: item for item in packet['items']}
     assert not any({'type', 'kind', 'reference', 'memory_id'} & item.keys() for item in packet['items'])
     assert by_id[population.a]['created_by'] == {'client': population.codex_client, 'model': 'claude-test'}
-    assert by_id[population.e]['created_by'] == {'client': None, 'model': None}
-    assert by_id[population.e]['source_provider'] == 'codex'
+    # An import has the tool it came from, never an author.
+    assert 'created_by' not in by_id[population.e] and by_id[population.e]['source_provider'] == 'codex'
     assert by_id[population.d]['citations'] == 1 and by_id[population.d]['classification'] == 'pending'
     assert all(item['current'] for item in packet['items'])
     recorded = [item['recorded_at'] for item in packet['items']]
@@ -639,8 +639,9 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     packet = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot']}, workspaces='all')
     assert packet['ok'] and packet['complete'] is True and packet['unit'] == 'records'
     assert packet['totals'] == {'records': 4, 'mem_': 3, 'imp_': 1, 'corp_': 0}
-    assert packet['attribution']['creator_model'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
-    assert packet['attribution']['creator_client'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
+    # Only owned memory has an author: the import is inapplicable, not unknown.
+    assert packet['attribution']['creator_model'] == {'known': 3, 'unknown': 0, 'inapplicable': 1}
+    assert packet['attribution']['creator_client'] == {'known': 3, 'unknown': 0, 'inapplicable': 1}
     assert packet['citations'] == {'cited': 1, 'population': 3, 'unit': 'owned records of the population with at least one citation'}
     assert packet['classification'] == {
         'labeled': 0, 'unlabeled': 4, 'population': 4,
@@ -650,7 +651,8 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert isinstance(packet['snapshot']['memory_store_revision'], int) and 'groups' not in packet
 
     retired = _call(stats, query={'where': {**MEMORY_ONLY, 'state': 'all'}, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot']}, workspaces='all')
-    assert retired['totals']['records'] == 5 and retired['attribution']['creator_model']['unknown'] == 2
+    assert retired['totals']['records'] == 5
+    assert retired['attribution']['creator_model'] == {'known': 3, 'unknown': 1, 'inapplicable': 1}
 
     by_type = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot'], 'group': ['id_prefix']}, workspaces='all')
     assert by_type['groups'] == {'dimensions': ['id_prefix'], 'overlapping': False, 'buckets': [
@@ -897,10 +899,12 @@ def test_contains_matches_the_words_of_each_records_own_text_by_mode(population)
 def test_a_population_reports_the_lanes_it_actually_read(population):
     """A filter no source passage can carry leaves that lane out of the population."""
     browse = population.tools['browse']
-    for filters in ({'lifecycle': 'active'}, {'tier': 'short'}, {'state': 'retired'},
-                    {'created_by': {'model': 'gpt-test'}}):
+    for filters in ({'lifecycle': 'active'}, {'tier': 'short'}, {'state': 'retired'}):
         read = _call(browse, query={'where': filters}, workspaces='all')['population']['id_prefix']
         assert read == ['mem_', 'imp_'], filters
+    # An author belongs to owned memory, and the tool a memory came from to an import.
+    for filters, kinds in (({'created_by': {'model': 'gpt-test'}}, ['mem_']), ({'source_provider': 'codex'}, ['imp_'])):
+        assert _call(browse, query={'where': filters}, workspaces='all')['population']['id_prefix'] == kinds, filters
     for filters in (None, {'contains': 'retry budget'}):
         read = _call(browse, query={'where': filters}, workspaces='all')['population']['id_prefix']
         assert read == ['mem_', 'imp_', 'corp_'], filters

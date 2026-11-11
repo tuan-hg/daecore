@@ -125,10 +125,11 @@ def test_a_condition_no_document_carries_is_refused_when_only_documents_are_aske
         compile_filters({**DOCUMENTS, 'lifecycle': 'active'}, **resolve)
     with pytest.raises(FilterError, match='named_file can hold only for mem_ and imp_ records, and id_prefix names corp_ and doc_'):
         compile_filters({'id_prefix': ['corp_', 'doc_'], 'named_file': 'guide.md'}, **resolve)
-    with pytest.raises(FilterError, match='name mem_ or imp_ or corp_ in id_prefix'):
-        compile_filters({**DOCUMENTS, 'source_provider': 'codex'}, **resolve)
-    # Passages carry it, so they are read and the documents are left out.
-    assert compile_filters({'id_prefix': ['corp_', 'doc_'], 'source_provider': 'codex'}, **resolve).lanes == ('corp_',)
+    with pytest.raises(FilterError, match='source_provider can hold only for imp_ records, and id_prefix names corp_ and doc_; '
+                                          'drop that condition or name imp_ in id_prefix'):
+        compile_filters({'id_prefix': ['corp_', 'doc_'], 'source_provider': 'codex'}, **resolve)
+    # Imports carry it, so they are read and the documents are left out.
+    assert compile_filters({'id_prefix': ['imp_', 'doc_'], 'source_provider': 'codex'}, **resolve).lanes == ('imp_',)
 
 
 def test_a_file_an_import_mirrors_is_not_a_document_of_any_workspace(served):

@@ -118,6 +118,9 @@ def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[
         # Facts of a file: its passages name their document, and a whole document its format.
         return [INAPPLICABLE]
     if dimension in ('creator_client', 'creator_model'):
+        if fact['type'] != 'owned':
+            # Only owned memory has an author; an import has the tool it came from instead.
+            return [INAPPLICABLE]
         creators = [item for item in contributions if item['creator']]
         if not creators:
             return [None]
@@ -161,8 +164,10 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
         items = contributions.get(fact['id'], [])
         plain_values = [_bucket_keys(dimension, fact, items) for dimension in plain_dims]
         if contributor_dims:
+            # With a contributed_by condition, only the contributions it matched.
             contributor_values = {
-                tuple(item[dimension[len('contributor_'):]] for dimension in contributor_dims) for item in items
+                tuple(item[dimension[len('contributor_'):]] for dimension in contributor_dims)
+                for item in items if item['matched']
             } or {tuple(None for _ in contributor_dims)}
         else:
             contributor_values = {()}
@@ -222,14 +227,16 @@ def _combine(keys, plain_values, contributor_value, plain_dims, contributor_dims
 
 def _attribution(count):
     facts, contributions = count.facts, count.contributions
-    corpus_total = count.source_total
+    # Only owned memory has an author: imports, passages and documents cannot carry one.
+    owned = [fact for fact in facts if fact['type'] == 'owned']
+    inapplicable = len(facts) - len(owned) + count.source_total
     creators = {fact['id']: next((item for item in contributions.get(fact['id'], []) if item['creator']), None)
-                for fact in facts}
-    known_model = sum(1 for fact in facts if creators[fact['id']] and creators[fact['id']]['model'] is not None)
-    known_client = sum(1 for fact in facts if creators[fact['id']] and creators[fact['id']]['client'] is not None)
+                for fact in owned}
+    known_model = sum(1 for fact in owned if creators[fact['id']] and creators[fact['id']]['model'] is not None)
+    known_client = sum(1 for fact in owned if creators[fact['id']] and creators[fact['id']]['client'] is not None)
     return {
-        'creator_model': {'known': known_model, 'unknown': len(facts) - known_model, 'inapplicable': corpus_total},
-        'creator_client': {'known': known_client, 'unknown': len(facts) - known_client, 'inapplicable': corpus_total},
+        'creator_model': {'known': known_model, 'unknown': len(owned) - known_model, 'inapplicable': inapplicable},
+        'creator_client': {'known': known_client, 'unknown': len(owned) - known_client, 'inapplicable': inapplicable},
         'note': ('the generic host-agent producer fallback counts as unknown client unless a retained '
                  'event names the actual client'),
     }

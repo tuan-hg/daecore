@@ -56,10 +56,10 @@ ARGUMENT_TEXT = {
 # Per tool description: (exact core clause, installed clause).
 TOOL_TEXT = {
     'browse': (
-        ('- In created_by', "- label selects a facet; strict (default true) uses the current classifier's\n"
-                            '  cut, false the stored labels. scored selects whether this classifier\n'
-                            '  scored the record; scored false with a label needs strict false.\n'
-                            '- In created_by'),
+        ('- created_by is who', "- label selects a facet; strict (default true) uses the current classifier's\n"
+                                '  cut, false the stored labels. scored selects whether this classifier\n'
+                                '  scored the record; scored false with a label needs strict false.\n'
+                                '- created_by is who'),
         ('with its time_basis. A retired', 'with its time_basis. labels are strongest first: observation when none\n'
                                           'clears the cut, null when unscored. A retired'),
         ('record_facts adds citation count', 'record_facts adds classification, citation count'),

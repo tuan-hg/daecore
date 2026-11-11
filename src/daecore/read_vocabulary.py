@@ -76,9 +76,10 @@ WHERE: tuple[Field, ...] = (
     Field('id_prefix', 'choices', KINDS, values=KINDS),
     Field('state', 'choice', KINDS, values=(*STATES, 'all')),
     Field('retired_how', 'choices', MEMORY, values=RETIRED_HOW),
-    Field('created_by', 'author', MEMORY),
+    # Who recorded a memory: only owned memory has an author. An import has the tool it came from instead.
+    Field('created_by', 'author', ('mem_',)),
     Field('contributed_by', 'contribution', MEMORY),
-    Field('source_provider', 'text'),
+    Field('source_provider', 'text', ('imp_',)),
     Field('recorded_from', 'day', KINDS),
     Field('recorded_to', 'day', KINDS),
     Field('dated', 'flag', KINDS),
@@ -105,7 +106,9 @@ WHERE: tuple[Field, ...] = (
 )
 
 # The parts of an author condition; a null name selects records whose client or model is unknown.
-AUTHOR: tuple[Field, ...] = (Field('client', 'name', MEMORY), Field('model', 'name', MEMORY))
+# A client matches its stored name or that name's first word; with exact, its stored name alone.
+AUTHOR: tuple[Field, ...] = (Field('client', 'name', MEMORY), Field('exact', 'flag', MEMORY, requires='client'),
+                             Field('model', 'name', MEMORY))
 # The parts of a contribution condition, which all match one retained event.
 CONTRIBUTION: tuple[Field, ...] = (
     *AUTHOR,

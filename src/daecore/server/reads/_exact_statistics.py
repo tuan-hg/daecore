@@ -23,6 +23,7 @@ from daecore.memory.filtering import (
     EVENT_TYPE_ACTION,
     NOTE_ACTION,
     Filters,
+    contribution_sql,
     note_field,
     note_rows,
     plain_filter,
@@ -198,17 +199,21 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
 
 
 def _contributions(reader, record_ids: set[str], *, budget_deadline: float, include_contributors: bool,
-                   clock=time.monotonic):
+                   filters: Filters, clock=time.monotonic):
     """Every retained contribution event of the population, correlated per
     event, and with contributors each current note by its last writer.
 
-    Events and notes are read by record id in chunks, so the work is bounded
-    by the population rather than the whole store, and the time budget is
-    checked between chunks. Returns ``(contributions, complete, reason)``.
+    Each one says whether it is a contribution the ``contributed_by``
+    condition asks for, by the same SQL that selected the records. Events and
+    notes are read by record id in chunks, so the work is bounded by the
+    population rather than the whole store, and the time budget is checked
+    between chunks. Returns ``(contributions, complete, reason)``.
     """
     conn = reader._connection()
     event_types = tuple(EVENT_TYPE_ACTION) if include_contributors else ('created',)
     type_marks = ','.join('?' for _ in event_types)
+    matched = {source: (contribution_sql(filters, source) or ('0', []))
+               if filters.contributed_by is not None else ('1', []) for source in ('event', 'note')}
     ordered = sorted(record_ids)
     out: dict[str, list[dict[str, Any]]] = {}
     for start in range(0, len(ordered), 500):
@@ -218,17 +223,18 @@ def _contributions(reader, record_ids: set[str], *, budget_deadline: float, incl
         marks = ','.join('?' for _ in chunk)
         queries = [(
             "SELECT record_id, event_type AS kind, json_extract(payload, '$.metadata.client') AS client, "
-            "json_extract(payload, '$.metadata.model') AS model FROM events "
+            f"json_extract(payload, '$.metadata.model') AS model, ({matched['event'][0]}) AS matched FROM events e "
             f'WHERE record_id IN ({marks}) AND event_type IN ({type_marks}) '
-            'GROUP BY record_id, event_type, client, model ORDER BY MIN(rowid)',
-            (*chunk, *event_types),
+            'GROUP BY record_id, event_type, client, model, matched ORDER BY MIN(rowid)',
+            (*matched['event'][1], *chunk, *event_types),
         )]
         if include_contributors:
             queries.append((
                 f"SELECT rec.id AS record_id, NULL AS kind, {note_field('client')} AS client, "
-                f"{note_field('model')} AS model FROM records rec CROSS JOIN {note_rows('rec.payload')} "
-                f'WHERE rec.id IN ({marks}) GROUP BY rec.id, client, model ORDER BY rec.id',
-                tuple(chunk),
+                f"{note_field('model')} AS model, ({matched['note'][0]}) AS matched "
+                f"FROM records rec CROSS JOIN {note_rows('rec.payload')} "
+                f'WHERE rec.id IN ({marks}) GROUP BY rec.id, client, model, matched ORDER BY rec.id',
+                (*matched['note'][1], *chunk),
             ))
         for sql, params in queries:
             with closing(conn.execute(sql, params)) as rows:
@@ -239,7 +245,7 @@ def _contributions(reader, record_ids: set[str], *, budget_deadline: float, incl
                     out.setdefault(str(row['record_id']), []).append({
                         'action': NOTE_ACTION if kind is None else EVENT_TYPE_ACTION[str(kind)],
                         'client': row['client'], 'model': row['model'],
-                        'creator': kind == 'created',
+                        'creator': kind == 'created', 'matched': bool(row['matched']),
                     })
     return out, True, None
 
@@ -390,8 +396,8 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
     its passages' sizes.
     """
     # A passage is always current; a fact it cannot carry counts as inapplicable.
-    expressions = {'id_prefix': "'corp_'", 'state': "'current'", 'source_provider': 'c.source',
-                   'origin_workspace': 'c.workspace_id', 'document': PASSAGE_PATH_SQL}
+    expressions = {'id_prefix': "'corp_'", 'state': "'current'", 'origin_workspace': 'c.workspace_id',
+                   'document': PASSAGE_PATH_SQL}
     relation, relation_params = corpus_relation(contract)
     joins, join_params = [], []
     if 'label' in dimensions:
@@ -520,7 +526,8 @@ class _PopulationCounter:
             return
         count.contributions, count.complete, count.reason = _contributions(
             self.snapshot.reader, {fact['id'] for fact in count.facts}, budget_deadline=self.deadline,
-            include_contributors=bool(set(self.group_by) & _CONTRIBUTOR_DIMENSIONS), clock=self.clock,
+            include_contributors=bool(set(self.group_by) & _CONTRIBUTOR_DIMENSIONS), filters=self.filters,
+            clock=self.clock,
         )
 
     def _corpus(self):

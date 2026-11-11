@@ -62,8 +62,9 @@ def _deps(searcher, database):
 def test_corpus_pairs_count_real_values_and_preserve_their_correlation(corpus, dimensions):
     searcher, database, facts = corpus
     expected = {}
-    for source, workspace, loose, strict in facts:
-        values = {'id_prefix': ['corp_'], 'source_provider': [source], 'origin_workspace': [workspace],
+    for _source, workspace, loose, strict in facts:
+        # A passage names no tool it came from and has no author: both read inapplicable.
+        values = {'id_prefix': ['corp_'], 'source_provider': ['inapplicable'], 'origin_workspace': [workspace],
                   'label': loose if loose is not None else [None],
                   'strict_label': strict if strict is not None else [None],
                   'creator_model': ['inapplicable']}
