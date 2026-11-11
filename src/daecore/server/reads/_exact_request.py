@@ -21,9 +21,11 @@ class Request:
     """What one exact read selects and how its answer is shaped.
 
     ``where`` is the compiled selection. A list reads ``order`` and
-    ``include``; a count reads ``group`` and ``reports``. ``calendar`` is
-    the one the request's dates were written in: it resolved the selection's
-    days, and it places a record on its local day.
+    ``include``, or ``by`` and ``desc`` when it is ordered by a number in
+    place of its date; a count reads ``group``, ``measure`` (an operation and
+    the number it reads) and ``reports``. ``calendar`` is the one the
+    request's dates were written in: it resolved the selection's days, and
+    it places a record on its local day.
     """
 
     where: Filters
@@ -32,6 +34,19 @@ class Request:
     group: tuple[str, ...] = ()
     reports: frozenset[str] = frozenset()
     calendar: Calendar = UTC_CALENDAR
+    by: str | None = None
+    desc: bool = True
+    measure: tuple[str, str] | None = None
+
+    @property
+    def descending(self) -> bool:
+        """Whether the list runs from the newest or the largest down."""
+        return self.desc if self.by is not None else self.order == 'newest_first'
+
+    @property
+    def direction(self) -> str:
+        """The list's direction under the name a date order gives it."""
+        return 'newest_first' if self.descending else 'oldest_first'
 
     def today(self, now_text: str) -> date:
         """The local day of the read instant ``now_text``."""
@@ -70,12 +85,45 @@ def compile_request(tool: str, raw: Any, *, resolve_workspace, calendar: Calenda
                 raise PageError('invalid_request', str(exc)) from exc
     compiled['where'] = compile_filters(given.get('where'), resolve_workspace=resolve_workspace, calendar=calendar)
     if 'order' in given:
-        if given['order'] not in vocabulary.ORDERS:
-            raise PageError('invalid_request', 'order must be one of ' + ', '.join(vocabulary.ORDERS))
-        compiled['order'] = given['order']
+        compiled.update(_order(given['order']))
     if 'group' in given:
         compiled['group'] = _group(given['group'])
+    if 'measure' in given:
+        compiled['measure'] = _measure(given['measure'])
+    # A number is read only from the kinds of record that carry it.
+    for key, number in (('order', compiled.get('by')), ('measure', (compiled.get('measure') or (None, None))[1])):
+        if number is not None:
+            compiled['where'] = _carrying(compiled['where'], number, key)
     return Request(**compiled)
+
+
+def _order(raw: Any) -> dict[str, Any]:
+    """A date order by its name, or a number to list by with its direction."""
+    if isinstance(raw, str) and raw in vocabulary.ORDERS:
+        return {'order': raw}
+    if (isinstance(raw, dict) and raw.get('by') in vocabulary.NUMBERS and not set(raw) - {'by', 'desc'}
+            and isinstance(raw.get('desc', True), bool | None)):
+        return {'by': raw['by'], 'desc': raw.get('desc') is not False}
+    raise PageError('invalid_request', 'order must be one of ' + ', '.join(vocabulary.ORDERS) + ', or an object with by ('
+                    + ', '.join(vocabulary.NUMBERS) + ') and optionally desc, which is true unless given')
+
+
+def _measure(raw: Any) -> tuple[str, str]:
+    if (isinstance(raw, dict) and set(raw) == {'op', 'of'} and raw['op'] in vocabulary.MEASURES
+            and raw['of'] in vocabulary.NUMBERS):
+        return raw['op'], raw['of']
+    raise PageError('invalid_request', 'measure must be an object with op (' + ', '.join(vocabulary.MEASURES)
+                    + ') and of (' + ', '.join(vocabulary.NUMBERS) + ')')
+
+
+def _carrying(where: Filters, number: str, key: str) -> Filters:
+    """``where`` reading only the kinds of record that carry ``number``, which ``key`` names."""
+    carriers = vocabulary.field(vocabulary.WHERE, number).carried_by
+    narrowed = replace(where, id_prefix=tuple(kind for kind in where.id_prefix if kind in carriers))
+    if not narrowed.lanes:
+        raise PageError('invalid_request', f'{key} reads {number}, which only {" and ".join(carriers)} records '
+                        f'carry; name {" or ".join(carriers)} in id_prefix, without a condition that leaves it out')
+    return narrowed
 
 
 def _group(raw: Any) -> tuple[str, ...]:

@@ -93,6 +93,13 @@ either bound or both. `size` and `lineage_members` also take one of the bucket
 names that statistics report when grouping by them, such as `"500-1999"`, so
 a counted bucket lists by its own name.
 
+The same numbers order a listing and summarize a count. In browse,
+`"order": {"by": "size"}` lists the largest first, and `"desc": false` the
+smallest. In statistics, `"measure": {"op": "avg", "of": "size"}` reports that
+number over the counted records and over each group; `op` is `sum`, `avg`,
+`min` or `max`. Both read only the kinds of record that carry the number, so
+ordering by `citations` lists owned memory alone.
+
 Read `recorded_at` together with `time_basis`: owned memory uses when it was
 saved, imported memory its section's source write time (`source_written`), and
 a passage its own or its document's date. A passage known only by

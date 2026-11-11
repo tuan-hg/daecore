@@ -406,6 +406,11 @@ class BrowseItemView(MemoryDecisionFacts, total=False):
     replaced_by: str
     named_file: str
     named_file_match: FileNameMatch
+    # The number a list is ordered by, on each of its items.
+    size: int
+    lineage_members: int
+    citations: int
+    passages: int
 
 
 class BrowseFullTextView(TypedDict, total=False):
@@ -431,6 +436,7 @@ class BrowseView(TypedDict, total=False):
 class StatsView(TypedDict, total=False):
     cursor: str
     totals: dict[str, Any]
+    measure: dict[str, Any]
     groups: dict[str, Any]
     complete: bool
     reason: str

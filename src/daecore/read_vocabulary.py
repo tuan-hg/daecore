@@ -130,11 +130,15 @@ GROUP: tuple[str, ...] = (
 GROUP_MAX = 2
 
 ORDERS = ('newest_first', 'oldest_first')
+# The numbers a list can be ordered by and a count can measure.
+NUMBERS = tuple(row.name for row in WHERE if row.shape == 'number')
+# What a count can report of a number in place of how many records there are.
+MEASURES = ('sum', 'avg', 'min', 'max')
 
-# The keys of a request, by the read that takes it: a list is ordered and a count is grouped.
+# The keys of a request, by the read that takes it: a list is ordered and a count is grouped or measured.
 REQUEST: dict[str, tuple[str, ...]] = {
     'browse': ('where', 'order', 'include'),
-    'fetch_stats': ('where', 'group', 'reports'),
+    'fetch_stats': ('where', 'group', 'measure', 'reports'),
 }
 
 
@@ -163,5 +167,5 @@ def field(rows: Iterable[Field], name: str) -> Field:
 
 
 __all__ = ['AUTHOR', 'BUCKETS', 'CONTRIBUTION', 'CONTRIBUTION_ACTIONS', 'DATE_GROUPS', 'DOCUMENT', 'GROUP', 'GROUP_MAX',
-           'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'MEMORY', 'NAME_MATCHES', 'ORDERS', 'RECORDED_WINDOWS', 'RECORDS',
+           'FORMATS', 'INAPPLICABLE', 'KINDS', 'LINK', 'MEASURES', 'MEMORY', 'NAME_MATCHES', 'NUMBERS', 'ORDERS', 'RECORDED_WINDOWS', 'RECORDS',
            'REQUEST', 'RETIRED_HOW', 'SOURCES', 'STATES', 'WHERE', 'Field', 'Shape', 'bucket', 'field', 'placed']

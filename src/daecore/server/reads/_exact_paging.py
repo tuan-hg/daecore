@@ -1,6 +1,7 @@
 """Bounded exact-read lane scans and common-frontier page assembly."""
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import fields
 
 from daecore.memory.filtering import plain_filter, requires_labels
@@ -11,7 +12,7 @@ from daecore.storage.database import sql_read_budget
 from daecore.storage.index.text_match import TextMatcher
 
 from . import _exact_statistics as statistics
-from ._exact_documents import document_match, document_rows
+from ._exact_documents import document_match, document_number, document_rows
 from ._exact_population import corpus_match, corpus_rows, memory_match, memory_rows
 from ._exact_request import Request
 from ._exact_snapshot import Needs, Sources, read_instant, read_snapshot
@@ -48,14 +49,27 @@ class _MemorySource:
         self.link_read = snapshot.link_read(request.where, selection)
         self.name_read = snapshot.name_read(request.where)
 
-    def fetch(self, after, size):
+    def fetch(self, after, size, *, sized=False):
         snapshot = self.snapshot
         return memory_rows(
             snapshot.reader, self.request.where, consent=snapshot.policy['consent'],
-            now_text=self.now_text, order=self.request.order,
-            after=(after.sort_at, after.id) if after else None, limit=size,
+            now_text=self.now_text, order=self.request.direction,
+            after=(after.sort_at, after.id) if after else None, limit=size, include_size=sized,
             link_read=self.link_read, name_read=self.name_read, contract=snapshot.label_contract,
         ).fetchall()
+
+    def valued(self):
+        """Every memory of the selection, each with the number the request orders by."""
+        by = self.request.by
+        for row in self.fetch(None, None, sized=by == 'size'):
+            check_read_budget()
+            if by == 'lineage_members':
+                yield row, self.memory_read.lineage_members(str(row['id']))
+            elif by == 'size':
+                # A size the record's reader refuses sorts as none; the page names the record as unreadable.
+                yield row, int(row['size'] or 0)
+            else:
+                yield row, int(row['citation_count'] or 0)
 
     def project(self, rows):
         snapshot = self.snapshot
@@ -86,10 +100,16 @@ class _CorpusSource:
 
     def fetch(self, after, size):
         return corpus_rows(
-            self.snapshot.searcher, self.selection, self.request.where, order=self.request.order,
+            self.snapshot.searcher, self.selection, self.request.where, order=self.request.direction,
             after=(after.sort_at, after.id) if after else None, limit=size,
             membership=self.membership, calendar=self.calendar, contract=self.snapshot.label_contract,
         )
+
+    def valued(self):
+        """Every passage of the selection with its size, the one number a passage carries."""
+        for row in self.fetch(None, None):
+            check_read_budget()
+            yield row, int(row['content_length']) - int(row['header_length'])
 
     def project(self, rows):
         from daecore.storage.index.payloads import hydrate_text_rows
@@ -115,9 +135,16 @@ class _DocumentSource:
 
     def fetch(self, after, size):
         return document_rows(
-            self.snapshot, self.selection, self.request.where, order=self.request.order,
+            self.snapshot, self.selection, self.request.where, order=self.request.direction,
             after=(after.sort_at, after.id) if after else None, limit=size, calendar=self.calendar,
+            count_passages=self.request.by == 'passages',
         )
+
+    def valued(self):
+        """Every document of the selection, each with the number the request orders by."""
+        for row in self.fetch(None, None):
+            check_read_budget()
+            yield row, document_number(self.snapshot.searcher.conn, row, self.request.by)
 
     def project(self, rows):
         # A file's text is read as its row is consumed, so a scan that stops early reads no further file.
@@ -125,6 +152,48 @@ class _DocumentSource:
             check_read_budget()
             yield row, document_match(self.snapshot.searcher.conn, row, matcher=self.matcher,
                                       query=self.request.where.query, size=self.request.where.size)
+
+
+def number_position(value: int) -> str:
+    """A number as a sort position: its digits padded, so text order is number order."""
+    return f'{value:020d}'
+
+
+class _ByNumber:
+    """A lane listed in the order of a number in place of its date.
+
+    No index holds that order, so the lane's whole selection is valued and
+    sorted once for the page, and each fetch serves the rows past a position.
+    A row's position is its number, with its id to tell equal numbers apart.
+    """
+
+    def __init__(self, source, *, descending):
+        self.source, self.name, self.descending = source, source.name, descending
+        self._positions: list[tuple[str, str]] | None = None
+        self._rows: list = []
+
+    @property
+    def ordered(self) -> bool:
+        """Whether the lane's whole selection was valued and sorted before the read stopped."""
+        return self._positions is not None
+
+    def fetch(self, after, size):
+        if self._positions is None:
+            valued = sorted(((number_position(value), str(row['id'])), row) for row, value in self.source.valued())
+            self._rows = [row for _, row in valued]
+            self._positions = [position for position, _ in valued]
+        # Positions run from the smallest up; a descending list reads them from the end.
+        if self.descending:
+            end = len(self._positions) if after is None else bisect_left(self._positions, (after.sort_at, after.id))
+            chosen = range(end - 1, max(end - size, 0) - 1, -1)
+        else:
+            start = 0 if after is None else bisect_right(self._positions, (after.sort_at, after.id))
+            chosen = range(start, min(start + size, len(self._positions)))
+        return [{**{key: self._rows[index][key] for key in self._rows[index].keys()},
+                 'recorded_key': self._positions[index][0]} for index in chosen]
+
+    def project(self, rows):
+        return self.source.project(rows)
 
 
 class _Lane:
@@ -180,7 +249,7 @@ def _request_binding(request, selection):
         dates = getattr(filters, name)
         predicates[name] = None if dates is None else [
             [None if day is None else day.isoformat() for day in dates.days], plain_filter(dates.spans)]
-    return digest([predicates, request.order, selection.workspace_ids])
+    return digest([predicates, [request.order, request.by, request.descending], selection.workspace_ids])
 
 
 class _PageRead:
@@ -259,11 +328,18 @@ class _PageRead:
             sources.append(_DocumentSource(
                 snapshot, self.asked, self.selection, matcher=matcher, calendar=self.calendar,
             ))
+        if self.asked.by is not None:
+            sources = [_ByNumber(source, descending=self.asked.descending) for source in sources]
         self.lanes = [_Lane(source, self.after, positions=self.positions, confirming=self.confirming)
                       for source in sources]
 
     def finish(self, snapshot, totals):
-        order = self.request.order
+        if self.asked.by is not None and not all(lane.source.ordered for lane in self.lanes):
+            # A list by a number resumes only from a kind it finished ordering: a cursor from before
+            # that would repeat the same work and stop at the same place.
+            raise PageError('read_incomplete', f'the read deadline was reached before the records could be '
+                            f'ordered by {self.asked.by}; narrow where, or list them by date')
+        order = self.request.direction
         # If a deadline stops a lane before its first row, no other lane can
         # establish the shared frontier yet. A bound cursor resumes from the
         # beginning without dropping rows or pretending the scan finished.

@@ -83,10 +83,13 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
                             replaced_by=((facts.memory_facts or {}).get('correction') or {}).get('replaced_by'))
         if facts.named_file is not None:
             item.update(named_file=facts.named_file, named_file_match=facts.named_file_match)
+        if prefix.request.by is not None:
+            # A list ordered by a number shows it: the position each item holds is that number.
+            item[prefix.request.by] = int(match.position.sort_at)
         items.append(show_note_times(item, calendar))
     page: BrowseReadPage = {
         'items': items, 'full_text': [{'id': match.id, 'content': match.body} for match in prefix.matches],
-        'cursor': continuation_for(prefix), 'order': prefix.request.order,
+        'cursor': continuation_for(prefix), 'order': prefix.request.by or prefix.request.order,
         'population': prefix.population(), 'degradations': list(prefix.degradations),
     }
     if prefix.totals is not None:

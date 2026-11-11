@@ -54,6 +54,13 @@ as many as fit the reply. An unfinished count reports `complete: false` and
 its reason instead of partial totals. If an optional report cannot fit, a
 notice names it so you can request it separately.
 
+With a `measure`, the reply adds `measure`: the operation, the number it read,
+its `value` over every counted record, and how many `records` that was. Each
+group then carries a `value` beside its count, and groups run from the largest
+value down. A measure reads only the kinds of record that carry its number, so
+`totals` and `population` name those kinds alone. A `browse` listing ordered by
+a number shows that number on each item.
+
 `named_file` searches the files named in memory, using the last completed
 scan. Results distinguish `clear` matches from `possible` matches, so an agent
 can investigate an ambiguous name without treating it as certain. Add

@@ -20,7 +20,7 @@ from daecore.evidence_dates import passage_basis
 from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS, NAME_SUPPORT_TIME_PATHS
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS, MemoryDecisionFacts
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
-from daecore.read_vocabulary import RECORDS
+from daecore.read_vocabulary import NUMBERS, RECORDS
 from daecore.server.reply_contracts import (
     BROWSE_DETAIL,
     ENVELOPE_FIELDS,
@@ -311,7 +311,7 @@ def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mappin
 
     if not packet['ok']:
         return deepcopy(packet)
-    view = {key: packet[key] for key in ('totals', 'groups', 'cursor') if key in packet}
+    view = {key: packet[key] for key in ('totals', 'measure', 'groups', 'cursor') if key in packet}
     groups = view.get('groups')
     if groups and 'origin_workspace' in groups['dimensions']:
         # A bucket keyed by workspace names it as every reply does.
@@ -360,6 +360,9 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
         if item.get('current') is False:
             shown['current'] = False
             shown.update(_non_null(item, ('invalid_at', 'replaced_by')))
+        if packet.get('order') in NUMBERS:
+            # The number the list is ordered by.
+            shown[packet['order']] = item[packet['order']]
         if item['id'].startswith('mem_'):
             if creator := _known_creator(item.get('created_by') or {}):
                 shown['created_by'] = creator

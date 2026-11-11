@@ -72,6 +72,18 @@ def _number(row):
     return Literal[row.values] | NumberRange if row.values else NumberRange
 
 
+@with_config(ConfigDict(extra='forbid'))
+class NumberOrder(TypedDict):
+    by: Literal[vocabulary.NUMBERS]
+    desc: NotRequired[bool]
+
+
+@with_config(ConfigDict(extra='forbid'))
+class Measure(TypedDict):
+    op: Literal[vocabulary.MEASURES]
+    of: Literal[vocabulary.NUMBERS]
+
+
 def conditions_type(name: str, rows) -> type:
     """The closed argument type for a set of vocabulary rows that agents see, in their order."""
     return with_config(ConfigDict(extra='forbid'))(TypedDict(name, {
@@ -111,9 +123,10 @@ def query_type(tool: str, *, where, group, parts) -> type:
     parts = list[Literal[tuple(parts)]] | None
     keys = {
         'where': conditions_type('Where', where) | None,
-        'order': Literal[vocabulary.ORDERS],
+        'order': Literal[vocabulary.ORDERS] | NumberOrder,
         'include': parts,
         'group': Annotated[list[Literal[tuple(group)]] | None, Field(max_length=vocabulary.GROUP_MAX)],
+        'measure': Measure | None,
         'reports': parts,
     }
     return with_config(ConfigDict(extra='forbid'))(TypedDict(

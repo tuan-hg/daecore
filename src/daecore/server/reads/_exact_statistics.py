@@ -31,7 +31,7 @@ from daecore.memory.filtering import (
 )
 from daecore.memory.records.schema import workspace_origins
 from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, bucket
-from daecore.request_deadline import ReadBudgetExceeded, current_read_budget
+from daecore.request_deadline import ReadBudgetExceeded, check_read_budget, current_read_budget
 from daecore.server.reads.dating import DATE_DIMENSIONS, DateBuckets
 from daecore.server.reads.pagination import (
     PageError,
@@ -76,16 +76,18 @@ DEFAULT_STATS_LIMITS = StatsLimits()
 class _MemoryFactProjection:
     """Decode only the fields the requested memory reports will use."""
 
-    def __init__(self, include, dimensions, now_text, dates=None, sized=False):
+    def __init__(self, include, dimensions, now_text, dates=None, measured=None, sized=False):
         self.dates = dates
+        self.measured = measured
         self.size = 'size' in dimensions
-        # A size a condition or a split reads. One that cannot be read leaves the count incomplete.
-        self.reads_size = self.size or sized
+        # A size a condition, a split or a measure reads. One that cannot be read leaves the count incomplete.
+        self.reads_size = self.size or sized or measured == 'size'
         self.date_dimensions = tuple(dimension for dimension in dimensions if dimension in DATE_DIMENSIONS)
         self.loose = 'labels' in include or 'classification' in include or 'label' in dimensions
         self.strict = 'labels' in include or 'strict_label' in dimensions
         self.classification = 'classification' in include
         self.citations = 'citations' in include
+        self.counts_citations = self.citations or measured == 'citations'
         self.retirement = 'retired_how' in dimensions
         self.now_text = now_text
 
@@ -124,18 +126,23 @@ class _MemoryFactProjection:
             'cited': int(row['citation_count'] or 0) > 0 if self.citations else None,
             **{dimension: self.dates.keys(dimension, day) for dimension in self.date_dimensions},
             **({'size': bucket('size', int(row['size']))} if self.size else {}),
+            **({'measured': int(row['size'])} if self.measured == 'size' else {}),
+            **({'measured': int(row['citation_count'] or 0)} if self.measured == 'citations' else {}),
         }
 
 
 def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float,
                   include: frozenset[str], dimensions: tuple[str, ...], link_read=None, name_read=None, clock=time.monotonic,
-                  contract: str | None = None, dates: DateBuckets | None = None):
-    """Confirm the memory population and gather facts, or explain why it is incomplete."""
+                  contract: str | None = None, dates: DateBuckets | None = None, measured: str | None = None):
+    """Confirm the memory population and gather facts, or explain why it is incomplete.
+
+    ``measured`` names the number each fact carries for a measure.
+    """
     facts: list[dict[str, Any]] = []
-    projection = _MemoryFactProjection(include, dimensions, now_text, dates, sized=filters.size is not None)
+    projection = _MemoryFactProjection(include, dimensions, now_text, dates, measured, sized=filters.size is not None)
     # A memory's lineage is read from its correction history, one component at a time.
     lineage = None
-    if filters.lineage_members is not None or 'lineage_members' in dimensions:
+    if filters.lineage_members is not None or 'lineage_members' in (*dimensions, measured):
         from daecore.memory.read_facts import MemoryRead
 
         lineage = MemoryRead(reader)
@@ -143,7 +150,7 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
         name_read.prepare()
     with closing(memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
                               after=None, limit=None,
-                              include_body=filters.query is not None, include_citations='citations' in include,
+                              include_body=filters.query is not None, include_citations=projection.counts_citations,
                               include_payload=filters.links is not None, include_retirement=projection.retirement,
                               include_size=projection.reads_size,
                               link_read=link_read, name_read=name_read, contract=contract)) as cursor, (
@@ -180,6 +187,8 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                     return facts, False, 'a memory record could not be read'
                 if 'lineage_members' in dimensions:
                     fact['lineage_members'] = bucket('lineage_members', members)
+                if measured == 'lineage_members':
+                    fact['measured'] = members
                 if name_read is not None:
                     fact['named_files'] = name_read.files(fact['id'])
                 facts.append(fact)
@@ -237,7 +246,7 @@ def _contributions(reader, record_ids: set[str], *, budget_deadline: float, incl
 
 def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, ...], *,
                   include: frozenset[str], confirmed_ids=None, contract: str | None = None,
-                  dates: DateBuckets | None = None) -> dict[str, Any]:
+                  dates: DateBuckets | None = None, measured: bool = False) -> dict[str, Any]:
     conn = searcher.conn
     clauses, params = corpus_predicate(filters, selection, contract=contract)
     if confirmed_ids is not None:
@@ -246,10 +255,16 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
     where = ' AND '.join(clauses)
     relation, relation_params = corpus_relation(contract)
     total = int(conn.execute(f'SELECT COUNT(*) FROM {relation} WHERE {where}', (*relation_params, *params)).fetchone()[0])
-    groups = (_corpus_group_counts(conn, where, params, dimensions, contract=contract, dates=dates)
-              if dimensions else [])
+    groups = (_corpus_group_counts(conn, where, params, dimensions, contract=contract, dates=dates,
+                                   measured=measured) if dimensions else [])
+    counted = {'total': total, 'groups': groups}
+    if measured:
+        # Every passage once, whatever the groups: a record in two overlapping buckets is still one record.
+        (whole,) = _corpus_group_counts(conn, where, params, (), contract=contract, measured=True) or [
+            {'tally': reports.Tally()}]
+        counted['tally'] = whole['tally']
     if 'labels' not in include:
-        return {'total': total, 'groups': groups}
+        return counted
     by_facet = {
         str(row[0]): int(row[1]) for row in conn.execute(
             f'SELECT ct.value, COUNT(DISTINCT c.id) FROM {relation}, json_each(label.content_types) ct '
@@ -278,8 +293,7 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
     unscored = total - int(counts[len(labels)] or 0)
     if unscored:
         by_strict_facet[None] = unscored
-    return {'total': total, 'by_facet': by_facet, 'by_strict_facet': by_strict_facet,
-            'groups': groups}
+    return {**counted, 'by_facet': by_facet, 'by_strict_facet': by_strict_facet}
 
 
 def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[str, Any]], *,
@@ -364,14 +378,16 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
 
 
 def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, ...], *, contract: str | None = None,
-                         dates: DateBuckets | None = None) -> list[dict[str, Any]]:
+                         dates: DateBuckets | None = None, measured: bool = False) -> list[dict[str, Any]]:
     """Count requested joint values on occurrences, under the existing SQL budget.
 
     Multi-label dimensions expand per occurrence before aggregation. Distinct
     identities prevent repeated stored labels from inflating a bucket; no
     product of marginal counts can reconstruct this correlation. A grouping
     by date is counted per local day and each day then folded into its
-    buckets: a passage has one day, so the sums stay exact.
+    buckets: a passage has one day, so the sums stay exact. ``measured``
+    counts per stored size the same way and gives each bucket the tally of
+    its passages' sizes.
     """
     # A passage is always current; a fact it cannot carry counts as inapplicable.
     expressions = {'id_prefix': "'corp_'", 'state': "'current'", 'source_provider': 'c.source',
@@ -398,20 +414,29 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
         folds.update({dimension: (lambda value, dimension=dimension: dates.keys(
             dimension, None if value is None else date.fromisoformat(value))) for dimension in DATE_DIMENSIONS})
     selected = [expressions.get(dimension, f"'{INAPPLICABLE}'") for dimension in dimensions]
-    columns = ', '.join(str(index + 1) for index in range(len(dimensions)))
+    selected += [PASSAGE_SIZE_SQL] if measured else []
+    columns = ', '.join(str(index + 1) for index in range(len(selected)))
     with dates.reading(conn) if by_date else nullcontext():
         rows = conn.execute(
-            f"SELECT {', '.join(selected)}, COUNT(DISTINCT c.id) FROM {relation} "
-            f"{' '.join(joins)} WHERE {where} GROUP BY {columns}",
+            f"SELECT {', '.join([*selected, 'COUNT(DISTINCT c.id)'])} FROM {relation} "
+            f"{' '.join(joins)} WHERE {where}" + (f' GROUP BY {columns}' if selected else ''),
             (*relation_params, *join_params, *params),
         ).fetchall()
     counted: Counter[tuple] = Counter()
+    tallies: dict[tuple, reports.Tally] = {}
     for row in rows:
+        check_read_budget()
+        *grouped, records = tuple(row)
+        size = grouped.pop() if measured else None
         values = [folds[dimension](value) if dimension in folds else [value]
-                  for dimension, value in zip(dimensions, tuple(row)[:-1], strict=True)]
+                  for dimension, value in zip(dimensions, grouped, strict=True)]
         for key in product(*values):
-            counted[key] += int(row[-1])
-    return [{'key': dict(zip(dimensions, key, strict=True)), 'records': records} for key, records in counted.items()]
+            counted[key] += int(records)
+            if measured and records:
+                tallies.setdefault(key, reports.Tally()).add(int(size), int(records))
+    return [{'key': dict(zip(dimensions, key, strict=True)), 'records': records,
+             **({'tally': tallies.get(key, reports.Tally())} if measured else {})}
+            for key, records in counted.items()]
 
 
 @dataclass
@@ -453,6 +478,7 @@ class _PopulationCounter:
         self.snapshot, self.filters, self.selection = snapshot, request.where, selection
         self.now_text, self.deadline = now_text, deadline
         self.group_by, self.include = request.group, request.reports
+        self.measured = request.measure[1] if request.measure is not None else None
         self.clock = clock
         self.dates = (DateBuckets(request.calendar, request.today(now_text))
                       if DATE_DIMENSIONS & set(request.group) else None)
@@ -482,7 +508,7 @@ class _PopulationCounter:
             budget_deadline=self.deadline, include=self.include, dimensions=self.group_by,
             link_read=snapshot.link_read(self.filters, self.selection), clock=self.clock,
             name_read=snapshot.name_read(self.filters, grouped='named_file' in self.group_by),
-            contract=snapshot.label_contract, dates=self.dates,
+            contract=snapshot.label_contract, dates=self.dates, measured=self.measured,
         )
 
     def _attribution(self):
@@ -510,6 +536,7 @@ class _PopulationCounter:
             snapshot.searcher, self.selection, self.filters,
             () if 'named_file' in self.group_by else self.group_by, include=self.include,
             confirmed_ids=count.confirmed_ids, contract=snapshot.label_contract, dates=self.dates,
+            measured=self.measured is not None,
         )
         if 'named_file' in self.group_by and count.corpus is not None:
             count.corpus['groups'] = []
@@ -523,6 +550,7 @@ class _PopulationCounter:
             count.documents = count_documents(
                 snapshot, self.selection, self.filters,
                 () if 'named_file' in self.group_by else self.group_by, matcher=matcher, dates=self.dates,
+                measured=self.measured,
             )
 
     def read(self):
@@ -577,7 +605,7 @@ def _confirmed_corpus(searcher, selection, filters, *, deadline, clock, contract
                 return confirmed
 
 
-def _stats_result(snapshot, filters, selection, count, *, group_by, include, deadline, clock):
+def _stats_result(snapshot, filters, selection, count, *, group_by, include, deadline, clock, measure=None):
     result: dict[str, Any] = {
         'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
                        'workspaces': list(selection.workspace_ids), 'where': plain_filter(filters.public)},
@@ -594,7 +622,7 @@ def _stats_result(snapshot, filters, selection, count, *, group_by, include, dea
         result['reason'] = count.reason
         return result
     try:
-        measures = reports.measurements(count, include=include, group_by=group_by, links=None)
+        measures = reports.measurements(count, include=include, group_by=group_by, links=None, measure=measure)
     except ReadBudgetExceeded:
         result.update(complete=False, reason='the aggregate exceeded its time budget')
     else:
@@ -617,7 +645,8 @@ def fetch_stats(request: Request, *, sources: Sources,
     selection = sources.selection
     filters, group_by, include = request.where, request.group, request.reports
     decoded = decode_cursor(cursor, kind='stats_groups', frozen_time=True)
-    binding = digest([plain_filter(filters.public), list(group_by), sorted(include), list(selection.workspace_ids)])
+    binding = digest([plain_filter(filters.public), list(group_by), sorted(include), list(selection.workspace_ids),
+                      list(request.measure or ())])
     offset = 0
     if decoded is not None:
         if not group_by or decoded['request'] != binding:
@@ -642,8 +671,8 @@ def fetch_stats(request: Request, *, sources: Sources,
             raise PageError('cursor_stale', 'data or access changed; restart the groups without a cursor')
         asked = request.at(now_text)
         count = count_population(snapshot, asked, selection, now_text=now_text, deadline=deadline, clock=clock)
-        result = _stats_result(snapshot, filters, selection, count, group_by=group_by, include=include,
-                               deadline=deadline, clock=clock)
+        result = _stats_result(snapshot, asked.where, selection, count, group_by=group_by, include=include,
+                               deadline=deadline, clock=clock, measure=request.measure)
         # Links can read the declared index even for a memory-only population.
         # Exhausting the remaining time omits only this optional report.
         if result['complete'] and 'links' in include:

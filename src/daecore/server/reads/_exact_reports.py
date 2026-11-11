@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
 from daecore.memory.records.authoring import model_key
@@ -14,6 +15,40 @@ from ._exact_types import _CONTRIBUTOR_DIMENSIONS
 
 # A memory fact's kind, as the id prefix agents see.
 _FACT_PREFIXES = {'owned': 'mem_', 'imported': 'imp_'}
+
+
+@dataclass
+class Tally:
+    """What one number adds up to over the records of a bucket, or of the whole population."""
+
+    records: int = 0
+    total: int = 0
+    low: int | None = None
+    high: int | None = None
+
+    def add(self, value: int, records: int = 1) -> None:
+        """Count ``records`` records that each hold ``value``."""
+        self.records += records
+        self.total += value * records
+        self.low = value if self.low is None else min(self.low, value)
+        self.high = value if self.high is None else max(self.high, value)
+
+    def merge(self, other: Tally) -> None:
+        """Take in the records another tally measured."""
+        if not other.records:
+            return
+        self.records += other.records
+        self.total += other.total
+        self.low = other.low if self.low is None else min(self.low, other.low)
+        self.high = other.high if self.high is None else max(self.high, other.high)
+
+    def value(self, operation: str) -> int | float | None:
+        """The measure asked for; nothing when no record was measured."""
+        if not self.records:
+            return None
+        if operation == 'avg':
+            return round(self.total / self.records, 2)
+        return {'sum': self.total, 'min': self.low, 'max': self.high}[operation]
 
 
 
@@ -110,13 +145,17 @@ def _spelled_models(contributions: dict[str, list[dict[str, Any]]]) -> dict[str,
 
 
 def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, Any]]],
-           dimensions: tuple[str, ...], source_groups: list[dict[str, Any]]) -> dict[str, Any]:
+           dimensions: tuple[str, ...], source_groups: list[dict[str, Any]],
+           operation: str | None = None) -> dict[str, Any]:
+    """The population's buckets. With ``operation`` each also carries that measure of its records'
+    number, and the buckets run from the largest measure down in place of the largest count."""
     if {'creator_model', 'contributor_model'} & set(dimensions):
         contributions = _spelled_models(contributions)
     contributor_dims = [dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS]
     plain_dims = [dimension for dimension in dimensions if dimension not in _CONTRIBUTOR_DIMENSIONS]
     buckets: Counter[tuple] = Counter()
     name_matches: Counter[tuple] = Counter()
+    tallies: dict[tuple, Tally] = {}
     for fact in facts:
         check_read_budget()
         items = contributions.get(fact['id'], [])
@@ -131,6 +170,9 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
         for contributor_value in contributor_values:
             _combine(keys, plain_values, contributor_value, plain_dims, contributor_dims, dimensions)
         buckets.update(keys)
+        if operation is not None:
+            for key in keys:
+                tallies.setdefault(key, Tally()).add(fact['measured'])
         if 'named_file' in dimensions:
             for key in keys:
                 name_matches[key, fact['named_files'][key[dimensions.index('named_file')]]] += 1
@@ -139,15 +181,24 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
     merged: dict[str, dict[str, Any]] = {}
     for bucket in [
         {'key': dict(zip(dimensions, key, strict=True)), 'records': count,
+         **({'tally': tallies[key]} if operation is not None else {}),
          **({'matches': {match: name_matches[key, match] for match in NAME_MATCHES}} if 'named_file' in dimensions else {})}
         for key, count in buckets.items()
     ] + source_groups:
         # Several lanes can carry one key; one bucket per key counts them together.
-        slot = merged.setdefault(json.dumps(bucket['key'], sort_keys=True, default=str), {**bucket, 'records': 0})
+        slot = merged.setdefault(json.dumps(bucket['key'], sort_keys=True, default=str),
+                                 {**bucket, 'records': 0, **({'tally': Tally()} if operation is not None else {})})
         slot['records'] += bucket['records']
+        if operation is not None:
+            slot['tally'].merge(bucket['tally'])
         check_read_budget()
     rendered = list(merged.values())
-    rendered.sort(key=lambda bucket: (-bucket['records'], json.dumps(bucket['key'], sort_keys=True, default=str)))
+    for bucket in rendered:
+        if operation is not None:
+            bucket['value'] = bucket.pop('tally').value(operation)
+    rendered.sort(key=lambda bucket: (
+        -(bucket['value'] or 0) if operation is not None else -bucket['records'],
+        json.dumps(bucket['key'], sort_keys=True, default=str)))
     return {'dimensions': list(dimensions), 'buckets': rendered, 'overlapping': overlapping}
 
 
@@ -202,9 +253,25 @@ def _citations(facts):
     }
 
 
-def measurements(count, *, include, group_by, links):
+def _measure(count, measure: tuple[str, str]) -> dict[str, Any]:
+    """One number over every record of the population, each record once."""
+    operation, number = measure
+    tally = Tally()
+    for fact in count.facts:
+        check_read_budget()
+        tally.add(fact['measured'])
+    for lane in (count.corpus, count.documents):
+        if lane is not None:
+            tally.merge(lane['tally'])
+    # A reply shows the key `of` under another name, which belongs to link listings, so the number has its own key.
+    return {'op': operation, 'number': number, 'value': tally.value(operation), 'records': tally.records}
+
+
+def measurements(count, *, include, group_by, links, measure=None):
     """Build only requested reports, after the population has been fully counted."""
     result = {'totals': count.totals}
+    if measure is not None:
+        result['measure'] = _measure(count, measure)
     if 'attribution' in include:
         result['attribution'] = _attribution(count)
     if 'classification' in include:
@@ -216,5 +283,6 @@ def measurements(count, *, include, group_by, links):
     if links is not None:
         result['links'] = links
     if group_by:
-        result['groups'] = _group(count.facts, count.contributions, group_by, count.source_groups)
+        result['groups'] = _group(count.facts, count.contributions, group_by, count.source_groups,
+                                  measure[0] if measure is not None else None)
     return result

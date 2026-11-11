@@ -421,7 +421,8 @@ def corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tup
     with day_placement(conn, calendar):
         return conn.execute(
             f'WITH page AS MATERIALIZED ({page_sql}) '
-            'SELECT c.id, c.content_ref, c.header_length, c.source, c.source_path, c.section_path, c.workspace_id, '
+            'SELECT c.id, c.content_ref, c.content_length, c.header_length, c.source, c.source_path, '
+            'c.section_path, c.workspace_id, '
             'page.label_input_digest, page.content_types, page.facet_posteriors, '
             'page.classifier_version, page.tau_version, c.corpus_state, '
             'page.timeline_at, page.timeline_basis, page.timeline_precision, page.recorded_key, '

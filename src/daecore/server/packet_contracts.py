@@ -171,6 +171,10 @@ class BrowseItem(MemoryReadFacts, total=False):
     tier: str
     named_file: str
     named_file_match: FileNameMatch
+    # Present when the list is ordered by that number.
+    size: int
+    lineage_members: int
+    passages: int
 
 
 class BrowseFullText(TypedDict):
@@ -201,6 +205,7 @@ class StatsPacket(ToolPacket):
     complete: NotRequired[bool]
     reason: NotRequired[str]
     totals: NotRequired[dict[str, int]]
+    measure: NotRequired[dict[str, Any]]
     attribution: NotRequired[dict[str, Any]]
     classification: NotRequired[dict[str, Any]]
     citations: NotRequired[dict[str, Any]]

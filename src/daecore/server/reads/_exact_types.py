@@ -142,7 +142,7 @@ class ExactPage:
         full = count == len(self.matches)
         resume = self._continuation.resume if full else self.matches[count - 1].position
         positions = self.positions if full else tuple(
-            position for position in self.positions if within(position, resume, self.request.order))
+            position for position in self.positions if within(position, resume, self.request.direction))
         omissions = tuple(item for item in self.omissions if item.position in positions)
         codes = tuple(dict.fromkeys((*self.degradations, *(item.code for item in omissions))))
         return ExactPrefix(self.request, self.workspace_ids, self.matches[:count], positions, omissions,
@@ -168,6 +168,7 @@ class _StatsRead(TypedDict):
 class CompleteStatsRead(_StatsRead):
     complete: Literal[True]
     totals: dict
+    measure: NotRequired[dict]
     attribution: NotRequired[dict]
     classification: NotRequired[dict]
     citations: NotRequired[dict]

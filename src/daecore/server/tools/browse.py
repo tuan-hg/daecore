@@ -183,7 +183,9 @@ def browse(
       name in a memory applies only to its own workspace. source_path is a
       file's exact path; format and heading, an exact heading title, hold
       for whole documents only.
-    - order is by recorded_at; undated passages come last either way.
+    - order is by recorded_at, undated passages last either way; or by a
+      number, largest first unless desc is false, among the kinds of record
+      that carry it. Each item then shows that number.
     - include: record_facts adds citation count, lifecycle and tier;
       full_text gives whole bodies and fewer items per page; totals sizes
       the listing exactly before paging it, or says why it cannot.
@@ -241,7 +243,7 @@ def browse(
 @read_budget()
 def fetch_stats(
     query: Annotated[StatsQuery | None, Field(description=(
-        'What to count: conditions that must all hold, up to two groupings and reports.'
+        'What to count: conditions that must all hold, up to two groupings, a measure and reports.'
     ))] = None,
     workspaces: ReadWorkspaces = 'current',
     cursor: Annotated[str | None, Field(description=(
@@ -256,9 +258,9 @@ def fetch_stats(
     the same where to list what a count counted, and recall for relevant
     answers.
 
-    query holds where, group and reports; the schema names every key and its
-    allowed values. where means what it means in browse: every key must hold,
-    and state is current unless given, so retired memory counts only under
+    query holds where, group, measure and reports; the schema names every key
+    and its allowed values. where means what it means in browse: every key
+    must hold, and state is current unless given, so retired memory counts only under
     retired or all. Without a query it counts current memory and the selected
     workspaces' passages; whole documents (doc_) count only when id_prefix
     names them. workspaces selects whose documents and named files
@@ -274,6 +276,9 @@ def fetch_stats(
       other date bucket with recorded_from and recorded_to.
     - size and lineage_members split into the buckets their where keys take,
       so a bucket lists by its own name.
+    - measure adds one number over the records, read from the kinds that
+      carry it: its sum, average, least or greatest. Each bucket then has a
+      value beside its count, and buckets run from the largest value down.
     - Contributor dimensions refer to one retained event or note. named_file
       buckets count memory only and keep clear and possible matches apart.
       document splits passages by their file, format whole documents.

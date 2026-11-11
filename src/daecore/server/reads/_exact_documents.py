@@ -35,11 +35,13 @@ _GROUP_VALUES = {'id_prefix': lambda row: DOCUMENT, 'state': lambda row: 'curren
 
 def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest_first',
                   after: tuple[str, str] | None = None, limit: int | None = None,
-                  calendar: Calendar = UTC_CALENDAR):
+                  calendar: Calendar = UTC_CALENDAR, count_passages: bool = False):
     """Ordered rows of the documents the reader may see, without their text.
 
     The same path in two selected workspaces is two documents. A mirrored
     file an import already represents is not one: it belongs to its source.
+    ``count_passages`` adds how many passages each was cut into, which a
+    condition on that number adds by itself.
     """
     conn = snapshot.searcher.conn
     admitted, values = IndexLinkView(conn, selection.workspace_ids, roots=snapshot.link_roots()).document_selection()
@@ -77,7 +79,8 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
     # The passages search cut the file into, counted as a passage selection counts them.
     passages = ("(SELECT COUNT(*) FROM chunks p WHERE p.workspace_id = documents.workspace_id "
                 "AND p.source_path = documents.source_path AND p.memory_id IS NULL AND p.invalid_at IS NULL "
-                "AND p.corpus_state = 'live') AS passages, " if filters.passages is not None else '')
+                "AND p.corpus_state = 'live') AS passages, "
+                if filters.passages is not None or count_passages else '')
     sql = (f'WITH d AS (SELECT documents.id, documents.workspace_id, documents.source_path, documents.format, {passages}'
            f'{document_timeline_sql("documents")} FROM documents WHERE documents.id IN ({admitted})) '
            f'SELECT d.*, {key} AS recorded_key FROM d'
@@ -110,6 +113,16 @@ def document_match(conn, row, *, matcher, query, size=None) -> ExactMatch | None
     return ExactMatch(position.id, position, body, span, facts)
 
 
+def document_number(conn, row, number: str) -> int:
+    """One of the two numbers a whole document carries: the length of its text, or its passages."""
+    if number == 'passages':
+        return int(row['passages'])
+    body = read_whole_text(conn, str(row['id']))
+    if body is None:
+        raise ValueError('a selected document has no readable text')
+    return len(body)
+
+
 def _group_keys(row, dimension: str, dates: DateBuckets | None, body: str | None) -> list:
     """The buckets of ``dimension`` one document is counted in; ``body`` is its text when a grouping reads it."""
     if dimension == 'size':
@@ -121,25 +134,37 @@ def _group_keys(row, dimension: str, dates: DateBuckets | None, body: str | None
 
 
 def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str, ...], *, matcher,
-                    dates: DateBuckets | None = None) -> dict[str, Any]:
+                    dates: DateBuckets | None = None, measured: str | None = None) -> dict[str, Any]:
     """The selection's documents, their groups and their files, confirmed as a listing confirms them.
 
-    ``dates`` places each document's date when a grouping reads it.
+    ``dates`` places each document's date when a grouping reads it, and
+    ``measured`` names the number whose tally the count and each group carry.
     """
+    from ._exact_reports import Tally
+
     conn = snapshot.searcher.conn
     counted: dict[tuple, int] = {}
+    tallies: dict[tuple, Tally] = {}
+    whole = Tally()
     files: list[tuple[str, str]] = []
-    # A file's text is read only when words, a size condition or a size grouping needs it.
-    reads_text = filters.query is not None or filters.size is not None or 'size' in dimensions
-    for row in document_rows(snapshot, selection, filters):
+    # A file's text is read only when words, a size condition, a size grouping or a measure of size needs it.
+    reads_text = (filters.query is not None or filters.size is not None or 'size' in dimensions
+                  or measured == 'size')
+    for row in document_rows(snapshot, selection, filters, count_passages=measured == 'passages'):
         check_read_budget()
         match = document_match(conn, row, matcher=matcher, query=filters.query, size=filters.size) if reads_text else None
         if reads_text and match is None:
             continue
         files.append((str(row['workspace_id']), str(row['source_path'])))
         body = match.body if match is not None else None
+        value = None if measured is None else len(body) if measured == 'size' else int(row['passages'])
+        if value is not None:
+            whole.add(value)
         for key in product(*(_group_keys(row, dimension, dates, body) for dimension in dimensions)):
             counted[key] = counted.get(key, 0) + 1
-    groups = [{'key': dict(zip(dimensions, key, strict=True)), 'records': records}
+            if value is not None:
+                tallies.setdefault(key, Tally()).add(value)
+    groups = [{'key': dict(zip(dimensions, key, strict=True)), 'records': records,
+               **({'tally': tallies[key]} if measured is not None else {})}
               for key, records in counted.items()] if dimensions else []
-    return {'total': len(files), 'groups': groups, 'files': files}
+    return {'total': len(files), 'groups': groups, 'files': files, **({'tally': whole} if measured is not None else {})}
