@@ -58,6 +58,23 @@ def test_sql_interrupt_releases_its_handler_for_the_next_read(tmp_path):
         assert conn.execute('SELECT 42').fetchone()[0] == 42
 
 
+def test_an_inner_sql_scope_leaves_the_outer_stop_in_place(tmp_path):
+    # A walk reads inside its snapshot's stop and opens its own on the same handles.
+    # A runaway statement after the inner scope ends must still stop; the bound keeps
+    # an unprotected run finite, so the test fails rather than hangs without the stop.
+    runaway = ('WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v < 20000000) '
+               'SELECT SUM(v) FROM n')
+    with closing(open_encrypted_db(tmp_path / 'nested.enc', b'b' * 32)) as conn:
+        request = RequestDeadline(time.perf_counter(), 3.2)
+        with bind_deadline(request), read_budget():
+            with pytest.raises(ReadBudgetExceeded), sql_read_budget((conn,)):
+                with sql_read_budget((conn,)):
+                    assert conn.execute('SELECT 1').fetchone()[0] == 1
+                conn.execute(runaway).fetchone()
+        assert request.remaining() > 2
+        assert conn.execute('SELECT 42').fetchone()[0] == 42
+
+
 def test_a_reused_handles_native_lock_wait_cannot_consume_the_reply_reserve(tmp_path):
     path, key = tmp_path / 'locked.enc', b'b' * 32
     with closing(open_encrypted_db(path, key)) as writer:

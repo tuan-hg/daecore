@@ -24,8 +24,9 @@ from __future__ import annotations
 import math
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -62,32 +63,43 @@ DB_DATABASE_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 _READ_BUSY_WAIT_SEC = .1
+# The stop each connection carries in the current scope, by connection identity.
+_PROGRESS: ContextVar[Mapping[int, Callable[[], int]] | None] = ContextVar('sql_read_progress', default=None)
 
 
 @contextmanager
 def sql_read_budget(connections, *, until: float | None = None):
-    """Interrupt leased statements at the enclosing read's cooperative stop."""
+    """Interrupt leased statements at the enclosing read's cooperative stop.
+
+    Scopes nest: an inner scope on a connection also runs the outer scope's
+    stop, and leaving it puts the outer stop back rather than removing it.
+    """
     budget = current_read_budget()
     if budget is None:
         yield
         return
     leased = tuple(dict.fromkeys(conn for conn in connections if conn is not None))
+    enclosing = _PROGRESS.get() or {}
+    installed = dict(enclosing)
     waits = []
     stopped = None
+    token = None
 
     def check():
         budget.check()
         if until is not None and time.monotonic() >= until:
             raise TimeoutError('the database observation deadline expired')
 
-    def progress():
-        nonlocal stopped
-        try:
-            check()
-        except BaseException as exc:  # noqa: BLE001 -- SQLite must interrupt before the original stop can escape
-            stopped = exc
-            return 1
-        return 0
+    def progress_after(outer):
+        def progress():
+            nonlocal stopped
+            try:
+                check()
+            except BaseException as exc:  # noqa: BLE001 -- SQLite must interrupt before the original stop can escape
+                stopped = exc
+                return 1
+            return outer() if outer is not None else 0
+        return progress
 
     try:
         check()
@@ -102,7 +114,9 @@ def sql_read_budget(connections, *, until: float | None = None):
             wait = min(previous, int(_READ_BUSY_WAIT_SEC * 1000), max(1, math.ceil(remaining * 1000)))
             conn.execute(f'PRAGMA busy_timeout={wait}')
             waits.append((conn, previous))
-            conn.set_progress_handler(progress, 1_000)
+            installed[id(conn)] = progress_after(enclosing.get(id(conn)))
+            conn.set_progress_handler(installed[id(conn)], 1_000)
+        token = _PROGRESS.set(installed)
         yield
     except BaseException as exc:  # noqa: BLE001 -- preserve the stop even if a database adapter wrapped interruption
         if stopped is not None:
@@ -111,8 +125,14 @@ def sql_read_budget(connections, *, until: float | None = None):
             check()
         raise
     finally:
+        if token is not None:
+            _PROGRESS.reset(token)
         for conn in leased:
-            conn.set_progress_handler(None, 0)
+            outer = enclosing.get(id(conn))
+            if outer is None:
+                conn.set_progress_handler(None, 0)
+            else:
+                conn.set_progress_handler(outer, 1_000)
         for conn, previous in waits:
             conn.execute(f'PRAGMA busy_timeout={previous}')
 
