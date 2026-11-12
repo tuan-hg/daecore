@@ -45,11 +45,14 @@ def access_binding(policy) -> list:
     ]
 
 
-def encode_cursor(request, state, after, *, kind: str, now: str | None = None) -> str:
+def encode_cursor(request, state, after, *, kind: str, now: str | None = None, totals: dict | None = None) -> str:
+    """``totals`` carries a listing's exact counts, which stay exact while ``state`` does."""
     payload = {'kind': kind, 'request': request, 'state': state, 'after': after,
                'process': hashlib.sha256(_KEY).hexdigest()[:16]}
     if now is not None:
         payload['now'] = now
+    if totals is not None:
+        payload['totals'] = totals
     body = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
     return base64.urlsafe_b64encode(hmac.digest(_KEY, body, 'sha256') + body).decode().rstrip('=')
 
@@ -81,8 +84,12 @@ def decode_cursor(cursor: str | None, *, kind: str, frozen_time: bool = False,
         signature, body = raw[:32], raw[32:]
         payload = json.loads(body)
         fields = {'kind', 'request', 'state', 'after', 'process'} | ({'now'} if frozen_time else set())
-        if not isinstance(payload, dict) or set(payload) != fields or payload['kind'] != kind:
+        if not isinstance(payload, dict) or set(payload) - {'totals'} != fields or payload['kind'] != kind:
             raise ValueError('invalid cursor fields')
+        totals = payload.get('totals', {})
+        if not isinstance(totals, dict) or not all(
+                isinstance(key, str) and type(value) is int and value >= 0 for key, value in totals.items()):
+            raise ValueError('invalid cursor totals')
         process = payload['process']
         if not isinstance(process, str) or re.fullmatch(r'[0-9a-f]{16}', process) is None:
             raise ValueError('invalid cursor process identity')

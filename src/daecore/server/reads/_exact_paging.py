@@ -454,11 +454,14 @@ def read_exact_page(request: Request, *, sources: Sources,
             read.list_links(snapshot)
         totals = None
         if 'totals' in request.include:
-            counted = statistics.count_population(
-                snapshot, read.asked, sources.selection, now_text=read.now_text,
-                deadline=current_read_budget().stop, clock=current_read_budget().clock,
-            )
-            totals = counted.totals if counted.complete else {'complete': False, 'reason': counted.reason}
+            # A cursor's counts came from this same unchanged population; its state check proves that.
+            totals = read.decoded.get('totals') if read.decoded else None
+            if totals is None:
+                counted = statistics.count_population(
+                    snapshot, read.asked, sources.selection, now_text=read.now_text,
+                    deadline=current_read_budget().stop, clock=current_read_budget().clock,
+                )
+                totals = counted.totals if counted.complete else {'complete': False, 'reason': counted.reason}
         return snapshot, totals
 
     try:

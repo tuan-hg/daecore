@@ -139,6 +139,23 @@ def test_totals_out_of_time_say_why_and_give_no_number(population, monkeypatch):
     assert reply['items']
 
 
+def test_later_pages_carry_the_first_pages_totals_instead_of_counting_again(population, monkeypatch):
+    import daecore.server.reads._exact_statistics as statistics
+
+    for index in range(PAGE_SIZE):
+        _call(population.tools['remember'], content=f'filler record number {index}', model='claude-test', ctx=None)
+    counted = []
+    count = statistics.count_population
+    monkeypatch.setattr(statistics, 'count_population',
+                        lambda *args, **kwargs: counted.append(1) or count(*args, **kwargs))
+    query = {'where': MEMORY_ONLY, 'include': ['totals']}
+    first = _call(population.tools['browse'], query=query, workspaces='all')
+    assert first['cursor'] and first['totals']['records'] > PAGE_SIZE
+    second = _call(population.tools['browse'], query=query, cursor=first['cursor'], workspaces='all')
+    # The second page reports the same exact count, read from the cursor.
+    assert second['totals'] == first['totals'] and counted == [1]
+
+
 def test_items_name_their_workspace_publicly_and_a_removed_one_by_its_id(population):
     from daecore.workspace.identity import mint_workspace_id
     from tests._helpers.replies import rendered

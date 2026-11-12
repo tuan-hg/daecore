@@ -247,11 +247,13 @@ def continuation_for(prefix: ExactPrefix | LinkPage) -> str | None:
     binding = prefix._continuation
     if binding.resume is None:
         return None
+    # Exact counts ride along, so later pages need not count the whole population again.
+    totals = prefix.totals if prefix.totals is not None and 'complete' not in prefix.totals else None
     if isinstance(binding.resume, LinkResume):
         return encode_cursor(binding.request, binding.state, binding.resume.encoded(), kind=binding.kind,
-                             now=binding.now)
+                             now=binding.now, totals=totals)
     return encode_cursor(binding.request, binding.state, [binding.resume.sort_at, binding.resume.id],
-                         kind=binding.kind, now=binding.now)
+                         kind=binding.kind, now=binding.now, totals=totals)
 
 
 def within(position: Position, frontier: Position, order: str) -> bool:
