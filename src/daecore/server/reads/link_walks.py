@@ -208,6 +208,9 @@ class WalkGraph(Protocol):
     def present_link(self, link: Link) -> tuple:
         """A fixed-direction link in the compact public form."""
 
+    def root_part(self, root: str, item: str) -> tuple[str, ...] | None:
+        """The section path of a heading inside the walk's root, else None."""
+
     def attention(self, link: Link) -> dict | None:
         """An observed problem and any actionable repair."""
 
@@ -400,12 +403,15 @@ class WalkPage:
     attention_total: int = 0
     aliases: dict[str, str] = field(default_factory=dict)
     names_pending: bool = False
+    # Headings inside the root that this page's links name, by section path.
+    root_parts: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def payload(self) -> dict:
         """The shared map fields used for exact fitting and final publication."""
         return {
             'root': self.root, 'items': [dict(item.presentation) for item in self.items],
             'links': list(self.links), 'levels': list(self.levels), 'counts': dict(self.counts),
+            **({'root_parts': {item: list(path) for item, path in self.root_parts.items()}} if self.root_parts else {}),
             'skipped': dict(self.skipped), 'complete': self.status == 'complete',
             'cursor': self.cursor, 'links_changed': self.links_changed,
             'attention': list(self.attention), 'attention_total': self.attention_total,
@@ -503,6 +509,21 @@ def _resume(request: WalkRequest, cursor: str | None, *, cache, epoch: str, gene
     return walk
 
 
+def _with_row(links: tuple[tuple, ...], row: tuple) -> tuple[tuple, ...]:
+    """Add a link row, or count it on the identical row this page already shows.
+
+    Several written occurrences of one link look the same in the map, so a
+    page shows the row once with how many occurrences it stands for.
+    """
+    detail = row[3] if len(row) > 3 else {}
+    for index, shown in enumerate(links):
+        shown_detail = dict(shown[3]) if len(shown) > 3 else {}
+        occurrences = shown_detail.pop('occurrences', 1)
+        if shown[:3] == row[:3] and shown_detail == detail:
+            return (*links[:index], (*row[:3], {**detail, 'occurrences': occurrences + 1}), *links[index + 1:])
+    return (*links, row)
+
+
 def _begin(request: WalkRequest, graph: WalkGraph, *, epoch: str, generation: str) -> _Walk:
     item, kind = graph.root(request.root)
     walk = _Walk(
@@ -526,9 +547,20 @@ class _Page:
         self.attention: list[dict] = []
         self.skipped: Counter[str] = Counter()
         self.names_pending = False
+        self.root_parts: dict[str, tuple[str, ...]] = {}
         self.visited = self.examined = 0
         self.checked: set[str] = set()
         self.cursor: str | None = None
+
+    def _parts(self, row: tuple | None) -> dict[str, tuple[str, ...]]:
+        """The root's headings a link row names, so a reader can count links into them as links into the root."""
+        if row is None:
+            return {}
+        parts = {}
+        for endpoint in (row[0], row[2]):
+            if endpoint and (path := self.graph.root_part(self.walk.root, endpoint)) is not None:
+                parts[endpoint] = path
+        return parts
 
     def _snapshot(self, status='partial', **changes) -> WalkPage:
         counts: dict[str, Any] = {}
@@ -543,7 +575,7 @@ class _Page:
             counts=counts, attention=tuple(self.attention), attention_total=self.walk.attention_total,
             skipped=dict(self.skipped), status=status, cursor=self.cursor if status == 'partial' else None,
             links_changed=self.walk.links_changed, page=self.walk.page, aliases=dict(self.walk.aliases),
-            names_pending=self.names_pending,
+            names_pending=self.names_pending, root_parts=dict(self.root_parts),
         )
         return replace(page, **changes) if changes else page
 
@@ -687,11 +719,13 @@ class _Page:
             skipped[step.skipped] = skipped.get(step.skipped, 0) + 1
         problems = sorted([*self.attention, *([attention] if attention is not None else [])],
                           key=lambda problem: SUPPORT_PRIORITY.index(problem['status']))[:5]
+        parts = self._parts(row)
         candidate = replace(candidate, items=(*candidate.items, *((item,) if item is not None else ())),
-                            links=(*candidate.links, *((row,) if row is not None else ())), counts=counts,
+                            links=_with_row(candidate.links, row) if row is not None else candidate.links, counts=counts,
                             levels=tuple(levels), skipped=skipped, attention=tuple(problems),
                             attention_total=self.walk.attention_total + (attention is not None),
-                            names_pending=self.names_pending or bool(link and link.detail.get('names_pending')))
+                            names_pending=self.names_pending or bool(link and link.detail.get('names_pending')),
+                            root_parts={**candidate.root_parts, **parts})
         room = (len(candidate.items) <= self.limits.items and len(candidate.links) <= self.limits.links
                 and (item is None or item.item in self.walk.visited or
                      self.visited < self.limits.visited and len(self.walk.visited) < self.ceilings.visited))
@@ -700,7 +734,8 @@ class _Page:
             fresh = replace(candidate, items=(item,) if item is not None else (),
                             links=(row,) if row is not None else (),
                             attention=(attention,) if attention is not None else (),
-                            skipped={step.skipped: 1} if step.skipped else {}, aliases=dict(self.walk.aliases))
+                            skipped={step.skipped: 1} if step.skipped else {}, aliases=dict(self.walk.aliases),
+                            root_parts=parts)
             if self._fits(fresh):
                 return False
             self.skipped['oversized'] += 1
@@ -712,6 +747,7 @@ class _Page:
             self.attention = list(candidate.attention)
             self.skipped = Counter(candidate.skipped)
             self.names_pending = candidate.names_pending
+            self.root_parts = dict(candidate.root_parts)
             self.walk.aliases = candidate.aliases
             if item is not None:
                 self.walk.reached.add(item.item)

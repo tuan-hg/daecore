@@ -99,14 +99,17 @@ def explore_link(
     and a proven current_id when one exists. lineage_members appears above
     one, annotations carries total only, and document items add source_path
     and section_path. Links are [from,kind,to], with an optional fourth object
-    for quote, noncurrent citation status, moved_to or route=true. Their
+    for quote, noncurrent citation status, moved_to, route=true, or
+    occurrences when one row stands for several identical links. Their
     direction never reverses. A document-written link always names its file
     as writer. Naming an exact endpoint does not automatically add it to
     items or expand it; inspect opens that id. Each reached item and each
     link occurrence appears once across pages, with stable id spellings.
 
     levels counts reached items by depth; counts gives the root's links by
-    kind and direction plus outside references. attention lists up to five
+    kind and direction plus outside references, links into a file root's
+    headings included. root_parts maps each heading of the root that this
+    page's links name to its section path. attention lists up to five
     observed problems on this page, worst first, and a repair only where one
     exists. attention_total appears when more problems have been observed.
     levels, counts and attention_total accumulate across pages and are exact

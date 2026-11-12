@@ -247,6 +247,8 @@ class ExploreLinkFacts(TypedDict, total=False):
     moved_to: str
     route: bool
     quote: str
+    # How many identical links one row stands for, when more than one.
+    occurrences: int
 
 
 ExploreLink = tuple[str, LinkKind, str] | tuple[str, LinkKind, str, ExploreLinkFacts]
@@ -283,6 +285,8 @@ class ExplorePacket(ToolPacket):
     root: NotRequired[str]
     items: NotRequired[list[ExploreItem]]
     links: NotRequired[list[ExploreLink]]
+    # The root's own headings that this page's links name, each with its section path.
+    root_parts: NotRequired[dict[str, list[str]]]
     levels: NotRequired[list[int]]
     counts: NotRequired[dict[str, dict[LinkSide, int] | int]]
     attention: NotRequired[list[ExploreAttention]]

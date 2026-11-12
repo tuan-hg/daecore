@@ -208,6 +208,7 @@ def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = 
     packet = {
         **envelope('explore_link', outcome='served', duration_ms=duration_ms),
         'root': page['root'], 'items': page['items'], 'links': page['links'],
+        **({'root_parts': page['root_parts']} if page.get('root_parts') else {}),
         'levels': page['levels'], 'counts': page['counts'], 'complete': page['complete'],
         **({'skipped': dict(page['skipped'])} if page['skipped'] else {}),
         **({'cursor': page['cursor']} if page['cursor'] is not None else {}),

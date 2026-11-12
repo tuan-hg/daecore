@@ -223,8 +223,9 @@ def test_two_owners_linking_to_one_target_keep_both_relationships(served):
                     expected_revisions=reviewed_revisions(served.store, source))
     _project(served, source)
     packet = read(served, 'explore_link', root=source, max_depth=1, direction='out', workspaces='all')
-    links = Counter(tuple(edge[:3]) for edge in packet['links'])
-    assert links == Counter({(shown(source), 'points_to', shown(document_id(WS, 'docs/guide.md'))): 2})
+    # The body's link and the note's link are identical rows, so one row counts both.
+    assert packet['links'] == [[shown(source), 'points_to', shown(document_id(WS, 'docs/guide.md')),
+                                {'occurrences': 2}]]
     assert packet['counts'] == {'points_to': {'out': 2}}
 
 

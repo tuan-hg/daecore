@@ -106,6 +106,16 @@ class IndexGraph:
     def present_link(self, link: Link) -> tuple:
         return self._shown.link(link)
 
+    def root_part(self, root: str, item: str) -> tuple[str, ...] | None:
+        """The section path of a heading inside a file or heading root, else None."""
+        if item == root or not root.startswith('doc_') or not item.startswith('doc_'):
+            return None
+        container, document = self._items.document(root), self._items.document(item)
+        if (container is None or document is None or document.entry is None
+                or document.visible.id != container.visible.id or not container.holds(document.entry.start)):
+            return None
+        return tuple(document.entry.path)
+
     def attention(self, link: Link) -> dict | None:
         return self._shown.attention(link)
 

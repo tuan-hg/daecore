@@ -65,6 +65,9 @@ class Graph:
     def present_link(self, link):
         return (link.source, link.kind, link.target)
 
+    def root_part(self, root, item):
+        return None
+
     def attention(self, link):
         return None
 

@@ -35,6 +35,8 @@ def test_file_scope_names_the_exact_cited_section_without_traversing_it(served):
     assert Counter(tuple(link[:3]) for link in packet['links']) == Counter({
         (shown(source), 'cites', shown(section)): 1, (shown(peer), 'cites', shown(source)): 1,
     })
+    # The cited heading is part of the root file, so a reader counts its link as one into the file.
+    assert packet['root_parts'] == {shown(section): ['Guide']}
     assert packet['levels'] == [1, 1, 1] and packet['counts'] == {'cites': {'in': 1}}
     inspected = served.tools['inspect'](id=section)
     assert not inspected.is_error and 'Run the installer twice.' in str(rendered(inspected))
@@ -52,6 +54,19 @@ def test_a_document_occurrence_has_one_file_writer_in_both_directions(served):
     assert {item['id'] for item in outgoing['items']} == {shown(heading), target}
     incoming = _map(served, 'docs/notes.md', direction='in', kinds=['points_to'], max_depth=1)
     assert [link for link in incoming['links'] if link[0] == source] == outgoing['links']
+
+
+def test_identical_written_links_share_one_row_that_counts_them(served):
+    path = 'docs/repeated.md'
+    with closing(open_db(served.base)) as conn:
+        _write(conn, WS, path, '# Steps\n\nRead [notes](notes.md), then [notes](notes.md) again.\n\n'
+                               'Last, read [notes](notes.md).\n')
+        conn.commit()
+    source, target = shown(document_id(WS, path)), shown(document_id(WS, 'docs/notes.md'))
+    packet = _map(served, path, direction='out', kinds=['points_to'], max_depth=1)
+    # Three occurrences that look the same in the map are one row, with their count.
+    assert packet['links'] == [[source, 'points_to', target, {'occurrences': 3}]]
+    assert packet['counts'] == {'points_to': {'out': 3}}
 
 
 def test_a_visible_retired_citation_target_is_both_a_link_and_a_problem(served, graph):
