@@ -97,7 +97,7 @@ def inspect_memory(store, observation, view: MemoryView) -> dict[str, Any]:
     read = MemoryRead(store, citations=view.citations, names=names,
                       admit=lambda item: record_is_consented(item, consent))
     payload['read_facts'] = read.facts(observation)
-    payload['names'] = read.names_details(record)
+    payload['code_references'] = read.names_details(record)
     payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)
     payload.update(_owned_history(store, observation, read=read, state=state, view=view)

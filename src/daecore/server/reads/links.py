@@ -297,7 +297,7 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
             now=page['now'] if page is not None else read_instant(),
         )
     return {'of': shown, 'items': rows, 'continuation': continuation,
-            **({'notices': [tool_notice('names_unchecked')]} if any(row.get('names_pending') for row in rows) else {})}
+            **({'notices': [tool_notice('files_unchecked')]} if any(row.get('names_pending') for row in rows) else {})}
 
 
 def _link_rows(graph: IndexGraph, item: str, kind: str, index: int, resume: Any):

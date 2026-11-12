@@ -21,7 +21,7 @@ SHOWN_IDS = dict(zip((item['id'] for item in FLAGGED),
 
 REPORT = {
     'observed_at': '2026-10-27T17:00:00-05:00',
-    'names': {'state': 'available', 'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0,
+    'code_references': {'state': 'available', 'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0,
               'not_tracked': 0},
     'citations': {'state': 'available', 'memories': FLAGGED,
                   'counts': {'needs_rechecking': 6, 'gone': 2, 'changed': 4, 'unresolved': 0, 'moved': 0, 'pending': 0,
@@ -90,31 +90,31 @@ def test_unresolved_sources_are_named_in_the_attention_count():
 
 
 def test_missing_names_are_distinct_from_citation_repairs():
-    lines = _screen(_changed(names={**REPORT['names'], 'flagged_memories': 3}))
-    assert any('3 memories with missing names' in line for line in lines)
-    assert '3 memories with missing names' in lines[-1]
+    lines = _screen(_changed(code_references={**REPORT['code_references'], 'flagged_memories': 3}))
+    assert any('3 memories with missing code references' in line for line in lines)
+    assert '3 memories with missing code references' in lines[-1]
 
 
 def test_unknown_name_coverage_is_not_displayed_as_zero():
-    lines = _screen(_changed(names={'state': 'available', 'flagged_memories': None, 'recently_missing': None,
+    lines = _screen(_changed(code_references={'state': 'available', 'flagged_memories': None, 'recently_missing': None,
                                     'unchecked': None, 'not_tracked': None},
         citations={'state': 'available', 'memories': [], 'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}))
-    assert any('Missing-name count unknown' in line for line in lines)
-    assert not any('0 memories with missing names' in line for line in lines)
-    assert 'missing-name count unknown' in lines[-1]
+    assert any('Code reference count unknown' in line for line in lines)
+    assert not any('0 memories with missing code references' in line for line in lines)
+    assert 'code reference count unknown' in lines[-1]
     assert 'nothing to recheck' not in lines[-1] and not lines[-1].startswith('✓')
 
 
 def test_names_not_checked_or_missing_under_a_day_are_shown_and_leave_health_green():
     quiet = {'state': 'available', 'memories': [], 'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}
-    names = {**REPORT['names'], 'recently_missing': 2, 'unchecked': 5, 'not_tracked': 7}
-    lines = _screen(_changed(names=names, citations=quiet))
-    assert any('2 names missing for under a day' in line for line in lines)
-    assert any('5 names not checked yet' in line for line in lines)
+    names = {**REPORT['code_references'], 'recently_missing': 2, 'unchecked': 5, 'not_tracked': 7}
+    lines = _screen(_changed(code_references=names, citations=quiet))
+    assert any('2 code references missing for under a day' in line for line in lines)
+    assert any('5 code references not checked yet' in line for line in lines)
     # Names no workspace ever held are the operator's detail, never a problem.
     assert not any('not tracked' in line for line in lines)
     assert lines[-1].startswith('✓') and 'nothing to recheck' in lines[-1]
-    assert any('7 names not tracked' in line for line in _screen(_changed(names=names, citations=quiet),
+    assert any('7 code references not tracked' in line for line in _screen(_changed(code_references=names, citations=quiet),
                                                                   verbose=True))
 
 

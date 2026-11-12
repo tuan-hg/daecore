@@ -212,7 +212,7 @@ class BrowsePacket(ToolPacket):
     totals: NotRequired[dict[str, Any]]
     next: NotRequired[str]
     notices: NotRequired[list[Notice]]
-    names_as_of: NotRequired[str]
+    files_checked_at: NotRequired[str]
 
 
 class StatsPacket(ToolPacket):
@@ -231,7 +231,7 @@ class StatsPacket(ToolPacket):
     links: NotRequired[dict[str, Any]]
     groups: NotRequired[dict[str, Any]]
     notices: NotRequired[list[Notice]]
-    names_as_of: NotRequired[str]
+    files_checked_at: NotRequired[str]
 
 
 # Bytes of the rendered browse reply, full text included; full text can be
@@ -471,10 +471,10 @@ class HealthCitations(CitationBacklog):
 
 
 class NamesReview(TypedDict):
-    # A flagged memory to review: its id, the first of its disappeared names,
-    # how many there are, and the inspect call that shows each one's history.
+    # A flagged memory to review: its id, the first of its disappeared code
+    # references, how many there are, and the inspect call that shows each one's history.
     id: str
-    names: list[str]
+    references: list[str]
     total: int
     details: dict[str, Any]
     annotations: NotRequired[NoteDisclosure]
@@ -501,7 +501,7 @@ class HealthPacket(ToolPacket):
     index: NotRequired[IndexHealth]
     capacity: NotRequired[Capacity]
     citations: NotRequired[HealthCitations]
-    names: NotRequired[HealthNames]
+    code_references: NotRequired[HealthNames]
     notices: NotRequired[list[Notice]]
 
 
@@ -606,10 +606,10 @@ class AnnotationPacket(MutationPacket):
     active_notes: NotRequired[int]
     # A full memory's notes, on the refusal that names them.
     notes: NotRequired[list[NoteHandle]]
-    # On a refused acknowledgment, the names it could not apply to.
-    names: NotRequired[list[str]]
+    # On a refused acknowledgment, the references it could not apply to.
+    references: NotRequired[list[str]]
     # After an acknowledgment or its withdrawal, how many of the memory's
-    # names remain flagged; inspect lists them.
+    # code references remain flagged; inspect lists them.
     still_flagged: NotRequired[int]
 
 
@@ -625,7 +625,7 @@ NEIGHBOR_EXCERPT_BYTES = 64
 
 
 class InspectionPayload(TypedDict, total=False):
-    names: NamesDetails
+    code_references: NamesDetails
     """Complete exact-read details, including primary and expanded evidence."""
 
     retirement: dict[str, Any]

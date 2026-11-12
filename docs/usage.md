@@ -161,28 +161,29 @@ Save replies summarize outgoing links; correction replies list current
 referrers, with an inspection route for more. These summaries follow the write
 and cannot undo it; an unavailable summary is reported separately.
 
-`support.names` warns when a path, code name or flag was present after the
-memory was saved and has been absent across complete workspace scans for at
-least 24 hours. It shows up to five distinct names, missing dates, and a total.
-Names that are still present in another registered workspace do not qualify.
-Unknown coverage, such as an interrupted scan or unavailable workspace,
-cannot establish absence. Scans run hourly while Daecore is running, so a
-warning can arrive later than 24 hours.
+A memory's code references are the file paths, code names and command flags
+its text mentions. `support.code_references` warns when one was present after
+the memory was saved and has been absent across complete workspace scans for
+at least 24 hours. It shows up to five distinct references, missing dates, and
+a total. A reference still present in another registered workspace does not
+qualify. Unknown coverage, such as an interrupted scan or unavailable
+workspace, cannot establish absence. Scans run hourly while Daecore is
+running, so a warning can arrive later than 24 hours.
 
 Check the current code before deciding the claim is outdated. Use the warning's
-`details` call, or `inspect` with `include: ["names"]`, for exact names and all
+`details` call, or `inspect` with `include: ["code_references"]`, for exact references and all
 workspace details; follow its cursor when present. Explicit truncation flags
 mark shortened previews. A correction clears the warning and starts new
 observations for its replacement; a note alone does not. The warning changes
 neither ranking nor the memory's tier.
 
 `health` and `daecore memory health` also count the memories with a missing
-name, the names missing everywhere for less than a day, and the names some
-workspace has not checked since the memory was saved; after a restart, names
-read as not checked until Daecore finishes fresh scans. Only a flagged memory
-or a count that could not be read (null) needs attention.
-`daecore memory health -v` and `health` with `telemetry` also count the names
-no registered workspace ever held, which are never a problem.
+code reference, the references missing everywhere for less than a day, and the
+references some workspace has not checked since the memory was saved; after a
+restart, references read as not checked until Daecore finishes fresh scans.
+Only a flagged memory or a count that could not be read (null) needs
+attention. `daecore memory health -v` and `health` with `telemetry` also count
+the references no registered workspace ever held, which are never a problem.
 
 `health` and `daecore memory health` count visible current citations whose
 support is changed, gone or probably moved. Pending evaluation is separate.

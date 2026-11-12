@@ -42,11 +42,11 @@ def _browse_excess(packet: dict, view: ReplyView | None) -> int:
 
 def _name_metadata(packet, source):
     """Publish the same freshness and counted uncertainty on both exact tools."""
-    if source.get('names_as_of') is not None:
-        packet['names_as_of'] = source['names_as_of']
-    if count := source.get('names_unchecked'):
-        notices = [notice for notice in packet.get('notices', ()) if notice['code'] != 'names_unchecked']
-        packet['notices'] = [*notices, tool_notice('names_unchecked', count=count)]
+    if source.get('files_checked_at') is not None:
+        packet['files_checked_at'] = source['files_checked_at']
+    if count := source.get('files_unchecked'):
+        notices = [notice for notice in packet.get('notices', ()) if notice['code'] != 'files_unchecked']
+        packet['notices'] = [*notices, tool_notice('files_unchecked', count=count)]
         packet['outcome'] = 'degraded'
 
 

@@ -22,9 +22,9 @@ logger = logging.getLogger(__name__)
 TELEMETRY = ('performance', 'faults', 'storage', 'capacity', 'index')
 # Operator figures inside blocks an agent also reads. Names no workspace ever
 # held are never a problem for an agent to act on.
-TELEMETRY_FIELDS = (('names', 'not_tracked'),)
+TELEMETRY_FIELDS = (('code_references', 'not_tracked'),)
 # Memories one reply names: citations to recheck, each with the repair its worst
-# citation needs, and flagged names to review.
+# citation needs, and flagged code references to review.
 RECHECK_SHOWN = 5
 
 
@@ -102,11 +102,12 @@ def _names_backlog(resolved_index_path) -> dict | None:
                                             boot_id=current_observation_epoch(), flagged=flagged))
     except (ReadBudgetExceeded, Exception):  # noqa: BLE001 - passive upkeep never hides the rest of health
         if not read_posture.active():
-            logger.warning('names upkeep could not be read', exc_info=True)
+            logger.warning('code reference upkeep could not be read', exc_info=True)
         return None
     if flagged:
-        report['review'] = [{'id': record_id, 'names': list(names[:NAMES_PREVIEW_LIMIT]), 'total': len(names),
-                             'details': {'tool': 'inspect', 'id': record_id, 'include': ['names']},
+        report['review'] = [{'id': record_id, 'references': list(names[:NAMES_PREVIEW_LIMIT]),
+                             'total': len(names),
+                             'details': {'tool': 'inspect', 'id': record_id, 'include': ['code_references']},
                              **({'annotations': notes} if notes is not None else {})}
                             for record_id, names, notes in flagged[:RECHECK_SHOWN]]
         if len(flagged) > RECHECK_SHOWN:
@@ -138,24 +139,26 @@ def _breach_notice() -> dict | None:
 def health(
     telemetry: Annotated[bool, Field(description=(
         "Add the operator's figures: recent call latency (`performance`), `faults`, disk `storage`, search "
-        '`capacity`, the `index` generation and `names.not_tracked`. Omit for the report an agent acts on.'
+        '`capacity`, the `index` generation and `code_references.not_tracked`. Omit for the report an agent '
+        'acts on.'
     ))] = False,
     ctx: Context | None = None,
 ) -> HealthPacket:
     """Report Daecore's own state: whether memory and document search can
     serve, content counts, pending search updates, models, citations needing
-    a recheck with their repairs, memories with missing names, and problems
-    found. `names.flagged_memories` counts memories with a written name gone
-    from every workspace for 24 hours; `names.recently_missing` counts names
-    gone for less, and `names.unchecked` names some workspace has not checked
-    since the memory was saved. `names.review` lists the first flagged
-    memories with the written names that disappeared from the scanned files,
-    and `names.review_more` counts the rest. Read-only; no model runs.
+    a recheck with their repairs, memories whose code references (written
+    file, function and flag names) went missing, and problems found.
+    `code_references.flagged_memories` counts memories with a reference gone
+    from every workspace for 24 hours; `recently_missing` counts references
+    gone for less, and `unchecked` those some workspace has not checked since
+    the memory was saved. `review` lists the first flagged memories with
+    their missing references, and `review_more` counts the rest. Read-only;
+    no model runs.
 
     Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
     a write could not confirm its outcome, and to find memories whose
-    citations need rechecking or whose written names disappeared. A missing
-    name is evidence, not a verdict: dated reports and still-valid history
+    citations need rechecking or whose code references disappeared. A missing
+    reference is evidence, not a verdict: dated reports and still-valid history
     often name code that later moved. It is not a routine check or a prerequisite for
     recall, and a healthy report does not prove that relevant evidence exists.
     Not for counting memory or passages by filters (`fetch_stats`); the
@@ -172,8 +175,8 @@ def health(
 
     Arguments: `telemetry` (default false): add the operator's figures:
     recent call latency (`performance`), `faults`, disk `storage`, search
-    `capacity`, the `index` generation and `names.not_tracked`, names no
-    workspace ever held. Omit it for the report an agent acts on.
+    `capacity`, the `index` generation and `code_references.not_tracked`,
+    references no workspace ever held. Omit it for the report an agent acts on.
 
     Reading the reply: `outcome` is `healthy`, `degraded`, or `unavailable`
     when neither memory nor the document index can serve, with `notices`
@@ -186,7 +189,7 @@ def health(
     `pending` is not yet judged), and `recheck` lists the first five memories
     holding them, worst first, each with the repair its worst citation needs:
     the citation, the repair tool and its revision tokens, as recall's
-    `support` shows them. A memory in `recheck` or `names.review` that has
+    `support` shows them. A memory in `recheck` or `code_references.review` that has
     notes carries `annotations` counting them; `inspect` shows them. A block
     that could not be read is left out rather than guessed, and a count that
     could not be read is null.
@@ -328,7 +331,7 @@ def _report() -> PendingToolResult:
             packet['citations'] = citations
         names = _names_backlog(profile.resolved_index_path)
         if names is not None:
-            packet['names'] = names
+            packet['code_references'] = names
         packet['content']['corpus_chunks'] = _returnable_passages(profile.resolved_index_path)
     if profile is not None and profile.exists:
         from daecore.retrieval.capacity import assess_capacity

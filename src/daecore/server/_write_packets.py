@@ -128,11 +128,11 @@ def citations_packet(*, memory_id: str | None = None, memory_revision: str | Non
 
 def annotation_packet(*, memory_id: str | None = None, note_id: str | None = None,
                       note_revision: str | None = None, active_notes: int | None = None,
-                      memory_revision: str | None = None, notes=(), names=None, still_flagged=None,
+                      memory_revision: str | None = None, notes=(), references=None, still_flagged=None,
                       **status) -> AnnotationPacket:
     packet = envelope('annotate_memory', **status)
-    if names is not None:
-        packet['names'] = list(names)
+    if references is not None:
+        packet['references'] = list(references)
     if still_flagged is not None:
         packet['still_flagged'] = still_flagged
     if memory_id is not None and packet['ok']:

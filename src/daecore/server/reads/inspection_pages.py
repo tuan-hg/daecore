@@ -22,7 +22,7 @@ class InspectionPager:
         self.sections = sections
         self.document = isinstance(reference, str) and reference.strip().startswith('doc_')
         self.page = decode_cursor(cursor, kind=_DOCUMENT if self.document else _MEMORY, opaque_position=True)
-        self.active = sections & {'events', 'bodies', 'lineage', 'names'}
+        self.active = sections & {'events', 'bodies', 'lineage', 'code_references'}
         if self.page is None:
             return
         request = self.page['request']
@@ -112,14 +112,14 @@ class InspectionPager:
 
     def _memory_page(self, result, payload):
         record = payload['record']
-        names = payload.get('names') or {'items': [], 'total': 0}
+        names = payload.get('code_references') or {'items': [], 'total': 0}
 
         def state(sections):
             # While lineage pages remain, the cursor also binds this memory's
             # revision and relationships, so unrelated writes leave it valid.
             # Body keysets still skip erased/unavailable entries after
             # rechecking every body.
-            if 'names' in sections:
+            if 'code_references' in sections:
                 return digest([payload['read_state'], names])
             return digest(payload['read_state']) if 'lineage' in sections else record['incarnation_id']
 
@@ -144,10 +144,10 @@ class InspectionPager:
             else:
                 payload.pop('continuation', None)
 
-        if 'names' in self.active:
+        if 'code_references' in self.active:
             self._names_page(result, payload, names, pending, continuation)
-        elif 'names' in self.sections:
-            payload.pop('names', None)
+        elif 'code_references' in self.sections:
+            payload.pop('code_references', None)
 
         if 'bodies' not in self.active or 'expanded_bodies' not in payload:
             continuation()
@@ -183,34 +183,34 @@ class InspectionPager:
         # A page can split a name's workspace group. Its spelling stays exact;
         # offsets and totals make the split explicit without counting it twice.
         # Acknowledged names follow the missing ones, one position each.
-        after = self.page['after'].get('names', '0:0') if self.page is not None else '0:0'
+        after = self.page['after'].get('code_references', '0:0') if self.page is not None else '0:0'
         parts = after.split(':')
         if len(parts) != 2 or not all(part.isascii() and part.isdecimal() for part in parts):
-            raise PageError('invalid_cursor', 'invalid names position; restart without a cursor')
+            raise PageError('invalid_cursor', 'invalid code references position; restart without a cursor')
         name_at, workspace_at = map(int, parts)
         items, acknowledged = names['items'], names.get('acknowledged', [])
         positions = len(items) + len(acknowledged)
         if (name_at >= positions and (name_at or workspace_at or positions)
                 or name_at < len(items) and workspace_at >= len(items[name_at]['workspaces'])
                 or name_at >= len(items) and workspace_at):
-            raise PageError('invalid_cursor', 'the names position is outside the current details')
+            raise PageError('invalid_cursor', 'the code references position is outside the current details')
         selected = []
-        payload['names'] = {'items': selected, 'total': names['total']}
+        payload['code_references'] = {'items': selected, 'total': names['total']}
         if acknowledged:
-            payload['names']['acknowledged_total'] = len(acknowledged)
+            payload['code_references']['acknowledged_total'] = len(acknowledged)
         rows = 0
 
         def admit(following):
             """Keep the row just added and continue, keep it and stop, or drop it and stop."""
             nonlocal rows
-            previous = pending.pop('names', None)
+            previous = pending.pop('code_references', None)
             if following is not None:
-                pending['names'] = following
+                pending['code_references'] = following
             continuation()
-            oversized = serialized_size(result.packet, result.view, fields=('names', 'continuation'),
+            oversized = serialized_size(result.packet, result.view, fields=('code_references', 'continuation'),
                                         automatic=False) > INSPECTION_BUDGET_BYTES
             if oversized and rows:
-                pending['names'] = previous
+                pending['code_references'] = previous
                 return 'drop'
             rows += 1
             # Like exact bodies, one oversized exact row is allowed alone;
@@ -237,13 +237,13 @@ class InspectionPager:
         shown = []
         for number in range(max(name_at, len(items)), positions):
             if not shown:
-                payload['names']['acknowledged'] = shown
+                payload['code_references']['acknowledged'] = shown
             shown.append(acknowledged[number - len(items)])
             verdict = admit(f'{number + 1}:0' if number + 1 < positions else None)
             if verdict == 'drop':
                 shown.pop()
                 if not shown:
-                    del payload['names']['acknowledged']
+                    del payload['code_references']['acknowledged']
             if verdict != 'keep':
                 continuation()
                 return

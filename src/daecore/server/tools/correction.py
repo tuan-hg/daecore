@@ -152,7 +152,7 @@ def correct_memory(
     (`update_citations`), or imported `imp_` memory and `corp_` passages,
     which change at their source. Nothing is erased: targets stay retained
     for inspection and history, linked to their replacement.
-    A correction clears the targets' missing-name warnings; its replacement
+    A correction clears the targets' code reference warnings; its replacement
     starts a new observation history. A note alone does not clear a warning.
 
     Effective use: read each target whole and keep its revision. Merge only
@@ -399,7 +399,7 @@ def revert_correction(
 
 
 def _change_name_reviews(packet, store, memory_id, *, memory_revision, names, reason, withdraw, author):
-    """Acknowledge flagged names, or withdraw acknowledgments, against the scans health reads."""
+    """Acknowledge flagged code references, or withdraw acknowledgments, against the scans health reads."""
     from daecore.memory.records.schema import utc_now
     from daecore.retrieval.name_history import (
         NameReviewError,
@@ -417,7 +417,7 @@ def _change_name_reviews(packet, store, memory_id, *, memory_revision, names, re
             author=author, config=config, boot_id=current_observation_epoch(), now=utc_now(),
         )
     except NameReviewError as exc:
-        return _failed(packet, exc.code, str(exc), names=exc.names)
+        return _failed(packet, exc.code, str(exc), references=exc.names)
     return _finish(packet, outcome='withdrawn' if withdraw else 'acknowledged', memory_revision=memory_revision,
                    still_flagged=len(result['still_flagged']))
 
@@ -428,18 +428,19 @@ def _content_problem(operation, content) -> str | None:
     return None if content and isinstance(content, str) else "content must be a non-empty annotation."
 
 
-def _names_problem(operation, names) -> str | None:
-    if names is None:
-        return "acknowledge needs the flagged names it covers." if operation == 'acknowledge' else None
-    if not (isinstance(names, list) and names and all(isinstance(name, str) and name for name in names)):
-        return "names must list flagged names as health or inspect shows them."
-    return "names applies only to acknowledge and withdraw." if operation in {'add', 'edit'} else None
+def _references_problem(operation, references) -> str | None:
+    if references is None:
+        return "acknowledge needs the flagged references it covers." if operation == 'acknowledge' else None
+    if not (isinstance(references, list) and references
+            and all(isinstance(reference, str) and reference for reference in references)):
+        return "references must list flagged code references as health or inspect shows them."
+    return "references applies only to acknowledge and withdraw." if operation in {'add', 'edit'} else None
 
 
 def _note_handle_problem(operation, note_id, note_revision, *, reviewing) -> str | None:
     named = note_id is not None or note_revision is not None
     if reviewing and named:
-        return "an acknowledgment takes names, not a note_id or note_revision."
+        return "an acknowledgment takes references, not a note_id or note_revision."
     if operation == 'add':
         return "add takes no note_id or note_revision; use edit or withdraw." if named else None
     complete = isinstance(note_id, str) and note_id.strip() and isinstance(note_revision, str) and note_revision.strip()
@@ -498,13 +499,14 @@ def _write_note(packet, store, memory_id: str, operation, *, content, note_id, n
                    active_notes=result['annotation_count'])
 
 
-def _annotation_request_problem(id, operation, content, names, note_id, note_revision, *, reviewing) -> str | None:
+def _annotation_request_problem(id, operation, content, references, note_id, note_revision, *,
+                                reviewing) -> str | None:
     """What this request's shape gets wrong, before anything is read."""
     if not id or not isinstance(id, str):
         return "id must be a non-empty string."
     if operation not in get_args(AnnotationOperation):
         return "operation must be 'add', 'edit', 'withdraw', or 'acknowledge'."
-    return (_content_problem(operation, content) or _names_problem(operation, names)
+    return (_content_problem(operation, content) or _references_problem(operation, references)
             or _note_handle_problem(operation, note_id, note_revision, reviewing=reviewing))
 
 
@@ -531,9 +533,9 @@ def annotate_memory(
         "For edit and withdraw: the note's full `note_revision`, as inspect's `notes` or its last result "
         "shows it."
     ))] = None,
-    names: Annotated[list[str] | None, Field(description=(
-        'For acknowledge, and for withdraw of an acknowledgment instead of a note: the disappeared names '
-        'exactly as health or inspect shows them.'
+    references: Annotated[list[str] | None, Field(description=(
+        'For acknowledge, and for withdraw of an acknowledgment instead of a note: the missing code '
+        'references exactly as health or inspect shows them.'
     ))] = None,
     ctx: Context | None = None,
 ) -> AnnotationPacket:
@@ -558,13 +560,14 @@ def annotate_memory(
     edit overwrites its text and a withdrawal deletes it, and neither keeps
     the earlier text.
 
-    Acknowledge: when health or inspect flags written names that disappeared
-    from the scanned files but the memory still holds, such as a dated report
-    or a lesson about code that later moved, `acknowledge` those `names` with
-    the reason in `content`, after checking the code. The flag then leaves
-    every view until the text changes or a name is seen and disappears again.
-    Correct a memory whose advice the change made wrong instead. `withdraw`
-    with `names` undoes an acknowledgment. It needs no free note slot.
+    Acknowledge: when health or inspect flags code references (written file,
+    function or flag names) that disappeared but the memory still holds, such
+    as a dated report or a lesson about code that later moved, `acknowledge`
+    those `references` with the reason in `content`, after checking the code.
+    The flag then leaves every view until the text changes or a reference is
+    seen and disappears again. Correct a memory whose advice the change made
+    wrong instead. `withdraw` with `references` undoes an acknowledgment. It
+    needs no free note slot.
 
     Arguments: `id` (required): the owned `mem_` or imported `imp_` memory;
     the short form or a unique prefix of at least 8 characters works. `model`
@@ -575,19 +578,20 @@ def annotate_memory(
     for `add`, `edit` and `acknowledge`, omitted for `withdraw`): the note or
     the reason, at most 512 characters. `note_id` and `note_revision`
     (required for `edit` and for `withdraw` of a note): the note's handles,
-    as inspect's `notes` or your last result show them. `names` (required for
-    `acknowledge` and for `withdraw` of an acknowledgment): the flagged names.
+    as inspect's `notes` or your last result show them. `references`
+    (required to `acknowledge` or to `withdraw` an acknowledgment): the
+    flagged ones.
 
     Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn`,
     `acknowledged` or `unchanged` (a note with the same text, or no change),
     with the memory's short `id`, the note's `note_id`, unless withdrawn its
     new `note_revision`, and `active_notes`; an acknowledgment or its
-    withdrawal instead counts the memory's names `still_flagged` and leaves
+    withdrawal instead counts the references `still_flagged` and leaves
     `memory_revision` unchanged. Notes leave the memory's body,
     lifecycle, tier and ranking unchanged; recall shows a
     bounded preview and inspect every note. An identical retry within an hour
     replays the committed result (`retry.replayed`); an acknowledgment or its
-    withdrawal sets the names' state and runs again instead.
+    withdrawal sets the references' state and runs again instead.
 
     Refusals: an unknown memory (`action_preflight.target_missing`) or a
     `corp_` passage (`action_preflight.invalid_target`): use an owned or
@@ -597,9 +601,10 @@ def annotate_memory(
     changed since you read it (`annotation_revision_stale`) or a changed
     memory (`memory_changed`): inspect again and decide again. An unknown
     note (`annotation_unknown`): copy its `note_id` from inspect's `notes`.
-    Names the memory neither flags nor acknowledges now (`names_not_missing`)
-    or unknown while scan coverage is (`names_unavailable`): the refusal lists
-    them in `names`; inspect with include ["names"] again.
+    References neither flagged nor acknowledged now
+    (`code_references_not_flagged`) or unknown while scan coverage is
+    (`code_references_unavailable`): the refusal lists them in `references`;
+    inspect with include ["code_references"] again.
     """
 
     from daecore.memory.action_preflight import (
@@ -609,8 +614,9 @@ def annotate_memory(
     )
 
     packet = annotation_packet
-    reviewing = operation == 'acknowledge' or (operation == 'withdraw' and names is not None)
-    problem = _annotation_request_problem(id, operation, content, names, note_id, note_revision, reviewing=reviewing)
+    reviewing = operation == 'acknowledge' or (operation == 'withdraw' and references is not None)
+    problem = _annotation_request_problem(id, operation, content, references, note_id, note_revision,
+                                          reviewing=reviewing)
     if problem is not None:
         return _failed(packet, 'invalid_request', problem)
 
@@ -636,7 +642,7 @@ def annotate_memory(
 
     author = mutation_author(ctx, model)
     if reviewing:
-        return _change_name_reviews(packet, store, target_memory_id, memory_revision=memory_revision, names=names,
+        return _change_name_reviews(packet, store, target_memory_id, memory_revision=memory_revision, names=references,
                                     reason=note_content, withdraw=operation == 'withdraw', author=author)
     return _write_note(packet, store, target_memory_id, operation, content=note_content, note_id=note_id,
                        note_revision=note_revision, author=author, expected={target_memory_id: memory_revision})

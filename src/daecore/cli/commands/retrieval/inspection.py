@@ -184,12 +184,12 @@ def render_inspection_markdown(payload: dict) -> str:
                     f"({credit}) focus=`{row.get('focus')}`"
                 )
             lines.append('')
-        names = payload.get('names') or {}
+        names = payload.get('code_references') or {}
         if names.get('total'):
-            lines += [f"## Missing names ({names['total']})", '',
+            lines += [f"## Missing code references ({names['total']})", '',
                       'Check current code before correcting the claim.', '']
             for name in names['items']:
-                lines.append(f"- `{name['name']}`")
+                lines.append(f"- `{name['reference']}`")
                 for workspace in name['workspaces']:
                     move = f"; moved to `{workspace['moved_to']}`" if 'moved_to' in workspace else ''
                     lines.append(f"  {workspace['workspace']}: missing since `{workspace['missing_since']}` "

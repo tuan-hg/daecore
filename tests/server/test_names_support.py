@@ -80,22 +80,22 @@ def test_upkeep_views_share_one_flag_and_recall_carries_none(served, monkeypatch
         if name in {'recall', 'explore_link'}:
             # Recall and the compact link map omit name-warning details;
             # inspection, browsing and recent context retain the upkeep view.
-            assert 'names' not in item.get('support', {}), item
+            assert 'code_references' not in item.get('support', {}), item
             continue
-        support = item['support']['names']
+        support = item['support']['code_references']
         assert support['status'] == 'gone' and support['total'] == 2, name
-        assert [row['name'] for row in support['items']] == ['OldInstaller', 'old.py'], name
+        assert [row['reference'] for row in support['items']] == ['OldInstaller', 'old.py'], name
         assert all(row['workspaces'][0]['missing_since'].endswith('-05:00') for row in support['items'])
-        assert support['details'] == {'tool': 'inspect', 'id': shown(record.id), 'include': ['names']}
+        assert support['details'] == {'tool': 'inspect', 'id': shown(record.id), 'include': ['code_references']}
         supports.append(support)
     assert all(value == supports[0] for value in supports)
-    inspected = rendered(tools['inspect'](id=record.id, include=['names']))
-    assert inspected['names']['total'] == 2
-    assert inspected['names']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
-    assert inspected['names']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 1, 'recently_missing': 0, 'unchecked': 0, 'review': [{
-        'id': shown(record.id), 'names': ['OldInstaller', 'old.py'], 'total': 2,
-        'details': {'tool': 'inspect', 'id': shown(record.id), 'include': ['names']}}]}
+    inspected = rendered(tools['inspect'](id=record.id, include=['code_references']))
+    assert inspected['code_references']['total'] == 2
+    assert inspected['code_references']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
+    assert inspected['code_references']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
+    assert rendered(tools['health']())['code_references'] == {'flagged_memories': 1, 'recently_missing': 0, 'unchecked': 0, 'review': [{
+        'id': shown(record.id), 'references': ['OldInstaller', 'old.py'], 'total': 2,
+        'details': {'tool': 'inspect', 'id': shown(record.id), 'include': ['code_references']}}]}
 
 
 def test_health_names_the_first_flagged_memories_and_counts_the_rest(served):
@@ -110,10 +110,10 @@ def test_health_names_the_first_flagged_memories_and_counts_the_rest(served):
     for record in records[::2]:
         annotate_record(store, record.id, content='Checked against the release notes.',
                         expected_revisions=reviewed_revisions(store, record.id))
-    names = rendered(tools['health']())['names']
+    names = rendered(tools['health']())['code_references']
     assert names['flagged_memories'] == 7
     assert len(names['review']) == 5 and names['review_more'] == 2
-    assert all(item['total'] == 1 and item['names'][0].startswith('OldInstaller') for item in names['review'])
+    assert all(item['total'] == 1 and item['references'][0].startswith('OldInstaller') for item in names['review'])
     # Each review item counts its memory's notes, which inspect shows; no count means none.
     for item in names['review']:
         expected = {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT} if item['id'] in noted else None
@@ -129,17 +129,17 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
     revisions = (store.database.query_revision(), store.observe(first.id).memory_revision)
     for name, item in _views(tools, first.id):
         if name in {'recall', 'explore_link'}:
-            assert 'names' not in item.get('support', {}), name
+            assert 'code_references' not in item.get('support', {}), name
         else:
-            assert item['support']['names'], name
+            assert item['support']['code_references'], name
     observe(served, present=True)
     after = rendered(tools['recall'](query='installer', workspaces='all'))
     assert [(item['id'], item['rank']) for item in before['items']] == [
         (item['id'], item['rank']) for item in after['items']]
     assert revisions == (store.database.query_revision(), store.observe(first.id).memory_revision)
     for name, item in _views(tools, first.id):
-        assert 'names' not in item.get('support', {}), name
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
+        assert 'code_references' not in item.get('support', {}), name
+    assert rendered(tools['health']())['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
 
 
 def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(served, monkeypatch):
@@ -148,7 +148,7 @@ def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(se
     tools, _, _ = served
     records = [remember(served, f'The installer uses `OldInstaller{number}`.') for number in range(2)]
     flag(served)
-    assert rendered(tools['health']())['names']['flagged_memories'] == 2
+    assert rendered(tools['health']())['code_references']['flagged_memories'] == 2
 
     # The names came back, but the job dies after one batch, so no cleanup runs.
     checks = iter([False, True])
@@ -158,9 +158,9 @@ def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(se
     # The batch it never wrote still holds the older absence, which must not stand.
     for record in records:
         for name, item in _views(tools, record.id):
-            assert 'names' not in item.get('support', {}), name
+            assert 'code_references' not in item.get('support', {}), name
     observe(served, present=True)
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
+    assert rendered(tools['health']())['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
 
 
 @pytest.mark.parametrize('lost', ['boot', 'partial'])
@@ -170,8 +170,8 @@ def test_lost_coverage_suppresses_the_warning_and_counts_the_name_unchecked(serv
     flag(served)
     observe(served, boot='previous-process' if lost == 'boot' else None, complete=lost != 'partial')
     for name, item in _views(tools, record.id):
-        assert 'names' not in item.get('support', {}), name
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 1}
+        assert 'code_references' not in item.get('support', {}), name
+    assert rendered(tools['health']())['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 1}
 
 
 def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(served):
@@ -179,16 +179,16 @@ def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(ser
     expected = [f'old_name_{number:03}' for number in range(70)]
     record = remember(served, 'The installer uses ' + ' '.join(f'`{name}`' for name in expected))
     flag(served)
-    page = rendered(tools['inspect'](id=record.id, include=['names']))
-    assert page['names']['total'] == 70 and len(page['names']['items']) == 32
+    page = rendered(tools['inspect'](id=record.id, include=['code_references']))
+    assert page['code_references']['total'] == 70 and len(page['code_references']['items']) == 32
     first_cursor = page['cursor']
-    found = [row['name'] for row in page['names']['items']]
+    found = [row['reference'] for row in page['code_references']['items']]
     while page.get('cursor'):
-        page = rendered(tools['inspect'](id=record.id, include=['names'], cursor=page['cursor']))
-        found.extend(row['name'] for row in page['names']['items'])
+        page = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=page['cursor']))
+        found.extend(row['reference'] for row in page['code_references']['items'])
     assert found == expected
     observe(served, present=True)
-    stale = rendered(tools['inspect'](id=record.id, include=['names'], cursor=first_cursor))
+    stale = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=first_cursor))
     assert stale['outcome'] == 'refused' and stale['error']['code'] == 'cursor_stale'
 
 
@@ -203,7 +203,7 @@ def test_memory_flag_does_not_depend_on_resolving_a_document_workspace(served, t
                             ('recent_context', {})]:
         page = rendered(tools[tool](**arguments, ctx=ctx))
         item = next(item for item in page['items'] if item['id'] == shown(record.id))
-        assert item['support']['names']['total'] == 1, (tool, page)
+        assert item['support']['code_references']['total'] == 1, (tool, page)
 
 
 def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(served):
@@ -213,12 +213,12 @@ def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(serve
     tools, _, store = served
     remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
-    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': None, 'recently_missing': None,
+    assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': None, 'recently_missing': None,
                                                        'unchecked': None, 'not_tracked': None}
     publish()
-    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': 1, 'recently_missing': 0,
+    assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': 1, 'recently_missing': 0,
                                                        'unchecked': 0, 'not_tracked': 0}
-    assert rendered(tools['health']())['names']['flagged_memories'] == 1
+    assert rendered(tools['health']())['code_references']['flagged_memories'] == 1
 
 
 def test_import_consent_and_due_erasure_bound_the_health_count(served, tmp_path):
@@ -251,16 +251,16 @@ def test_import_consent_and_due_erasure_bound_the_health_count(served, tmp_path)
     owned = remember(served, 'The owned installer uses `OldInstaller`.')
     flag(served)
     publish()
-    assert rendered(tools['inspect'](id=imported.id))['support']['names']['total'] == 1
-    assert rendered(tools['health']())['names']['flagged_memories'] == 2
+    assert rendered(tools['inspect'](id=imported.id))['support']['code_references']['total'] == 1
+    assert rendered(tools['health']())['code_references']['flagged_memories'] == 2
     apply_disconnect(plan_disconnect(consent_state()['imported:codex']['source_ref']))
-    assert rendered(tools['health']())['names']['flagged_memories'] == 1
+    assert rendered(tools['health']())['code_references']['flagged_memories'] == 1
     config = get_context().config()
     asked = utc_now() - FORGET_DELAY - timedelta(minutes=1)
     with operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
         schedule_forget(config, plan_forget(config, reference=owned.id, now=asked), now=asked)
-    assert build_memory_health(store=store)['names']['state'] == 'unavailable'
-    assert 'names' not in rendered(tools['health']())
+    assert build_memory_health(store=store)['code_references']['state'] == 'unavailable'
+    assert 'code_references' not in rendered(tools['health']())
 
 
 def test_one_name_can_page_its_complete_workspace_group(served, tmp_path):
@@ -279,19 +279,19 @@ def test_one_name_can_page_its_complete_workspace_group(served, tmp_path):
     write_authority(home(), workspace_ids=tuple(entry.workspace_id for entry in entries))
     record = remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
-    page = rendered(tools['inspect'](id=record.id, include=['names']))
-    preview = page['support']['names']
+    page = rendered(tools['inspect'](id=record.id, include=['code_references']))
+    preview = page['support']['code_references']
     assert preview['total'] == 1 and preview['items'][0]['workspaces_total'] == 41
     found = []
     while True:
-        assert page['names']['total'] == 1
-        [name] = page['names']['items']
-        assert name['name'] == 'OldInstaller' and name['workspaces_total'] == 41
+        assert page['code_references']['total'] == 1
+        [name] = page['code_references']['items']
+        assert name['reference'] == 'OldInstaller' and name['workspaces_total'] == 41
         assert name['workspace_offset'] == len(found)
         found.extend(row['workspace'] for row in name['workspaces'])
         if not page.get('cursor'):
             break
-        page = rendered(tools['inspect'](id=record.id, include=['names'], cursor=page['cursor']))
+        page = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=page['cursor']))
     assert len(found) == len(set(found)) == 41
     assert set(found) == {entry.display_name for entry in entries}
 
@@ -301,12 +301,12 @@ def test_one_oversized_name_stays_exact_and_does_not_hide_the_next(served):
     long_name = 'A' + 'name_' * 7000
     record = remember(served, f'The installer uses `{long_name}` and `Z_name`.')
     flag(served)
-    first = rendered(tools['inspect'](id=record.id, include=['names']))
-    assert first['support']['names']['items'][0]['name_truncated']
-    assert [row['name'] for row in first['names']['items']] == [long_name]
-    second = rendered(tools['inspect'](id=record.id, include=['names'], cursor=first['cursor']))
-    assert [row['name'] for row in second['names']['items']] == ['Z_name']
-    assert 'cursor' not in second and second['names']['total'] == 2
+    first = rendered(tools['inspect'](id=record.id, include=['code_references']))
+    assert first['support']['code_references']['items'][0]['reference_truncated']
+    assert [row['reference'] for row in first['code_references']['items']] == [long_name]
+    second = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=first['cursor']))
+    assert [row['reference'] for row in second['code_references']['items']] == ['Z_name']
+    assert 'cursor' not in second and second['code_references']['total'] == 2
 
 
 def test_pending_memory_shows_its_names_in_inspect_but_not_recall(served):
@@ -315,9 +315,9 @@ def test_pending_memory_shows_its_names_in_inspect_but_not_recall(served):
     flag(served)
     page = rendered(tools['recall'](query='installer', workspaces='all'))
     [item] = [item for item in page['pending'] if item['id'] == shown(record.id)]
-    assert 'names' not in item.get('support', {}), item
+    assert 'code_references' not in item.get('support', {}), item
     assert item['recorded_at'] and item['time_basis'] == 'recorded'
-    assert rendered(tools['inspect'](id=record.id))['support']['names']['total'] == 1
+    assert rendered(tools['inspect'](id=record.id))['support']['code_references']['total'] == 1
 
 
 def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monkeypatch):
@@ -331,8 +331,8 @@ def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monk
     monkeypatch.setattr('daecore.memory.name_support.read_scan', unavailable)
     for tool, item in _views(tools, record.id):
         assert item['content'] == record.content, tool
-        assert 'names' not in item.get('support', {}), tool
-    assert rendered(tools['health']())['names'] == {'flagged_memories': None, 'recently_missing': None, 'unchecked': None}
+        assert 'code_references' not in item.get('support', {}), tool
+    assert rendered(tools['health']())['code_references'] == {'flagged_memories': None, 'recently_missing': None, 'unchecked': None}
 
 
 def test_unreadable_canonical_history_is_still_an_inspection_failure(served, monkeypatch):
@@ -353,7 +353,7 @@ def test_unreadable_canonical_history_is_still_an_inspection_failure(served, mon
 
 def _acknowledge(tools, record, store, names, *, operation='acknowledge', content='Dated report; the code moved later.'):
     arguments = {'content': content} if operation == 'acknowledge' else {}
-    return rendered(tools['annotate_memory'](id=record.id, model='test-model', operation=operation, names=names,
+    return rendered(tools['annotate_memory'](id=record.id, model='test-model', operation=operation, references=names,
                                              memory_revision=store.observe(record.id).memory_revision, **arguments))
 
 
@@ -368,7 +368,7 @@ def test_acknowledging_before_any_index_exists_is_a_typed_refusal(served, monkey
 
     reply = _acknowledge(tools, record, store, ['OldInstaller'])
 
-    assert (reply['outcome'], reply['error']['code']) == ('refused', 'names_unavailable')
+    assert (reply['outcome'], reply['error']['code']) == ('refused', 'code_references_unavailable')
 
 
 def test_acknowledged_names_leave_every_view_until_withdrawn(served):
@@ -377,20 +377,20 @@ def test_acknowledged_names_leave_every_view_until_withdrawn(served):
     flag(served)
     revision = store.observe(record.id).memory_revision
     reply = _acknowledge(tools, record, store, ['OldInstaller'])
-    assert (reply['outcome'], reply['still_flagged']) == ('acknowledged', 1) and 'names' not in reply
+    assert (reply['outcome'], reply['still_flagged']) == ('acknowledged', 1) and 'references' not in reply
     assert reply['memory_revision'] == revision == store.observe(record.id).memory_revision
-    assert rendered(tools['health']())['names']['review'][0]['names'] == ['old.py']
-    inspected = rendered(tools['inspect'](id=record.id, include=['names']))['names']
-    assert inspected['total'] == 1 and [row['name'] for row in inspected['items']] == ['old.py']
+    assert rendered(tools['health']())['code_references']['review'][0]['references'] == ['old.py']
+    inspected = rendered(tools['inspect'](id=record.id, include=['code_references']))['code_references']
+    assert inspected['total'] == 1 and [row['reference'] for row in inspected['items']] == ['old.py']
     [acknowledged] = inspected['acknowledged']
-    assert (acknowledged['name'], acknowledged['reason']) == ('OldInstaller', 'Dated report; the code moved later.')
+    assert (acknowledged['reference'], acknowledged['reason']) == ('OldInstaller', 'Dated report; the code moved later.')
     assert _acknowledge(tools, record, store, ['old.py'])['still_flagged'] == 0
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
+    assert rendered(tools['health']())['code_references'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
     for name, item in _views(tools, record.id):
-        assert 'names' not in item.get('support', {}), name
+        assert 'code_references' not in item.get('support', {}), name
     reply = _acknowledge(tools, record, store, ['old.py'], operation='withdraw')
     assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 1)
-    assert rendered(tools['health']())['names']['review'][0]['names'] == ['old.py']
+    assert rendered(tools['health']())['code_references']['review'][0]['references'] == ['old.py']
 
 
 def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting(served):
@@ -399,10 +399,10 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
     tools, _, store = served
     record = remember(served, 'The installer uses `OldInstaller`.')
     refused = _acknowledge(tools, record, store, ['NeverWritten'])
-    assert refused['outcome'] == 'refused' and refused['error']['code'] in {'names_not_missing', 'names_unavailable'}
+    assert refused['outcome'] == 'refused' and refused['error']['code'] in {'code_references_not_flagged', 'code_references_unavailable'}
     flag(served)
     refused = _acknowledge(tools, record, store, ['OldInstaller', 'NeverWritten'], operation='withdraw')
-    assert refused['error']['code'] == 'names_not_missing' and refused.get('names') == ['NeverWritten'], refused
+    assert refused['error']['code'] == 'code_references_not_flagged' and refused.get('references') == ['NeverWritten'], refused
     # A flagged name already holds the state a withdrawal sets.
     reply = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
     assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 1), reply
@@ -413,7 +413,7 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
         record.id, memory_revision=store.observe(record.id).memory_revision,
         assertion_id=assertion_basis(store.get(record.id), events).identity,
         entries={target.key: NameReview(1.0, 'An older disappearance.', 2.0, None, None)})
-    assert rendered(tools['health']())['names']['flagged_memories'] == 1
+    assert rendered(tools['health']())['code_references']['flagged_memories'] == 1
     # A memory that is no longer current flags nothing, so it has nothing to acknowledge.
     retired = rendered(tools['correct_memory'](
         operation='retire', correction_reason='The installer was replaced.', model=None,
@@ -421,7 +421,7 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
     assert retired['outcome'] == 'retired', retired
     for operation in ('acknowledge', 'withdraw'):
         refused = _acknowledge(tools, record, store, ['OldInstaller'], operation=operation)
-        assert (refused['error']['code'], refused.get('names')) == ('names_not_missing', ['OldInstaller']), refused
+        assert (refused['error']['code'], refused.get('references')) == ('code_references_not_flagged', ['OldInstaller']), refused
 
 
 def test_acknowledgment_changes_always_run_so_a_repeat_follows_the_latest_change(served):
@@ -437,7 +437,7 @@ def test_acknowledgment_changes_always_run_so_a_repeat_follows_the_latest_change
         return reply['outcome'], reply['still_flagged']
 
     def flagged():
-        return rendered(tools['health']())['names']['flagged_memories']
+        return rendered(tools['health']())['code_references']['flagged_memories']
 
     assert change('acknowledge') == ('acknowledged', 0)
     assert change('withdraw') == ('withdrawn', 1)
@@ -458,16 +458,16 @@ def test_acknowledged_names_page_after_missing_ones_within_the_budget(served):
     flag(served)
     reply = _acknowledge(tools, record, store, expected[:50], content='Dated report. ' + 'r' * 498)
     assert reply['still_flagged'] == 10, reply
-    page = rendered(tools['inspect'](id=record.id, include=['names']))
+    page = rendered(tools['inspect'](id=record.id, include=['code_references']))
     pages, missing, acknowledged = 0, [], []
     while True:
         pages += 1
-        names = page['names']
+        names = page['code_references']
         assert len(json.dumps(names, separators=(',', ':'))) <= INSPECTION_BUDGET_BYTES
         assert (names['total'], names.get('acknowledged_total')) == (10, 50)
-        missing.extend(row['name'] for row in names['items'])
-        acknowledged.extend(row['name'] for row in names.get('acknowledged', ()))
+        missing.extend(row['reference'] for row in names['items'])
+        acknowledged.extend(row['reference'] for row in names.get('acknowledged', ()))
         if not page.get('cursor'):
             break
-        page = rendered(tools['inspect'](id=record.id, include=['names'], cursor=page['cursor']))
+        page = rendered(tools['inspect'](id=record.id, include=['code_references'], cursor=page['cursor']))
     assert missing == expected[50:] and acknowledged == expected[:50] and pages > 2

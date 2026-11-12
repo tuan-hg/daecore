@@ -56,12 +56,12 @@ class NameFileRead:
 
     def __init__(self, reader, *, workspaces, roots, consent, state='current', index=None, markers=None):
         if reader is None:
-            raise NameFileError('names_unavailable', 'File-name observations need the memory store; retry when it is ready.')
+            raise NameFileError('file_checks_unavailable', 'File-name observations need the memory store; retry when it is ready.')
         self.reader, self.workspaces, self.roots = reader, tuple(workspaces), roots
         self.consent, self.state, self.index = consent, state, index
         self.markers = reader.name_observation_markers(self.workspaces) if markers is None else markers
         if any(marker.scan_id is None for marker in self.markers.values()):
-            raise NameFileError('names_unavailable', 'A selected workspace has no finished name scan yet; '
+            raise NameFileError('file_checks_unavailable', 'A selected workspace has no finished name scan yet; '
                                 'retry after background scanning finishes, usually a few minutes after startup.')
         self.binding = {key: asdict(value) for key, value in self.markers.items()}
         self._records = None
@@ -141,7 +141,7 @@ class NameFileRead:
         if self.index is None:
             if not required:
                 return set()
-            raise NameFileError('names_unavailable', 'Resolving this file spelling needs a finished file inventory; '
+            raise NameFileError('file_checks_unavailable', 'Resolving this file spelling needs a finished file inventory; '
                                 'retry when workspace scanning is available.')
         candidates = {}
         try:
@@ -150,7 +150,7 @@ class NameFileRead:
                 if scan is None or not scan.complete:
                     if not required:
                         continue
-                    raise NameFileError('names_unavailable', 'This spelling may use a file alias; retry after the running '
+                    raise NameFileError('file_checks_unavailable', 'This spelling may use a file alias; retry after the running '
                                         'workspace scan finishes.')
                 for logical, physical in inventory_paths(self.index, scan):
                     check_read_budget()
@@ -160,7 +160,7 @@ class NameFileRead:
                 return set()
             if isinstance(exc, NameFileError):
                 raise
-            raise NameFileError('names_unavailable', 'The completed file inventory could not be read; retry after scanning.') from exc
+            raise NameFileError('file_checks_unavailable', 'The completed file inventory could not be read; retry after scanning.') from exc
         return {candidates[key] for key in _matching_paths(value, candidates)}
 
     def select(self, value, match=None):
@@ -202,5 +202,5 @@ class NameFileRead:
 
     def metadata(self):
         self.prepare()
-        return {'names_as_of': format_time(datetime.fromtimestamp(self._as_of, UTC)) if self._as_of is not None else None,
-                'names_unchecked': len(self._unchecked)}
+        return {'files_checked_at': format_time(datetime.fromtimestamp(self._as_of, UTC)) if self._as_of is not None else None,
+                'files_unchecked': len(self._unchecked)}

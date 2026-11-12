@@ -69,7 +69,8 @@ def inspect(
         'including merge branches, reasons and dates); '
         'lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
         'wording of every other memory in its correction history, earlier or later, up to 32 bodies per page); '
-        'provenance (workspace, origin, stored metadata and continuity); names (every exact missing name, its '
+        'provenance (workspace, origin, stored metadata and continuity); code_references (every exact missing '
+        'code reference, its '
         'workspaces and observation dates, paged). '
         'Passage: context (surrounding indexed passages), hashes (identities), occurrence '
         '(source occurrence details). Keep include '
@@ -78,7 +79,8 @@ def inspect(
     ))] = (),
     cursor: Annotated[str | None, Field(description=(
         'The preceding reply\'s cursor; with links: true, links.cursor. Keep id and include unchanged. '
-        'Omit to start. Events, lineage, bodies and names share one cursor; finished sections do not restart.'
+        'Omit to start. Events, lineage, bodies and code_references share one cursor; finished sections do not '
+        'restart.'
     ))] = None,
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
@@ -103,7 +105,7 @@ def inspect(
     ["provenance", "events"] for authorship; ["occurrence"] for passage
     location. Follow `cursor`
     until absent, keeping `include` unchanged. Events, lineage, bodies and
-    names share it; bodies page up to 32 whole records toward 24,000 bytes,
+    code_references share it; bodies page up to 32 whole records toward 24,000 bytes,
     dated in `body_dates`. Items keep `recorded_at` and `time_basis`.
     links=true lists every held link, followed or not, with status, reasons
     and repairs; `explore_link` walks resolved links up to 3 hops.
@@ -114,7 +116,7 @@ def inspect(
     state an earlier read returned; a changed memory refuses.
     `include` (default []): extra sections. For memory:
     events, delivered_queries, lineage, lifecycle_details, hashes,
-    bodies, provenance and names; for a passage: context, hashes and occurrence;
+    bodies, provenance and code_references; for a passage: context, hashes and occurrence;
     none for a `doc_` or with links=true. `cursor` (default none): the
     previous reply's cursor (`links.cursor` with links=true), with `id` and
     `include` unchanged. `links` (default false): list connections instead of
@@ -130,10 +132,11 @@ def inspect(
     `correction` separates the immediate `replaced_by` from the resolved
     `current_id`, and its events carry each correction's id and reason.
     `support` names known citation problems and their repair route, or says
-    the lookup was unavailable. `support.names` warns of missing names:
-    ["names"] gives exact spellings, workspaces, dates and exact-move hints.
+    the lookup was unavailable. `support.code_references` warns of written
+    file, function or flag names gone missing; ["code_references"] gives
+    spellings, workspaces, dates and exact-move hints.
     `workspace_offset` and `workspaces_total` describe split groups; `total`
-    counts distinct names. Check current code before correcting. `more`
+    counts distinct references. Check current code before correcting. `more`
     lists omitted sections. A `corp_`
     shows its indexed text and source dates. A `doc_` pages the indexed file
     or heading within 24,000 bytes: join `content` in `offset_chars` order;

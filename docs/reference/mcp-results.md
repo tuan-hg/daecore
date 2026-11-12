@@ -68,10 +68,10 @@ can investigate an ambiguous name without treating it as certain. Add
 Grouped file counts include both numbers; a memory naming the same file
 several times counts once, with a clear match taking precedence.
 
-`names_as_of` gives the oldest observation used. A `names_unchecked` notice
-counts memories that need a completed check, including fresh saves. These
-memories are not proof that a file is absent. Without a completed scan,
-the request returns retryable `names_unavailable`. A file name matching
+`files_checked_at` gives the oldest file check used. A `files_unchecked`
+notice counts memories that need a completed check, including fresh saves.
+These memories are not proof that a file is absent. Without a completed scan,
+the request returns retryable `file_checks_unavailable`. A file name matching
 several paths returns `ambiguous_name` with paths to choose from.
 
 Each evidence item keeps `recorded_at` and `time_basis`, even when a reply is

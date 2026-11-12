@@ -40,7 +40,7 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
                        '[web](https://example.org/guide) and [held](docs/guide.md).')
     before = _read(served, 'explore_link', root=source, direction='out')
     assert before['skipped'] == {'unresolved': 2, 'outside': 1}
-    assert any(item['code'] == 'names_unchecked' for item in before['notices'])
+    assert any(item['code'] == 'files_unchecked' for item in before['notices'])
 
     authority = load_authority('ordinary')
     policy = resolve_workspace_policy(authority, WS).policy_hash
@@ -49,7 +49,7 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
     assert scan.complete
     after = _read(served, 'explore_link', root=source, direction='out')
     assert after['skipped'] == {'outside': 2, 'unresolved': 1}
-    assert not any(item['code'] == 'names_unchecked' for item in after.get('notices', []))
+    assert not any(item['code'] == 'files_unchecked' for item in after.get('notices', []))
     assert [item['id'] for item in after['items']] == [item['id'] for item in before['items']]
     counted = _read(served, 'fetch_stats', query={'where': {'id_prefix': ['mem_']}, 'reports': ['links']})
     assert counted['links']['written'] == {'held': 1, 'outside': 2, 'unresolved': 1, 'ambiguous': 0}
@@ -63,7 +63,7 @@ def test_outside_references_require_a_completed_scan_and_never_become_graph_item
                         policy_hash=policy, root_identity=scan.root_identity)
     during = _read(served, 'explore_link', root=source, direction='out')
     assert during['skipped'] == before['skipped']
-    assert any(item['code'] == 'names_unchecked' for item in during['notices'])
+    assert any(item['code'] == 'files_unchecked' for item in during['notices'])
 
 
 def test_inline_paths_to_outside_and_missing_files_stay_out_of_link_filters(served):
@@ -74,4 +74,4 @@ def test_inline_paths_to_outside_and_missing_files_stay_out_of_link_filters(serv
     assert len(absent['items']) == 1
     assert present.get('items', []) == []
     assert walked['skipped'] == {'unresolved': 1}
-    assert any(item['code'] == 'names_unchecked' for item in walked['notices'])
+    assert any(item['code'] == 'files_unchecked' for item in walked['notices'])

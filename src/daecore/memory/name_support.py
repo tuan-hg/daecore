@@ -31,16 +31,16 @@ class MissingWorkspacePreview(TypedDict):
 
 
 class MissingNamePreview(TypedDict):
-    name: str
+    reference: str
     workspaces: list[MissingWorkspacePreview]
-    name_truncated: NotRequired[bool]
+    reference_truncated: NotRequired[bool]
     workspaces_total: NotRequired[int]
 
 
 class NamesInspection(TypedDict):
     tool: Literal['inspect']
     id: str
-    include: list[Literal['names']]
+    include: list[Literal['code_references']]
 
 
 class NamesSupport(TypedDict):
@@ -62,7 +62,7 @@ class MissingWorkspaceDetail(TypedDict):
 
 
 class MissingNameDetail(TypedDict):
-    name: str
+    reference: str
     kinds: list[str]
     workspaces: list[MissingWorkspaceDetail]
     workspace_offset: NotRequired[int]
@@ -70,7 +70,7 @@ class MissingNameDetail(TypedDict):
 
 
 class AcknowledgedName(TypedDict):
-    name: str
+    reference: str
     reason: str
     at: str
     client: str | None
@@ -81,7 +81,7 @@ class NamesDetails(TypedDict):
     items: list[MissingNameDetail]
     total: int
     # Disappearances a reader acknowledged as leaving the memory valid. They
-    # page after the missing names; `acknowledged_total` counts all of them.
+    # page after the missing references; `acknowledged_total` counts all of them.
     acknowledged: NotRequired[list[AcknowledgedName]]
     acknowledged_total: NotRequired[int]
 
@@ -90,19 +90,19 @@ class NamesHealth(TypedDict):
     # Each count is None when the observations could not be read at all.
     # Memories with at least one name gone from every workspace for 24 hours.
     flagged_memories: int | None
-    # Names, not memories: missing from every workspace for less than 24 hours.
+    # References, not memories: missing from every workspace for less than 24 hours.
     recently_missing: int | None
-    # Names that some workspace has not checked since the memory was saved.
+    # References some workspace has not checked since the memory was saved.
     unchecked: int | None
-    # Names no current workspace has ever held: never a problem, so only the
+    # References no current workspace has ever held: never a problem, so only the
     # operator's figures carry this count.
     not_tracked: NotRequired[int | None]
 
 
-NAME_SUPPORT_TIME_PATHS = (('support', 'names', 'items', '[]', 'workspaces', '[]', 'missing_since'),)
-NAME_DETAILS_TIME_PATHS = (*(('names', 'items', '[]', 'workspaces', '[]', field)
+NAME_SUPPORT_TIME_PATHS = (('support', 'code_references', 'items', '[]', 'workspaces', '[]', 'missing_since'),)
+NAME_DETAILS_TIME_PATHS = (*(('code_references', 'items', '[]', 'workspaces', '[]', field)
                              for field in ('missing_since', 'first_seen', 'last_seen', 'checked_at')),
-                           ('names', 'acknowledged', '[]', 'at'))
+                           ('code_references', 'acknowledged', '[]', 'at'))
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,13 +336,13 @@ def _workspace(item):
 def names_details(missing, acknowledged=()) -> NamesDetails:
     """Every exact spelling and workspace, with the provenance of its dates."""
     details = {'total': len(missing), 'items': [
-        {'name': name.name, 'kinds': sorted(name.kinds), 'workspaces': [
+        {'reference': name.name, 'kinds': sorted(name.kinds), 'workspaces': [
             {**_workspace(item), 'first_seen': _date(item.history.first_seen),
              'first_seen_basis': item.history.first_seen_basis, 'last_seen': _date(item.history.last_seen),
              'checked_at': _date(item.history.checked_finish)} for item in name.workspaces]}
         for name in missing]}
     if acknowledged:
-        details['acknowledged'] = [{'name': name.name, 'reason': review.reason, 'at': _date(review.reviewed_at),
+        details['acknowledged'] = [{'reference': name.name, 'reason': review.reason, 'at': _date(review.reviewed_at),
                                     'client': review.client, 'model': review.model} for name, review in acknowledged]
     return details
 
@@ -373,13 +373,13 @@ def names_preview(missing, record_id: str) -> NamesSupport | None:
             _shorten(workspace, 'workspace', 48)
             if 'moved_to' in workspace:
                 _shorten(workspace, 'moved_to', 80)
-        item = {'name': name.name, 'workspaces': workspaces}
-        _shorten(item, 'name', 64)
+        item = {'reference': name.name, 'workspaces': workspaces}
+        _shorten(item, 'reference', 64)
         if len(workspaces) < len(name.workspaces):
             item['workspaces_total'] = len(name.workspaces)
         items.append(item)
     result = {'status': 'gone', 'items': items, 'total': len(missing),
-              'details': {'tool': 'inspect', 'id': record_id, 'include': ['names']}}
+              'details': {'tool': 'inspect', 'id': record_id, 'include': ['code_references']}}
 
     def size():
         # Public rendering replaces UTC Z with the caller's local UTC offset.

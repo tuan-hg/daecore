@@ -81,7 +81,7 @@ def links_projection(page: LinkPage) -> dict:
     if not projected['items']:
         projected['next'] = _empty_next(page.request.where, cursor=projected['cursor'],
                                         degraded=bool(page.degradations)
-                                        or bool((page.name_metadata or {}).get('names_unchecked')), unit='links')
+                                        or bool((page.name_metadata or {}).get('files_unchecked')), unit='links')
     return projected
 
 
@@ -136,5 +136,5 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
         page.update(prefix.name_metadata)
     if not items:
         page['next'] = _empty_next(prefix.request.where, cursor=page['cursor'],
-                                  degraded=bool(prefix.degradations) or bool((prefix.name_metadata or {}).get('names_unchecked')))
+                                  degraded=bool(prefix.degradations) or bool((prefix.name_metadata or {}).get('files_unchecked')))
     return page

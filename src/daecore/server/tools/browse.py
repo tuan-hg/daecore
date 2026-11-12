@@ -33,7 +33,7 @@ from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import BrowseQuery, ReadWorkspaces, StatsQuery
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
-_RETRYABLE_CODES = frozenset({'retrieval_changed', 'snapshot_changed', 'cursor_stale', 'links_unavailable', 'names_unavailable', 'read_incomplete'})
+_RETRYABLE_CODES = frozenset({'retrieval_changed', 'snapshot_changed', 'cursor_stale', 'links_unavailable', 'file_checks_unavailable', 'read_incomplete'})
 logger = logging.getLogger(__name__)
 
 

@@ -213,7 +213,7 @@ class Snapshot:
             return None
         if self._name_read is None:
             if self.sources.selection.state == 'unresolved':
-                raise PageError('names_unavailable', 'Choose a workspace whose file names can be checked.')
+                raise PageError('file_checks_unavailable', 'Choose a workspace whose file names can be checked.')
             self._name_read = NameFileRead(
                 self.reader, workspaces=self.sources.selection.workspace_ids, roots=self.link_roots(),
                 consent=self.policy['consent'], state=filters.state,

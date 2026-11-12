@@ -24,7 +24,7 @@ from daecore.server.packet_contracts import LinkRowItem
 ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
 INTERNAL_FIELDS = ('tool', 'ok')
 # A failed reply keeps next-action facts, never an empty successful result.
-FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'names', 'retirement')
+FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'references', 'retirement')
 # Stored-text lanes receive the evidence boundary and public workspace names.
 EVIDENCE_FIELDS = {'recall': ('items', 'pending'), 'recent_context': ('items',), 'browse': ('items',),
                    'explore_link': ('items',), 'remember': ('neighbors',)}  # internal names
@@ -147,7 +147,7 @@ def omit_fields(value, paths):
         value = remove(value, path)
     return value
 
-MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'lifecycle_details', 'hashes', 'bodies', 'provenance', 'names']
+MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'lifecycle_details', 'hashes', 'bodies', 'provenance', 'code_references']
 PassageSection = Literal['context', 'hashes', 'occurrence', 'scores']
 BrowseSection = Literal['record_facts', 'link_counts', 'full_text', 'totals']
 StatsSection = Literal['attribution', 'classification', 'citations', 'labels', 'links', 'snapshot']
@@ -317,7 +317,7 @@ class _EvidenceView(TypedDict):
 
 
 class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
-    names: NamesDetails
+    code_references: NamesDetails
     memory_revision: str
     memory_revisions: dict[str, str]
     retirement: dict[str, Any]
@@ -433,7 +433,7 @@ class BrowseView(TypedDict, total=False):
     totals: dict[str, Any]
     more: list[str]
     next: str
-    names_as_of: str
+    files_checked_at: str
 
 
 class StatsView(TypedDict, total=False):
@@ -451,4 +451,4 @@ class StatsView(TypedDict, total=False):
     links: dict[str, Any]
     snapshot: dict[str, Any]
     more: list[str]
-    names_as_of: str
+    files_checked_at: str

@@ -164,7 +164,7 @@ def explore_link(
     def make_packet(page, *, enforce_size):
         return explore_packet(
             page.payload(), duration_ms=(time.perf_counter() - started) * 1000,
-            notices=[*notices, *([tool_notice('names_unchecked')] if page.names_pending else [])],
+            notices=[*notices, *([tool_notice('files_unchecked')] if page.names_pending else [])],
             first_page=cursor is None, view=replace(view, reference_aliases=page.aliases), enforce_size=enforce_size,
         )
 

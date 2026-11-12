@@ -49,7 +49,7 @@ def test_clear_and_possible_records_are_both_listable_and_can_be_separated(store
         assert not view.matches(other.id) and not view.matches(unscoped.id)
         assert set(view.select('server/config.py', 'possible').matching_ids()) == {possible.id}
         assert set(view.select('server/config.py', 'clear').matching_ids()) == {clear.id}
-        assert view.metadata()['names_unchecked'] == 0
+        assert view.metadata()['files_unchecked'] == 0
 
 
 def test_a_bare_query_lists_its_candidate_paths_instead_of_choosing_one(store):
@@ -70,8 +70,8 @@ def test_a_new_assertion_is_unchecked_until_it_gets_its_own_observation(store):
     with store.database.query_snapshot() as reader:
         view = _view(reader)
         assert view.files(record.id) == {}
-        assert view.metadata()['names_unchecked'] == 1
-        assert view.metadata()['names_as_of'] == '2026-11-01T00:00:11Z'
+        assert view.metadata()['files_unchecked'] == 1
+        assert view.metadata()['files_checked_at'] == '2026-11-01T00:00:11Z'
 
 
 def test_undo_restores_a_reused_winners_prior_file_evidence(store):
@@ -86,11 +86,11 @@ def test_undo_restores_a_reused_winners_prior_file_evidence(store):
     ), replacement=Replacement(winner))
     with store.database.query_snapshot() as reader:
         assert _view(reader).files(winner.id) == {}
-        assert _view(reader).metadata()['names_unchecked'] == 1
+        assert _view(reader).metadata()['files_unchecked'] == 1
     revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
     with store.database.query_snapshot() as reader:
         assert _view(reader).files(winner.id) == {'/workspace/server/config.py': 'clear'}
-        assert _view(reader).metadata()['names_unchecked'] == 0
+        assert _view(reader).metadata()['files_unchecked'] == 0
 
 
 def test_clear_occurrence_wins_when_the_same_record_also_names_the_file_ambiguously(store):
@@ -106,10 +106,10 @@ def test_clear_occurrence_wins_when_the_same_record_also_names_the_file_ambiguou
 def test_unselected_unscanned_workspace_does_not_refuse_a_ready_selection(store):
     _scan(store)
     with store.database.query_snapshot() as reader:
-        assert _view(reader).metadata()['names_unchecked'] == 0
+        assert _view(reader).metadata()['files_unchecked'] == 0
         with pytest.raises(NameFileError) as failure:
             NameFileRead(reader, workspaces=('workspace', 'other'), roots=ROOTS, consent={})
-        assert failure.value.code == 'names_unavailable'
+        assert failure.value.code == 'file_checks_unavailable'
 
 
 def test_partial_name_publication_cannot_hide_an_unchecked_file_later_in_the_body(store, monkeypatch):
@@ -127,7 +127,7 @@ def test_partial_name_publication_cannot_hide_an_unchecked_file_later_in_the_bod
     with store.database.query_snapshot() as reader:
         view = _view(reader)
         assert view.files(record.id) == {}
-        assert view.metadata()['names_unchecked'] == 1
+        assert view.metadata()['files_unchecked'] == 1
 
 
 def test_older_mixed_code_and_file_evidence_without_saved_paths_is_disclosed(store):
@@ -140,10 +140,10 @@ def test_older_mixed_code_and_file_evidence_without_saved_paths_is_disclosed(sto
     store.commit_name_observations(capture, {target: (observation,)},
                                    completed=(FinishedNameScan('workspace', 'older', at + 1),))
     with store.database.query_snapshot() as reader:
-        assert _view(reader).metadata()['names_unchecked'] == 0
+        assert _view(reader).metadata()['files_unchecked'] == 0
     store.commit_name_observations(store.capture_name_targets(), {},
                                    completed=(FinishedNameScan('workspace', 'newer', at + 2),))
     with store.database.query_snapshot() as reader:
         view = _view(reader)
         assert view.files(record.id) == {}
-        assert view.metadata()['names_unchecked'] == 1
+        assert view.metadata()['files_unchecked'] == 1

@@ -319,25 +319,25 @@ def test_preview_bounds_bytes_without_losing_counts_dates_or_exact_details(obser
         for workspace in range(10))) for number in range(12))
     complete = names_details(missing)
     preview = names_preview(missing, observed.record.id)
-    assert validate_result(preview, NamesSupport, label='names') == preview
+    assert validate_result(preview, NamesSupport, label='code_references') == preview
     assert preview['status'] == 'gone' and preview['total'] == 12
     assert 1 <= len(preview['items']) <= 5
-    assert preview['details'] == {'tool': 'inspect', 'id': observed.record.id, 'include': ['names']}
+    assert preview['details'] == {'tool': 'inspect', 'id': observed.record.id, 'include': ['code_references']}
     for item in preview['items']:
         assert item['workspaces_total'] == 10
         assert all(workspace['missing_since'] == '2026-10-20T00:01:41Z' and workspace['missing_basis'] == 'scan'
                    for workspace in item['workspaces'])
-        if item['name'] != missing[0].name and len(text) > 100:
-            assert item['name_truncated']
+        if item['reference'] != missing[0].name and len(text) > 100:
+            assert item['reference_truncated']
     rendered = json.dumps(preview, ensure_ascii=False, separators=(',', ':'))
     assert len(json.dumps(rendered, ensure_ascii=False).encode('utf-8')) <= NAMES_PREVIEW_BYTES
     local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=5, minutes=45)), 'test'))
-    shown = shown_times({'support': {'names': preview}}, NAME_SUPPORT_TIME_PATHS, local)['support']['names']
+    shown = shown_times({'support': {'code_references': preview}}, NAME_SUPPORT_TIME_PATHS, local)['support']['code_references']
     rendered = json.dumps(shown, ensure_ascii=False, separators=(',', ':'))
     assert len(json.dumps(rendered, ensure_ascii=False).encode('utf-8')) <= NAMES_PREVIEW_BYTES
     assert names_details(missing) == complete
     assert complete['total'] == 12 and len(complete['items']) == 12
-    assert complete['items'][-1]['name'] == text + '11'
+    assert complete['items'][-1]['reference'] == text + '11'
     assert complete['items'][-1]['workspaces'][-1]['workspace'] == text + '9'
 
 
@@ -359,16 +359,16 @@ def test_name_only_and_combined_support_keep_citation_repair_requirements(observ
 
     plain = memory_support(store.observe(observed.record.id), None, store.get, admitted,
                            missing_names=names(observed))
-    assert set(plain) == {'names'}
+    assert set(plain) == {'code_references'}
     assert validate_result(plain, MemorySupport, label='support') == plain
     combined = memory_support(store.observe(source.id), None, store.get, admitted, missing_names=names(observed, source.id))
-    assert combined['status'] == 'gone' and combined['names']['status'] == 'gone'
+    assert combined['status'] == 'gone' and combined['code_references']['status'] == 'gone'
     assert validate_result(combined, MemorySupport, label='support') == combined
     legacy = memory_support(store.observe(source.id), None, store.get, admitted)
-    assert 'names' not in legacy and validate_result(legacy, MemorySupport, label='support') == legacy
+    assert 'code_references' not in legacy and validate_result(legacy, MemorySupport, label='support') == legacy
     unresolved = memory_support(store.observe(source.id), None, store.get, lambda record: False,
                                  missing_names=names(observed, source.id))
-    assert unresolved['status'] == 'unresolved' and unresolved['names']['total'] == 1
+    assert unresolved['status'] == 'unresolved' and unresolved['code_references']['total'] == 1
     assert validate_result(unresolved, MemorySupport, label='support') == unresolved
     for field in ('edge_id', 'memory_revision', 'citations_revision', 'target_id', 'tool'):
         malformed = {key: value for key, value in combined.items() if key != field}

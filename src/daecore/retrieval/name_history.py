@@ -229,7 +229,7 @@ REASON_LIMIT = 512
 
 class NameReviewError(ValueError):
     """An acknowledgment request cannot apply as asked; ``code`` is stable and
-    ``names`` lists the names it could not apply to."""
+    ``names`` lists the references it could not apply to."""
 
     def __init__(self, code: str, message: str, *, names=()) -> None:
         super().__init__(message)
@@ -238,8 +238,8 @@ class NameReviewError(ValueError):
 
 
 def _coverage_unknown() -> NameReviewError:
-    return NameReviewError('names_unavailable', 'current name coverage is unknown, so no disappearance '
-                           'can be acknowledged now; retry after the next complete scan')
+    return NameReviewError('code_references_unavailable', 'current code reference coverage is unknown, so no '
+                           'disappearance can be acknowledged now; retry after the next complete scan')
 
 
 def change_name_reviews(
@@ -278,7 +278,8 @@ def change_name_reviews(
         acknowledged = {name.name: name for name, _review in view.acknowledged.get(record.id, ())}
         unknown = [name for name in requested if name not in flagged and name not in acknowledged]
         if unknown:
-            raise NameReviewError('names_not_missing', 'these names are neither flagged nor acknowledged on this '
+            raise NameReviewError('code_references_not_flagged', 'these references are neither flagged nor '
+                                  'acknowledged on this '
                                   'memory now', names=unknown)
         # A flagged or acknowledged name means the memory was assessed, so its events are loaded.
         events = view.events[record.id]

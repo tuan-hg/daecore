@@ -778,7 +778,7 @@ def written_rows(
     if clock() >= deadline:
         raise LinkCountDeadline
     if view.names_pending and degradations is not None:
-        degradations.append('names_unchecked')
+        degradations.append('files_unchecked')
 
 
 def written_link_counts(

@@ -79,7 +79,7 @@ def test_each_spelling_finds_the_same_file_without_other_workspaces_bare_names(s
     assert {item['id'] for item in packet.get('items', [])} == {
         shown(named_files[name]) for name in ('qualified', 'alias', 'bare')
     }
-    assert packet.get('names_as_of') is not None
+    assert packet.get('files_checked_at') is not None
     assert {item['named_file_match'] for item in packet['items']} == {'clear'}
     assert all(item['named_file'].endswith('/src/worker.py') for item in packet['items'])
 
@@ -123,7 +123,7 @@ def test_grouped_clear_and_possible_counts_have_exact_browse_memberships(served,
     assert packet['totals']['records'] == 3
     bucket, = packet['groups']['buckets']
     assert bucket['records'] == 3 and bucket['matches'] == {'clear': 2, 'possible': 1}
-    assert packet.get('names_as_of') is not None
+    assert packet.get('files_checked_at') is not None
     expected = {'clear': {shown(named_files['qualified']), shown(named_files['alias'])},
                 'possible': {shown(named_files['bare'])}}
     for match, ids in expected.items():
@@ -148,7 +148,7 @@ def test_new_memories_are_counted_as_unchecked_without_claiming_absence(served, 
         result = tool(query={'where': {'named_file': 'src/worker.py'}}, workspaces=['test'])
         packet = rendered(result)
         assert not result.is_error, packet
-        notice, = [notice for notice in packet['notices'] if notice['code'] == 'names_unchecked']
+        notice, = [notice for notice in packet['notices'] if notice['code'] == 'files_unchecked']
         assert notice['count'] == 1
         if tool is served.browse:
             assert shown(fresh.id) not in {item['id'] for item in packet['items']}
@@ -162,7 +162,7 @@ def test_physical_names_remain_readable_while_alias_resolution_waits_for_a_scan(
     physical = served.browse(query={'where': {'named_file': 'src/worker.py'}}, workspaces=['test'])
     assert not physical.is_error and len(rendered(physical)['items']) == 3
     alias = served.browse(query={'where': {'named_file': 'alias/worker.py'}}, workspaces=['test'])
-    assert alias.is_error and rendered(alias)['error']['code'] == 'names_unavailable'
+    assert alias.is_error and rendered(alias)['error']['code'] == 'file_checks_unavailable'
 
 
 @pytest.mark.parametrize('changed_workspace', [WS, OTHER])

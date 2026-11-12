@@ -50,7 +50,7 @@ def build_memory_health(*, store=None) -> dict:
         return {
             'observed_at': calendar().show(now),
             'citations': _section(lambda: _citations(store, config)),
-            'names': _section(lambda: _names(store, config)),
+            'code_references': _section(lambda: _names(store, config)),
             'composition': _section(lambda: _composition(store, now)),
             'age': _section(lambda: _age(store, today)),
             'clients': _section(lambda: _creators(store, 'creator_client')),
@@ -62,7 +62,7 @@ def build_memory_health(*, store=None) -> dict:
 def report_complete(report: dict) -> bool:
     """Whether every section answered, including a section that does not apply."""
     return all(report[name]['state'] in _COMPLETE_STATES
-               for name in ('citations', 'names', 'composition', 'age', 'clients', 'models', 'changes'))
+               for name in ('citations', 'code_references', 'composition', 'age', 'clients', 'models', 'changes'))
 
 
 def _section(read) -> dict:

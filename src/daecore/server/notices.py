@@ -37,7 +37,7 @@ _MESSAGES = {
     'reports_omitted': 'Optional reports were omitted to fit the reply. Request those reports separately.',
     'reports_empty': ('Reports with no records of the kinds they measure were left out; their absence is not a '
                       'count of zero.'),
-    'names_unchecked': ('Some paths lack a completed file scan. They remain unresolved until a scan can '
+    'files_unchecked': ('Some paths lack a completed file scan. They remain unresolved until a scan can '
                         'distinguish outside files from missing targets.'),
     'delivered_queries_unavailable': 'Delivery history could not be read; it is unknown here, not empty.',
     'labels_unavailable': 'Classifier labels could not be read; each role is unknown here, not absent.',
@@ -69,9 +69,9 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=
         from daecore.workspace.scope import unresolved_notice
 
         message = unresolved_notice(reason, display_name, _enabled_workspace_names())
-    elif code == 'names_unchecked' and count is not None:
-        message = (f'{count} visible memory record(s) have file names not yet checked in the selected workspaces. '
-                   'Their missing matches are unknown; retry after a completed name scan.')
+    elif code == 'files_unchecked' and count is not None:
+        message = (f'{count} visible memory record(s) name files not yet checked in the selected workspaces. '
+                   'Whether they match is unknown; retry after the next completed file scan.')
     elif code == 'recall_limit_reached':
         from daecore.retrieval.prefix_selection import MAX_SELECTED
 

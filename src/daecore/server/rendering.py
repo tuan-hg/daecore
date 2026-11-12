@@ -118,7 +118,7 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
     facts = (*CORRECTION_TIME_PATHS, *NAME_SUPPORT_TIME_PATHS)
     paths = (*facts, *(('items', '[]', *path) for path in facts),
              *(('pending', '[]', *path) for path in facts),
-             ('lineage', 'events', '[]', 'at'), ('recorded_at',), ('names_as_of',),
+             ('lineage', 'events', '[]', 'at'), ('recorded_at',), ('files_checked_at',),
              ('items', '[]', 'recorded_at'), ('pending', '[]', 'recorded_at'),
              ('inspection', 'links', 'of', 'recorded_at'))
     body = shown_times(body, paths, view.calendar or UTC_CALENDAR)

@@ -293,14 +293,14 @@ def test_a_name_no_scan_can_judge_is_shown_unchecked_and_leaves_health_green(pre
         # The remaining report sections are benign renderer inputs. The name
         # count above came from the real store/index path, not a mocked result.
         report = copy.deepcopy(REPORT)
-        report['names'] = {'state': 'available', **names}
+        report['code_references'] = {'state': 'available', **names}
         report['citations'] = {'state': 'available', 'memories': [],
                               'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}
         screen = Utf8Pipe()
         render_memory_health(report, stream=screen)
         lines = screen.getvalue().splitlines()
         # An unchecked name says so, and leaves its memory as good as it was.
-        assert any('1 name not checked yet' in line for line in lines)
+        assert any('1 code reference not checked yet' in line for line in lines)
         assert 'nothing to recheck' in lines[-1]
 
 

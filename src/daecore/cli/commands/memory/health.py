@@ -107,29 +107,30 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
     dot = term.glyph('·', stream)
     term.header('Memory health', stream=stream)
     attention = _render_attention(report['citations'], verbose=verbose, stream=stream, dot=dot)
-    names = report['names']
+    names = report['code_references']
     flagged = names.get('flagged_memories')
-    # Only a flagged memory or an unreadable count needs attention; a name not
-    # checked yet, or missing for under a day, leaves its memory as good as it was.
+    # Only a flagged memory or an unreadable count needs attention; a code
+    # reference not checked yet, or missing for under a day, leaves its memory
+    # as good as it was.
     names_unknown = names['state'] == 'available' and flagged is None
     if names['state'] == 'unavailable':
-        term.step('warn', 'Missing-name count unavailable', detail=names['error'], stream=stream)
+        term.step('warn', 'Code reference count unavailable', detail=names['error'], stream=stream)
     elif flagged is None:
-        term.step('info', 'Missing-name count unknown',
-                  detail='Daecore checks names in the background, and those checks could not be read.',
+        term.step('info', 'Code reference count unknown',
+                  detail='Daecore checks code references in the background, and those checks could not be read.',
                   stream=stream)
     elif flagged:
-        term.step('warn', f"{term.count(flagged, 'memory', 'memories')} with missing names",
-                  detail='Ask your agent to inspect the flagged names and check the claims.', stream=stream)
+        term.step('warn', f"{term.count(flagged, 'memory', 'memories')} with missing code references",
+                  detail='Ask your agent to inspect the flagged code references and check the claims.', stream=stream)
     if names.get('recently_missing'):
-        term.step('info', f"{term.count(names['recently_missing'], 'name')} missing for under a day",
-                  detail='A name flags its memory once it has been missing from every workspace for 24 hours.',
+        term.step('info', f"{term.count(names['recently_missing'], 'code reference')} missing for under a day",
+                  detail='A code reference flags its memory once it has been missing from every workspace for 24 hours.',
                   stream=stream)
     if names.get('unchecked'):
-        term.step('info', f"{term.count(names['unchecked'], 'name')} not checked yet",
+        term.step('info', f"{term.count(names['unchecked'], 'code reference')} not checked yet",
                   detail='A workspace has not finished checking them since the memory was saved.', stream=stream)
     if verbose and names.get('not_tracked'):
-        term.step('info', f"{term.count(names['not_tracked'], 'name')} not tracked",
+        term.step('info', f"{term.count(names['not_tracked'], 'code reference')} not tracked",
                   detail='No registered workspace has ever held them.', stream=stream)
 
     composition = report['composition']
@@ -181,9 +182,9 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
         parts.append(f"{term.count(attention, 'citation')} to recheck" if attention else
                      'no citations to recheck' if flagged or names_unknown else 'nothing to recheck')
     if flagged:
-        parts.append(f"{term.count(flagged, 'memory', 'memories')} with missing names")
+        parts.append(f"{term.count(flagged, 'memory', 'memories')} with missing code references")
     elif names_unknown:
-        parts.append('missing-name count unknown')
+        parts.append('code reference count unknown')
     complete = report_complete(report)
     if not complete:
         parts.append('incomplete')

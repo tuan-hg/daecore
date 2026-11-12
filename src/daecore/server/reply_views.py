@@ -222,14 +222,14 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
         'scores': {key: record[key] for key in _SCORE_FIELDS if key in record},
         'lineage': lineage, 'lifecycle_details': payload.get('lifecycle'), 'hashes': hashes,
         'bodies': payload.get('expanded_bodies'), 'provenance': provenance,
-        'names': payload.get('names'),
+        'code_references': payload.get('code_references'),
     }
     select_details(MEMORY_DETAIL, view, sections, include, availability={
         'events': bool(events and events.get('rows')),
         'delivered_queries': bool((payload.get('delivered_queries') or {}).get('rows')),
         'bodies': bool(payload.get('other_wording')),
         'lineage': bool(payload.get('read_facts', {}).get('correction') or lineage),
-        'names': bool((payload.get('names') or {}).get('total')),
+        'code_references': bool((payload.get('code_references') or {}).get('total')),
     })
     if payload.get('continuation'):
         view['continuation'] = payload['continuation']
@@ -300,8 +300,8 @@ def _exact_metadata(packet: dict) -> dict:
     requested = (population.get('where') or {}).get('id_prefix', RECORDS)
     lanes = population.get('id_prefix')
     result = {'population': {'id_prefix': lanes}} if lanes is not None and set(lanes) != set(requested) else {}
-    if packet.get('names_as_of') is not None:
-        result['names_as_of'] = packet['names_as_of']
+    if packet.get('files_checked_at') is not None:
+        result['files_checked_at'] = packet['files_checked_at']
     return result
 
 

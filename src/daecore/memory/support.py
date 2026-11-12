@@ -8,25 +8,25 @@ from daecore.memory.name_support import NamesSupport, names_preview
 
 
 class CitationRepairSupport(CitationRepair, total=False):
-    names: NamesSupport
+    code_references: NamesSupport
 
 
 class CitationUncheckedSupport(CitationUnchecked, total=False):
-    names: NamesSupport
+    code_references: NamesSupport
 
 
 class NamesOnlySupport(TypedDict):
-    names: NamesSupport
+    code_references: NamesSupport
 
 
 MemorySupport = CitationRepairSupport | CitationUncheckedSupport | NamesOnlySupport
 
 
 def memory_support(observation, citations, record_for, admit, *, missing_names=()) -> MemorySupport | None:
-    """Compose independent citation and name evidence without changing ranking."""
+    """Compose independent citation and code reference evidence without changing ranking."""
     support = citation_support(observation, citations, record_for, admit)
     names = names_preview(missing_names, observation.record.id)
-    return {**(support or {}), 'names': names} if names is not None else support
+    return {**(support or {}), 'code_references': names} if names is not None else support
 
 
 __all__ = ['MemorySupport', 'memory_support']
