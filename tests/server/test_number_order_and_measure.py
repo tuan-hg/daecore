@@ -202,14 +202,15 @@ def test_citations_order_and_measure_owned_memory_alone(served):
     one = _remember(served, 'The installer runs twice.', (WS, 'docs/guide.md'))
     two = _remember(served, 'Two files say how to start.', (WS, 'docs/guide.md'), (WS, 'docs/notes.md'))
     none = _remember(served, 'A memory that cites nothing.')
-    listed = rendered(served.browse(query={'order': {'by': 'citations'}}, workspaces=['test']))
+    listed = rendered(served.browse(query={'order': {'by': 'citations'}, 'include': ['totals']},
+                                    workspaces=['test']))
     # Only owned memory makes citations, so the passages the query would read by default are left out.
-    assert listed['population']['id_prefix'] == ['mem_']
+    assert set(listed['totals']) == {'records', 'mem_'}
     assert [(item['id'], item['citations']) for item in listed['items']] == [
         (shown(two), 2), (shown(one), 1), (shown(none), 0)]
     counted = rendered(served.stats(query={'measure': {'op': 'sum', 'of': 'citations'}}, workspaces=['test']))
     assert counted['measure'] == {'op': 'sum', 'number': 'citations', 'value': 3, 'records': 3}
-    assert counted['totals'] == {'records': 3, 'mem_': 3, 'imp_': 0, 'corp_': 0}
+    assert counted['totals'] == {'records': 3, 'mem_': 3}
 
 
 def test_lineage_orders_and_measures_memory_by_its_correction_history(served):

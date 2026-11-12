@@ -213,7 +213,8 @@ def test_browse_lists_the_exact_current_population_with_attribution(population):
     assert recorded == sorted(recorded, reverse=True), 'newest_first'
     ascending = _call(browse, workspaces='all', query={'order': 'oldest_first'})
     assert [item['id'] for item in ascending['items']] == [item['id'] for item in packet['items']][::-1]
-    assert packet['population'] == {'state': 'current', 'id_prefix': ['mem_', 'imp_', 'corp_'], 'workspaces': ['ws-test'], 'where': {}}
+    # The request is not echoed back; asked-for totals name the kinds that were counted.
+    assert 'population' not in packet
 
 
 def test_memory_only_browse_survives_an_unavailable_support_index(population, monkeypatch):
@@ -238,7 +239,7 @@ def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(p
 
     monkeypatch.setattr(serving_context(), 'searcher', unavailable_index)
     packet = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY}, workspaces='all')
-    assert packet['ok'] and packet['complete'] and packet['totals']['corp_'] == 0
+    assert packet['ok'] and packet['complete'] and set(packet['totals']) == {'records', 'mem_', 'imp_'}
     assert attempts == [] and 'notices' not in packet
     packet = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY, 'reports': ['links']}, workspaces='all')
     assert packet['complete'] and attempts == [True]
@@ -451,7 +452,7 @@ def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeyp
     assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False
     assert packet['reason'] == 'the aggregate exceeded its time budget'
     assert not {'totals', 'attribution', 'classification', 'citations', 'groups'} & set(packet), 'no partial numbers'
-    assert packet['population']['state'] == 'current' and 'memory_store_revision' in packet['snapshot']
+    assert 'memory_store_revision' in packet['snapshot']
     monkeypatch.setattr(exact, 'fetch_stats', fetch)
     next_call = _call(population.tools['fetch_stats'], query={'where': MEMORY_ONLY, 'reports': ['snapshot']}, workspaces='all')
     assert next_call['ok'] and next_call['complete'] and next_call['totals']['records'] == 4
@@ -639,7 +640,7 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     stats = population.tools['fetch_stats']
     packet = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['attribution', 'citations', 'classification', 'labels', 'snapshot']}, workspaces='all')
     assert packet['ok'] and packet['complete'] is True and packet['unit'] == 'records'
-    assert packet['totals'] == {'records': 4, 'mem_': 3, 'imp_': 1, 'corp_': 0}
+    assert packet['totals'] == {'records': 4, 'mem_': 3, 'imp_': 1}
     # Only owned memory has an author: the import is inapplicable, not unknown.
     assert packet['attribution']['creator_model'] == {'known': 3, 'unknown': 0, 'inapplicable': 1}
     assert packet['attribution']['creator_client'] == {'known': 3, 'unknown': 0, 'inapplicable': 1}
@@ -760,7 +761,6 @@ def test_strict_facets_apply_the_contract_cut_and_stats_report_both_cuts(populat
     loose = _call(browse, query={'where': {'label': 'decision', 'strict': False}}, workspaces='all')
     assert _ids(loose) == {shown(strong.id), shown(broad.id)}
     assert shown(foreign.id) not in _ids(loose)
-    assert loose['population']['where'] == {'label': 'decision', 'strict': False}
 
     report = _call(stats, query={'where': MEMORY_ONLY, 'reports': ['labels']}, workspaces='all')
     assert report['labels']['loose'] == {'decision': 2}
@@ -792,7 +792,6 @@ def test_scored_filter_lists_exactly_what_stats_count_as_unscored(population):
 
     assert _ids(_call(browse, query={'where': {'scored': True}}, workspaces='all')) == {shown(scored.id)}
     listed = _call(browse, query={'where': {'scored': False}}, workspaces='all')
-    assert listed['population']['where'] == {'scored': False}
     assert _ids(listed) == {shown(foreign.id), shown(partial.id), population.a, population.b, population.d, population.e}
     # A label under an older contract is pending under the current one.
     by_id = {item['id']: item for item in listed['items']}
@@ -866,8 +865,6 @@ def test_contains_matches_the_words_of_each_records_own_text_by_mode(population)
     browse, stats = population.tools['browse'], population.tools['fetch_stats']
     packet = _call(browse, query={'where': {'contains': 'retry budget'}}, workspaces='all')
     assert _ids(packet) == {population.b}
-    assert packet['population']['id_prefix'] == ['mem_', 'imp_', 'corp_'], 'source passages were searched too'
-    assert packet['population']['where']['contains'] == 'retry budget'
 
     assert _ids(_call(browse, query={'where': {'contains': 'THE  Retry, Budget!'}}, workspaces='all')) == {population.b}
     assert _ids(_call(browse, query={'where': {'contains': 'budget retry'}}, workspaces='all')) == {population.b}, (
@@ -897,18 +894,16 @@ def test_contains_matches_the_words_of_each_records_own_text_by_mode(population)
         assert _ids(_call(browse, query={'where': {**MEMORY_ONLY, **blank}}, workspaces='all')) == everything, blank
 
 
-def test_a_population_reports_the_lanes_it_actually_read(population):
-    """A filter no source passage can carry leaves that lane out of the population."""
+def test_totals_name_only_the_kinds_a_question_can_count(population):
+    """A filter no record of a kind can carry leaves that kind out of the totals, never a zero."""
     browse = population.tools['browse']
     for filters in ({'lifecycle': 'active'}, {'tier': 'short'}, {'state': 'retired'}):
-        read = _call(browse, query={'where': filters}, workspaces='all')['population']['id_prefix']
-        assert read == ['mem_', 'imp_'], filters
+        read = _call(browse, query={'where': filters, 'include': ['totals']}, workspaces='all')['totals']
+        assert set(read) == {'records', 'mem_', 'imp_'}, filters
     # An author belongs to owned memory, and the tool a memory came from to an import.
-    for filters, kinds in (({'created_by': {'model': 'gpt-test'}}, ['mem_']), ({'source_provider': 'codex'}, ['imp_'])):
-        assert _call(browse, query={'where': filters}, workspaces='all')['population']['id_prefix'] == kinds, filters
-    for filters in (None, {'contains': 'retry budget'}):
-        read = _call(browse, query={'where': filters}, workspaces='all')['population']['id_prefix']
-        assert read == ['mem_', 'imp_', 'corp_'], filters
+    for filters, kind in (({'created_by': {'model': 'gpt-test'}}, 'mem_'), ({'source_provider': 'codex'}, 'imp_')):
+        read = _call(browse, query={'where': filters, 'include': ['totals']}, workspaces='all')['totals']
+        assert set(read) == {'records', kind}, filters
 
 
 def test_a_continuation_keeps_the_instant_its_lifecycle_filters_were_read_at(monkeypatch):
@@ -1014,8 +1009,6 @@ def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_pa
     assert 'resolves to no workspace' in counted['reason']
     assert not {'totals', 'classification', 'citations'} & set(counted), 'no partial numbers'
     listed = _call(tools['browse'], ctx=_ctx('Codex'))
-    assert listed['population']['id_prefix'] == ['mem_', 'imp_', 'corp_'], (
-        'the lane was asked for; the notice says why it held nothing')
     (notice,) = [notice for notice in listed.get('notices') or [] if notice['code'] == 'corpus_workspace_unresolved']
     assert '; enabled workspaces: test;' in notice['message'], 'the names a request could select instead'
     assert listed['outcome'] == 'degraded'

@@ -94,7 +94,7 @@ def test_malformed_memory_labels_raise_without_poisoning_later_reads(exact_popul
     # have released its snapshot and SQL budget before another read begins.
     commit_test_records(database, [make_record('memory after the failed report')])
     result = fetch_stats(Request(filters), **deps)
-    assert result['complete'] and result['totals'] == {'records': 2, 'mem_': 2, 'imp_': 0, 'corp_': 0}
+    assert result['complete'] and result['totals'] == {'records': 2, 'mem_': 2}
     assert 'labels' not in result
 
 
@@ -225,7 +225,7 @@ def test_incomplete_statistics_never_publish_partial_counts(exact_population, ca
     with bind_deadline(RequestDeadline(time.perf_counter(), 3)) if cause == 'deadline' else nullcontext():
         result = fetch_stats(Request(filters), **deps)
     assert result['complete'] is False and result['reason']
-    assert set(result) == {'complete', 'reason', 'population', 'snapshot', 'unit', 'degradations'}
+    assert set(result) == {'complete', 'reason', 'snapshot', 'unit', 'degradations'}
 
 
 def test_a_whole_identifier_keeps_the_symbols_its_words_join_in_both_lanes(exact_population):

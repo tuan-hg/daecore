@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Literal, NotRequired, TypedDict
 
-from daecore.memory.filtering import plain_filter
 from daecore.memory.name_state import FileNameMatch
 from daecore.server.reads.pagination import encode_cursor
 from daecore.storage.index.text_match import MatchSpan
@@ -120,11 +119,6 @@ class ExactPrefix:
     totals: dict | None = None
     name_metadata: dict | None = None
 
-    def population(self) -> dict:
-        filters = self.request.where
-        return {'state': filters.state, 'id_prefix': list(filters.lanes),
-                'workspaces': list(self.workspace_ids), 'where': plain_filter(filters.public)}
-
 
 @dataclass(frozen=True)
 class ExactPage:
@@ -166,7 +160,6 @@ class StatsLimits:
 
 
 class _StatsRead(TypedDict):
-    population: dict
     unit: str
     snapshot: dict
     degradations: list[str]
@@ -247,11 +240,6 @@ class LinkPage:
             return self
         return replace(self, links=self.links[:count],
                        _continuation=replace(self._continuation, resume=self.links[count - 1].resume))
-
-    def population(self) -> dict:
-        filters = self.request.where
-        return {'state': filters.state, 'id_prefix': list(filters.lanes),
-                'workspaces': list(self.workspace_ids), 'where': plain_filter(filters.public)}
 
 
 def continuation_for(prefix: ExactPrefix | LinkPage) -> str | None:

@@ -468,7 +468,8 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
     hidden = stats_view(packet, include=frozenset(), workspace_names={})
     full = stats_view(packet, include=frozenset(include_sections('fetch_stats')), workspace_names={})
     assert 'complete' not in hidden and hidden['totals']['records'] == 1
-    assert hidden['population'] == {'id_prefix': ['mem_', 'imp_']}
+    # The request's selection is not echoed back, even when the source carried one.
+    assert 'population' not in hidden and 'population' not in full
     assert full['groups'] == source['groups']
     assert full['attribution']['creator_model'] == {'known': 0, 'unknown': None}
     assert full['snapshot']['index_revision'] is None

@@ -426,7 +426,6 @@ class BrowseView(TypedDict, total=False):
     items: list[BrowseItemView | LinkRowItem]
     count: int
     cursor: str
-    population: dict[str, Any]
     record_facts: list[dict[str, Any]]
     link_counts: list[dict[str, Any]]
     full_text: list[BrowseFullTextView]
@@ -443,7 +442,6 @@ class StatsView(TypedDict, total=False):
     groups: dict[str, Any]
     complete: bool
     reason: str
-    population: dict[str, Any]
     attribution: dict[str, Any]
     classification: dict[str, Any]
     citations: dict[str, Any]

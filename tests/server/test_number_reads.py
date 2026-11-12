@@ -182,13 +182,11 @@ def test_citations_count_what_an_owned_memory_cites(served):
     twice = _remember(served, 'Two files say how to start.', (WS, 'docs/guide.md'), (WS, 'docs/notes.md'))
     bare = _remember(served, 'A memory that cites nothing.')
     packet, cited = _listed(served, {'citations': {'min': 1}})
-    # Only owned memory makes citations, so no other kind is read.
-    assert packet['population']['id_prefix'] == ['mem_']
     assert cited == {shown(citing), shown(twice)}
     assert _listed(served, {'citations': {'min': 2}})[1] == {shown(twice)}
     assert _listed(served, {'citations': {'max': 0}})[1] == {shown(bare)}
-    assert _counted(served, {'citations': {'min': 1, 'max': 1}})['totals'] == {
-        'records': 1, 'mem_': 1, 'imp_': 0, 'corp_': 0}
+    # Only owned memory makes citations, so no other kind is counted.
+    assert _counted(served, {'citations': {'min': 1, 'max': 1}})['totals'] == {'records': 1, 'mem_': 1}
 
 
 def test_a_citation_count_never_reads_an_imported_memory(exact_population):
@@ -200,7 +198,7 @@ def test_a_citation_count_never_reads_an_imported_memory(exact_population):
     assert _ids({'id_prefix': ['mem_', 'imp_']}, deps) == {owned.id, imported.id}
     assert _ids({'citations': {'max': 0}}, deps) == {owned.id}
     counted = fetch_stats(_request('fetch_stats', {'where': {'citations': {'max': 0}}}), **deps)
-    assert counted['totals'] == {'records': 1, 'mem_': 1, 'imp_': 0, 'corp_': 0}
+    assert counted['totals'] == {'records': 1, 'mem_': 1}
 
 
 def test_passages_count_what_a_whole_document_was_cut_into(served):

@@ -36,7 +36,7 @@ def test_documents_count_and_list_as_one_file_each_whatever_their_passages(serve
     counted = _counted(served, DOCUMENTS, group=['id_prefix'])
     listed = _listed(served, DOCUMENTS, include=['totals'])
     expected = {shown(document_id(workspace, path)) for workspace, path in TEXTS if workspace == WS}
-    assert counted['totals'] == listed['totals'] == {'records': 3, 'mem_': 0, 'imp_': 0, 'corp_': 0, 'doc_': 3}
+    assert counted['totals'] == listed['totals'] == {'records': 3, 'doc_': 3}
     assert _buckets(counted, 'id_prefix') == {'doc_': 3}
     assert {item['id'] for item in listed['items']} == expected
     assert all(item['source_path'] and item['recorded_at'] and item['content'] for item in listed['items'])
@@ -115,7 +115,7 @@ def test_a_document_is_among_the_records_a_memory_fact_cannot_describe(served, f
 def test_a_retired_selection_holds_no_document_and_says_which_kinds_it_read(served):
     """A file is always current, so asking for retired records leaves documents out of the question."""
     counted = _counted(served, {'id_prefix': ['mem_', 'doc_'], 'state': 'retired'})
-    assert 'doc_' not in counted['totals'] and counted['population']['id_prefix'] == ['mem_']
+    assert set(counted['totals']) == {'records', 'mem_'}
     assert _buckets(_counted(served, DOCUMENTS, group=['state']), 'state') == {'current': 3}
 
 

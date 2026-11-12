@@ -456,26 +456,24 @@ class _Count:
     documents: dict[str, Any] | None = None
     # What one counted row is: a record, or one link a selected record has.
     unit: str = 'records'
+    # The kinds of record the question covers. A kind a condition rules out is
+    # not counted, so the totals leave it out instead of showing a false zero.
+    lanes: tuple[str, ...] = ()
 
     @property
     def totals(self) -> dict[str, int]:
+        documents = self.documents['total'] if self.documents is not None else 0
         if self.unit == 'links':
             # A passage writes no link, so link conditions never read passages.
-            owned = sum(len(fact['link_rows']) for fact in self.facts if fact['type'] == 'owned')
-            imported = sum(len(fact['link_rows']) for fact in self.facts if fact['type'] == 'imported')
-            totals = {'links': owned + imported, 'mem_': owned, 'imp_': imported}
-            if self.documents is not None:
-                totals[DOCUMENT] = self.documents['total']
-                totals['links'] += self.documents['total']
-            return totals
-        corpus = self.corpus['total'] if self.corpus else 0
-        owned = sum(1 for fact in self.facts if fact['type'] == 'owned')
-        imported = sum(1 for fact in self.facts if fact['type'] == 'imported')
-        totals = {'records': len(self.facts) + corpus, 'mem_': owned, 'imp_': imported, 'corp_': corpus}
-        if self.documents is not None:
-            totals[DOCUMENT] = self.documents['total']
-            totals['records'] += self.documents['total']
-        return totals
+            counted = {'mem_': sum(len(fact['link_rows']) for fact in self.facts if fact['type'] == 'owned'),
+                       'imp_': sum(len(fact['link_rows']) for fact in self.facts if fact['type'] == 'imported'),
+                       DOCUMENT: documents}
+        else:
+            counted = {'mem_': sum(1 for fact in self.facts if fact['type'] == 'owned'),
+                       'imp_': sum(1 for fact in self.facts if fact['type'] == 'imported'),
+                       'corp_': self.corpus['total'] if self.corpus else 0, DOCUMENT: documents}
+        kinds = {kind: value for kind, value in counted.items() if kind in self.lanes}
+        return {self.unit: sum(kinds.values()), **kinds}
 
     @property
     def source_groups(self) -> list[dict[str, Any]]:
@@ -501,7 +499,7 @@ class _PopulationCounter:
         self.clock = clock
         self.dates = (DateBuckets(request.calendar, request.today(now_text))
                       if DATE_DIMENSIONS & set(request.group) else None)
-        self.count = _Count([], {}, None, None, True, None, unit=request.rows)
+        self.count = _Count([], {}, None, None, True, None, unit=request.rows, lanes=request.where.lanes)
 
     def _availability(self):
         # Priority is part of the result when more than one lane is unavailable.
@@ -628,8 +626,6 @@ def _confirmed_corpus(searcher, selection, filters, *, deadline, clock, contract
 
 def _stats_result(snapshot, filters, selection, count, *, group_by, include, deadline, clock, measure=None):
     result: dict[str, Any] = {
-        'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
-                       'workspaces': list(selection.workspace_ids), 'where': plain_filter(filters.public)},
         'unit': count.unit,
         'snapshot': {'memory_store_revision': snapshot.memory_store_revision, 'index_revision': snapshot.index_revision},
         'complete': count.complete,
@@ -722,8 +718,6 @@ def fetch_stats(request: Request, *, sources: Sources,
         return read_snapshot(sources, needs, count_snapshot, may_retry=lambda: clock() < deadline)
     except ReadBudgetExceeded:
         return {
-            'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
-                           'workspaces': list(selection.workspace_ids), 'where': plain_filter(filters.public)},
             'unit': request.rows, 'snapshot': {'memory_store_revision': None, 'index_revision': None},
             'complete': False, 'reason': 'the aggregate exceeded its time budget', 'degradations': [],
         }

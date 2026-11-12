@@ -22,7 +22,6 @@ class BrowseReadPage(TypedDict):
     full_text: list[FullText]
     cursor: str | None
     order: str
-    population: dict
     degradations: list[str]
     totals: NotRequired[dict]
     next: NotRequired[str]
@@ -72,8 +71,7 @@ def link_item(row) -> dict:
 def links_projection(page: LinkPage) -> dict:
     """One page of links, in the order of the records they were found on."""
     projected = {'items': [link_item(listed.row) for listed in page.links], 'cursor': continuation_for(page),
-                 'order': page.request.by or page.request.order, 'population': page.population(),
-                 'degradations': list(page.degradations)}
+                 'order': page.request.by or page.request.order, 'degradations': list(page.degradations)}
     if page.totals is not None:
         projected['totals'] = dict(page.totals)
     if page.name_metadata is not None:
@@ -128,7 +126,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
     page: BrowseReadPage = {
         'items': items, 'full_text': [{'id': match.id, 'content': match.body} for match in prefix.matches],
         'cursor': continuation_for(prefix), 'order': prefix.request.by or prefix.request.order,
-        'population': prefix.population(), 'degradations': list(prefix.degradations),
+        'degradations': list(prefix.degradations),
     }
     if prefix.totals is not None:
         page['totals'] = dict(prefix.totals)

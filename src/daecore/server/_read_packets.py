@@ -63,8 +63,6 @@ def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = N
                    duration_ms=duration_ms),
         'items': items, 'count': len(items), 'cursor': page.get('cursor'), 'order': page.get('order'),
     }
-    if page.get('population') is not None:
-        packet['population'] = page['population']
     if page.get('full_text') is not None:
         packet['full_text'] = [dict(entry) for entry in page['full_text']]
     if page.get('totals') is not None:
@@ -135,7 +133,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
         outcome = 'served'
     packet: StatsPacket = envelope('fetch_stats', outcome=outcome, ok=code is None, code=code, error=error,
                                    retryable=retryable, duration_ms=duration_ms)
-    for key in ('population', 'unit', 'snapshot', 'complete', 'reason', 'totals', 'measure', 'cursor', 'attribution',
+    for key in ('unit', 'snapshot', 'complete', 'reason', 'totals', 'measure', 'cursor', 'attribution',
                 'classification', 'citations', 'labels', 'links', 'groups'):
         if key in result:
             packet[key] = result[key]

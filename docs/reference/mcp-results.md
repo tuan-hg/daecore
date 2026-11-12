@@ -58,7 +58,7 @@ With a `measure`, the reply adds `measure`: the operation, the number it read,
 its `value` over every counted record, and how many `records` that was. Each
 group then carries a `value` beside its count, and groups run from the largest
 value down. A measure reads only the kinds of record that carry its number, so
-`totals` and `population` name those kinds alone. A `browse` listing ordered by
+`totals` names those kinds alone. A `browse` listing ordered by
 a number shows that number on each item.
 
 `named_file` searches the files named in memory, using the last completed
@@ -101,7 +101,7 @@ counts. Follow it where the tool takes optional parts: `include` on `inspect`,
 explicit expansion request, but still permits useful automatic detail. Diagnostic
 hashes, raw scores and delivery logs require their `include` sections even in a
 small reply. Inspecting any retained memory directly returns its own full body,
-including superseded wording, without `include` or a continuation.
+including wording a correction replaced, without `include` or a continuation.
 `include=["bodies"]` adds the wording of every other memory in its correction
 history; those records can also be inspected directly by their own IDs. A known
 empty source

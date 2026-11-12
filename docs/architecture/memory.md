@@ -198,7 +198,7 @@ changed records and correction events together. A failure before that commit
 must not expose an unfinished replacement as current. The transaction also
 queues the necessary search updates. With omitted `citations`, the
 correction carries the targets' citations that still resolve. It keeps their
-original evidence bindings, so changed support still reads `modified` instead
+original evidence bindings, so changed support still reads `changed` instead
 of appearing newly verified. A source quote that no longer matches the new body
 uniquely is let go while the target citation can remain. Stale citations,
 citations to records the correction retires and citations beyond the remaining
@@ -225,7 +225,7 @@ created its replacement, undo removes that saved instance completely: it cannot
 be inspected or revived by an older backup or transfer. The originals return
 to their prior states, and a minimal undo fact remains. An existing replacement
 is preserved; one that was deliberately reactivated returns to its earlier
-superseded state. Undo takes no reason and has no arbitrary expiry time.
+retired state. Undo takes no reason and has no arbitrary expiry time.
 The canceled correction's original reason and the citations attached to that
 reason are removed from history. Its audit keeps the correction ID, dates and
 the states restored, so an old reason cannot expose a deleted replacement.

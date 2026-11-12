@@ -57,14 +57,15 @@ def test_a_path_selects_the_passages_of_one_file_and_its_document(files):
     files.store.remember('A memory comes from no file, whatever path is asked for.')
     listed = _listed(files, {'source_path': 'docs/notes.md'})
     # Memory names no file of its own, so only the passages are read.
-    assert listed['population']['id_prefix'] == ['corp_']
+    counted = rendered(files.browse(query={'where': {'source_path': 'docs/notes.md'}, 'include': ['totals']},
+                                    workspaces=['test']))
+    assert set(counted['totals']) == {'records', 'corp_'}
     assert len(listed['items']) == 2 and {item['source_path'] for item in listed['items']} == {'docs/notes.md'}
-    assert _counted(files, {'source_path': 'docs/notes.md'})['totals'] == {
-        'records': 2, 'mem_': 0, 'imp_': 0, 'corp_': 2}
+    assert _counted(files, {'source_path': 'docs/notes.md'})['totals'] == {'records': 2, 'corp_': 2}
     whole = _listed(files, {**DOCUMENTS, 'source_path': 'docs/notes.md'})
     assert [item['id'] for item in whole['items']] == [shown(document_id(WS, 'docs/notes.md'))]
     assert _counted(files, {'id_prefix': ['corp_', 'doc_'], 'source_path': 'docs/notes.md'})['totals'] == {
-        'records': 3, 'mem_': 0, 'imp_': 0, 'corp_': 2, 'doc_': 1}
+        'records': 3, 'corp_': 2, 'doc_': 1}
     assert not _listed(files, {'source_path': 'docs/absent.md'}).get('items')
 
 

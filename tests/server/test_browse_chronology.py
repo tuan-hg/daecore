@@ -460,7 +460,6 @@ def test_match_modes_mean_the_same_thing_on_sources_and_on_memory(chronology):
     every = lanes('any')
     assert every == ({'ordered.md', 'reversed.md', 'partial.md'},
                      {ordered.id, reversed_words.id, partial.id})
-    assert _modes(searcher, database, policy, 'retry limit', 'all')['population']['where']['match'] == 'all'
 
 
 def test_a_phrase_ignores_case_accents_and_the_punctuation_between_words(chronology):

@@ -275,7 +275,7 @@ locations so the agent can choose more distinctive surrounding words. Stored
 target bindings remain the evidence of what was cited, including when a memory
 correction carries the citation to its replacement.
 
-The resulting `current`, `modified` or `stale` status describes indexed evidence,
+The resulting `current`, `changed` or `gone` status describes indexed evidence,
 not the truth of the saved claim. The original file may have changed again
 since indexing. A file citation, section citation and quoted passage cover
 different amounts of text, so an unrelated edit need not have the same effect

@@ -159,8 +159,9 @@ def test_whole_documents_carry_links_and_passages_never_write_one(served, linked
     assert [item['id'] for item in documents['items']] == [shown(GUIDE)]
     targeted = _ids(served, {'id_prefix': ['doc_'], 'links': [{'direction': 'in'}]}, workspaces=['test'])
     assert shown(GUIDE) in {item['id'] for item in targeted['items']}
-    mixed = _ids(served, {'id_prefix': ['corp_', 'doc_'], 'links': [{'direction': 'in'}]}, workspaces=['test'])
-    assert mixed['population']['id_prefix'] == ['doc_']
+    mixed = _ids(served, {'id_prefix': ['corp_', 'doc_'], 'links': [{'direction': 'in'}]}, workspaces=['test'],
+                 include=['totals'])
+    assert set(mixed['totals']) == {'records', 'doc_'}, 'a passage writes no link'
     counted = _call(served.stats, query={'where': {'id_prefix': ['doc_'], 'links': [{'resolution': ['unresolved']}]}},
                     workspaces=['test'])
     assert counted['ok'] and counted['totals']['doc_'] == 1

@@ -207,7 +207,6 @@ class BrowsePacket(ToolPacket):
     count: int
     cursor: str | None
     order: str | None
-    population: NotRequired[dict[str, Any]]
     full_text: NotRequired[list[BrowseFullText]]
     totals: NotRequired[dict[str, Any]]
     next: NotRequired[str]
@@ -217,7 +216,6 @@ class BrowsePacket(ToolPacket):
 
 class StatsPacket(ToolPacket):
     cursor: NotRequired[str]
-    population: NotRequired[dict[str, Any]]
     unit: NotRequired[str]
     snapshot: NotRequired[dict[str, Any]]
     complete: NotRequired[bool]
