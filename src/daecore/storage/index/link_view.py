@@ -309,12 +309,19 @@ class IndexLinkView:
 
     def document_selection(self) -> tuple[str, tuple]:
         """Visible file ids, for bounded lookups that must filter before paging."""
+        predicate, parameters = self.document_predicate()
+        return f'SELECT id FROM documents WHERE {predicate}', parameters
+
+    def document_predicate(self, *, alias: str = '') -> tuple[str, tuple]:
+        """Whether one documents row, under ``alias``, is visible: a test of that row alone, for a
+        lookup that has already found its few candidates."""
+        prefix = alias + '.' if alias else ''
         admitted, parameters = [], []
         for scope in sorted(self._visible_workspaces):
-            eligible, params = self._admission(scope)
-            admitted.append(f'(workspace_id = ? AND {eligible})')
+            eligible, params = self.visibility(scope).sql(alias=alias)
+            admitted.append(f'({prefix}workspace_id = ? AND {eligible})')
             parameters.extend((scope, *params))
-        return 'SELECT id FROM documents WHERE ' + (' OR '.join(admitted) or '0'), tuple(parameters)
+        return '(' + (' OR '.join(admitted) or '0') + ')', tuple(parameters)
 
     def reference(self, reference: str) -> str:
         """One exact visible id, with eligibility applied before a bounded lookup.
@@ -323,28 +330,30 @@ class IndexLinkView:
         potentially stale chunk projection. No stored text or target is changed.
         """
         parsed = parse_lookup(reference)
-        documents, params = self.document_selection()
+        # Every id the reference can name lies in [text, upper). Each lookup reads that range by its id
+        # index first and then tests each candidate's document for visibility, so its cost follows the
+        # candidates, not the number of visible documents.
+        bounds = (parsed.text, parsed.text[:-1] + chr(ord(parsed.text[-1]) + 1))
         if parsed.kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
             selected, parameters = self._memory_targets or ('SELECT NULL AS id WHERE 0', ())
+            sql, parameters = (f'SELECT id FROM ({selected}) WHERE id >= ? AND id < ? ORDER BY id LIMIT 6',
+                               (*parameters, *bounds))
         elif parsed.kind is EvidenceKind.DOCUMENT:
-            selected = (f'SELECT id FROM documents WHERE id IN ({documents}) UNION '
-                        f'SELECT id FROM document_outline WHERE document_id IN ({documents})')
-            parameters = (*params, *params)
+            visible, params = self.document_predicate(alias='d')
+            sql = (f'SELECT d.id FROM documents d WHERE d.id >= ? AND d.id < ? AND {visible} UNION '
+                   'SELECT o.id FROM document_outline o CROSS JOIN documents d ON d.id = o.document_id '
+                   f'WHERE o.id >= ? AND o.id < ? AND {visible} ORDER BY 1 LIMIT 6')
+            parameters = (*bounds, *params, *bounds, *params)
         elif parsed.kind is EvidenceKind.CORPUS:
-            selected = (
-                'SELECT c.id FROM chunks c JOIN documents d '
-                'ON d.workspace_id=c.workspace_id AND d.source_path=c.source_path '
-                'WHERE c.memory_id IS NULL AND c.invalid_at IS NULL '
-                f'AND d.id IN ({documents})'
-            )
-            parameters = params
+            visible, params = self.document_predicate(alias='d')
+            sql = ('SELECT c.id FROM chunks c CROSS JOIN documents d '
+                   'ON d.workspace_id=c.workspace_id AND d.source_path=c.source_path '
+                   'WHERE c.id >= ? AND c.id < ? AND c.memory_id IS NULL AND c.invalid_at IS NULL '
+                   f'AND {visible} ORDER BY c.id LIMIT 6')
+            parameters = (*bounds, *params)
         else:
             raise EvidenceIdentityError('this id kind is not a link target')
-        upper = parsed.text[:-1] + chr(ord(parsed.text[-1]) + 1)
-        matches = self._conn.execute(
-            f'SELECT id FROM ({selected}) WHERE id >= ? AND id < ? ORDER BY id LIMIT 6',
-            (*parameters, parsed.text, upper),
-        ).fetchall()
+        matches = self._conn.execute(sql, parameters).fetchall()
         return resolve(parsed.text, (str(row[0]) for row in matches), operation='link resolution')
 
     def resolve_id(self, reference: str) -> Resolution:

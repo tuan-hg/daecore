@@ -145,9 +145,10 @@ def citation_record_reader(store_conn, consent, *, references=None):
     def read_batch(wanted):
         if not wanted:
             return {}
+        # Read from the named memories, so a read's cost follows how many are named.
         return {str(row[0]): MemoryRecord.from_dict(json.loads(row[1])) for row in store_conn.execute(
-            'SELECT r.id, p.payload FROM records p JOIN record_queries r ON r.id=p.id '
-            f'WHERE r.id IN (SELECT value FROM json_each(?)) AND {visible}',
+            'SELECT r.id, p.payload FROM json_each(?) wanted CROSS JOIN record_queries r ON r.id=wanted.value '
+            f'JOIN records p ON p.id=r.id WHERE {visible}',
             (json.dumps(sorted(set(wanted))), *parameters),
         )}
 

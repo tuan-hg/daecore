@@ -145,10 +145,11 @@ def memory_link_owners(record: MemoryRecord) -> tuple[tuple[str, str, tuple[Writ
 
 def saved_links(record: MemoryRecord, owners: Collection[str]) -> Iterator[tuple[str, WrittenLink]]:
     """``(owner, link)`` for each link the saved text of ``owners`` writes,
-    parsed as projecting the record would: for text the index does not hold."""
-    for owner, _revision, links in memory_link_owners(record):
+    parsed as projecting the record would: for text the index does not hold.
+    Only the named owners' text is parsed."""
+    for owner, _revision, text in _link_texts(record):
         if owner in owners:
-            yield from ((owner, link) for link in links)
+            yield from ((owner, link) for link in _stored_links(text))
 
 
 def link_revisions(record: MemoryRecord) -> dict[str, str]:

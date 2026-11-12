@@ -119,11 +119,18 @@ def _condition_candidates_sql(condition: Mapping[str, Any], *, consent: dict) ->
             clauses.append(clause)
             parameters.extend(values)
     if 'replaces' in kinds:
-        clauses.append('(r.invalid_at IS NOT NULL OR EXISTS ('
-                       'SELECT 1 FROM canonical_memory.record_queries p WHERE p.superseded_by=rec.id) OR EXISTS ('
-                       'SELECT 1 FROM canonical_memory.events e '
-                       "WHERE e.event_type='superseded' AND json_extract(e.payload, '$.metadata.winner_id')=rec.id))")
+        clauses.append(_may_replace_sql(database='canonical_memory', query='r', record='rec'))
     return '(' + ' OR '.join(clauses) + ')', parameters
+
+
+def _may_replace_sql(*, database: str, query: str, record: str) -> str:
+    """Whether a memory can be in a replacement: retired, replaced by another, or a correction's winner.
+    ``query`` and ``record`` name its query row and its record."""
+    prefix = f'{database}.' if database else ''
+    return (f'({query}.invalid_at IS NOT NULL OR EXISTS ('
+            f'SELECT 1 FROM {prefix}record_queries p WHERE p.superseded_by={record}.id) OR EXISTS ('
+            f'SELECT 1 FROM {prefix}events e '
+            f"WHERE e.event_type='superseded' AND json_extract(e.payload, '$.metadata.winner_id')={record}.id))")
 
 
 def _holds(condition: Mapping[str, Any], items: int, occurrences: int) -> bool:
@@ -183,9 +190,15 @@ class LinkFilterRead:
         self._record_for = citation_record_reader(reader._connection(), consent) if reader is not None else lambda _id: None
         self._current_record = None
         self._written_prefixes: dict[str, Any] = {}
+        # The last prefetched batch: its body citations by memory, and, each beside the memories it
+        # covers, those a current memory cites and those that can be in a replacement.
+        self._cited: dict[str, list] = {}
+        self._cited_in: tuple[frozenset[str], set[str]] = (frozenset(), set())
+        self._replacing: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
         self._pending: dict[str, frozenset[str]] = {}
         self._prefetched: frozenset[str] = frozenset()
         self._named: dict[str, Any] = {}
+        self._held_items: dict[str, tuple[str | None, str | None]] = {}
         self._counts: dict[str, tuple[tuple[int, int], ...]] = {}
         self.documents = IndexLinkView(
             conn, workspaces, roots=roots, imports=tuple(scope for scope in scopes if scope not in workspaces),
@@ -195,22 +208,54 @@ class LinkFilterRead:
         self.citations = IndexCitationView(conn, scopes, roots=roots, documents=self.documents)
 
     def prefetch(self, references):
-        """Batch a page's written-link reads: each memory's indexed prefix, and
-        the owners whose text the index does not hold yet. Long owners
-        continue by position."""
+        """Batch a batch of memories' link reads: what the canonical store says of them, each
+        memory's indexed written-link prefix, and the owners whose text the index does not hold
+        yet. Long owners continue by position.
+
+        The canonical store is read only for what the conditions and the split ask of it, so a
+        reader with neither, which reads written links alone, asks it nothing."""
         from daecore.storage.index.memory_links import (
             read_memory_link_prefixes,
             read_unindexed_link_owners,
         )
 
         read = (*self.conditions, *((self.split[1],) if self.split is not None else ()))
-        if read and not any(condition['direction'] in ('out', 'both') and set(condition['kinds']) & set(WRITTEN_KINDS)
-                            for condition in read):
+        out = [condition for condition in read if condition['direction'] in ('out', 'both')]
+        into = [condition for condition in read if condition['direction'] in ('in', 'both')]
+        if self.database is not None:
+            self._prefetch_memory(references, cites_out=any('cites' in item['kinds'] for item in out),
+                                  cites_in=any('cites' in item['kinds'] for item in into),
+                                  replaces=any('replaces' in item['kinds'] for item in read))
+        if read and not any(set(condition['kinds']) & set(WRITTEN_KINDS) for condition in out):
             return
         self._written_prefixes = read_memory_link_prefixes(self.conn, references, limit=self.PREFIX_LINKS)
         with closing(read_unindexed_link_owners(self.conn, references)) as unindexed:
             self._pending = {memory_id: owners for memory_id, _payload, owners in unindexed}
         self._prefetched = frozenset(references)
+
+    def _prefetch_memory(self, references, *, cites_out: bool, cites_in: bool, replaces: bool):
+        """What the canonical store says of a batch in one read each: the citations each body makes,
+        which of them a current memory cites, and which can be in a replacement. A memory read
+        alone is read as before."""
+        from daecore.memory.citation_lookup import cited_targets, read_assertions
+        from daecore.memory.policy import canonical_selection_sql
+
+        conn = self.database._connection()
+        if cites_out:
+            cited: dict[str, list] = {reference: [] for reference in references}
+            with closing(read_assertions(conn, references, selection=canonical_selection_sql(self.consent))) as rows:
+                for reference, owner, entry in rows:
+                    cited[reference].append((owner, entry))
+            self._cited = cited
+        if cites_in:
+            self._cited_in = (frozenset(references), cited_targets(
+                conn, references, selection=canonical_selection_sql(self.consent, current=True)))
+        if replaces:
+            found = conn.execute(
+                'SELECT r.id FROM json_each(?) wanted CROSS JOIN record_queries r ON r.id=wanted.value WHERE '
+                + _may_replace_sql(database='', query='r', record='r'), (json.dumps(sorted(set(references))),),
+            )
+            self._replacing = (frozenset(references), frozenset(str(row[0]) for row in found))
 
     def get(self, reference):
         if self._current_record is not None and self._current_record.id == reference:
@@ -225,18 +270,29 @@ class LinkFilterRead:
         from daecore.memory.citation_lookup import read_assertions
         from daecore.memory.policy import canonical_selection_sql
 
-        with closing(read_assertions(self.database._connection(), [record.id],
-                                      selection=canonical_selection_sql(self.consent))) as assertions:
-            for _reference, owner, entry in assertions:
-                status = (citation_condition(entry, self.citations, self.get, holder_current=record.is_current)
-                          if judge else None)
-                target, file = self._held(str(entry['target_id'])) if place else (None, None)
-                yield LinkRow('cites', 'out', record.id, target, owner=owner, status=status, target_file=file)
+        def assertions():
+            # A batch prefetch read the body citations of every memory in it at once.
+            if (cached := self._cited.get(record.id)) is not None:
+                yield from cached
+                return
+            with closing(read_assertions(self.database._connection(), [record.id],
+                                          selection=canonical_selection_sql(self.consent))) as read:
+                for _reference, owner, entry in read:
+                    yield owner, entry
+
+        for owner, entry in assertions():
+            status = (citation_condition(entry, self.citations, self.get, holder_current=record.is_current)
+                      if judge else None)
+            target, file = self._held(str(entry['target_id'])) if place else (None, None)
+            yield LinkRow('cites', 'out', record.id, target, owner=owner, status=status, target_file=file)
 
     def citations_in(self, holder) -> Iterator[LinkRow]:
         """The citations current visible memories make of this memory, or of this document and what it holds."""
         from daecore.memory.citation_lookup import incoming_citations
 
+        covered, cited = self._cited_in
+        if holder.id in covered and holder.id not in cited:
+            return
         after = None
         while True:
             rows, after, _examined = incoming_citations(
@@ -330,6 +386,9 @@ class LinkFilterRead:
         """The corrections around the memory: one it replaced (out) and one that replaced it (in)."""
         from daecore.memory.read_facts import replacement_link
 
+        covered, replacing = self._replacing
+        if record.id in covered and record.id not in replacing:
+            return
         after = 0
         while True:
             page = self.database.correction_relationships(record.id, after=after, limit=64)
@@ -349,11 +408,14 @@ class LinkFilterRead:
     # -- the questions the filter and recall's hint ask ----------------------
 
     def _held(self, reference: str) -> tuple[str | None, str | None]:
-        """The item ``reference`` names as this reader holds it, and the file that holds that item."""
-        resolution = self.documents.resolve_id(reference)
-        if not resolution.resolved:
-            return None, None
-        return resolution.target, resolution.document.id if resolution.document is not None else None
+        """The item ``reference`` names as this reader holds it, and the file that holds that item.
+        Many links name the same item, so each is resolved once a read."""
+        if (held := self._held_items.get(reference)) is None:
+            resolution = self.documents.resolve_id(reference)
+            held = ((resolution.target, resolution.document.id if resolution.document is not None else None)
+                    if resolution.resolved else (None, None))
+            self._held_items[reference] = held
+        return held
 
     def _named_by(self, key: str, value: str):
         """What a condition's target, or the file of its target_in, names; nothing a link reaches if neither."""

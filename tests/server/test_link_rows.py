@@ -64,6 +64,37 @@ def test_a_document_s_unresolved_link_is_one_row_with_its_text_as_written(served
                                 'resolution': 'unresolved', 'written': '[the notes](notes.md)'}]
 
 
+def test_an_id_of_a_file_in_an_unselected_workspace_names_nothing(served, linked):
+    from contextlib import closing
+
+    from daecore.documents.identity import document_id
+    from daecore.storage.index import chunk_projection, connections
+    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests.server._link_fixture import OTHER, TEXTS, _remember
+
+    other = document_id(OTHER, 'docs/other.md')
+    with closing(connections.open_db(served.base)) as conn:
+        chunk_projection.insert_chunk(conn, embedding=[0.25] * 3, now_epoch=0, chunk=project_chunks([make_chunk(
+            TEXTS[(OTHER, 'docs/other.md')], source_path='docs/other.md', section_path='# Other', workspace_id=OTHER,
+        )])[0])
+        conn.commit()
+        heading = str(conn.execute('SELECT id FROM document_outline WHERE document_id = ? AND id <> ? ORDER BY ordinal',
+                                   (other, other)).fetchone()[0])
+        passage = str(conn.execute("SELECT id FROM chunks WHERE workspace_id = ? AND source_path = 'docs/other.md' "
+                                   'AND memory_id IS NULL', (OTHER,)).fetchone()[0])
+    source = _remember(served, f'See the file {other}, its heading {heading} and its passage {passage}.')
+
+    def named(workspaces):
+        rows = _listed(served, {'id_prefix': ['mem_'], 'links': [{'direction': 'out', 'resolution': [
+            'held', 'unresolved']}]}, workspaces=workspaces)['items']
+        return sorted((row.get('to') or '', row['resolution']) for row in rows if row['from'] == shown(source))
+
+    # A reader of every workspace holds all three. To a reader of one workspace alone, an id of a file
+    # in another names nothing, so the memory writes no link there.
+    assert named('all') == sorted((shown(item), 'held') for item in (other, heading, passage))
+    assert named(['test']) == []
+
+
 def test_a_link_between_two_selected_records_is_a_row_of_each(served, linked):
     rows = _listed(served, {'links': [{'kind': 'cites'}]})['items']
     # The chain cites the installer note: one citation, out of one selected memory and into the other.

@@ -96,7 +96,9 @@ def read_assertions(conn, references, *, selection, database: str = ''):
     """Yield ``(memory_id, owner, citation)`` for one admitted set of memories:
     each citation its body, the owner, makes.
 
-    Each selected body is read once, not once per edge. The cursor stays
+    Each selected body is read once, not once per edge, and in the order of
+    its citations. The read starts from the named memories, so its cost
+    follows how many are named, not how many are stored. The cursor stays
     streaming and closes when its consumer stops early.
     """
     from contextlib import closing
@@ -107,8 +109,8 @@ def read_assertions(conn, references, *, selection, database: str = ''):
     eligible, parameters = selection
     sql = (
         'WITH holders AS MATERIALIZED ('
-        f'SELECT p.id,p.payload FROM {prefix}records p JOIN {prefix}record_queries r ON r.id=p.id '
-        f'WHERE r.id IN (SELECT value FROM json_each(?)) AND {eligible}) '
+        f'SELECT p.id,p.payload FROM json_each(?) wanted CROSS JOIN {prefix}record_queries r ON r.id=wanted.value '
+        f'JOIN {prefix}records p ON p.id=r.id WHERE {eligible}) '
         "SELECT holder.id,entry.value FROM holders holder,json_each(holder.payload, '$.citations') entry"
     )
     with closing(conn.execute(sql, (json.dumps(sorted(set(references))), *parameters))) as rows:

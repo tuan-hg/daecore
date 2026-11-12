@@ -14,7 +14,10 @@ from daecore.storage.index import connections
 from daecore.storage.index.document_reads import read_document_link_prefixes
 from daecore.storage.index.memory_links import read_memory_link_prefixes
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests.server._link_fixture import WS, _remember, _write
+from tests.server._link_fixture import WS, _call, _remember, _write
+from tests.server._link_fixture import graph as graph
+from tests.server._link_fixture import linked as linked
+from tests.server._link_fixture import noted as noted
 from tests.server._link_fixture import served as served
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -185,3 +188,51 @@ def test_paths_missing_from_a_scan_share_one_pass_over_its_files(served):
             assert other_case.outside
     # Eight more missing paths cost eight seeks, whatever the scan holds, never eight more passes over it.
     assert 0 < further[2048] <= further[32] + 200, further
+
+
+def test_batching_written_links_alone_asks_the_memory_store_nothing(served):
+    """A reader with no condition and no split reads only the links a memory's text writes, so batching
+    its memories reads none of their citations or corrections."""
+    from daecore.server.reads.browse_links import LinkFilterRead
+
+    reference = _remember(served, 'Read [the guide](docs/guide.md) first.', (WS, 'docs/guide.md'))
+    access, _ = reader_access('all', cwd=None)
+    with link_snapshot(get_context().searcher(allow_build=False), served.store, access) as (conn, snapshot):
+        record, statements = snapshot.get(reference), []
+        written = LinkFilterRead(conn, snapshot.database, consent=access.consent, workspaces=access.workspaces,
+                                 scopes=access.scopes, roots=access.roots)
+        store = snapshot.database._connection()
+        store.set_trace_callback(statements.append)
+        try:
+            written.prefetch([reference])
+        finally:
+            store.set_trace_callback(None)
+        assert written.held_written_kind(record) == 'points_to'
+    assert statements == []
+
+
+@pytest.mark.parametrize('query', [
+    {'group': ['link_kind']}, {'group': ['link_kind', 'link_items']}, {'group': ['link_status']},
+    {'group': ['link_target']}, {'group': ['link_owner']}, {'group': ['link_resolution']},
+    {'where': {'links': [{'kind': 'cites', 'direction': 'in'}]}, 'group': ['id_prefix']},
+    {'where': {'links': [{'kind': 'cites', 'direction': 'out', 'status': ['current', 'gone']}]},
+     'group': ['id_prefix']},
+    {'where': {'links': [{'kind': 'replaces'}]}, 'group': ['state']},
+    {'from': 'links', 'where': {'links': [{}]}, 'group': ['link_kind']},
+    {'from': 'links', 'where': {'links': [{}]}, 'group': ['link_owner', 'link_status']},
+])
+def test_links_read_in_batches_answer_as_links_read_one_record_at_a_time(served, noted, monkeypatch, query):
+    from daecore.server.reads.browse_links import LinkFilterRead
+
+    where = {'id_prefix': ['mem_', 'imp_'], 'state': 'all', **query.get('where', {})}
+    arguments = {'query': {**query, 'where': where}, 'workspaces': 'all'}
+
+    def counted():
+        packet = _call(served.stats, **arguments)
+        assert packet['ok'] and packet['complete'] and packet['groups']['buckets'], packet
+        return packet['totals'], packet['groups']
+
+    batched = counted()
+    # Without a batch, every memory's citations, citers, corrections and written links are read alone.
+    monkeypatch.setattr(LinkFilterRead, 'prefetch', lambda self, references: None)
+    assert counted() == batched
