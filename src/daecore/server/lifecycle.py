@@ -600,6 +600,30 @@ class ServingContext:
 
         config = self.config()
 
+        served = self._served_searcher(config)
+        if served is not None:
+            return served
+
+        # Build path: serialise concurrent index replacement via ``_rebuild_lock``.
+        # Existing-index reads never run an in-place rebuild. A stale snapshot is
+        # served immediately; rebuilds happen through live reindex, CLI refresh,
+        # or the explicit AUTO_REFRESH opt-in.
+        # Acquire the rebuild lock OUTSIDE the singleton lock to match the ordering
+        # used by ``_background_rebuild_and_swap`` and CLI refresh.
+        if not gens.index_exists(config.index_path):
+            if allow_build:
+                self._index_rebuilds.start_first_build()
+            # Only the build kernel publishes a usable generation. In particular,
+            # a schema-only file is not a valid empty retrieval index.
+            return None
+        if allow_build:
+            self._warn_once_of_a_stale_index(config)
+        return self._open_published_generation(config)
+
+    def _served_searcher(self, config) -> SemanticSearcher | None:
+        """The searcher already open, unless another process has published a newer generation since."""
+        from daecore.storage.index import generations as gens
+
         with self._singleton_lock:
             if self._searcher is not None:
                 # Out-of-process generation flip check: a CLI refresh installs a
@@ -616,51 +640,46 @@ class ServingContext:
                 self._searcher = None
                 self._searcher_generation_token = None
                 self._stale_check_done = True  # freshly installed, not stale
+        return None
 
-        # Build path: serialise concurrent index replacement via ``_rebuild_lock``.
-        # Existing-index reads never run an in-place rebuild. A stale snapshot is
-        # served immediately; rebuilds happen through live reindex, CLI refresh,
-        # or the explicit AUTO_REFRESH opt-in.
-        # Acquire the rebuild lock OUTSIDE the singleton lock to match the ordering
-        # used by ``_background_rebuild_and_swap`` and CLI refresh.
-        if not gens.index_exists(config.index_path):
-            if allow_build:
-                self._index_rebuilds.start_first_build()
-            # Only the build kernel publishes a usable generation. In particular,
-            # a schema-only file is not a valid empty retrieval index.
-            return None
-        needs_build = allow_build and not self._stale_check_done and index_is_stale(config)
-        if needs_build:
-            with self._rebuild_lock:
-                if not self._stale_check_done and index_is_stale(config):
-                    if envconf.get('DAECORE_AUTO_REFRESH_ON_STALE'):
-                        stderr_note(
-                            "daecore: index stale; scheduling background rebuild "
-                            "because DAECORE_AUTO_REFRESH_ON_STALE=1 "
-                            "(serving existing snapshot until swap)...",
-                        )
-                        self._index_rebuilds.start_background_rebuild("stale_index_opt_in")
-                    elif envconf.get('DAECORE_WARMUP_SKIP_REBUILD'):
-                        stderr_note(
-                            "daecore: WARNING — index is stale; serving as-is per "
-                            "DAECORE_WARMUP_SKIP_REBUILD=1. Run `daecore refresh` "
-                            "when ready — but if the drift is a dense "
-                            "sequence-budget/clamp change (embedder model id "
-                            "unchanged), run `daecore refresh` and Daecore will "
-                            "widen or reuse automatically.",
-                        )
-                    else:
-                        stderr_note(
-                            "daecore: WARNING — index is stale; serving the "
-                            "existing snapshot. Live reindex handles edits while "
-                            "the daemon is running; otherwise run `daecore "
-                            "refresh` — but if the drift is a dense "
-                            "sequence-budget/clamp change (embedder model id "
-                            "unchanged), run `daecore refresh` and Daecore will "
-                            "widen or reuse automatically.",
-                        )
-                with self._singleton_lock:
-                    self._stale_check_done = True
+    def _warn_once_of_a_stale_index(self, config) -> None:
+        """Say once that the index is behind its sources, and start a rebuild only where that is opted into."""
+        if self._stale_check_done or not index_is_stale(config):
+            return
+        with self._rebuild_lock:
+            if not self._stale_check_done and index_is_stale(config):
+                if envconf.get('DAECORE_AUTO_REFRESH_ON_STALE'):
+                    stderr_note(
+                        "daecore: index stale; scheduling background rebuild "
+                        "because DAECORE_AUTO_REFRESH_ON_STALE=1 "
+                        "(serving existing snapshot until swap)...",
+                    )
+                    self._index_rebuilds.start_background_rebuild("stale_index_opt_in")
+                elif envconf.get('DAECORE_WARMUP_SKIP_REBUILD'):
+                    stderr_note(
+                        "daecore: WARNING — index is stale; serving as-is per "
+                        "DAECORE_WARMUP_SKIP_REBUILD=1. Run `daecore refresh` "
+                        "when ready — but if the drift is a dense "
+                        "sequence-budget/clamp change (embedder model id "
+                        "unchanged), run `daecore refresh` and Daecore will "
+                        "widen or reuse automatically.",
+                    )
+                else:
+                    stderr_note(
+                        "daecore: WARNING — index is stale; serving the "
+                        "existing snapshot. Live reindex handles edits while "
+                        "the daemon is running; otherwise run `daecore "
+                        "refresh` — but if the drift is a dense "
+                        "sequence-budget/clamp change (embedder model id "
+                        "unchanged), run `daecore refresh` and Daecore will "
+                        "widen or reuse automatically.",
+                    )
+            with self._singleton_lock:
+                self._stale_check_done = True
+
+    def _open_published_generation(self, config) -> SemanticSearcher:
+        """Open the generation the pointer names now, or record why this index cannot be served."""
+        from daecore.storage.index import generations as gens
 
         # First open attempt — under singleton lock so the singleton is published
         # atomically. Schema/embedder drift is identified here and refused below;
