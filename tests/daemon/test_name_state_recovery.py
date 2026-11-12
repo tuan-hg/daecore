@@ -47,13 +47,14 @@ def git_root(root):
     (root / '.git/config').write_text('[core]\nignorecase = false\n')
 
 
-def roundtrip(config, store, record, offset):
+def roundtrip(config, store, record, offset, *, incomplete=(), unjudged=None):
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
         registry = load_registry()
         scans = observe_names(config, boot_id='scan-boot', registry=registry,
                               clock=lambda: NOW.timestamp() + offset)
-        assert all(scan.complete for scan in scans)
-        changed = reconcile_name_history(store, config, scans, registry=registry, boot_id='scan-boot')
+        assert {scan.workspace_id for scan in scans if not scan.complete} == set(incomplete)
+        changed = reconcile_name_history(store, config, scans, registry=registry, boot_id='scan-boot',
+                                         unjudged=unjudged)
         assert changed is not None
     with store.database.query_snapshot() as reader, closing(open_db_readonly(
         config.index_path, allow_wal=True, metadata_only=True, require_current_schema=True,
@@ -129,11 +130,10 @@ def test_a_returning_name_clears_the_warning(prepared_workspace, canonical_store
         assert not roundtrip(config, store, record, 200 + ABSENCE_SECONDS)
 
 
-@pytest.mark.parametrize('change_other', (False, True), ids=('two-workspace-control', 'unrelated-workspace-change'))
-def test_other_workspace_cannot_permanently_poison_absence(prepared_workspace, canonical_store_authority, tmp_path, change_other):
+def second_workspace(config, home, entry, tmp_path):
+    """Register an unrelated second workspace beside the prepared one, and return its root."""
     from daecore.retrieval.workspace_resolution import ws_source_manifest_key
 
-    config, home, entry = prepared_workspace
     other = tmp_path / 'other-project'
     (other / 'docs').mkdir(parents=True)
     (other / 'docs/guide.md').write_text('Unrelated project notes.')
@@ -152,6 +152,13 @@ def test_other_workspace_cannot_permanently_poison_absence(prepared_workspace, c
     with closing(open_db(other_index)) as source, closing(open_db(config.index_path)) as target:
         set_meta(target, key, get_meta(source, key))
         target.commit()
+    return other
+
+
+@pytest.mark.parametrize('change_other', (False, True), ids=('two-workspace-control', 'unrelated-workspace-change'))
+def test_other_workspace_cannot_permanently_poison_absence(prepared_workspace, canonical_store_authority, tmp_path, change_other):
+    config, home, entry = prepared_workspace
+    other = second_workspace(config, home, entry, tmp_path)
     code = config.repo_root / 'code.py'
     code.write_text('old_name = True\n')
     with closing(MemoryStore(config)) as store:
@@ -165,6 +172,95 @@ def test_other_workspace_cannot_permanently_poison_absence(prepared_workspace, c
         roundtrip(config, store, record, 100 + ABSENCE_SECONDS)
         assert roundtrip(config, store, record, 100 + 2 * ABSENCE_SECONDS) == ['old_name']
 
+
+
+def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_judge(
+        prepared_workspace, canonical_store_authority, monkeypatch):
+    import json
+
+    from daecore.daemon import name_observation
+    from daecore.retrieval import name_history
+
+    config, home, entry = prepared_workspace
+    with closing(MemoryStore(config)):
+        pass
+
+    def registry_changed(*_args, unjudged, **_kwargs):
+        unjudged.append((entry.workspace_id, 'registry_changed', None))
+        return None  # The round judged nothing and asks to run again.
+
+    monkeypatch.setattr(name_observation, 'observe_names', lambda *_args, **_kwargs: ())
+    monkeypatch.setattr(name_history, 'reconcile_name_history', registry_changed)
+    task = name_observation.name_observation_task(config)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+        assert task() == 300.0
+    events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
+    (recorded,) = [event for event in events if event['kind'] == 'code_references.workspace_unjudged']
+    assert (recorded['workspace_id'], recorded['reason']) == (entry.workspace_id, 'registry_changed')
+
+
+def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, canonical_store_authority,
+                                                            tmp_path, monkeypatch):
+    """A scan that fails in one workspace must not restart anyone's 24 hours.
+
+    Observed on 2026-11-11: one unfinished scan made that hour's check write
+    every name of the workspace as unknown, each interval restarted, and every
+    flag in the installation was gone for a day with nothing saying so.
+    """
+    import json
+
+    from daecore import filesystem_walk
+    from daecore.daemon import name_observation
+
+    config, home, entry = prepared_workspace
+    other = second_workspace(config, home, entry, tmp_path)
+    git_root(config.repo_root)
+    code = config.repo_root / 'code.py'
+    code.write_text('old_name = True\n')
+    with closing(MemoryStore(config)) as store:
+        record = store.remember('Use `old_name`.', now=NOW).record
+        assert not roundtrip(config, store, record, 1)
+        code.write_text('new_name = True\n')
+        assert not roundtrip(config, store, record, 100)
+        assert roundtrip(config, store, record, 100 + ABSENCE_SECONDS) == ['old_name']
+        before = store.name_histories((record.id,))
+
+        scandir = filesystem_walk.os.scandir
+
+        def other_unreadable(path):
+            if str(path).rstrip('\\/').endswith(other.name):
+                raise PermissionError(str(path))
+            return scandir(path)
+
+        unjudged = []
+        with monkeypatch.context() as hour:
+            hour.setattr(filesystem_walk.os, 'scandir', other_unreadable)
+            # While one workspace is unjudged nothing can be proved missing everywhere.
+            assert not roundtrip(config, store, record, 3700 + ABSENCE_SECONDS, incomplete={'ws-other'},
+                                 unjudged=unjudged)
+            assert unjudged == [('ws-other', 'scan_incomplete', 'TraversalIncompleteError')]
+            # Its rows are exactly as the last check that judged them left them.
+            during = store.name_histories((record.id,))
+            assert {key: rows['ws-other'] for key, rows in during.items()} == {
+                key: rows['ws-other'] for key, rows in before.items()}
+
+        # The next good hour finds the name still missing: its interval resumes, and the flag is back at once.
+        assert roundtrip(config, store, record, 7300 + ABSENCE_SECONDS) == ['old_name']
+        (rows,) = store.name_histories((record.id,)).values()
+        (earlier,) = before.values()
+        assert {key: row.missing_since for key, row in rows.items()} == {
+            key: row.missing_since for key, row in earlier.items()}
+
+        # The scheduled task records the workspace it could not judge. It runs on the real clock, so it comes last.
+        with monkeypatch.context() as hour:
+            hour.setattr(filesystem_walk.os, 'scandir', other_unreadable)
+            task = name_observation.name_observation_task(config)
+            with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
+                assert task() is None
+        events = [json.loads(line) for line in (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
+        (recorded,) = [event for event in events if event['kind'] == 'code_references.workspace_unjudged']
+        assert (recorded['workspace_id'], recorded['reason'], recorded['detail']) == (
+            'ws-other', 'scan_incomplete', 'TraversalIncompleteError')
 
 
 def test_unknown_history_is_not_presented_as_nothing_to_recheck(prepared_workspace, canonical_store_authority):
@@ -189,7 +285,9 @@ def test_unknown_history_is_not_presented_as_nothing_to_recheck(prepared_workspa
         (root / '.gitignore').write_text('other/\ncode.py\n')
         roundtrip(config, store, record, 100)
         roundtrip(config, store, record, 100 + ABSENCE_SECONDS)
-        assert all(item.state == 'unknown' for rows in store.name_histories((record.id,)).values() for item in rows.values())
+        # The scans that could no longer see the file judged nothing, so the row is still the first scan's.
+        assert all(item.state == 'present' and item.checked_start == NOW.timestamp() + 1
+                   for rows in store.name_histories((record.id,)).values() for item in rows.values())
         names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
         assert names == {'flagged_memories': 0, 'unknown_memories': 1}
         # The remaining report sections are benign renderer inputs. The name

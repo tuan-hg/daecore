@@ -9,7 +9,7 @@ from tests.daemon.test_name_state_recovery import NOW, git_root, roundtrip
 pytest_plugins = ('tests.daemon.test_name_state_recovery',)
 
 
-def test_harmless_ignore_edit_preserves_warning_but_later_hidden_code_resets_it(
+def test_harmless_ignore_edit_preserves_warning_and_later_hidden_code_only_suspends_it(
     prepared_workspace, canonical_store_authority,
 ):
     config, _, entry = prepared_workspace
@@ -39,5 +39,5 @@ def test_harmless_ignore_edit_preserves_warning_but_later_hidden_code_resets_it(
         assert not roundtrip(config, store, record, 200 + 2 * ABSENCE_SECONDS)
         (ignored / 'hidden.py').unlink()
         ignored.rmdir()
-        assert not roundtrip(config, store, record, 300 + 2 * ABSENCE_SECONDS)
-        assert roundtrip(config, store, record, 300 + 3 * ABSENCE_SECONDS) == ['old_name']
+        # With the hiding folder gone the name is still missing, so its interval resumes from its own date.
+        assert roundtrip(config, store, record, 300 + 2 * ABSENCE_SECONDS) == ['old_name']

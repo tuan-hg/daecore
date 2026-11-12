@@ -287,6 +287,13 @@ _DAEMON_EVENTS = {
     }, {
         'seed_newer_version': NULLABLE_STR,
     }),
+    # An hourly check of code references left a registered workspace unjudged.
+    # Content-free: the workspace id, a closed reason and, for a scan that
+    # ended incomplete, the name of the error that ended it.
+    'code_references.workspace_unjudged': _schema({
+        'workspace_id': STR,
+        'reason': STR,
+    }, {'detail': STR}),
     'operation.started': _schema({
         'operation_type': STR,
         'operation_correlation_id': STR,

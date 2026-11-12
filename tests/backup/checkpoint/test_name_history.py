@@ -59,9 +59,13 @@ def test_checkpoint_keeps_history_and_still_requires_the_new_process_check(tmp_p
             assert list(files_before.values()) == [('/workspace/alpha/config.py', '/workspace/beta/config.py')]
         CanonicalCheckpointEngine(home, master.key).create_explicit(checkpoint)
         with closing(project(home)) as database:
-            database.clear_name_evidence(database.name_evidence_keys(('', '', '', ''), limit=1024),
-                                         erasure_generation=database.erasure_generation_floor(),
-                                         history_revision=database.name_history_revision())
+            later = at + 200 + ABSENCE_SECONDS
+            returned = NameObservation('workspace', 'later-scan', 'previous-process', later, later + 1, 'a' * 64, True)
+            database.commit_name_observations(targets, {target: (returned,) for target in targets},
+                                             extracted=frozenset((target.record_id, target.assertion_id, target.key)
+                                                                 for target in targets),
+                                             history_revision=database.name_history_revision(),
+                                             erasure_generation=database.erasure_generation_floor())
             assert database.name_histories((record_id,)) != before
     _project_with(monkeypatch, tmp_path, lambda config: 1)
     _restore(CanonicalCheckpointEngine(home, master.key), _config(home), checkpoint)

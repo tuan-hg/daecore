@@ -1,7 +1,6 @@
 """Local generated-memory store for Daecore — public facade."""
 from __future__ import annotations
 
-import itertools
 import os
 import threading
 import time
@@ -661,35 +660,6 @@ class MemoryStore:
                 changed += written
             return self._finish_name_round(changed, guards, len(batches), completed=completed)
         except (StoreAccessBusyError, MemoryStoreLockTimeout):
-            return None
-
-    @_canonical_store_mutation
-    def invalidate_name_observations(self, capture, *, cancelled=None) -> int | None:
-        """Clear the absence evidence a failed round cannot vouch for, in short transactions.
-
-        ``None`` means something newer ran, the lease stayed out of reach, or a
-        stop came first. Stopping early is safe: reads match a row only to the
-        current finished scan, so an uncleared row keeps nothing but its place in
-        the absence countdown.
-        """
-        from daecore.memory import name_state
-        from daecore.memory.canonical.access_lock import StoreAccessBusyError
-
-        guards = {'erasure_generation': capture.erasure_generation,
-                  'history_revision': capture.history_revision}
-        after, changed = ('', '', '', ''), 0
-        try:
-            for position in itertools.count():
-                with self._observation_snapshot() as reader:
-                    keys = reader.name_evidence_keys(after, limit=name_state.ROUND_BATCH_ROWS)
-                if not keys:
-                    return self._finish_name_round(changed, guards, position)
-                with self._name_turn(position, cancelled):
-                    cleared = self._database.clear_name_evidence(keys, **guards)
-                if cleared is None:
-                    return None
-                after, changed = keys[-1], changed + cleared
-        except (InterruptedError, StoreAccessBusyError, MemoryStoreLockTimeout):
             return None
 
     @_canonical_store_mutation

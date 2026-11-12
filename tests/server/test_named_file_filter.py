@@ -9,9 +9,6 @@ import pytest
 
 from daecore.config import load_authority, resolve_workspace_policy
 from daecore.memory.records.authorship import MemoryAuthor
-from daecore.operations.contract import Initiator
-from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
-from daecore.operations.runtime import operation_scope
 from daecore.retrieval.name_history import reconcile_name_history
 from daecore.retrieval.name_scan import scan_workspace
 from daecore.server.lifecycle import get_context
@@ -28,7 +25,8 @@ from tests.server._link_fixture import served as served
 pytestmark = pytest.mark.usefixtures('canonical_store_authority', 'generation_publication_authority')
 
 
-def _finish_scans(served):
+def _finish_scans(served, only=None):
+    """Scan and check every workspace, or ``only`` one: the others then keep their earlier rows."""
     registry = load_registry()
     roots = {entry.workspace_id: Path(entry.root_path) for entry in registry.workspaces}
     capture = served.store.capture_name_targets()
@@ -36,7 +34,8 @@ def _finish_scans(served):
     with closing(open_db(served.base)) as conn:
         scans = [scan_workspace(conn, root=roots[entry.workspace_id], workspace_id=entry.workspace_id,
                                 policy_hash=resolve_workspace_policy(authority, entry.workspace_id).policy_hash,
-                                boot_id='finished-name-fixture') for entry in registry.workspaces]
+                                boot_id='finished-name-fixture') for entry in registry.workspaces
+                 if only in (None, entry.workspace_id)]
     assert all(scan.complete for scan in scans)
     assert reconcile_name_history(served.store, get_context().config(), scans,
                                   registry=registry, boot_id='finished-name-fixture', capture=capture) > 0
@@ -176,11 +175,7 @@ def test_cursor_binds_each_observation_batch_in_its_selected_workspaces(served, 
     assert first.get('cursor') and len(first['items']) == 20
     database = served.store.database
     revisions = database.record_revision(), database.query_revision()
-    keys = [key for key in database.name_evidence_keys(('', '', '', ''), limit=1000) if key[3] == changed_workspace]
-    assert keys
-    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['name-observation'], initiator=Initiator.SCHEDULER):
-        assert database.clear_name_evidence(keys, erasure_generation=database.erasure_generation_floor(),
-                                            history_revision=database.name_history_revision()) > 0
+    _finish_scans(served, only=changed_workspace)
     assert (database.record_revision(), database.query_revision()) == revisions
     second = served.browse(**arguments, cursor=first['cursor'])
     if changed_workspace == WS:

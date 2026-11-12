@@ -231,8 +231,16 @@ def round_batches(targets, observations, *, file_counts=None) -> tuple[tuple[Nam
 
 
 def advance_history(previous: NameHistory | None, observation: NameObservation, *, asserted_at: float,
-                    reference: NamedReference | None = None) -> NameHistory:
-    """Unknown coverage resets absence without inventing a new presence proof."""
+                    reference: NamedReference | None = None) -> NameHistory | None:
+    """This observation's row, or None when it reaches no judgment and the earlier row stands.
+
+    An observation judges a name present, or absent under coverage comparable
+    with the row's anchor. One that can do neither (a workspace that could not
+    be scanned, a narrower scope, a scan older than the row) changes nothing:
+    the row stays bound to the scan that last judged it, which readers already
+    treat as unresolved, and the absence interval resumes from its own date
+    when a later scan finds the name still missing.
+    """
     first = None if previous is None else previous.first_seen
     last = None if previous is None else previous.last_seen
     coverage = None if previous is None else previous.coverage_hash
@@ -253,34 +261,35 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
              and observation.started_at > asserted_at and observation.finished_at >= observation.started_at
              and (previous is None or observation.started_at >= previous.checked_start)
              and (last is None or observation.started_at >= last or same_scan))
-    state = 'unknown'
-    if known and observation.present:
+    if not known:
+        return None
+    if observation.present:
         state, coverage = 'present', observation.coverage_hash
         description = observation.coverage
         first_basis = observation.provenance if first is None else first_basis
         first = observation.started_at if first is None else first
         last = observation.finished_at
         path, witness = observation.witness_path, observation.git_witness
-    elif known:
+    else:
         # An initial complete scan can establish an absence baseline even in
-        # a workspace that never held this name. A narrower later scope is
-        # unknown until that scope returns or this workspace sees it again.
+        # a workspace that never held this name. A narrower later scope judges
+        # nothing until that scope returns or this workspace sees the name again.
         wider = (coverage is None or coverage == observation.coverage_hash
                  or (description is not None and observation.coverage is not None
                      and observation.coverage.covers(description)))
-        comparable = (wider or (description is not None and observation.coverage is not None
-                               and observation.coverage.observes(description, reference)))
+        if not wider and not (description is not None and observation.coverage is not None
+                              and observation.coverage.observes(description, reference)):
+            return None
         if wider:
             coverage, description = observation.coverage_hash, observation.coverage
-        if comparable:
-            # Conditional coverage is evidence about today's hidden entries.
-            # Keep the earlier scope so future hidden files must pass it too.
-            state = 'absent'
-            missing = (previous.missing_since if previous is not None and previous.state == 'absent'
-                       and previous.missing_since is not None else observation.finished_at)
-            missing_basis = (previous.missing_basis if previous is not None and previous.missing_since == missing
-                             else observation.provenance)
-            moved = observation.moved_to
+        # Conditional coverage is evidence about today's hidden entries.
+        # Keep the earlier scope so future hidden files must pass it too.
+        state = 'absent'
+        missing = (previous.missing_since if previous is not None and previous.state == 'absent'
+                   and previous.missing_since is not None else observation.finished_at)
+        missing_basis = (previous.missing_basis if previous is not None and previous.missing_since == missing
+                         else observation.provenance)
+        moved = observation.moved_to
     return NameHistory(observation.workspace_id, state, coverage, first, last, missing,
                        observation.started_at, observation.finished_at, observation.scan_id,
                        observation.boot_id, path, witness, moved, first_basis, missing_basis,
@@ -289,25 +298,33 @@ def advance_history(previous: NameHistory | None, observation: NameObservation, 
 
 def advance_round(previous: dict[str, NameHistory], observations, *, asserted_at: float,
                   reference: NamedReference | None = None) -> dict[str, NameHistory]:
-    """Presence anywhere ends the installation-wide missing interval."""
-    updated = {item.workspace_id: advance_history(previous.get(item.workspace_id), item, asserted_at=asserted_at,
-                                                 reference=reference)
-               for item in observations}
+    """The rows this round judged; presence in any of them ends the installation-wide missing interval."""
+    updated = {item.workspace_id: history for item in observations
+               if (history := advance_history(previous.get(item.workspace_id), item, asserted_at=asserted_at,
+                                              reference=reference)) is not None}
     if any(item.state == 'present' for item in updated.values()):
         updated = {key: replace(item, missing_since=None, missing_basis=None, moved_to=None) for key, item in updated.items()}
     return updated
 
 
 def missing_workspaces(history, *, workspace_ids, boot_id: str | None, recheck_after: float):
-    """A flag needs all current workspaces known absent for at least 24 hours."""
+    """A flag needs all current workspaces known absent for at least 24 hours.
+
+    The day counts from the latest absence start, and never from before the
+    latest sighting in any workspace ``history`` holds, registered now or not:
+    an interval a workspace kept through a check that could not judge it
+    cannot outlast a sighting elsewhere.
+    """
     ids = frozenset(workspace_ids)
     if not ids or not boot_id:
         return ()
+    history = tuple(history)
     rows = {row.workspace_id: row for row in history if row.workspace_id in ids}
     if set(rows) != ids or any(row.state != 'absent' or row.missing_since is None
                                or row.boot_id != boot_id or row.checked_start <= recheck_after for row in rows.values()):
         return ()
-    since = max(row.missing_since for row in rows.values())
+    since = max([row.missing_since for row in rows.values()]
+                + [row.last_seen for row in history if row.last_seen is not None])
     confirmed = min(row.checked_start for row in rows.values())
     if confirmed - since < ABSENCE_SECONDS:
         return ()
@@ -319,8 +336,8 @@ class NameReview:
     """A reader's acknowledgment that one disappearance leaves a memory valid.
 
     ``last_seen`` names the disappearance: the name's latest sighting before it
-    went missing. A failed scan round restarts ``missing_since`` but never moves
-    this, while seeing the name again does, so a later disappearance is new.
+    went missing. Only seeing the name again moves it, so a later
+    disappearance is new, while a failed or narrower check leaves it alone.
     """
 
     last_seen: float

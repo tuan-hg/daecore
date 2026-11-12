@@ -169,7 +169,6 @@ def test_an_older_round_cannot_replace_a_newer_presence_observation(store):
     at = NOW.timestamp() + ABSENCE_SECONDS + 300
     assert capture_and_observe(store, at, True)
     assert capture_and_observe(store, at - 10, False, capture=captured) is None
-    assert store.invalidate_name_observations(captured) is None
     assert not current_flags(store, record.id)
 
 
@@ -402,7 +401,7 @@ def test_a_newer_history_change_between_batches_stops_the_round(store, monkeypat
 
     def between():
         if next(checks):
-            store.invalidate_name_observations(capture)
+            capture_and_observe(store, NOW.timestamp() + 3, True)
         return False
 
     observations = _observed(capture, NOW.timestamp() + 2, False)
@@ -411,7 +410,8 @@ def test_a_newer_history_change_between_batches_stops_the_round(store, monkeypat
     assert store.commit_name_observations(capture, observations, cancelled=between) is None
     # The batch after the change wrote nothing over what that change left.
     histories = store.name_histories((later.record_id,))
-    assert {row.state for rows in histories.values() for row in rows.values()} == {'unknown'}
+    assert {(row.state, row.checked_start) for rows in histories.values() for row in rows.values()} == {
+        ('present', NOW.timestamp() + 3)}
 
 
 def test_a_change_after_the_last_batch_keeps_the_round_from_closing(store, monkeypatch):
@@ -420,10 +420,13 @@ def test_a_change_after_the_last_batch_keeps_the_round_from_closing(store, monke
     capture_and_observe(store, NOW.timestamp() + 1, True)
     capture = store.capture_name_targets()
     commit = store.database.commit_name_observations
+    newer = []
 
     def then_a_newer_change(*args, **kwargs):
         written = commit(*args, **kwargs)
-        store.invalidate_name_observations(capture)
+        if not newer:
+            newer.append(True)
+            capture_and_observe(store, NOW.timestamp() + 3, True)
         return written
 
     monkeypatch.setattr(store.database, 'commit_name_observations', then_a_newer_change)
@@ -482,8 +485,8 @@ def _states(store, records):
                   for row in rows.values())
 
 
-@pytest.mark.parametrize('step', ['commit_name_observations', 'clear_name_evidence'])
-def test_another_process_gets_the_store_long_before_a_round_ends(store, tmp_path, monkeypatch, step):
+def test_another_process_gets_the_store_long_before_a_round_ends(store, tmp_path, monkeypatch):
+    step = 'commit_name_observations'
     monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
     names = ', '.join(f'`name{number}.py`' for number in range(24))
     store.remember(f'Use {names}.', now=NOW)
@@ -515,10 +518,7 @@ def test_another_process_gets_the_store_long_before_a_round_ends(store, tmp_path
 
     monkeypatch.setattr(store.database, step, in_turn)
     try:
-        if step == 'clear_name_evidence':
-            assert store.invalidate_name_observations(capture) == 24
-        else:
-            assert store.commit_name_observations(capture, _observed(capture, NOW.timestamp() + 2, True)) == 24
+        assert store.commit_name_observations(capture, _observed(capture, NOW.timestamp() + 2, True)) == 24
     finally:
         kill_process_tree(writer)
 
@@ -541,66 +541,7 @@ def test_a_round_finds_unused_coverage_with_the_lease_free(store, monkeypatch):
     assert seen == [True] and store.name_histories((record.id,))
 
 
-def test_clearing_evidence_takes_one_short_transaction_per_batch(store, monkeypatch):
-    _one_name_per_batch(monkeypatch)
-    records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second', 'third')]
-    capture_and_observe(store, NOW.timestamp() + 1, True)
-    capture = store.capture_name_targets()
-    clear = store.database.clear_name_evidence
-    sizes = []
-
-    def counted(keys, **guards):
-        sizes.append(len(keys))
-        return clear(keys, **guards)
-
-    monkeypatch.setattr(store.database, 'clear_name_evidence', counted)
-
-    assert store.invalidate_name_observations(capture) == 3
-    assert sizes == [1, 1, 1] and _states(store, records) == ['unknown'] * 3
-    assert store.database.name_history_revision() != capture.history_revision
-
-
-def test_clearing_nothing_changes_nothing(store, monkeypatch):
-    store.remember('Use `old.py`.', now=NOW)
-    capture_and_observe(store, NOW.timestamp() + 1, True)
-    assert store.invalidate_name_observations(store.capture_name_targets()) == 1
-    capture = store.capture_name_targets()
-
-    assert store.invalidate_name_observations(capture) == 0
-    assert store.database.name_history_revision() == capture.history_revision
-
-
-def test_a_stop_ends_the_clearing_early_and_a_later_round_still_works(store, monkeypatch):
-    _one_name_per_batch(monkeypatch)
-    records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second')]
-    capture_and_observe(store, NOW.timestamp() + 1, True)
-    capture = store.capture_name_targets()
-    checks = iter([False, True])
-
-    assert store.invalidate_name_observations(capture, cancelled=lambda: next(checks)) is None
-    assert _states(store, records) == ['present', 'unknown']
-
-    assert capture_and_observe(store, NOW.timestamp() + 2, True) == 2
-    assert _states(store, records) == ['present', 'present']
-
-
-def test_a_newer_round_stops_the_clearing_between_batches(store, monkeypatch):
-    _one_name_per_batch(monkeypatch)
-    records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second')]
-    capture_and_observe(store, NOW.timestamp() + 1, True)
-    capture = store.capture_name_targets()
-    checks = iter([False, True])
-
-    def between():
-        if next(checks):
-            capture_and_observe(store, NOW.timestamp() + 2, True)
-        return False
-
-    assert store.invalidate_name_observations(capture, cancelled=between) is None
-    assert _states(store, records) == ['present', 'present']
-
-
-def test_a_failed_round_clears_the_evidence_it_captured(store, monkeypatch):
+def test_a_round_stopped_partway_leaves_the_rest_as_last_judged(store, monkeypatch):
     _one_name_per_batch(monkeypatch)
     records = [store.remember(f'Use `{name}.py`.', now=NOW).record for name in ('first', 'second')]
     capture_and_observe(store, NOW.timestamp() + 1, True)
@@ -611,9 +552,10 @@ def test_a_failed_round_clears_the_evidence_it_captured(store, monkeypatch):
     with pytest.raises(InterruptedError):
         store.commit_name_observations(capture, observations, cancelled=lambda: next(checks))
 
-    assert store.invalidate_name_observations(capture) == 2
+    # Nothing clears what the stopped round did not reach: it stays bound to the scan that judged it.
     histories = store.name_histories(record.id for record in records)
-    assert {row.state for rows in histories.values() for row in rows.values()} == {'unknown'}
+    assert sorted((row.state, row.checked_start) for rows in histories.values() for row in rows.values()) == [
+        ('absent', NOW.timestamp() + 2), ('present', NOW.timestamp() + 1)]
 
 
 def test_a_round_that_cannot_reach_the_lock_stops_and_keeps_its_progress(store, monkeypatch):

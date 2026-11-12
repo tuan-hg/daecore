@@ -16,7 +16,8 @@ def observation(at, present, *, workspace='workspace', coverage='a' * 64, boot='
 
 
 def advance(previous, *observations):
-    return advance_round(previous, observations, asserted_at=100)
+    # What the store holds after a round: a workspace the round did not judge keeps its row.
+    return {**previous, **advance_round(previous, observations, asserted_at=100)}
 
 
 def flagged(history, *, workspaces=('workspace',), boot='boot', recheck=100):
@@ -43,24 +44,47 @@ def test_a_name_never_seen_after_assertion_is_never_flagged():
         assert not flagged(history)
 
 
-def test_incomplete_coverage_resets_absence_but_keeps_presence_evidence():
+def test_a_scan_that_cannot_judge_leaves_the_absence_interval_running():
     history = advance({}, observation(101, True))
     history = advance(history, observation(200, False))
-    unknown = advance(history, observation(300, None, coverage=None))
-    assert unknown['workspace'].first_seen == 101
-    assert unknown['workspace'].missing_since is None
-    after = advance(unknown, observation(201 + ABSENCE_SECONDS, False))
-    assert not flagged(after)
+    unjudged = advance(history, observation(300, None, coverage=None))
+    assert unjudged == history
+    after = advance(unjudged, observation(201 + ABSENCE_SECONDS, False))
+    assert after['workspace'].missing_since == 201 and flagged(after)
 
 
-def test_narrower_coverage_cannot_gain_a_flag_just_by_waiting_another_day():
+def test_narrower_coverage_judges_nothing_and_the_interval_resumes_when_coverage_returns():
     history = advance({}, observation(101, True))
     history = advance(history, observation(200, False))
-    history = advance(history, observation(300, False, coverage='b' * 64))
-    history = advance(history, observation(301 + ABSENCE_SECONDS, False, coverage='b' * 64))
-    assert history['workspace'].state == 'unknown' and not flagged(history)
-    restored = advance(history, observation(400 + ABSENCE_SECONDS, False))
-    assert restored['workspace'].missing_since == 401 + ABSENCE_SECONDS
+    narrowed = advance(history, observation(300, False, coverage='b' * 64))
+    narrowed = advance(narrowed, observation(301 + ABSENCE_SECONDS, False, coverage='b' * 64))
+    # A day under a narrower scope proves nothing: the row is still the scan that last judged it.
+    assert narrowed == history and not flagged(narrowed)
+    restored = advance(narrowed, observation(400 + ABSENCE_SECONDS, False))
+    assert restored['workspace'].missing_since == 201 and flagged(restored)
+
+
+def test_a_name_seen_again_starts_a_new_interval_after_a_gap():
+    history = advance({}, observation(101, True))
+    history = advance(history, observation(200, False))
+    history = advance(history, observation(300, None, coverage=None))
+    returned = advance(history, observation(400, True))
+    assert returned['workspace'].missing_since is None
+    gone_again = advance(returned, observation(500 + ABSENCE_SECONDS, False))
+    assert gone_again['workspace'].missing_since == 501 + ABSENCE_SECONDS and not flagged(gone_again)
+
+
+def test_a_sighting_elsewhere_ends_an_interval_kept_through_an_unjudged_check():
+    """A workspace the check could not judge keeps its old absence; a sighting meanwhile still counts."""
+    history = advance({}, observation(101, True, workspace='a'), observation(101, True, workspace='b'))
+    history = advance(history, observation(200, False, workspace='a'), observation(200, False, workspace='b'))
+    # 'a' cannot be judged this hour while 'b' sees the name; then 'b' leaves the registry.
+    seen = 150 + ABSENCE_SECONDS
+    history = advance(history, observation(seen, True, workspace='b'))
+    assert history['a'].missing_since == 201
+    history = advance(history, observation(seen + 100, False, workspace='a'))
+    assert not flagged(history, workspaces=('a',)), 'seen in b a hundred seconds ago'
+    assert flagged(advance(history, observation(seen + 2 + ABSENCE_SECONDS, False, workspace='a')), workspaces=('a',))
 
 
 def test_presence_elsewhere_resets_the_shared_missing_interval():
@@ -110,7 +134,7 @@ def test_git_provenance_stays_with_its_first_seen_and_missing_dates():
 def test_a_clock_regression_does_not_mint_comparable_absence():
     history = advance({}, observation(101, True))
     after = advance(history, observation(50, False))
-    assert after['workspace'].state == 'unknown' and not flagged(after)
+    assert after == history and not flagged(after)
     assert not flagged({'workspace': replace(history['workspace'], boot_id='before-restart')}, boot='after-restart')
 
 

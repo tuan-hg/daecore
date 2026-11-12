@@ -129,23 +129,6 @@ def replace_body(conn, record) -> None:
         remove_records(conn, (record.id,))
 
 
-def evidence_keys(conn, after, *, limit) -> list[tuple[str, str, str, str]]:
-    """The next observations past ``after``, in key order, that still hold absence evidence."""
-    return [tuple(row) for row in conn.execute(
-        f'SELECT {_NAME_KEY_COLUMNS} FROM name_observations WHERE ({_NAME_KEY_COLUMNS})>(?,?,?,?) '
-        "AND (state<>'unknown' OR missing_since IS NOT NULL OR moved_to IS NOT NULL) "
-        f'ORDER BY {_NAME_KEY_COLUMNS} LIMIT ?', (*after, limit))]
-
-
-def clear_evidence(conn, keys) -> int:
-    """A failed observation round supplies no current absence evidence."""
-    changed = conn.executemany("UPDATE name_observations SET state='unknown',missing_since=NULL,missing_basis=NULL,moved_to=NULL "
-                            'WHERE record_id=? AND assertion_id=? AND name_key=? AND workspace_id=?', keys).rowcount
-    if changed:
-        _advance_observations(conn, {key[3] for key in keys})
-    return changed
-
-
 def _target(row) -> NameTarget:
     target = NameTarget(*row[:5], NamedReference(row[5], frozenset(row[6].split(','))))
     if target.key != row[7]:

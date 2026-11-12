@@ -565,14 +565,6 @@ class CanonicalDatabase(StoreConnections):
                                              event_reader=self.subject_events_for_record)
 
     @_requires_store_effect(Effect.MUTATE)
-    def clear_name_evidence(self, keys, *, erasure_generation: int, history_revision: int) -> int | None:
-        with self._worker_transaction() as conn:
-            if not self._name_round_stands(conn, erasure_generation=erasure_generation,
-                                           history_revision=history_revision):
-                return None
-            return _name_history.clear_evidence(conn, keys)
-
-    @_requires_store_effect(Effect.MUTATE)
     def finish_name_round(self, changed: int, *, unused=(), erasure_generation: int,
                           history_revision: int, completed=()) -> int | None:
         with self._worker_transaction() as conn:

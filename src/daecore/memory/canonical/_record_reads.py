@@ -356,9 +356,6 @@ class RecordReads:
     def name_histories(self, record_ids):
         return _name_history.histories(self._connection(), record_ids)
 
-    def name_evidence_keys(self, after, *, limit):
-        return _name_history.evidence_keys(self._connection(), after, limit=limit)
-
     def unused_name_coverage(self):
         return _name_history.unused_coverage(self._connection())
 

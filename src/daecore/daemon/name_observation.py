@@ -25,35 +25,48 @@ def name_observation_task(config, *, stop_event=None):
             store = MemoryStore(config, create=False)
         except StoreNotProvisionedError:
             store = None
-        capture = None
+        # A round that fails or cannot run writes nothing: every row keeps the scan
+        # that last judged it, which readers already treat as unresolved.
         try:
             cancelled = _cancellation_probe(stop_event)
             capture = store.capture_name_targets(cancelled=cancelled) if store is not None else None
             registry = load_registry()
             results = observe_names(config, boot_id=boot_id, registry=registry, cancelled=cancelled)
             if results is None:
-                if store is not None:
-                    store.invalidate_name_observations(capture, cancelled=cancelled)
                 return 300.0
-            if store is not None and reconcile_name_history(
+            unjudged = []
+            published = store is None or reconcile_name_history(
                 store, config, results, registry=registry, boot_id=boot_id, cancelled=cancelled, capture=capture,
-            ) is None:
-                return 300.0  # A newer publication or erasure won; capture again.
-            # Known lost coverage stays unknown until the ordinary hourly
+                unjudged=unjudged,
+            ) is not None
+            # Say why a workspace went unjudged even when the round must run again.
+            _record_unjudged(unjudged)
+            if not published:
+                return 300.0  # The registry, policy or index changed, or a newer publication won.
+            # A workspace left out stays unresolved until the ordinary hourly
             # pass; one offline workspace cannot accelerate healthy scans.
             return None
-        except Exception as error:
-            if store is not None and capture is not None:
-                try:
-                    store.invalidate_name_observations(capture, cancelled=cancelled)
-                except Exception as cleanup_error:  # noqa: BLE001 - preserve the original failure and its cleanup failure
-                    error.add_note(f'name observations could not be invalidated: {cleanup_error}')
-            raise
         finally:
             if store is not None:
                 store.close()
 
     return run
+
+
+def _record_unjudged(unjudged) -> None:
+    """Say which workspaces this hour's check could not judge, and why.
+
+    The check itself completes either way, so without this record a workspace
+    whose references went unchecked looks the same as one that was checked.
+    """
+    from daecore.observability.event_log import append_daemon_event
+
+    for workspace_id, reason, detail in unjudged:
+        try:
+            append_daemon_event('code_references.workspace_unjudged', 'warn', workspace_id=workspace_id,
+                                reason=reason, **({'detail': detail} if detail else {}))
+        except Exception:  # noqa: BLE001 - a record that cannot be written must not fail the check
+            return
 
 
 def _cancellation_probe(stop_event):

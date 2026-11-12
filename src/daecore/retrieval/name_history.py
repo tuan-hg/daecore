@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import time
-import uuid
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -24,12 +23,16 @@ from daecore.storage.index.name_inventory import decode_tokens, inventory_files,
 from daecore.storage.index.pointer import resolve_index_path
 
 
-def reconcile_name_history(store, config, scans, *, registry, boot_id: str, cancelled=None, capture=None):
+def reconcile_name_history(store, config, scans, *, registry, boot_id: str, cancelled=None, capture=None,
+                           unjudged: list | None = None):
     """No filesystem walk or store writer lock spans the matching work.
 
-    The registry captured before scanning still owns the source paths. Any
-    changed registry, policy, root or scan makes that coverage unknown before
-    observations can influence memory support.
+    The registry captured before scanning still owns the source paths. A
+    workspace whose scan, registry entry, policy or root this round cannot
+    vouch for is not judged at all: nothing is written for it, so its rows keep
+    the scan that last judged them and its absence intervals resume later.
+    ``unjudged`` receives ``(workspace_id, reason, detail)`` for each
+    registered, enabled workspace left out, for the caller to record.
     """
     from daecore.workspace.filesystem import root_identity
     from daecore.workspace.registry import load_registry
@@ -38,18 +41,28 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     references = frozenset(target.reference for target in capture.targets)
     matcher = NameMatcher(references)
     observations = {target: [] for target in capture.targets}
-    now = time.time()
-    unknown_id = 'unavailable-' + uuid.uuid4().hex
-    old_workspaces = {workspace for history in capture.histories.values() for workspace in history}
     by_workspace = {scan.workspace_id: scan for scan in scans}
     entries = {} if registry is None else {entry.workspace_id: entry for entry in registry.workspaces}
-    current_registry = load_registry()
-    same_registry = current_registry == registry
+    same_registry = load_registry() == registry
     authority = load_authority('ordinary')
 
     def check_cancelled():
         if cancelled is not None and cancelled():
             raise InterruptedError('name history observation cancelled')
+
+    def unscanned(scan, entry) -> str | None:
+        """Why this workspace has no scan this round can use, before its inventory is opened."""
+        if not same_registry:
+            return 'registry_changed'
+        if entry.availability != 'available':
+            return 'workspace_unavailable'
+        if scan is None:
+            return 'not_scanned'
+        if not scan.complete:
+            return 'scan_incomplete'
+        if scan.boot_id != boot_id:
+            return 'scan_from_earlier_start'
+        return None
 
     opened_path = resolve_index_path(config.index_path)
     validated = []
@@ -58,18 +71,22 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
           closing(GitState(deadline=time.monotonic() + 30, cancelled=cancelled)) as git):
         moves = NameMoves(git)
         connection.execute('BEGIN')
-        for workspace_id in sorted(old_workspaces | set(entries) | set(by_workspace)):
+        for workspace_id, entry in sorted(entries.items()):
             check_cancelled()
-            scan, entry = by_workspace.get(workspace_id), entries.get(workspace_id)
-            eligible = (same_registry and scan is not None and scan.complete and scan.boot_id == boot_id and entry is not None
-                        and not entry.disabled and entry.availability == 'available')
+            if entry.disabled:
+                continue
+            scan = by_workspace.get(workspace_id)
             matched, eligible_paths, file_matches = {}, set(), {}
-            if eligible:
+            reason = unscanned(scan, entry)
+            if reason is None:
                 try:
-                    eligible = (resolve_workspace_policy(authority, workspace_id).policy_hash == scan.policy_hash
-                                and root_identity(Path(entry.root_path)) == scan.root_identity
-                                and read_scan(connection, workspace_id) == scan)
-                    if eligible:
+                    if resolve_workspace_policy(authority, workspace_id).policy_hash != scan.policy_hash:
+                        reason = 'policy_changed'
+                    elif root_identity(Path(entry.root_path)) != scan.root_identity:
+                        reason = 'root_changed'
+                    elif read_scan(connection, workspace_id) != scan:
+                        reason = 'scan_replaced'
+                    else:
                         root = lexical_path(entry.root_path)
                         resolved_root = lexical_path(root.resolve())
                         for item in inventory_files(connection, scan) if references else ():
@@ -92,30 +109,30 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
                                     matched[reference] = witness
                                 elif matched[reference] != witness:
                                     matched[reference] = None
+                except InterruptedError:
+                    raise
                 except (OSError, ValueError, IndexError, *DB_ERRORS):
-                    eligible = False
-            if eligible:
-                validated.append((entry, scan))
+                    reason = 'inventory_unreadable'
+            if reason is not None:
+                if unjudged is not None:
+                    unjudged.append((workspace_id, reason, scan.error if reason == 'scan_incomplete' else None))
+                continue
+            validated.append((entry, scan))
             for target in capture.targets:
                 reference = target.reference
                 witness, moved_to = None, None
-                if eligible:
-                    path = matched.get(reference)
-                    if path is not None:
-                        witness = moves.witness(resolved_root, path)
-                    elif reference not in matched:
-                        previous = capture.histories.get((target.record_id, target.assertion_id, target.key), {}).get(workspace_id)
-                        if previous is not None:
-                            moved_to = moves.moved_to(resolved_root, previous.git_witness, eligible_paths=eligible_paths)
+                path = matched.get(reference)
+                if path is not None:
+                    witness = moves.witness(resolved_root, path)
+                elif reference not in matched:
+                    previous = capture.histories.get((target.record_id, target.assertion_id, target.key), {}).get(workspace_id)
+                    if previous is not None:
+                        moved_to = moves.moved_to(resolved_root, previous.git_witness, eligible_paths=eligible_paths)
                 observations[target].append(NameObservation(
-                    workspace_id, scan.scan_id if scan is not None else unknown_id, scan.boot_id if scan is not None else boot_id,
-                    scan.started_at if scan is not None else now,
-                    (scan.finished_at or scan.started_at) if scan is not None else now,
-                    scan.coverage_hash if eligible else None,
-                    reference in matched if eligible else None,
-                    witness_path=matched.get(reference) if eligible else None,
-                    git_witness=witness, moved_to=moved_to, coverage=scan.coverage if eligible else None,
-                    file_paths=tuple(sorted(file_matches.get(reference, ()))) if eligible else (),
+                    workspace_id, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at or scan.started_at,
+                    scan.coverage_hash, reference in matched, witness_path=matched.get(reference),
+                    git_witness=witness, moved_to=moved_to, coverage=scan.coverage,
+                    file_paths=tuple(sorted(file_matches.get(reference, ()))),
                 ))
         connection.rollback()
     check_cancelled()
@@ -127,7 +144,8 @@ def reconcile_name_history(store, config, scans, *, registry, boot_id: str, canc
     except (OSError, ValueError):
         valid = False
     if not valid:
-        return store.invalidate_name_observations(capture, cancelled=cancelled)
+        # The registry, policy, index or a root changed while this round matched: it judged nothing.
+        return None
     completed = tuple(FinishedNameScan(scan.workspace_id, scan.scan_id, scan.finished_at)
                       for _entry, scan in validated)
     return store.commit_name_observations(capture, observations, cancelled=cancelled, completed=completed)
