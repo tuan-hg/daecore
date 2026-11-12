@@ -118,6 +118,20 @@ def test_names_not_checked_or_missing_under_a_day_are_shown_and_leave_health_gre
                                                                   verbose=True))
 
 
+def test_verbose_health_lists_each_countdown_with_its_start_and_bounds_the_list():
+    quiet = {'state': 'available', 'memories': [], 'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}
+    countdowns = [{'id': mem_ref(f'counting-{index:02}'), 'reference': f'module_{index:02}.py',
+                   'since': f'2026-11-12T09:{index:02}:00-06:00'} for index in range(23)]
+    names = {**REPORT['code_references'], 'recently_missing': 23, 'recently_missing_references': countdowns}
+    plain = _screen(_changed(code_references=names, citations=quiet))
+    assert not any('missing since' in line for line in plain)
+    lines = _screen(_changed(code_references=names, citations=quiet), verbose=True)
+    listed = [line for line in lines if 'missing since' in line]
+    # The first twenty, the first to flag first, then how many more the JSON output lists.
+    assert len(listed) == 20 and 'module_00.py  missing since 2026-11-12T09:00:00-06:00' in listed[0]
+    assert any('… 3 more · daecore memory health --json lists every one' in line for line in lines)
+
+
 def test_zero_counts_are_never_mentioned():
     import re
 

@@ -8,6 +8,7 @@ from typing import Literal, NotRequired, TypedDict
 from daecore.documents.excerpts import bounded_prefix
 from daecore.memory.name_state import (
     NameHistory,
+    countdown_start,
     missing_workspaces,
     read_assertion_targets,
 )
@@ -137,6 +138,8 @@ class NamesAssessment:
     recently_missing: int = 0
     unchecked: int = 0
     not_tracked: int = 0
+    # Each recently missing name with the moment its day began.
+    recent: tuple[tuple[str, float], ...] = ()
 
 
 class NameSupportRead:
@@ -238,8 +241,8 @@ class NameSupportRead:
         self.prefetch((record,))
         events = self.events[record.id]
         basis, targets = read_assertion_targets(record, events, self.targets)
-        gone, acknowledged = [], []
-        recent = unchecked = untracked = 0
+        gone, acknowledged, recent = [], [], []
+        unchecked = untracked = 0
         for target in targets:
             check_read_budget()
             rows = self.histories.get((record.id, basis.identity, target.key), {})
@@ -275,18 +278,21 @@ class NameSupportRead:
                                     boot_id=self.boot_id, recheck_after=basis.recheck_after):
                 gone.append(name)
             else:
-                recent += 1
+                recent.append((name.name, countdown_start(judged.values(), rows.values())))
         if exhaustive and self.targets.get((record.id, basis.identity)) and not self._settled_scans():
             _basis, every = read_assertion_targets(record, events, {}, basis=basis)
             unchecked += len({target.key for target in every} - {target.key for target in targets})
         self.acknowledged[record.id] = tuple(sorted(acknowledged, key=lambda item: item[0].name))
-        return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), recent, unchecked, untracked)
+        return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), len(recent), unchecked, untracked,
+                               tuple(sorted(recent)))
 
-    def counts(self, records, *, flagged: list | None = None) -> NamesHealth:
+    def counts(self, records, *, flagged: list | None = None, recent: list | None = None) -> NamesHealth:
         """Count an admitted page, then release its decoded event/history data.
 
         ``flagged`` receives ``(record_id, names, notes)`` for each flagged memory, in
         page order, where ``notes`` is the memory's note disclosure or None.
+        ``recent`` receives ``(record_id, name, since)`` for each recently missing
+        name, ``since`` being when its day began.
         """
         from daecore.memory.records.annotations import annotation_previews, note_preview_block
 
@@ -302,6 +308,8 @@ class NameSupportRead:
                         flagged.append((record.id, tuple(name.name for name in found.gone),
                                         note_preview_block(annotation_previews(record))))
                 totals['recently_missing'] += found.recently_missing
+                if recent is not None:
+                    recent.extend((record.id, name, since) for name, since in found.recent)
                 totals['unchecked'] += found.unchecked
                 totals['not_tracked'] += found.not_tracked
             return totals

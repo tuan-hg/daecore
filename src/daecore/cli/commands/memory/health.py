@@ -13,6 +13,8 @@ from daecore.status.memory_health import (
 
 # The plain view lists this many flagged memories; -v lists every one.
 _SHOWN = 3
+# -v lists this many code references still counting down; --json lists every one.
+_COUNTDOWNS_SHOWN = 20
 # What happened to a listed memory's source, in one column-width word.
 _REASONS = {'gone': 'removed', 'changed': 'changed', 'unresolved': 'unresolved', 'moved': 'moved'}
 # Kinds of recent change in reading order, as people say them.
@@ -85,6 +87,20 @@ def _render_attention(citations, *, verbose: bool, stream, dot: str) -> int:
     return attention
 
 
+def _render_countdowns(entries, *, stream, dot: str) -> None:
+    """Each code reference still counting down, the first to flag its memory first."""
+    from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
+
+    unique = sorted({entry['id'] for entry in entries})
+    ids = dict(zip(unique, abbreviate_many(unique, minimum=DISPLAY_BODY_LENGTH), strict=True))
+    for entry in entries[:_COUNTDOWNS_SHOWN]:
+        term.paragraph(f"{ids[entry['id']]}  {entry['reference']}  missing since {entry['since']}", indent=4,
+                       stream=stream)
+    if len(entries) > _COUNTDOWNS_SHOWN:
+        term.paragraph(f'… {len(entries) - _COUNTDOWNS_SHOWN:,} more {dot} daecore memory health --json lists every one',
+                       indent=4, stream=stream)
+
+
 def _render_creators(section, title: str, noun: str, label, *, stream, dot: str) -> None:
     if section['state'] != 'available':
         term.step('warn', f'{title} unavailable', detail=section['error'], stream=stream)
@@ -126,6 +142,8 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
         term.step('info', f"{term.count(names['recently_missing'], 'code reference')} missing for under a day",
                   detail='A code reference flags its memory once it has been missing from every workspace for 24 hours.',
                   stream=stream)
+        if verbose:
+            _render_countdowns(names.get('recently_missing_references') or (), stream=stream, dot=dot)
     if names.get('unchecked'):
         term.step('info', f"{term.count(names['unchecked'], 'code reference')} not checked yet",
                   detail='A workspace has not finished checking them since the memory was saved.', stream=stream)

@@ -194,10 +194,12 @@ def current_name_support(reader, index):
 
 
 @read_budget()
-def read_names_upkeep(store, index_path, *, config, boot_id, flagged: list | None = None) -> NamesHealth:
+def read_names_upkeep(store, index_path, *, config, boot_id, flagged: list | None = None,
+                      recent: list | None = None) -> NamesHealth:
     """Count current, visible memories' names by state with the ordinary read predicate.
 
-    ``flagged`` receives ``(record_id, names, notes)`` for each flagged memory.
+    ``flagged`` receives ``(record_id, names, notes)`` for each flagged memory,
+    and ``recent`` ``(record_id, name, since)`` for each recently missing name.
     Every count is None when the configuration or index cannot be read.
     """
     from daecore.memory.consent import consent_state
@@ -214,7 +216,7 @@ def read_names_upkeep(store, index_path, *, config, boot_id, flagged: list | Non
                 check_read_budget()
                 page = view.counts((record for record in batch if record.is_current
                                     and not record.pending_winner_for and record_is_consented(record, consent)),
-                                   flagged=flagged)
+                                   flagged=flagged, recent=recent)
                 totals = {key: totals[key] + page[key] for key in totals}
     check_read_budget()
     if consent_state() != consent:

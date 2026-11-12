@@ -214,10 +214,11 @@ def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(serve
     remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
     assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': None, 'recently_missing': None,
-                                                       'unchecked': None, 'not_tracked': None}
+                                                       'unchecked': None, 'not_tracked': None,
+                                                       'recently_missing_references': None}
     publish()
     assert build_memory_health(store=store)['code_references'] == {'state': 'available', 'flagged_memories': 1, 'recently_missing': 0,
-                                                       'unchecked': 0, 'not_tracked': 0}
+                                                       'unchecked': 0, 'not_tracked': 0, 'recently_missing_references': []}
     assert rendered(tools['health']())['code_references']['flagged_memories'] == 1
 
 

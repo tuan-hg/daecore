@@ -9,7 +9,7 @@ section reads independently and says when it could not.
 from __future__ import annotations
 
 from contextlib import closing, nullcontext
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from daecore import exception_text
 from daecore.request_deadline import ReadBudgetExceeded, check_read_budget, read_budget
@@ -115,15 +115,23 @@ def _names(store, config) -> dict:
     from daecore.daemon.trust import owned_daemon_start
     from daecore.retrieval.name_history import observation_epoch, read_names_upkeep
     from daecore.storage.index import profiles
+    from daecore.time_utils import calendar
 
     if store is None:
-        return {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0, 'not_tracked': 0}
+        return {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0, 'not_tracked': 0,
+                'recently_missing_references': []}
     profile = profiles.read_index_profile(config.index_path)
     if not profile.exists:
         raise _NotApplicable('no search index has been built yet')
     owner = owned_daemon_start()
-    return read_names_upkeep(store, profile.resolved_index_path, config=config,
-                             boot_id=observation_epoch(*owner) if owner is not None else None)
+    recent = []
+    totals = read_names_upkeep(store, profile.resolved_index_path, config=config,
+                               boot_id=observation_epoch(*owner) if owner is not None else None, recent=recent)
+    # The operator's view of each countdown: what is missing, and since when, the first
+    # to flag first. Unknown, like the count, when the names cannot be read.
+    return {**totals, 'recently_missing_references': None if totals['recently_missing'] is None else [
+        {'id': record_id, 'reference': name, 'since': calendar().show(datetime.fromtimestamp(since, UTC))}
+        for record_id, name, since in sorted(recent, key=lambda entry: (entry[2], entry[0], entry[1]))]}
 
 
 def _composition(store, now) -> dict:

@@ -307,6 +307,12 @@ def advance_round(previous: dict[str, NameHistory], observations, *, asserted_at
     return updated
 
 
+def countdown_start(absent, history) -> float:
+    """When a missing name's day began: the latest absence start among the
+    ``absent`` rows, never before its latest sighting anywhere in ``history``."""
+    return max([row.missing_since for row in absent] + [row.last_seen for row in history if row.last_seen is not None])
+
+
 def missing_workspaces(history, *, workspace_ids, boot_id: str | None, recheck_after: float):
     """A flag needs all current workspaces known absent for at least 24 hours.
 
@@ -323,8 +329,7 @@ def missing_workspaces(history, *, workspace_ids, boot_id: str | None, recheck_a
     if set(rows) != ids or any(row.state != 'absent' or row.missing_since is None
                                or row.boot_id != boot_id or row.checked_start <= recheck_after for row in rows.values()):
         return ()
-    since = max([row.missing_since for row in rows.values()]
-                + [row.last_seen for row in history if row.last_seen is not None])
+    since = countdown_start(rows.values(), history)
     confirmed = min(row.checked_start for row in rows.values())
     if confirmed - since < ABSENCE_SECONDS:
         return ()
@@ -351,4 +356,4 @@ class NameReview:
 __all__ = ['ABSENCE_SECONDS', 'ROUND_BATCH_PAUSE_SECONDS', 'ROUND_BATCH_ROWS', 'ROUND_RECORD_ROWS', 'AssertionBasis', 'FileNameMatch',
            'assertion_basis', 'NameTarget', 'current_targets', 'read_assertion_targets', 'round_batches',
            'NameObservation', 'NameHistory', 'NameReview', 'NameCapture', 'FinishedNameScan', 'NameObservationMarker', 'FileObservation',
-           'advance_history', 'advance_round', 'missing_workspaces']
+           'advance_history', 'advance_round', 'countdown_start', 'missing_workspaces']

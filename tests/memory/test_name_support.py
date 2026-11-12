@@ -229,6 +229,17 @@ def test_a_check_stopped_partway_counts_the_names_it_never_reached_as_unchecked(
     assert counts(observed) == states(unchecked=1)
 
 
+def test_each_recently_missing_name_says_when_its_day_began(observed):
+    """The operator can see each countdown: the name, its memory, and when the day started."""
+    round_(observed, NOW.timestamp() + 1, True)
+    round_(observed, NOW.timestamp() + 100, False)
+    recent = []
+    totals = _view(observed, lambda reader, view: view.counts((reader.get_record(observed.record.id),), recent=recent))
+    assert totals == states(recently_missing=2)
+    # The absence began when the check at +100 finished, after the last sighting.
+    assert sorted(recent) == sorted((observed.record.id, name, NOW.timestamp() + 101) for name in ('OldAPI', 'old.py'))
+
+
 def test_each_name_is_counted_in_exactly_one_state(observed):
     """Health counts a memory's names as they stand now, and only a day-old disappearance flags it."""
     left = observed.registry.workspaces[0]
