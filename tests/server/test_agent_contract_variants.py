@@ -55,7 +55,7 @@ def test_constructing_another_variant_cannot_change_a_contract(order):
         before.append([tool.model_dump() for tool in asyncio.run(app.list_tools())])
     for app, expected in zip(apps, before, strict=True):
         assert [tool.model_dump() for tool in asyncio.run(app.list_tools())] == expected
-        assert ('focus' in app.tool_arguments.names['recall']) is app.agent_features.classifier_installed
+        assert ('focus' in app.tool_arguments.schemas['recall']['properties']) is app.agent_features.classifier_installed
     installed = listed(apps[order.index(True)])
     absent = listed(apps[order.index(False)])
     assert set(absent) == set(installed)

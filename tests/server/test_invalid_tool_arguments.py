@@ -40,6 +40,16 @@ def _rows(home: Path) -> list[dict]:
     ]
 
 
+CORRECT_MEMORY_SCHEMA = {'type': 'object', 'additionalProperties': False, 'properties': {
+    name: {'type': 'string'}
+    for name in ('operation', 'targets', 'correction_reason', 'new_content', 'citations', 'model')}}
+
+
+def _schema_in(text: str) -> dict:
+    """The argument schema a refusal's sentence ends with."""
+    return json.loads(text[text.index('{'):])
+
+
 def _ctx(tool: str, arguments: dict | None):
     params: dict = {'name': tool}
     if arguments is not None:
@@ -52,9 +62,7 @@ def armed(monkeypatch):
     """Registry armed with one tool, and the request path otherwise inert."""
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     return tool_requests.ToolRequestMiddleware(tool_requests.ToolArguments(
-        names={'correct_memory': frozenset({
-            'operation', 'targets', 'correction_reason', 'new_content', 'citations', 'model',
-        })}, content_readiness=frozenset({'correct_memory'}),
+        schemas={'correct_memory': CORRECT_MEMORY_SCHEMA}, content_readiness=frozenset({'correct_memory'}),
     ))
 
 
@@ -104,6 +112,11 @@ def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypa
     data = caught.value.error.data
     assert data['unknown_arguments'] == ['corrected_content']
     assert 'new_content' in data['accepted_arguments']
+    # A caller whose host shows an older description has no other current copy of the schema,
+    # and hosts show the model the message, so it is there as well as in the data.
+    assert data['arguments_schema'] == CORRECT_MEMORY_SCHEMA
+    assert _schema_in(message) == CORRECT_MEMORY_SCHEMA, message
+    assert 're-read' not in data['recovery'], data
 
 
 def test_unknown_argument_leaves_an_audit_row(armed, tmp_path, monkeypatch):
@@ -169,11 +182,41 @@ def test_screen_is_armed_from_the_published_schema() -> None:
 
     app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
     tools = {tool.name: tool for tool in asyncio.run(app.list_tools())}
-    assert app.tool_arguments.names, 'hardening did not arm the screen'
-    assert set(app.tool_arguments.names) == set(tools)
+    assert app.tool_arguments.schemas, 'hardening did not arm the screen'
+    assert set(app.tool_arguments.schemas) == set(tools)
     assert set(app.tool_arguments.validation) == set(tools)
     for name, tool in tools.items():
-        assert app.tool_arguments.names[name] == frozenset(tool.input_schema.get('properties', {})), name
+        assert app.tool_arguments.schemas[name] == tool.input_schema, name
+
+
+def test_a_caller_with_an_older_description_can_rebuild_the_call_from_the_refusal(monkeypatch, tmp_path) -> None:
+    """A host can keep a session's first tool descriptions after an update replaced the server.
+
+    Such a caller sends arguments the tool no longer takes. Either refusal, for a name the tool
+    dropped or for a key a nested argument dropped, must carry the whole served schema: the stale
+    description is the only other copy the caller has.
+    """
+    import daecore.server.application as srv
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
+    served = {tool.name: tool.input_schema for tool in asyncio.run(app.list_tools())}
+    middleware = tool_requests.ToolRequestMiddleware(app.tool_arguments)
+
+    async def call_next(_ctx):  # pragma: no cover - a refusal never dispatches
+        raise AssertionError('a refused call reached its tool')
+
+    with pytest.raises(MCPError) as caught:
+        _invoke(middleware, _ctx('fetch_stats', {'filters': {'state': 'all'}, 'group_by': ['state']}), call_next)
+    assert _schema_in(caught.value.error.message.split('It accepts: ', 1)[1]) == served['fetch_stats']
+    assert caught.value.error.data['arguments_schema'] == served['fetch_stats']
+
+    result = _invoke(middleware, _ctx('fetch_stats', {'query': {'filters': {'state': 'all'}}}), call_next)
+    error = json.loads(result.content[0].text)['error']
+    assert error['code'] == 'invalid_arguments' and error['message'].startswith('query.filters:'), error
+    assert _schema_in(error['action']) == served['fetch_stats'], error
+    # The longest schema still leaves a refusal far inside one reply.
+    assert max(len(json.dumps(schema).encode()) for schema in served.values()) < 12_000
 
 
 
@@ -208,6 +251,9 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
             assert caught.value.code == MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
             assert caught.value.data['unknown_arguments'] == ['wrong_name']
             assert caught.value.data['accepted_arguments'] == ['value']
+            (listed,) = (await client.list_tools()).tools
+            assert caught.value.data['arguments_schema'] == listed.input_schema
+            assert _schema_in(str(caught.value).split('It accepts: ', 1)[1]) == listed.input_schema
             assert 'private argument value' not in str(caught.value)
             assert not reached
             rows = _rows(tmp_path)
@@ -227,6 +273,7 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
                 assert body['error']['code'] == 'invalid_arguments'
                 assert (body['error']['retryable'], body['error']['action_by']) == (False, 'agent')
                 assert body['error']['message'].startswith(f'value: {rule}'), body
+                assert _schema_in(body['error']['action']) == listed.input_schema, body
                 assert not reached
 
             result = await client.call_tool('probe', {'value': 7})

@@ -8,6 +8,7 @@ call's audit row once its reply exists.
 from __future__ import annotations
 
 import inspect
+import json
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -31,14 +32,31 @@ from daecore.server.tool_inventory import KEEP_NULL
 class ToolArguments:
     """The hardened registry of one application, never shared with another."""
 
-    names: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # Each tool's argument schema as hosts are served it: the one source of the
+    # accepted names and of the schema a refusal repeats.
+    schemas: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     validation: Mapping[str, Callable[[dict[str, Any]], Any]] = field(default_factory=dict)
     content_readiness: frozenset[str] = frozenset()
 
 
+def _current_arguments(contract: ToolArguments, tool_name: str) -> str:
+    """One sentence giving the tool's served argument schema, or nothing for an unregistered tool.
+
+    A host can keep showing the tool description a session started with after an
+    update replaced the server. That caller's only current copy of the schema is
+    the refusal itself, so every argument refusal carries it whole: enough to
+    build a valid call without the description.
+    """
+    schema = contract.schemas.get(tool_name)
+    if schema is None:
+        return ''
+    return (f'{tool_name} takes these arguments now, whatever an older description shows: '
+            + json.dumps(schema, ensure_ascii=False, separators=(',', ':')))
+
+
 def _refuse_unknown_arguments(contract: ToolArguments, tool_name: str, arguments: Mapping,
                               audit: tool_audit.CallAudit | None = None) -> None:
-    """Refuse an unknown argument name with the set the tool does accept.
+    """Refuse an unknown argument name with the arguments the tool does accept.
 
     Every registered model forbids unknown fields, but that rejection is
     raised inside the SDK's argument validation and converted to an error
@@ -50,26 +68,29 @@ def _refuse_unknown_arguments(contract: ToolArguments, tool_name: str, arguments
     suggested: the nearest string is not the intended argument often enough
     to be worth the confident wrong answer.
     """
-    accepted = contract.names.get(tool_name)
-    if accepted is None:
+    schema = contract.schemas.get(tool_name)
+    if schema is None:
         return
-    unknown = sorted(set(arguments) - accepted)
+    accepted_list = sorted(schema.get('properties', {}))
+    unknown = sorted(set(arguments).difference(accepted_list))
     if not unknown:
         return
-    accepted_list = sorted(accepted)
     if audit is not None:
         audit.rejected = tuple(unknown)
     raise MCPError(
         code=MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE,
+        # Hosts show the model the message and not always the data, so the schema is in both.
         message=(
             f"{tool_name} received unknown argument(s): {', '.join(unknown)}. "
-            f"It accepts: {', '.join(accepted_list) or 'no arguments'}."
+            f"It accepts: {', '.join(accepted_list) or 'no arguments'}. "
+            f"{_current_arguments(contract, tool_name)}"
         ),
         data={
             'tool': tool_name,
             'unknown_arguments': unknown,
             'accepted_arguments': accepted_list,
-            'recovery': 're-read the tool schema; argument names are not interchangeable',
+            'arguments_schema': schema,
+            'recovery': 'build the call from arguments_schema; argument names are not interchangeable',
         },
     )
 
@@ -94,12 +115,12 @@ def _argument_problem(contract: ToolArguments, tool_name: str, arguments: Mappin
     return None
 
 
-def _argument_refusal(tool_name: str, problem: str, started: float):
+def _argument_refusal(contract: ToolArguments, tool_name: str, problem: str, started: float):
     from daecore.server.packets import PendingToolResult, envelope
 
     return PendingToolResult(envelope(
         tool_name, outcome='refused', ok=False, code='invalid_arguments', error=problem,
-        action="correct the named arguments; the tool's schema gives each one's type and values",
+        action=f'Correct the named arguments. {_current_arguments(contract, tool_name)}'.rstrip(),
         duration_ms=0.0,
     )).serialize(started)
 
@@ -151,7 +172,7 @@ class ToolRequestMiddleware:
                     problem = _argument_problem(self.arguments, tool_name, arguments or {})
                     if problem is not None:
                         audit.outcome, audit.code = 'refused', 'invalid_arguments'
-                        result = _argument_refusal(tool_name, problem, started)
+                        result = _argument_refusal(self.arguments, tool_name, problem, started)
                         return result
                 try:
                     timeout_sec = protocol.tool_timeout(params)
@@ -174,7 +195,7 @@ class ToolRequestMiddleware:
             finally:
                 tool_audit.emit_call_audit(audit, ctx, result=result, failure=failure,
                                 duration_ms=(time.perf_counter() - started) * 1000,
-                                registered=not self.arguments.names or audit.tool in self.arguments.names)
+                                registered=not self.arguments.schemas or audit.tool in self.arguments.schemas)
 
 
 # Keywords whose values are data rather than schemas, copied as they are.
@@ -243,7 +264,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
     if not isinstance(tools, dict):
         raise RuntimeError('MCPServer tool registry is unavailable')
     content_readiness_tools: set[str] = set()
-    argument_names: dict[str, frozenset[str]] = {}
+    argument_schemas: dict[str, Mapping[str, Any]] = {}
     argument_validation: dict[str, Callable[[dict[str, Any]], Any]] = {}
     for name, tool in tools.items():
         metadata = getattr(tool, 'fn_metadata', None)
@@ -259,13 +280,13 @@ def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
             )
         tool.parameters = parameters
         tool.description = inspect.cleandoc(tool.description or '')
-        # Arm the pre-dispatch name screen from the schema clients are served,
-        # so the accepted set can never drift from the published contract.
-        argument_names[name] = frozenset(parameters.get('properties', {}))
+        # Arm the pre-dispatch name screen and its refusals from the schema clients
+        # are served, so neither can drift from the published contract.
+        argument_schemas[name] = parameters
         argument_validation[name] = metadata.validate_arguments
         if getattr(tool.fn, '_daecore_content_readiness', False):
             content_readiness_tools.add(name)
-    contract = ToolArguments(MappingProxyType(argument_names), MappingProxyType(argument_validation),
+    contract = ToolArguments(MappingProxyType(argument_schemas), MappingProxyType(argument_validation),
                              frozenset(content_readiness_tools))
     fastmcp.tool_arguments = contract
     for layer in fastmcp.middleware:
