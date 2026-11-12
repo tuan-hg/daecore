@@ -144,11 +144,44 @@ class _Receipt:
         return order
 
 
-def _completed_result(home, directory, observations, *, checkpoint_only=False, read_metadata=None):
-    """Validate one terminal receipt for retention and measured update reads."""
+def _written_in_another_format(directory, read_metadata=None) -> bool:
+    """Whether this update's own request uses a request format other than this release's.
+
+    Only the format decides: a request in this format whose records disagree stays evidence
+    for its owner, and a request naming another directory proves nothing about this one.
+    """
+    path = directory / 'request.json'
+    try:
+        if read_metadata is None:
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, 'st_file_attributes', 0) & 0x400 or info.st_size > 131072):
+                return False
+            raw = path.read_bytes()
+        else:
+            raw = read_metadata(path)
+        request = json.loads(raw)
+    except (OSError, ValueError):
+        return False
+    return (isinstance(request, dict) and request.get('id') == directory.name
+            and (set(request) != _REQUEST_KEYS or type(request.get('schema')) is not int
+                 or request['schema'] != PROTOCOL_VERSION))
+
+
+def _completed_result(home, directory, observations, *, checkpoint_only=False, read_metadata=None,
+                      other_formats=None):
+    """Validate one terminal receipt for retention and measured update reads.
+
+    A receipt in another request format goes to ``other_formats`` with no observation: this
+    release can neither read nor recover it, so it holds nothing back.
+    """
     from daecore.operation_files import WorkResult
 
     try:
+        if _written_in_another_format(directory, read_metadata):
+            if other_formats is not None:
+                other_formats.append(directory)
+            return None
         identity = _update_result_identity(home, directory, checkpoint_only=checkpoint_only)
         records = {}
         record_names = ['request.json', 'state.json', 'result.json']
@@ -201,18 +234,30 @@ def observe_update_artifacts(home: Path, budget: ObservationBudget) -> UpdateArt
     """Read current receipt metadata without executing recovery or hashing code."""
     artifacts = []
     roles: dict[str, set[str]] = {}
+    update_pending = file_probe.path_exists(home / 'runtime-update.json', follow_symlinks=False)
     for directory in budget.children(home / 'recovery' / 'updates'):
         if directory.name.startswith('.'):
             continue
         try:
             budget.check()
-            notes = []
+            notes, other_format = [], []
             # This owner checks bounded records, request/state/result bindings,
             # and physical identities. Its result proves recorded completion,
             # not that today's data still equals the old publication.
             budget.require_directory(directory)
             completed = _completed_result(home, directory, notes, checkpoint_only=True,
-                                          read_metadata=lambda path: budget.read_bytes(path, max_bytes=131072))
+                                          read_metadata=lambda path: budget.read_bytes(path, max_bytes=131072),
+                                          other_formats=other_format)
+            if other_format and not update_pending:
+                artifacts.append(ArtifactObservation(
+                    path=str(directory.absolute()), owner='updates', purpose='Update recovery and diagnostic evidence',
+                    role='superseded_update', identity=directory.name,
+                    compatibility_reason='Written in another update request format, which this release can neither '
+                                         'read nor recover.',
+                    retention_reason='No update is pending, so nothing can still need it.',
+                    cleanup='eligible', next_action='Routine cleanup retires it.',
+                ))
+                continue
             if completed is None:
                 detail = '; '.join(item.reason for item in notes) or 'No verified terminal outcome is recorded.'
                 artifacts.append(ArtifactObservation(
@@ -254,7 +299,7 @@ def observe_update_artifacts(home: Path, budget: ObservationBudget) -> UpdateArt
     ))
 
 
-def _completed_results(home, *, checkpoint_only=False):
+def _completed_results(home, *, checkpoint_only=False, other_formats=None):
     """Inspect only this protocol's bounded, verified terminal receipts."""
     from daecore.operation_files import WorkResult
 
@@ -288,7 +333,8 @@ def _completed_results(home, *, checkpoint_only=False):
                 continue
             count += 1
             directory = root / child.name
-            item = _completed_result(home, directory, observations, checkpoint_only=checkpoint_only)
+            item = _completed_result(home, directory, observations, checkpoint_only=checkpoint_only,
+                                     other_formats=other_formats)
             if item is not None:
                 completed.append(item)
     return sorted(completed, key=lambda item: (item[0] if item[0] is not None else -1, item[1]), reverse=True), observations
@@ -445,6 +491,31 @@ class _RetentionRun:
             except (OSError, WorkError, LockHeldError) as exc:
                 self.results.append(WorkResult(directory, 'deferred', str(exc)))
 
+    def retire_other_formats(self, directories) -> None:
+        """Retire receipts in another request format: nothing here can read or recover them."""
+        from daecore._exclusive_lock import LockHeldError
+        from daecore.operation_files import WorkArea, WorkError, WorkResult
+
+        for directory in directories:
+            if time.monotonic() >= self.deadline:
+                self.results.append(WorkResult(self.root, 'deferred', 'update cleanup budget exhausted'))
+                break
+            try:
+                identity = _update_directory_identity(self.home, directory)
+                area = WorkArea.for_publication(self.home, directory)
+                with area.allocate('update-result', reason='written in another update request format, which '
+                                   'nothing here can read or recover', reference=directory.name,
+                                   cleanup_on_exit=False, timeout=0) as work:
+                    if (_update_directory_identity(self.home, directory) != identity
+                            or not _written_in_another_format(directory)):
+                        raise WorkError('update receipt changed before removal')
+                    directory.rename(work.payload)
+                self.results.append(area.collect_released(work.path, seconds=self.deadline - time.monotonic()))
+            except LockHeldError as exc:
+                self.results.append(WorkResult(directory, 'deferred', str(exc)))
+            except (OSError, RuntimeError) as exc:
+                self.results.append(WorkResult(directory, 'failed', str(exc)))
+
     def retire_receipts(self, completed) -> None:
         from daecore._exclusive_lock import LockHeldError
         from daecore.operation_files import WorkArea, WorkError, WorkResult
@@ -474,7 +545,11 @@ class _RetentionRun:
 
 
 def collect_update_artifacts(home: Path):
-    """Release completed recovery copies; keep five compact terminal receipts."""
+    """Release completed recovery copies; keep five compact terminal receipts.
+
+    Receipts in another request format go too, because no release here can read or recover
+    them. Nothing goes while an update is pending: it may still need anything in its folder.
+    """
     from daecore.daemon.update_ownership import update_lock_path
     from daecore.held_lock import acquire_held_lock
     from daecore.operation_files import WorkResult
@@ -494,7 +569,8 @@ def collect_update_artifacts(home: Path):
             locks.enter_context(lock)
         if file_probe.path_exists(home / 'runtime-update.json', follow_symlinks=False):
             return (WorkResult(root, 'retained', 'update recovery still references its evidence'),)
-        recoveries, results = _completed_results(home, checkpoint_only=True)
+        other_formats = []
+        recoveries, results = _completed_results(home, checkpoint_only=True, other_formats=other_formats)
         completed, receipt_notes = _completed_results(home)
         seen = {(item.path, item.status, item.reason) for item in results}
         results.extend(item for item in receipt_notes if (item.path, item.status, item.reason) not in seen)
@@ -502,5 +578,6 @@ def collect_update_artifacts(home: Path):
         # retire an older result. Excess inventory must not prevent progress.
         run = _RetentionRun(home, results, time.monotonic() + 2.0)
         run.release_snapshots(recoveries)
+        run.retire_other_formats(other_formats)
         run.retire_receipts(completed)
         return tuple(results)

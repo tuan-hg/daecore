@@ -333,6 +333,60 @@ def test_the_read_window_trusts_only_the_newest_successful_receipt(installation,
     assert measured() is not None
 
 
+def test_receipts_in_another_request_format_are_retired_once_no_update_is_pending(installation):
+    """A receipt from another update request format is neither readable nor recoverable here.
+
+    Kept, it warned in status and held back checkpoint pruning forever. Routine cleanup now
+    retires it once no update is pending. A receipt in this format whose records disagree
+    stays evidence for its owner.
+    """
+    from daecore.artifact_observation import ObservationBudget
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.resources.artifacts import needs_attention
+
+    item = installation
+    transaction._execute(item.payload, item.directory)
+    root = item.directory.parent
+
+    def copy_receipt(name, change):
+        directory = root / name
+        directory.mkdir()
+        for path in item.directory.iterdir():
+            if path.is_file():
+                (directory / path.name).write_bytes(path.read_bytes())
+        request = json.loads((directory / 'request.json').read_bytes())
+        change(request)
+        request['id'] = name
+        (directory / 'request.json').write_bytes(json.dumps(request).encode())
+        return directory
+
+    older = copy_receipt('1' * 32, lambda request: request.update(skip_models=False))
+    (older / 'erasure-before.enc').write_bytes(b'a file only the older release knew')
+    disagreeing = copy_receipt('2' * 32, lambda request: None)
+
+    def collect():
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+            return update_artifacts.collect_update_artifacts(item.home)
+
+    census = {Path(entry.path).name: entry for entry in update_artifacts.observe_update_artifacts(
+        item.home, ObservationBudget(seconds=float('inf'))).artifacts}
+    assert (census[older.name].role, census[older.name].cleanup) == ('superseded_update', 'eligible')
+    assert not needs_attention(census[older.name])
+    assert census[disagreeing.name].cleanup == 'protected'
+    assert [Path(result.path).name for result in update_artifacts.checkpoint_retention_blockers(item.home)] == [
+        disagreeing.name]
+
+    # A pending update may still need anything under its folder, so nothing goes.
+    (item.home / 'runtime-update.json').write_text('{}', encoding='utf-8')
+    collect()
+    assert older.is_dir()
+    (item.home / 'runtime-update.json').unlink()
+    results = collect()
+    assert {Path(result.path).name for result in results if result.status == 'failed'} == {disagreeing.name}
+    assert not older.exists()
+    assert disagreeing.is_dir() and item.directory.is_dir()
+
+
 @pytest.mark.parametrize('unowned_receipt', [False, True])
 def test_completed_results_keep_the_last_five_and_exclude_active_readers(installation, monkeypatch, unowned_receipt):
     from daecore.daemon.update_ownership import update_lock_path
