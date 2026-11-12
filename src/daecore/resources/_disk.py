@@ -82,6 +82,21 @@ def _allocated_bytes(path: Path, info: os.stat_result) -> int | None:
         close(handle)
 
 
+def _links_inside(path: Path, root: Path) -> bool:
+    """Whether a link names a target within ``root``, whose own walk measures those files.
+
+    uv gives each managed Python an alias folder for its minor version, a link to
+    the exact version beside it; such a link leaves nothing unmeasured.
+    """
+    from daecore.file_read import lexical_path
+
+    try:
+        target = lexical_path(path.parent / os.readlink(path))
+    except (OSError, ValueError):
+        return False
+    return target != lexical_path(root) and target.is_relative_to(lexical_path(root))
+
+
 def _key(path) -> str:
     return os.path.normcase(os.path.abspath(path))
 
@@ -160,7 +175,10 @@ def measure(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pa
             try:
                 info = path.lstat()
                 is_link = stat.S_ISLNK(info.st_mode)
-                if getattr(info, 'st_file_attributes', 0) & 0x400 or (is_link and path == root):
+                reparse = getattr(info, 'st_file_attributes', 0) & 0x400
+                if reparse and path != root and _links_inside(path, root):
+                    continue
+                if reparse or (is_link and path == root):
                     issues.add('linked entries excluded')
                     continue
                 identity = (info.st_dev, info.st_ino)

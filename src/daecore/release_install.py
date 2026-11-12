@@ -6,6 +6,7 @@ the job, so nearly all of an install or update is the new release's ordinary cod
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -14,10 +15,12 @@ from pathlib import Path
 
 from _daecore_entry import (
     UNINSTALL_RUNTIME_NAME,
+    exception_reason,
     installed_distribution_evidence,
     managed_python_root,
     runtime_target_problem,
     select_runtime,
+    sweep_moved_pythons,
     wait_for_child,
 )
 from daecore import (
@@ -33,6 +36,10 @@ from daecore.held_lock import acquire_held_lock
 
 _CLI = "import sys; sys.argv[0] = 'daecore'; from daecore.cli import main; sys.exit(main())"
 _PLAN_SCHEMA = 1
+# uv keeps each exact Python in its own folder, such as cpython-3.14.10-windows-x86_64-none,
+# beside a link for its minor version, such as cpython-3.14-windows-x86_64-none.
+_PYTHON_FOLDER = re.compile(r'cpython-\d+\.\d+\.\d+[^-]*(?:-[^-]+){3}')
+_PYTHON_ALIAS = re.compile(r'cpython-\d+\.\d+(?:-[^-]+){3}')
 
 
 class InstallFailed(RuntimeError):
@@ -278,6 +285,106 @@ def update_from_source(request: dict) -> int:
     })
 
 
+def retire_unused_pythons(home: Path, running_on: tuple[str, ...]) -> list[str]:
+    """Remove each managed Python nothing still uses, and return what the user should hear.
+
+    A Python is in use while this install runs on it, a runtime's ``pyvenv.cfg`` names it, a
+    host configuration Daecore wrote names its interpreter, or a program started from it is
+    running. Nothing is removed while an update is pending or an old runtime is still being
+    retired, since a rollback can bring that runtime back, or when any of that cannot be read.
+    A folder is moved aside before it is deleted, as a purge does, so a delete that a program
+    interrupts never leaves part of a Python where uv would find it.
+    """
+    import time
+
+    root = managed_python_root()
+    if (not file_probe.path_is_dir(root) or file_probe.path_exists(home / 'runtime-update.json')
+            or next(iter(file_probe.path_glob(home / 'work', 'runtime-prune-*')), None) is not None):
+        return []
+    folders = [folder for folder in root.iterdir() if _PYTHON_FOLDER.fullmatch(folder.name)
+               and not file_probe.path_is_symlink(folder) and not file_probe.path_is_junction(folder)]
+    named = _named_interpreters(home, running_on) if folders else None
+    if named is None:
+        return []
+    paths, configurations = named
+    said = []
+    for folder in folders:
+        spelled = str(folder).replace('\\', '/').casefold() + '/'
+        if (any(_inside(path, folder) for path in paths) or any(spelled in text for text in configurations)
+                or _python_running(folder)):
+            continue
+        try:
+            os.replace(folder, root.with_name(f'{root.name}-removing-{time.time_ns()}'))
+        except OSError as exc:
+            said.append(f'Kept unused {folder.name}: {exception_reason(exc)}')
+            continue
+        said.append(f'Removed {folder.name}, a Python nothing uses any more')
+    for alias in root.iterdir():
+        if _PYTHON_ALIAS.fullmatch(alias.name) and not file_probe.path_exists(alias) and (
+                file_probe.path_is_junction(alias) or file_probe.path_is_symlink(alias)):
+            with contextlib.suppress(OSError):  # A link left now is harmless; uv replaces it.
+                (os.rmdir if os.name == 'nt' else os.unlink)(alias)
+    left = sweep_moved_pythons(root)
+    return [*said, *([f'Files a program still uses remain in {", ".join(left)}'] if left else [])]
+
+
+def _named_interpreters(home: Path, running_on: tuple[str, ...]) -> tuple[list[Path], list[str]] | None:
+    """The interpreters this install and every runtime run on, and the host configurations Daecore
+    wrote, normalized for search; None when any of them cannot be read."""
+    paths = [Path(path) for path in running_on if path]
+    runtimes = home / 'runtime'
+    try:
+        for runtime in runtimes.iterdir() if file_probe.path_is_dir(runtimes) else ():
+            config = runtime / 'pyvenv.cfg'
+            if file_probe.path_is_file(config):
+                values = {key.strip().casefold(): value.strip() for key, separator, value in
+                          (line.partition('=') for line in config.read_text(encoding='utf-8').splitlines()) if separator}
+                if not Path(values.get('home', '')).is_absolute():
+                    return None
+                paths.append(Path(values['home']))
+        configurations = []
+        targets = home / 'setup-targets.json'
+        if file_probe.path_exists(targets):
+            for target in json.loads(targets.read_text(encoding='utf-8'))['targets']:
+                if file_probe.path_is_file(target['path']):
+                    text = Path(target['path']).read_text(encoding='utf-8', errors='replace')
+                    configurations.append(text.replace('\\\\', '/').replace('\\', '/').casefold())
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return paths, configurations
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """Whether ``path`` is ``folder`` or within it, as spelled or through any link."""
+    base = os.path.normcase(os.path.abspath(folder))
+    spellings = {os.path.normcase(os.path.abspath(path))}
+    try:
+        spellings.add(os.path.normcase(str(path.resolve())))
+    except (OSError, RuntimeError):
+        pass
+    return any(spelling == base or spelling.startswith(base + os.sep) for spelling in spellings)
+
+
+def _python_running(folder: Path) -> bool:
+    """Whether a program started from ``folder`` is running.
+
+    Every process the user can read is checked. On Windows an interpreter or its library that
+    a program is running also refuses to open for writing, which no process listing can hide.
+    """
+    import psutil
+
+    for process in psutil.process_iter(['exe']):
+        if process.info['exe'] and _inside(Path(process.info['exe']), folder):
+            return True
+    if os.name == 'nt':
+        for image in (*file_probe.path_glob(folder, 'python*.exe'), *file_probe.path_glob(folder, 'python*.dll')):
+            try:
+                os.close(os.open(image, os.O_WRONLY))
+            except OSError:
+                return True  # Running, or changing under this check: either way it stays.
+    return False
+
+
 MODES = {'provision': provision, 'recover': recover, 'repair': update, 'update': update}
 
 
@@ -310,8 +417,18 @@ def _run(request: dict) -> int:
         return 1
     try:
         if request['artifact']['kind'] == 'source' and request['mode'] != 'recover':
-            return update_from_source(request)
-        return MODES[request['mode']](request)
+            code = update_from_source(request)
+        else:
+            code = MODES[request['mode']](request)
+        if code == 0 and not _finishes_an_uninstall(request):
+            # Only an install that worked may judge what the machine still needs.
+            try:
+                for line in retire_unused_pythons(Path(request['home']), (
+                        request.get('python', ''), sys.executable, sys.base_prefix)):
+                    _say(line)
+            except (OSError, ValueError, ImportError) as exc:
+                _say(f'Unused Python versions stay until the next update: {exception_reason(exc)}')
+        return code
     finally:
         lock.release()
 

@@ -353,7 +353,10 @@ force-clear recovery command.
 ### Understanding disk use
 
 `daecore status` shows the size of Daecore's files and `daecore status -v` splits
-it by category. Hardlinks are multiple names for the same file; the total counts
+it by category. The total includes the per-user folder outside the home that holds
+Daecore's own Python (`%LOCALAPPDATA%\Daecore` on Windows). An update that finishes
+removes older Python versions that no runtime, configured host or running program
+still uses. Hardlinks are multiple names for the same file; the total counts
 that file once. `daecore status --json` adds the allocated disk space, with
 allocation shared with names outside the measured folders reported separately.
 Removing one name may free no space, so these measurements are not cleanup savings.

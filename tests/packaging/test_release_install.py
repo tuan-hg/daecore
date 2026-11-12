@@ -626,3 +626,112 @@ def test_an_uninstall_that_lost_its_runtime_finishes_in_a_new_one_that_nothing_s
     assert handed.arguments == ['--no-color', 'uninstall', '--purge', '--yes']
     named = Path(handed.request['staging']) / release_install.UNINSTALL_RUNTIME_NAME
     assert named.read_text(encoding='utf-8') == str(handed.built)
+
+
+@pytest.fixture
+def pythons(tmp_path, monkeypatch):
+    """A managed Python folder of the test's own, holding four exact versions."""
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
+    monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'local'))
+    if sys.platform == 'darwin':
+        monkeypatch.setenv('HOME', str(tmp_path / 'local'))
+    root = release_install.managed_python_root()
+    folders = {}
+    for version in ('3.14.8', '3.14.9', '3.14.10', '3.14.11'):
+        folder = folders[version] = root / f'cpython-{version}-windows-x86_64-none'
+        folder.mkdir(parents=True)
+        (folder / 'python.exe').write_bytes(b'interpreter')
+    return root, folders
+
+
+def _link(target: Path, link: Path) -> None:
+    if sys.platform == 'win32':
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_an_install_removes_only_the_pythons_nothing_uses(tmp_path, pythons):
+    """A runtime, a host configuration and this install each keep their Python."""
+    root, folders = pythons
+    home = tmp_path / 'home'
+    runtime = home / 'runtime' / 'daecore-1'
+    runtime.mkdir(parents=True)
+    (runtime / 'pyvenv.cfg').write_text(f'home = {folders["3.14.10"]}\nversion_info = 3.14.10\n', encoding='utf-8')
+    host = tmp_path / 'host.json'
+    host.write_text(json.dumps({'command': str(folders['3.14.9'] / 'pythonw.exe')}), encoding='utf-8')
+    (home / 'setup-targets.json').write_text(json.dumps({'targets': [{'path': str(host)}]}), encoding='utf-8')
+    _link(folders['3.14.8'], root / 'cpython-3.14-windows-x86_64-none')
+
+    said = release_install.retire_unused_pythons(home, (str(folders['3.14.11'] / 'python.exe'),))
+
+    assert said == ['Removed cpython-3.14.8-windows-x86_64-none, a Python nothing uses any more']
+    assert sorted(path.name for path in root.iterdir()) == [
+        f'cpython-{version}-windows-x86_64-none' for version in ('3.14.10', '3.14.11', '3.14.9')
+    ], 'the minor-version link to the removed Python goes with it'
+    assert [path.name for path in root.parent.iterdir()] == ['python'], 'nothing is left set aside'
+
+
+@pytest.mark.parametrize('unsettled', ['runtime-update.json', f'work/runtime-prune-{"a" * 32}', 'runtime/a/pyvenv.cfg'])
+def test_no_python_is_removed_while_what_needs_it_is_unsettled(tmp_path, pythons, unsettled):
+    """A pending update or runtime retirement can bring an old runtime back; an unreadable runtime names nothing."""
+    _root, folders = pythons
+    home = tmp_path / 'home'
+    marker = home / unsettled
+    marker.parent.mkdir(parents=True)
+    if unsettled.startswith('work'):
+        marker.mkdir()
+    else:
+        marker.write_text('version = 3.14.8\n', encoding='utf-8')
+
+    assert release_install.retire_unused_pythons(home, ()) == []
+    assert all(folder.is_dir() for folder in folders.values())
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='runs a copied Windows interpreter from a managed folder')
+def test_a_python_a_program_still_runs_from_stays(tmp_path, pythons):
+    """A relay started before its host was reconfigured keeps running on the Python it started from."""
+    import os
+    import shutil
+    import subprocess
+
+    _root, folders = pythons
+    folder = folders['3.14.8']
+    base = Path(sys.base_prefix)
+    version = f'{sys.version_info.major}{sys.version_info.minor}'
+    for name in ('python.exe', f'python{version}.dll', 'python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'):
+        if (base / name).is_file():
+            shutil.copy2(base / name, folder / name)
+    with subprocess.Popen(
+        [str(folder / 'python.exe'), '-c', 'print("running", flush=True); import time; time.sleep(60)'],
+        env={**os.environ, 'PYTHONHOME': str(base)}, stdout=subprocess.PIPE, text=True,
+    ) as holder:
+        try:
+            assert holder.stdout.readline().strip() == 'running'
+            said = release_install.retire_unused_pythons(tmp_path / 'home', ())
+        finally:
+            holder.kill()
+
+    assert folder.is_dir() and not any(folder.name in line for line in said)
+    assert not folders['3.14.9'].exists(), 'Pythons nothing runs from are still removed'
+
+
+@pytest.mark.parametrize(('argv', 'installed', 'entered', 'retires'), [
+    (['update'], 'daecore-old', 0, True),
+    (['update'], 'daecore-old', 1, False),
+    (['uninstall', '--purge'], None, 0, False),
+], ids=['update-worked', 'update-failed', 'uninstall-finished'])
+def test_only_an_install_that_worked_retires_unused_pythons(handed, monkeypatch, argv, installed, entered, retires):
+    checked = []
+    monkeypatch.setattr(release_install, 'managed_python_root', lambda: Path(handed.request['staging']))
+    monkeypatch.setattr(release_install, 'acquire_held_lock', lambda _path: SimpleNamespace(release=lambda: None))
+    monkeypatch.setattr(release_install, 'installed_runtime',
+                        lambda _home: (handed.home / installed, '0.0.1') if installed else (None, None))
+    monkeypatch.setattr(release_install, 'enter_runtime', lambda _target, _argv: entered)
+    monkeypatch.setattr(release_install, 'retire_unused_pythons', lambda home, running_on: checked.append(home) or [])
+
+    assert release_install.run({**handed.request, 'mode': 'update', 'argv': argv}) == entered
+
+    assert checked == ([handed.home] if retires else [])

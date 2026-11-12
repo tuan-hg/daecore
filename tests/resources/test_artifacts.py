@@ -153,6 +153,23 @@ def test_artifact_and_total_sizes_share_one_hardlink_census(tmp_path, monkeypatc
     assert _snapshot(recovery) == before
 
 
+def test_the_census_counts_the_managed_python_and_other_per_user_files(tmp_path, monkeypatch):
+    from _daecore_entry import managed_python_root
+
+    home, config = _environment(tmp_path, monkeypatch)
+    if os.name != 'nt':
+        monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'data'))
+        monkeypatch.setenv('HOME', str(tmp_path / 'user'))
+    exact = managed_python_root() / 'cpython-3.14.10-test'
+    exact.mkdir(parents=True)
+    (exact / 'python').write_bytes(b'p' * 300)
+    (managed_python_root().parent / 'left-behind').write_bytes(b'o' * 20)
+    _publish(config, monkeypatch)
+    disk = read_resources(home)['disk']
+    assert disk['state'] == 'available'
+    assert disk['categories']['Runtimes'] == 300 and disk['categories']['Other Daecore files'] == 20
+
+
 def test_cache_validation_rejects_old_and_incoherent_evidence_without_refresh(tmp_path, monkeypatch):
     home, config = _environment(tmp_path, monkeypatch)
     recovery = home / 'backups' / 'copy'

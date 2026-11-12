@@ -1066,7 +1066,6 @@ def remove_managed_python(ran_on: Path | None) -> str | None:
     keep only the files that program held, which uv neither starts nor installs over. Moved,
     the place is empty for the next install. Returns what stayed, for the purge to report.
     """
-    import shutil
     import time
 
     root = managed_python_root()
@@ -1082,15 +1081,23 @@ def remove_managed_python(ran_on: Path | None) -> str | None:
     except OSError as exc:
         # Whatever blocks the move would keep files through a delete as well, so the Python stays whole.
         return f'{root} remains: {exception_reason(exc)}'
+    left = sweep_moved_pythons(root)
+    return f'files a program still uses remain in {", ".join(left)}' if left else None
+
+
+def sweep_moved_pythons(root: Path) -> list[str]:
+    """Delete the managed Pythons a removal moved aside, and return those a program still holds."""
+    import shutil
+
     if not file_probe.path_is_dir(root.parent):
-        return None
+        return []
     left = []
     for aside in root.parent.iterdir():
         if aside.name.startswith(f'{root.name}-removing-'):
             shutil.rmtree(aside, ignore_errors=True)
             if file_probe.path_exists(aside, follow_symlinks=False):
                 left.append(str(aside))
-    return f'files a program still uses remain in {", ".join(left)}' if left else None
+    return left
 
 
 def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:

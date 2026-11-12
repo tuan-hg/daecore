@@ -30,6 +30,23 @@ def test_disk_counts_hardlinks_and_overlapping_roots_once(tmp_path):
     assert result['files'] == 2
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='a Windows junction is a reparse point; POSIX links are counted as links')
+def test_a_link_within_its_root_leaves_the_census_complete(tmp_path):
+    import _winapi
+
+    pythons = tmp_path / 'python'
+    exact = pythons / 'cpython-3.14.10-windows-x86_64-none'
+    exact.mkdir(parents=True)
+    (exact / 'python.exe').write_bytes(b'x' * 10)
+    _winapi.CreateJunction(str(exact), str(pythons / 'cpython-3.14-windows-x86_64-none'))
+    result, _ = resources.measure_resources((('Runtimes', pythons),))
+    assert result['state'] == 'available' and result['categories'] == {'Runtimes': 10}
+    (tmp_path / 'elsewhere').mkdir()
+    _winapi.CreateJunction(str(tmp_path / 'elsewhere'), str(pythons / 'cpython-3.13-windows-x86_64-none'))
+    result, _ = resources.measure_resources((('Runtimes', pythons),))
+    assert result['issues'] == ['linked entries excluded']
+
+
 def test_a_link_count_change_during_the_walk_is_counted_once_and_reported(tmp_path, monkeypatch):
     from pathlib import Path
 

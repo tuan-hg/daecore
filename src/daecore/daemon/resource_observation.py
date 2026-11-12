@@ -47,6 +47,7 @@ def refresh_resources(config, *, checkpoint_observer) -> bool:
     Returns whether a time limit cut the published census short, so a retry
     soon may complete it; an entry or size limit would only repeat.
     """
+    from _daecore_entry import managed_python_root
     from daecore.daemon.runtime import inspect_seed_launcher
     from daecore.inference.profile import probe_hardware
     from daecore.inference.system import system_details
@@ -57,9 +58,11 @@ def refresh_resources(config, *, checkpoint_observer) -> bool:
     require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
     # Collapse dot segments for containment without resolving linked entries.
     owner_home = Path(os.path.abspath(home()))
+    pythons = Path(os.path.abspath(managed_python_root()))
     # Decisive roots first and environment trees last: a budget that runs out
-    # then leaves only runtime files partly measured, and says so.
-    roots = [('Installation', owner_home), ('Models', models_home())]
+    # then leaves only runtime files partly measured, and says so. The managed
+    # Pythons live in a per-user Daecore folder outside the home.
+    roots = [('Installation', owner_home), ('Models', models_home()), ('Other Daecore files', pythons.parent)]
     index = Path(os.path.abspath(config.index_path))
     seed = inspect_seed_launcher().seed_venv
     if seed is not None:
@@ -75,7 +78,7 @@ def refresh_resources(config, *, checkpoint_observer) -> bool:
     databases_budget = database_budget()
     artifacts = observe_databases(config, owner_home, collection.observation, budget=databases_budget)
     disk, measured = measure_resources(
-        (*roots, *collection.measurement_roots, ('Runtimes', owner_home / 'runtime')),
+        (*roots, *collection.measurement_roots, ('Runtimes', pythons), ('Runtimes', owner_home / 'runtime')),
         index_family=index_file_family(index) if not index.is_relative_to(owner_home) else None,
         artifacts=tuple(ArtifactObservation.from_dict(row) for row in artifacts['items']),
     )
