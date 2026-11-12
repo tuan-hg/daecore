@@ -57,7 +57,9 @@ def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = N
     if code is not None:
         outcome = failure_outcome(code)
     else:
-        outcome = 'degraded' if page.get('degradations') else 'served' if items else 'empty'
+        # A page whose checking budget ran out can hold no match yet keep a
+        # cursor; the listing is empty only once no cursor remains.
+        outcome = 'degraded' if page.get('degradations') else 'served' if items or page.get('cursor') else 'empty'
     packet: BrowsePacket = {
         **envelope('browse', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
                    duration_ms=duration_ms),

@@ -85,13 +85,15 @@ def test_automatic_whole_bodies_preserve_membership_and_disclose_remaining_text(
     assert _reply_bytes(packet, ReplyView()) <= BROWSE_BUDGET_BYTES
 
 
-def test_a_page_without_matches_keeps_its_cursor():
+def test_a_page_without_matches_keeps_its_cursor_and_never_reads_as_empty():
     project, _ids = _page(['unread'])
 
     packet = fitted_browse_packet(lambda count: {**project(count), 'cursor': 'after-scan'}, 0,
                                   duration_ms=0, view=_FULL_TEXT)
 
-    assert packet['ok'] and packet['outcome'] == 'empty' and packet['cursor'] == 'after-scan'
+    # An agent that stops at "empty" would miss the matches the cursor still reaches.
+    assert packet['ok'] and packet['outcome'] == 'served' and packet['count'] == 0
+    assert packet['cursor'] == 'after-scan'
 
 
 def test_metadata_that_cannot_fit_beside_one_match_is_refused_not_dropped():
