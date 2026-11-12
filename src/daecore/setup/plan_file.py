@@ -32,11 +32,6 @@ class ParsedPlan:
     enabled_hosts: dict[str, bool] = field(default_factory=dict)
 
 
-SAMPLE_PLAN_YAML = '# daecore setup plan v1\nversion: 1\n\nhosts:\n' + ''.join(
-    f'  {key}:\n    enabled: true\n' for key in HOST_KEYS
-)
-
-
 def load_plan_file(path: Path) -> ParsedPlan:
     """Read + validate a plan YAML from `path` (or stdin when `path == Path('-')`).
 

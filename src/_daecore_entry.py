@@ -1167,7 +1167,7 @@ def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
 
 _HELP = frozenset({'-h', '--help'})
 _UPDATE_IN_RUNTIME = frozenset({'--models', '--classifier'})
-_SETUP_IN_RUNTIME = frozenset({'--check', '--guide', '--emit-plan', '--refresh-templates', '--accelerator'})
+_SETUP_IN_RUNTIME = frozenset({'--check', '--guide', '--refresh-templates', '--accelerator'})
 _NOT_SET_UP = 'Daecore is not set up yet. Run `daecore setup`.'
 _UNINSTALL_JOURNAL = 'uninstall-transaction.json'
 #: In a handover's staging folder: the runtime a release built to finish an uninstall, for the launcher to remove.

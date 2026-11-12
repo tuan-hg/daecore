@@ -148,7 +148,7 @@ class _PlanResolution:
                 'Setup selection required',
                 detail=(
                     'non-interactive runs must pass --host, --plan, --check, '
-                    '--refresh-templates, or --emit-plan'
+                    'or --refresh-templates'
                 ),
                 stream=sys.stderr,
             )

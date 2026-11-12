@@ -45,7 +45,7 @@ def test_accelerator_hints_name_every_accepted_mode():
 
 @pytest.mark.parametrize('options', [
     ['--host', 'codex'], ['--plan', 'plan.yaml'], ['--yes'], ['--check'],
-    ['--force'], ['--refresh-templates'], ['--emit-plan'],
+    ['--force'], ['--refresh-templates'],
 ])
 def test_accelerator_mode_refuses_mixed_host_actions(options):
     with pytest.raises(SystemExit) as error:

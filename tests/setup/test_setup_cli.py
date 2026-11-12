@@ -41,7 +41,6 @@ def _options(**overrides) -> cli.CliOptions:
         force=False,
         refresh_templates=False,
         check=False,
-        emit_plan=False,
         interactive=False,
         allow_editable_runtime=True,
     )
@@ -93,7 +92,6 @@ def test_parser_accepts_the_full_supported_flag_surface(tmp_path):
     assert args.plan == tmp_path / 'plan.yaml'
     assert (args.yes, args.force, args.refresh_templates) == (True, True, True)
     assert (args.check, args.allow_editable_runtime) == (False, True)
-    assert args.emit_plan is False
 
 
 @pytest.mark.parametrize('argv', [
@@ -106,11 +104,11 @@ def test_parser_accepts_the_full_supported_flag_surface(tmp_path):
     ['--host', 'all'],
     ['--host', 'agents_md'],
     ['--host', 'claude_md'],
+    ['--emit-plan'],
 ])
 def test_retired_flag_spellings_are_unparseable(argv):
-    """Every one of these named a project-scoped or migration surface the
-    user-scope rewrite removed; silently accepting one would let an old
-    script believe it still installed something."""
+    """Every one of these named a removed surface; silently accepting one
+    would let an old script believe it still did something."""
     with pytest.raises(SystemExit) as exc:
         cli.build_parser().parse_args(argv)
 
@@ -154,15 +152,6 @@ def test_setup_refusal_uses_the_designed_error_frame(monkeypatch, capsys):
 
 # === Host selection ===
 
-
-def test_emit_plan_writes_yaml(capsys):
-    # A sample plan writes nothing, so it takes no editable-runtime opt-in.
-    rc = cli.run(cli.parse_args(['--emit-plan']))
-
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert 'daecore setup plan v1' in out
-    assert 'hosts:' in out
 
 
 def test_non_interactive_run_without_a_selector_refuses(wired, monkeypatch, capsys):
@@ -699,12 +688,18 @@ def test_valid_plan_maps_every_named_host(tmp_path):
     assert parsed.enabled_hosts == {'claude': True, 'cursor': False}
 
 
-def test_emitted_sample_plan_round_trips(tmp_path):
-    from daecore.setup.plan_file import SAMPLE_PLAN_YAML
+@pytest.mark.parametrize('document', [
+    'docs/reference/approvals.md', 'src/daecore/setup/templates/skill/references/connect-any-host.md',
+])
+def test_the_plans_people_are_shown_are_valid(tmp_path, document):
+    """These are the only copies of the plan format a person or an agent sees."""
+    import re
 
-    parsed = _load(tmp_path, SAMPLE_PLAN_YAML)
-
-    assert set(parsed.enabled_hosts) == set(HOST_KEYS)
+    text = (Path(__file__).resolve().parents[2] / document).read_text(encoding='utf-8')
+    plans = re.findall(r'```yaml\n(.*?)```', text, re.DOTALL)
+    assert plans, document
+    for plan in plans:
+        assert set(_load(tmp_path, plan).enabled_hosts) <= set(HOST_KEYS)
 
 
 def test_plan_file_selection_drives_the_apply(wired, tmp_path):

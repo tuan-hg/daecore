@@ -1,7 +1,7 @@
 """Daecore setup — connect or repair Daecore in supported AI agent hosts.
 
 This package implements `daecore setup` (and its CLI siblings:
-`--check`, `--refresh-templates`, `--emit-plan`).
+`--check`, `--refresh-templates`).
 
 Setup architecture is summarised here so the package has a self-contained
 map:

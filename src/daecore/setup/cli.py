@@ -31,7 +31,6 @@ from ._planning import (
 from .hosts import HOST_KEYS
 from .interaction import approve_setup_plan as approve_setup_plan
 from .interaction import report_check
-from .plan_file import SAMPLE_PLAN_YAML
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -73,7 +72,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--force-virtualized-fs', action='store_true',
                    help='Accept the cloud-folder advisory; unsafe filesystems stay blocked')
     focused = p.add_mutually_exclusive_group()
-    focused.add_argument('--emit-plan', action='store_true', help='Print a sample plan YAML')
     p.add_argument('--force', action='store_true', help='Replace Daecore-owned content shown in the plan, including customized sections')
     focused.add_argument(
         '--refresh-templates',
@@ -102,15 +100,13 @@ def parse_args(argv: list[str] | None = None):
     """Validate the selected setup mode before operation admission."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.emit_plan and any((args.host, args.plan, args.force, args.yes, args.allow_editable_runtime)):
-        parser.error('--emit-plan cannot be combined with configuration options')
     if args.check and (args.force or args.yes):
         parser.error('--check does not apply changes; omit --force and --yes')
-    args.bootstrap = not any((args.accelerator, args.guide, args.check, args.refresh_templates, args.emit_plan))
+    args.bootstrap = not any((args.accelerator, args.guide, args.check, args.refresh_templates))
     if not args.bootstrap and any((args.skip, args.confirm_detected, args.force_virtualized_fs)):
         parser.error('--skip, --confirm-detected and --force-virtualized-fs apply only to full setup')
-    if (args.accelerator or args.guide) and any((args.emit_plan, args.force, args.refresh_templates, args.check,
-                                 args.allow_editable_runtime, args.yes)):
+    if (args.accelerator or args.guide) and any((args.force, args.refresh_templates, args.check,
+                                                 args.allow_editable_runtime, args.yes)):
         parser.error('--accelerator and --guide cannot be combined with host setup options')
     return args
 
@@ -146,10 +142,6 @@ def run(args) -> int:
         pin_gpu_reserve_mb(resolve_setting(load_authority('ordinary').raw, 'resources.gpu_reserve_mb'))
         return configure_accelerator(args.accelerator)
 
-    if args.emit_plan:
-        term.emit_line(SAMPLE_PLAN_YAML)
-        return 0
-
     is_tty = sys.stdin.isatty()
     interactive = is_tty and not args.yes and not args.plan and not args.host
     prompt_on_tty = is_tty and not args.yes
@@ -160,7 +152,6 @@ def run(args) -> int:
         force=bool(args.force),
         refresh_templates=bool(args.refresh_templates),
         check=bool(args.check),
-        emit_plan=False,
         interactive=interactive,
         prompt_on_tty=prompt_on_tty,
         allow_editable_runtime=bool(args.allow_editable_runtime),

@@ -40,23 +40,30 @@ disconnected it or left it unticked in setup.
 
 ### Plan files
 
-Generate a current plan rather than copying a version number from documentation:
+A plan file selects the hosts for an unattended setup. Save one as UTF-8, naming
+each host to connect:
 
-```bash
-daecore setup --emit-plan > setup.yaml
+```yaml
+version: 1
+hosts:
+  codex:
+    enabled: true
+  claude:
+    enabled: true
 ```
 
-Save and edit it as UTF-8, select the intended hosts, then apply it:
+Then apply it:
 
 ```bash
 daecore setup --plan setup.yaml --yes
 ```
 
 The supported top-level keys are `version` and `hosts`; each named host accepts
-only `enabled`. Use YAML booleans for `enabled`. The emitted sample names the
-supported hosts. Host names and unknown keys are checked, and unsupported plan
-versions are refused. Omitted hosts are not selected. `--plan -` reads the plan
-from standard input. `--plan` and `--host` are alternative selectors.
+only `enabled`. Use YAML booleans for `enabled`. Host names are the ones `--host`
+accepts, which `daecore setup --help` lists. Host names and unknown keys are
+checked, and unsupported plan versions are refused. Omitted hosts are not
+selected. `--plan -` reads the plan from standard input. `--plan` and `--host`
+are alternative selectors.
 
 A plan file selects hosts; it does not authorize agent memory imports or change
 customized-file replacement rules. `--yes` approves the resolved changes from
@@ -64,7 +71,7 @@ that selection, not later edits to the plan or host files.
 
 ### Inspection and completion
 
-`--check`, `--guide` and `--emit-plan` apply no installation changes.
+`--check` and `--guide` apply no installation changes.
 `--check` reports current managed files with exit `0`, or drift with exit `1`.
 It and `--refresh-templates` can derive their targets from files Daecore already
 manages without a host selector. `--guide` prints setup guidance for any MCP host.

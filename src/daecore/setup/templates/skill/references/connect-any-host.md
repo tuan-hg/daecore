@@ -18,8 +18,13 @@ install the host application. `--host detected` selects every detected
 built-in host; use it only when that entire scope is intended.
 
 For a custom client only, first prepare Daecore's shared relay and guidance
-if absent: save `daecore setup --emit-plan` output as a UTF-8 plan file, set
-every host's `enabled` value to `false`, then run `daecore setup --plan FILE`.
+if absent: save this plan as a UTF-8 file, then run `daecore setup --plan FILE`.
+
+```yaml
+version: 1
+hosts: {}
+```
+
 Add `--yes` for an already-approved unattended run. This selects no built-in
 host connections; native-memory consent remains separate. Obtain the current
 connection entry and Constitution with `daecore setup --guide` after setup

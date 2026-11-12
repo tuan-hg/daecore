@@ -23,7 +23,6 @@ class CliOptions:
     force: bool
     refresh_templates: bool
     check: bool
-    emit_plan: bool
     interactive: bool
     prompt_on_tty: bool = False
     allow_editable_runtime: bool = False

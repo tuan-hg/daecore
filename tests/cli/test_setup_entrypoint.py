@@ -58,7 +58,6 @@ def test_setup_dispatch_uses_the_selected_workflow_and_authority(monkeypatch, ar
     ['install'], ['setup', '--check', '--skip', 'doctor'],
     ['setup', '--guide', '--confirm-detected'], ['setup', '--accelerator', 'cpu', '--host', 'codex'],
     ['setup', '--check', '--refresh-templates'], ['setup', '--check', '--force'],
-    ['setup', '--emit-plan', '--yes'],
 ])
 def test_retired_route_and_mixed_modes_refuse_before_admission(monkeypatch, argv):
     monkeypatch.setattr('daecore.operations.runtime.operation_scope', lambda *a, **kw: pytest.fail('invalid usage reached admission'))
@@ -68,7 +67,7 @@ def test_retired_route_and_mixed_modes_refuse_before_admission(monkeypatch, argv
     assert result.value.code == 2
 
 
-@pytest.mark.parametrize('mode', ['--guide', '--emit-plan', '--check'])
+@pytest.mark.parametrize('mode', ['--guide', '--check'])
 def test_setup_inspection_does_not_claim_a_release_notice(monkeypatch, mode, capsys):
     monkeypatch.setattr('daecore.setup.cli.resolve_setup_plan', lambda *a, **kw: 0)
     monkeypatch.setattr('daecore.cli.dispatch._maybe_release_notice', lambda *a: pytest.fail('read-only setup claimed a notice'))

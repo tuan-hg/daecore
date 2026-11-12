@@ -53,10 +53,8 @@ def test_guide_is_read_only_and_matches_both_installed_copies(no_detected_hosts,
 
 
 def test_custom_client_plan_installs_shared_files_without_changing_detected_hosts(
-    no_detected_hosts, monkeypatch, tmp_path, capsys,
+    no_detected_hosts, monkeypatch, tmp_path,
 ):
-    import yaml
-
     from daecore.paths import relay_script_path
 
     monkeypatch.setattr('daecore.setup.detection.detect_all', lambda: {
@@ -72,12 +70,11 @@ def test_custom_client_plan_installs_shared_files_without_changing_detected_host
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(original)
 
-    assert cli.run(cli.parse_args(['--emit-plan'])) == 0
-    plan = yaml.safe_load(capsys.readouterr().out)
-    for host in plan['hosts'].values():
-        host['enabled'] = False
+    # The plan the skill tells an agent to save, word for word.
+    reference = Path(__file__).resolve().parents[2] / 'src/daecore/setup/templates/skill/references/connect-any-host.md'
+    plan = reference.read_text(encoding='utf-8').split('```yaml\n', 1)[1].split('```', 1)[0]
     plan_path = tmp_path / 'custom-client.yaml'
-    plan_path.write_text(yaml.safe_dump(plan), encoding='utf-8')
+    plan_path.write_text(plan, encoding='utf-8')
 
     assert run_host_setup(['--plan', str(plan_path), '--yes']) == 0
     assert all(path.is_file() for path in skill_files())

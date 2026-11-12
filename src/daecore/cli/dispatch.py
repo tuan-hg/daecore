@@ -271,7 +271,7 @@ def _dispatch() -> int:
         )
         if refusal is not None:
             return refusal
-        read_only = delegated_args.check or delegated_args.guide or delegated_args.emit_plan
+        read_only = delegated_args.check or delegated_args.guide
         if not read_only:
             # Admission refuses every command while other accounts can change
             # the control folder, so setup offers that repair before it.

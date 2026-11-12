@@ -86,7 +86,6 @@ Prepare and verify Daecore for this user account, then connect your AI agents. U
 | `--skip STAGE` | Skip a setup stage and leave readiness incomplete; repeatable. Choices: `models`, `setup`, `refresh`, `doctor`. |
 | `--confirm-detected` | Import every newly detected agent-memory source |
 | `--force-virtualized-fs` | Accept the cloud-folder advisory; unsafe filesystems stay blocked |
-| `--emit-plan` | Print a sample plan YAML |
 | `--force` | Replace Daecore-owned content shown in the plan, including customized sections |
 | `--refresh-templates` | Refresh stale Daecore-managed host templates and config blocks |
 | `--check` | Exit 0 if current, 1 if stale |

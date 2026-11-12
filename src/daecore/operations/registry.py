@@ -1279,7 +1279,7 @@ def operation_type_for_cli(args: Any) -> str:
             return f'{base}.guide'
         if getattr(args, 'accelerator', None):
             return f'{base}.accelerator'
-        if any(getattr(args, mode, False) for mode in ('check', 'refresh_templates', 'emit_plan')):
+        if any(getattr(args, mode, False) for mode in ('check', 'refresh_templates')):
             return base
         return _cli_variant_type('setup', 'bootstrap')
     if _DYNAMIC_SUFFIXES.get(path) == ("", "preview"):
