@@ -132,7 +132,9 @@ def test_agent_sessions_attach_while_doctor_pauses_installation_writes(tmp_path,
                 pytest.fail('a daemon replacement entered the diagnostic window')
     refusal = refused.value.refusal
     assert refusal.code == 'operation.admission_busy'
-    assert refusal.blocked_by == 'daecore doctor' and refusal.retry_after_class == 'after-active-operation'
+    # Nothing records which task holds the pause, so the refusal names none.
+    assert refusal.blocked_by == 'another active Daecore task'
+    assert refusal.retry_after_class == 'after-active-operation'
 
 
 def test_late_transport_telemetry_obeys_doctor_and_offline_exclusion(tmp_path, monkeypatch):

@@ -212,8 +212,9 @@ def _acquire_registered_lease(
         on_poll=check_barrier,
     )
     if lease is None:
-        # Without published maintenance, the only holder of the write pause is
-        # Doctor, the one restricted-read operation.
+        # Without published maintenance, the holder of the write pause is
+        # usually Doctor, the one restricted-read operation; nothing records
+        # which task holds it, so the refusal does not claim one.
         maintenance = not exclusive and _current_barrier_refusal(
             operation_type, initiator=initiator, trace=False,
         ) is not None
@@ -224,13 +225,9 @@ def _acquire_registered_lease(
             reason=(
                 "another Daecore task remained active until the wait ended" if exclusive
                 else "installation maintenance is still active" if maintenance
-                else "Doctor is checking this installation and pauses changes until it finishes"
+                else "another Daecore task, usually a Doctor check, pauses changes until it finishes"
             ),
-            blocked_by=(
-                "another active Daecore task" if exclusive
-                else "installation maintenance" if maintenance
-                else "daecore doctor"
-            ),
+            blocked_by="installation maintenance" if maintenance else "another active Daecore task",
             posture=Posture.OFFLINE if maintenance else Posture.RESTRICTED_READ,
             retryable=True,
             retry_after_class="after-maintenance" if maintenance else "after-active-operation",
