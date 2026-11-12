@@ -188,9 +188,9 @@ def browse(
       joins: from, to, direction, owner, status or resolution, and the text
       written.
     - named_file is a path or filename in the selected workspaces; a bare
-      name in a memory applies only to its own workspace. source_path is a
-      file's exact path; format and heading (an exact title) hold for whole
-      documents only.
+      name in a memory applies only to its own workspace and is never a
+      clear match. source_path is a file's exact path; format and heading
+      (an exact title) hold for whole documents only.
     - order is by recorded_at, undated passages last either way; or by a
       number, largest first unless desc is false, among the kinds of record
       that carry it. Each item then shows that number.
@@ -299,8 +299,8 @@ def fetch_stats(
     - measure gives the sum, average, least or greatest of one number over
       the kinds that carry it, overall and per bucket, largest value first.
     - Contributor dimensions refer to one retained event or note. named_file
-      buckets count memory only and keep clear and possible matches apart.
-      document splits passages by their file, format whole documents.
+      buckets count memory only, rank by clear matches and keep possible ones
+      apart. document splits passages by their file, format whole documents.
     - Unknown attribution is a null bucket, and inapplicable means that kind
       of record cannot carry the fact. Model names ignore case and
       separators; the most frequent spelling is shown.

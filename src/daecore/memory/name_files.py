@@ -124,7 +124,10 @@ class NameFileRead:
                         if not paths and (not target.reference.kinds & {'identifier', 'flag'}
                                           or observation.scan_id != self.markers[workspace].scan_id):
                             unchecked.add(record.id)
-                        match = 'clear' if len(paths) == 1 and observation.witness_path is not None else 'possible'
+                        # A bare file name stays possible even when its own workspace holds one such
+                        # file: the memory may mean a same-named file somewhere else.
+                        clear = 'path' in target.reference.kinds and len(paths) == 1 and observation.witness_path is not None
+                        match = 'clear' if clear else 'possible'
                         for path in paths:
                             file = (workspace, path)
                             if matched.get(file) != 'clear':

@@ -221,8 +221,11 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
             bucket['value'] = bucket.pop('tally').value(operation)
         if unit == 'links':
             bucket['links'] = bucket.pop('records')
+    # Files named clearly lead: a possible match may mean another file, and one
+    # bare name counts toward every file of that name.
     rendered.sort(key=lambda bucket: (
-        -(bucket['value'] or 0) if operation is not None else -bucket[unit],
+        -(bucket['value'] or 0) if operation is not None else -bucket.get('matches', {}).get('clear', 0),
+        0 if operation is not None else -bucket[unit],
         json.dumps(bucket['key'], sort_keys=True, default=str)))
     return {'dimensions': list(dimensions), 'buckets': rendered, 'overlapping': overlapping}
 

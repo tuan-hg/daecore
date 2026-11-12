@@ -63,10 +63,13 @@ a number shows that number on each item.
 
 `named_file` searches the files named in memory, using the last completed
 scan. Results distinguish `clear` matches from `possible` matches, so an agent
-can investigate an ambiguous name without treating it as certain. Add
-`named_file_match: clear` or `possible` to list either part of a file count.
-Grouped file counts include both numbers; a memory naming the same file
-several times counts once, with a clear match taking precedence.
+can investigate an uncertain name without treating it as certain. A match is
+clear only when a path in the memory names exactly one file; a bare file name
+is possible even when its workspace holds one such file, because the memory
+may mean a file of that name elsewhere. Add `named_file_match: clear` or
+`possible` to list either part of a file count. Grouped file counts include
+both numbers and run from the most clear matches down; a memory naming the same
+file several times counts once, with a clear match taking precedence.
 
 `files_checked_at` gives the oldest file check used. A `files_unchecked`
 notice counts memories that need a completed check, including fresh saves.

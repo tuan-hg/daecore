@@ -52,6 +52,21 @@ def test_clear_and_possible_records_are_both_listable_and_can_be_separated(store
         assert view.metadata()['files_unchecked'] == 0
 
 
+def test_a_bare_name_is_only_possible_even_when_its_workspace_holds_one_such_file(store):
+    """The memory may mean a same-named file elsewhere, so one witness does not make it clear."""
+    record = store.remember('Read `config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    capture = store.capture_name_targets()
+    at = NOW.timestamp() + 10
+    witnessed = NameObservation('workspace', 'scan', 'boot', at, at + 1, 'a' * 64, True,
+                                witness_path='server/config.py', file_paths=('/workspace/server/config.py',))
+    store.commit_name_observations(capture, {target: (witnessed,) for target in capture.targets},
+                                   completed=(FinishedNameScan('workspace', 'scan', at + 1),))
+    with store.database.query_snapshot() as reader:
+        view = _view(reader)
+        assert view.files(record.id) == {'/workspace/server/config.py': 'possible'}
+        assert not view.select('server/config.py', 'clear').matching_ids()
+
+
 def test_a_bare_query_lists_its_candidate_paths_instead_of_choosing_one(store):
     store.remember('Read `config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW)
     _scan(store)

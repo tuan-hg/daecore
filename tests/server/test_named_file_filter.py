@@ -80,7 +80,11 @@ def test_each_spelling_finds_the_same_file_without_other_workspaces_bare_names(s
         shown(named_files[name]) for name in ('qualified', 'alias', 'bare')
     }
     assert packet.get('files_checked_at') is not None
-    assert {item['named_file_match'] for item in packet['items']} == {'clear'}
+    # Only a path makes a match clear; the bare name may mean a file elsewhere.
+    assert {item['id']: item['named_file_match'] for item in packet['items']} == {
+        shown(named_files['qualified']): 'clear', shown(named_files['alias']): 'clear',
+        shown(named_files['bare']): 'possible',
+    }
     assert all(item['named_file'].endswith('/src/worker.py') for item in packet['items'])
 
 
@@ -109,6 +113,21 @@ def test_an_alias_cannot_silently_select_a_colliding_physical_suffix(served, nam
         result = tool(query={'where': {'named_file': 'alias/worker.py'}}, workspaces=['test'])
         packet = rendered(result)
         assert result.is_error and packet['error']['code'] == 'ambiguous_name', packet
+
+
+def test_the_most_named_files_rank_clear_matches_before_possible_ones(served, named_files):
+    for index in range(3):
+        served.store.remember(f'Note {index}: see guide.md.', author=MemoryAuthor(workspace_id=WS))
+    _finish_scans(served)
+    result = served.stats(query={'group': ['named_file']}, workspaces=['test'])
+    packet = rendered(result)
+    assert not result.is_error, packet
+    buckets = {bucket['key']['named_file'].rsplit('/', 1)[-1]: bucket for bucket in packet['groups']['buckets']}
+    # The guide has more memories, all bare and possible; the worker's clear matches rank it first.
+    assert buckets['guide.md']['records'] == 4 and buckets['guide.md']['matches'] == {'clear': 0, 'possible': 4}
+    assert buckets['worker.py']['records'] == 3 and buckets['worker.py']['matches'] == {'clear': 2, 'possible': 1}
+    order = [bucket['key']['named_file'].rsplit('/', 1)[-1] for bucket in packet['groups']['buckets']]
+    assert order.index('worker.py') < order.index('guide.md')
 
 
 def test_grouped_clear_and_possible_counts_have_exact_browse_memberships(served, named_files):
