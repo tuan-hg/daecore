@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import _daecore_entry as entry
+from tests._helpers.processes import hidden_console
 
 SRC = Path(entry.__file__).resolve().parent
 
@@ -81,12 +82,7 @@ with open(work / 'out.txt', 'w') as out, open(work / 'err.txt', 'w') as err:
 
 
 def _own_terminal() -> dict:
-    if sys.platform != 'win32':
-        return {'start_new_session': True}
-    hidden = subprocess.STARTUPINFO()
-    hidden.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    hidden.wShowWindow = subprocess.SW_HIDE
-    return {'creationflags': subprocess.CREATE_NEW_CONSOLE, 'startupinfo': hidden}
+    return hidden_console() if sys.platform == 'win32' else {'start_new_session': True}
 
 
 @pytest.mark.parametrize('waiter', ['launcher', 'handover'])

@@ -48,6 +48,19 @@ def publish_service(**changes) -> None:
     write_pidfile(home() / 'daemon.pid', record)
 
 
+def hidden_console() -> dict:
+    """Start a Windows child in a console of its own that never reaches the screen.
+
+    Windows hands every new console to the default terminal, which opens a window on
+    the user's desktop even when the child names another desktop. A console started
+    hidden is not handed over, so it stays invisible while still being a real console.
+    """
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    return {'creationflags': subprocess.CREATE_NEW_CONSOLE, 'startupinfo': startup}
+
+
 @functools.cache
 def _breakaway_permitted() -> bool:
     if os.name != 'nt':

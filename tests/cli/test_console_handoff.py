@@ -8,7 +8,6 @@ import os
 import shutil
 import subprocess
 import sys
-import uuid
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -21,6 +20,7 @@ import _daecore_entry as entry
 from daecore import term
 from daecore.cli.commands import update as update_commands
 from daecore.relay_support import runtime_selection
+from tests._helpers.processes import hidden_console
 from tests._helpers.runtime_targets import make_runtime_target
 
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows console inheritance')
@@ -148,8 +148,6 @@ def test_consoleless_parent_preserves_a_real_stdio_round_trip(target, tmp_path, 
 
 def test_source_wheel_backend_and_its_child_inherit_no_window(tmp_path):
     """Exercise quiet source builds without putting a regression on the user's desktop."""
-    from ctypes import wintypes
-
     source = tmp_path / 'source'
     source.mkdir()
     (source / 'pyproject.toml').write_text(
@@ -193,32 +191,15 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
         'python=sys.executable, say=print)\n'
         'assert len(result.wheels) == 1 and result.version == "0.0.0"\n'
     )
-    user = ctypes.WinDLL('user32', use_last_error=True)
-    user.CreateDesktopW.argtypes = [
-        wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
-        wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+    env = dict(os.environ, PYTHONPATH=str(SRC), UV_OFFLINE='1')
+    result = subprocess.run(
+        [sys.executable, '-u', '-c', driver], cwd=tmp_path, env=env,
+        capture_output=True, text=True, encoding='utf-8', timeout=60, **hidden_console(),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # The parent has a console window of its own, kept hidden: without quiet-update
+    # suppression, the build would inherit it and this test fails.
+    assert json.loads(result.stdout.splitlines()[0]) == {'console': True, 'visible': False}
+    assert json.loads(observations.read_text()) == [
+        {'console': False, 'visible': False}, {'console': False, 'visible': False},
     ]
-    user.CreateDesktopW.restype = wintypes.HANDLE
-    user.CloseDesktop.argtypes = [wintypes.HANDLE]
-    name = 'DaecoreBuildTest-' + uuid.uuid4().hex
-    desktop = user.CreateDesktopW(name, None, None, 0, 0xF01FF, None)
-    if not desktop:
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        startup = subprocess.STARTUPINFO()
-        startup.lpDesktop = name  # Never switched onto the user's screen.
-        env = dict(os.environ, PYTHONPATH=str(SRC), UV_OFFLINE='1')
-        result = subprocess.run(
-            [sys.executable, '-u', '-c', driver], cwd=tmp_path, env=env,
-            startupinfo=startup, creationflags=subprocess.CREATE_NEW_CONSOLE,
-            capture_output=True, text=True, encoding='utf-8', timeout=60,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-        # The parent has a visible console on the isolated desktop: without
-        # quiet-update suppression, the build would inherit it and this test fails.
-        assert json.loads(result.stdout.splitlines()[0]) == {'console': True, 'visible': True}
-        assert json.loads(observations.read_text()) == [
-            {'console': False, 'visible': False}, {'console': False, 'visible': False},
-        ]
-    finally:
-        assert user.CloseDesktop(desktop), ctypes.get_last_error()
