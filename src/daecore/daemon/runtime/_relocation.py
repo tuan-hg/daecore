@@ -7,7 +7,7 @@ from pathlib import Path
 
 from daecore import file_probe, runtime_use
 from daecore.file_read import read_bounded_regular
-from daecore.package_install import runtime_executable
+from daecore.package_install import PACKAGE_CACHE_NAME, runtime_executable
 from daecore.relay_support.runtime_selection import read_runtime_pointer
 from daecore.tree_copy import CopiedPathChange
 
@@ -46,11 +46,19 @@ def _bytecode_caches(root: Path) -> frozenset[str]:
 
 
 def runtime_copy_exclusions(source: Path) -> frozenset[str]:
-    """Only wholly recognizable Python bytecode caches are disposable here."""
-    return frozenset(
+    """Only wholly recognizable Python bytecode caches and the package cache are disposable here.
+
+    A copy would not share files with the copied runtimes, so the cache would take its
+    space a second time; the next install at the new home fills a fresh one.
+    """
+    excluded = {
         (runtime.relative_to(source) / cache).as_posix()
         for runtime in _runtime_roots(source) for cache in _bytecode_caches(runtime)
-    )
+    }
+    packages = Path(source) / 'runtime' / PACKAGE_CACHE_NAME
+    if file_probe.path_is_dir(packages, follow_symlinks=False) and not file_probe.path_is_junction(packages):
+        excluded.add(packages.relative_to(source).as_posix())
+    return frozenset(excluded)
 
 
 def require_relocation_execution(source: Path, target: Path, original_fingerprint: str) -> None:

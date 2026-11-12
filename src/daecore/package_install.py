@@ -6,7 +6,9 @@ well as inside a runtime.
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -24,10 +26,36 @@ from daecore.subprocesses import failure_output, no_window_kwargs
 RELEASE_LISTS = Path(__file__).with_name('_release')
 
 
+#: The package cache managed runtimes install from, inside their ``runtime`` folder.
+PACKAGE_CACHE_NAME = 'uv-cache'
+# Cached files no runtime uses may add up to this much before cleanup clears the cache.
+_UNUSED_CACHE_BUDGET = 2 * 1024 ** 3
+_CACHE_CLEAN_SECONDS = 300
+_OWN_BUILD = re.compile(r'daecore(_core)?-[^-]+\.dist-info')
+
+
 def runtime_executable(venv_root: Path, name: str) -> Path:
     """Resolve a runtime's script with the platform's one directory/suffix rule."""
     directory, suffix = ('Scripts', '.exe') if os.name == 'nt' else ('bin', '')
     return venv_root / directory / f'{name}{suffix}'
+
+
+def package_cache(runtime: Path) -> Path | None:
+    """Where uv keeps packages for ``runtime``'s installs, or None to leave uv's own choice.
+
+    A managed runtime's cache sits beside it. They then share a volume, so uv links each
+    file into the runtime and it takes its space once, and Daecore owns the folder, so
+    cleanup can bound it. A ``UV_CACHE_DIR`` the operator set wins, and a runtime anywhere
+    else keeps uv's cache, which is not Daecore's to manage.
+    """
+    if os.environ.get('UV_CACHE_DIR') or not runtime_use.is_managed_runtime_location(runtime):
+        return None
+    return Path(runtime).absolute().parent / PACKAGE_CACHE_NAME
+
+
+def _installer_environment(runtime: Path) -> dict[str, str]:
+    cache = package_cache(runtime)
+    return {**child_environment(), **({} if cache is None else {'UV_CACHE_DIR': str(cache)})}
 
 
 def install_wheels(python_executable: str, artifacts, *, uv: str | None = None) -> None:
@@ -130,7 +158,7 @@ def create_runtime(target: Path, *, initialize: Callable[[Path], None] | None = 
                 result = runtime_use.runtime_run(
                     command, stdout=transcript, stderr=subprocess.STDOUT, check=False,
                     runtime_roots=(target,), cwd=project,
-                    env={**child_environment(), 'UV_VENV_CLEAR': 'false'},
+                    env={**_installer_environment(target), 'UV_VENV_CLEAR': 'false'},
                     **no_window_kwargs(),
                 )
                 if result.returncode:
@@ -162,7 +190,8 @@ def install_packages(python_executable: str, requirements: tuple[str, ...], *,
             result = runtime_use.runtime_run(
                 command, stdout=transcript, stderr=subprocess.STDOUT,
                 runtime_roots=(Path(python_executable).parent.parent,), cwd=project,
-                timeout=timeout, check=False, env=child_environment(), **no_window_kwargs(),
+                timeout=timeout, check=False,
+                env=_installer_environment(Path(python_executable).parent.parent), **no_window_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:
             detail = failure_output(transcript)
@@ -172,3 +201,77 @@ def install_packages(python_executable: str, requirements: tuple[str, ...], *,
             detail = failure_output(transcript)
             raise RuntimeError(f'package installation failed (exit {result.returncode})' +
                                (f'\n{detail}' if detail else ''))
+
+
+def _unused_cache_bytes(cache: Path) -> tuple[int, int]:
+    """Bytes only the cache names: in Daecore's own unpacked builds, then in every other package.
+
+    uv links a cached file into each runtime that installs it, so a file with a single
+    name is held for nothing but a later install. An unreadable entry counts as used.
+    """
+    own = other = 0
+    builds: list[str] = []
+    for folder, children, files in file_probe.path_walk(cache):
+        mine = any(folder.startswith(build) for build in builds)
+        if not mine and any(_OWN_BUILD.fullmatch(name) for name in children):
+            builds.append(folder + os.sep)
+            mine = True
+        for name in files:
+            try:
+                info = os.lstat(os.path.join(folder, name))
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                if mine:
+                    own += info.st_size
+                else:
+                    other += info.st_size
+    return own, other
+
+
+def _clean_cache(cache: Path, *packages: str) -> None:
+    """Have uv drop ``packages``, or everything, from this cache and no other."""
+    with private_uv_project() as project:
+        subprocess.run(
+            [require_uv(sys.executable), 'cache', 'clean', *packages, '--cache-dir', str(cache)],
+            cwd=project, env={**child_environment(), 'UV_CACHE_DIR': str(cache)}, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=_CACHE_CLEAN_SECONDS, check=True,
+            **no_window_kwargs(),
+        )
+
+
+def collect_package_cache(home: Path):
+    """Bound the managed runtimes' package cache for the artifact janitor.
+
+    Daecore's own builds are unpacked once per update and never installed again, so they
+    leave the cache, the current one included: uv links no install record, which keeps a
+    few of its bytes unused. Other packages nothing uses stay for the next update to
+    link, until they pass the budget; the whole cache then goes, and that update
+    downloads what it needs again. Files a runtime uses keep their space either way,
+    under the runtime's own names for them. Nothing is judged while an update is
+    pending, because its new runtime may not have linked its files yet.
+    """
+    from daecore.operation_files import WorkResult
+
+    cache = Path(home) / 'runtime' / PACKAGE_CACHE_NAME
+    if (file_probe.path_is_symlink(cache) or file_probe.path_is_junction(cache) or not file_probe.path_is_dir(cache)
+            or file_probe.path_exists(Path(home) / 'runtime-update.json')):
+        return ()
+    try:
+        own, other = _unused_cache_bytes(cache)
+    except OSError as exc:  # uv may be changing the cache; a later pass reads it whole
+        return (WorkResult(cache, 'deferred', f'package cache could not be read: {exc}'),)
+    results = []
+    for size, packages, reason in (
+        (own, ('daecore', 'daecore-core'), 'Daecore builds left the package cache; a runtime keeps the files it uses'),
+        (other if other > _UNUSED_CACHE_BUDGET else 0, (), 'cached packages no runtime uses passed their budget'),
+    ):
+        if not size:
+            continue
+        try:
+            _clean_cache(cache, *packages)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            results.append(WorkResult(cache, 'failed', f'package cache cleanup: {exc}'))
+            break
+        results.append(WorkResult(cache, 'changed', reason, bytes_removed=size))
+    return tuple(results)

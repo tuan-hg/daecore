@@ -285,3 +285,78 @@ def test_real_uv_keeps_operator_configuration_while_isolating_the_workspace(tmp_
         policy.parent.mkdir(parents=True)
         policy.write_text('[pip]\nno-index = true\nfind-links = [' + json.dumps(wheels.as_uri()) + ']\n', encoding='utf-8')
     package_install.install_packages(sys.executable, (name + '==0.0.0',))
+
+
+def test_only_a_managed_runtime_without_an_operator_cache_gets_its_own(tmp_path, monkeypatch):
+    runtime = tmp_path / 'runtime/daecore-test'
+    monkeypatch.delenv('UV_CACHE_DIR', raising=False)
+    assert package_install.package_cache(runtime) == tmp_path / 'runtime' / package_install.PACKAGE_CACHE_NAME
+    assert package_install.package_cache(tmp_path / 'elsewhere/environment') is None
+    monkeypatch.setenv('UV_CACHE_DIR', str(tmp_path / 'chosen'))
+    assert package_install.package_cache(runtime) is None
+
+
+def _plain_wheel(directory, name, version):
+    directory.mkdir(exist_ok=True)
+    stem = f'{name}-{version}'
+    wheel = directory / f'{stem}-py3-none-any.whl'
+    files = {
+        f'{name}/__init__.py': f'VERSION = {version!r}\n' + '# a megabyte the runtime uses\n' * 36_000,
+        f'{stem}.dist-info/METADATA': f'Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n',
+        f'{stem}.dist-info/WHEEL': 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
+    }
+    files[f'{stem}.dist-info/RECORD'] = ''.join(f'{path},,\n' for path in [*files, f'{stem}.dist-info/RECORD'])
+    with zipfile.ZipFile(wheel, 'w') as archive:
+        for path, value in files.items():
+            archive.writestr(path, value)
+    return str(wheel)
+
+
+def test_cleanup_bounds_the_package_cache_beside_managed_runtimes(tmp_path, monkeypatch):
+    from daecore.daemon.runtime import enroll_runtime
+
+    if package_install.uv_executable(sys.executable) is None:
+        pytest.skip('prepared runtime has no uv')
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setenv('UV_OFFLINE', '1')
+    monkeypatch.delenv('UV_CACHE_DIR', raising=False)
+    runtime = home / 'runtime/daecore-test'
+    cache = home / 'runtime' / package_install.PACKAGE_CACHE_NAME
+    package_install.create_runtime(runtime, initialize=enroll_runtime)
+    python = str(package_install.runtime_executable(runtime, 'python'))
+    names = ('daecore_core', 'cache_probe')
+    own_builds_left, budget_passed = (cache, 'changed', 'Daecore', True), (cache, 'changed', 'cached', True)
+
+    def install(version):
+        for name in names:
+            package_install.install_packages(python, ('--no-deps', _plain_wheel(tmp_path / 'wheels', name, version)))
+
+    def cached(name, version):
+        return list(cache.rglob(f'{name}-{version}.dist-info'))
+
+    def collected():
+        return [(item.path, item.status, item.reason.split()[0], item.bytes_removed > 0)
+                for item in package_install.collect_package_cache(home)]
+
+    install('0.0.1')
+    assert cached('daecore_core', '0.0.1') and cached('cache_probe', '0.0.1')
+    (home / 'runtime-update.json').write_text('{}', encoding='utf-8')
+    assert collected() == [], 'nothing is judged while an update is pending'
+    (home / 'runtime-update.json').unlink()
+    with monkeypatch.context() as tight:
+        if sys.platform != 'darwin':  # uv clones files there, so no link shows that a runtime uses one
+            # Half the megabyte the runtime uses: counting linked files would pass this budget.
+            tight.setattr(package_install, '_UNUSED_CACHE_BUDGET', 512 * 1024)
+        assert collected() == [own_builds_left]
+    assert not cached('daecore_core', '0.0.1') and cached('cache_probe', '0.0.1')
+
+    install('0.0.2')  # The first probe build is now a megabyte nothing uses.
+    assert collected() == [own_builds_left]
+    assert cached('cache_probe', '0.0.1'), 'an unused package within the budget stays for the next install'
+    monkeypatch.setattr(package_install, '_UNUSED_CACHE_BUDGET', 512 * 1024)
+    assert collected() == [budget_passed]
+    assert not list(cache.rglob('*.dist-info'))
+    for name in names:
+        assert "VERSION = '0.0.2'" in next(runtime.rglob(f'{name}/__init__.py')).read_text(encoding='utf-8')
+    assert collected() == []

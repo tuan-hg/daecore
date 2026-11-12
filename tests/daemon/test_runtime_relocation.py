@@ -157,6 +157,26 @@ def test_relocation_omits_only_wholly_recognized_runtime_caches(tmp_path, monkey
 
 
 @pytest.mark.usefixtures('isolated_home_profiles')
+def test_relocation_leaves_the_package_cache_behind(tmp_path, monkeypatch):
+    from daecore.daemon.relocation import move_home_payload, plan_relocate_home
+    from daecore.package_install import PACKAGE_CACHE_NAME
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    runtime = source / 'runtime/daecore-test'
+    create_runtime(runtime, initialize=enroll_runtime)
+    record_runtime_outcome(runtime, verified=True)
+    cached = source / 'runtime' / PACKAGE_CACHE_NAME / 'archive-v0/entry/package.py'
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_bytes(b'a cached package file')
+    moved = move_home_payload(plan_relocate_home(source, target))
+    assert moved.moved, moved.detail
+    assert not (target / 'runtime' / PACKAGE_CACHE_NAME).exists()
+    assert runtime_executable(target / runtime.relative_to(source), 'python').is_file()
+    assert cached.is_file()
+
+
+@pytest.mark.usefixtures('isolated_home_profiles')
 def test_executing_original_can_import_after_copy_without_invalidating_recovery(tmp_path, monkeypatch):
     import subprocess
 

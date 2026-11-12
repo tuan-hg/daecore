@@ -356,7 +356,12 @@ force-clear recovery command.
 it by category. The total includes the per-user folder outside the home that holds
 Daecore's own Python (`%LOCALAPPDATA%\Daecore` on Windows). An update that finishes
 removes older Python versions that no runtime, configured host or running program
-still uses. Hardlinks are multiple names for the same file; the total counts
+still uses. Runtimes are installed from a package cache in the `runtime` folder,
+which shares its files with them. Routine cleanup removes Daecore's own builds
+from that cache, and clears it once packages no runtime uses pass 2 GB; the next
+update then downloads its packages again. A `UV_CACHE_DIR` you set is used
+instead and is never cleaned.
+Hardlinks are multiple names for the same file; the total counts
 that file once. `daecore status --json` adds the allocated disk space, with
 allocation shared with names outside the measured folders reported separately.
 Removing one name may free no space, so these measurements are not cleanup savings.
