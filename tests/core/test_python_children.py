@@ -27,6 +27,20 @@ def test_current_child_uses_loaded_package_with_ambient_search_removed(tmp_path,
     assert not marker.exists()
 
 
+def test_importing_the_package_caps_numpy_threads_before_numpy_loads(tmp_path, monkeypatch):
+    script = ('import os, sys, daecore; '
+              'print(os.environ["OPENBLAS_NUM_THREADS"], "numpy" in sys.modules)')
+
+    def child():
+        return subprocess.run(python_command(script), cwd=tmp_path, capture_output=True, text=True,
+                              check=True, timeout=15).stdout.split()
+
+    monkeypatch.delenv('OPENBLAS_NUM_THREADS', raising=False)
+    assert child() == ['1', 'False']
+    monkeypatch.setenv('OPENBLAS_NUM_THREADS', '6')
+    assert child() == ['6', 'False']
+
+
 def test_different_venv_uses_its_own_package_even_when_the_base_is_shared(tmp_path):
     root = tmp_path / 'runtime'
     venv.EnvBuilder(with_pip=False).create(root)
