@@ -133,35 +133,50 @@ def _launch_noncritical_daemon_services(**kwargs):
 
 @report_spawn_failure
 def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote: bool):
-    """Acquire the external startup lease, then enter the daemon lifecycle."""
+    """Start the daemon unless another owner of this installation must act first.
+
+    Each check returns the exit code of its refusal, or None to go on. Their
+    order is the contract: an unfinished uninstall, then maintenance, then the
+    user's disable switch, then a runtime that is no longer the promoted one,
+    and only then the startup lease.
+    """
+    exit_code, install_transaction_id = _settle_unfinished_uninstall()
+    if exit_code is None:
+        exit_code = _refuse_during_maintenance()
+    if exit_code is None:
+        exit_code = _refuse_while_disabled()
+    if exit_code is None:
+        exit_code = _leave_startup_to_the_promoted_runtime(
+            host=host, port=port, pidfile=pidfile, allow_remote=allow_remote,
+            install_transaction_id=install_transaction_id,
+        )
+    if exit_code is not None:
+        return exit_code
+    return _take_startup_lease_and_serve(host=host, port=port, pidfile=pidfile, allow_remote=allow_remote)
+
+
+def _settle_unfinished_uninstall() -> tuple[int | None, str | None]:
+    """Recover an interrupted uninstall, and refuse while one still owns the installation.
+
+    A crashed committed uninstall owns startup semantically even after its
+    process-scoped OS lease is released. Recover it before competing for
+    startup; a verified uninstall tombstone returns ``uninstalled`` and
+    deliberately does not revive the daemon. Every uninstall is
+    installation-wide, so any journal still in a recoverable phase fences
+    startup rather than leaving a daemon serving beside it.
+
+    Returns the refusal's exit code, or None with the install transaction
+    this start may complete after a finished uninstall.
+    """
     import json
 
-    from daecore.daemon.spawn_guard import (
-        hand_off_serve_to_current,
-        maintenance_artifact_spawn_refusal,
-        outdated_runtime_spawn_divergence,
-        render_daemon_spawn_refusal,
-        user_disabled_spawn_refusal,
-    )
     from daecore.daemon.uninstall_transaction import (
         INSTALL_TRANSACTION_ENV_VAR,
         RecoveryStatus,
         completed_uninstall_allows_install_start,
         recover_uninstall_transaction,
     )
-    from daecore.lifecycle_gate import (
-        LifecycleGateError,
-        LifecycleMode,
-        acquire_lifecycle_lease,
-    )
     from daecore.paths import home
-
-    # A crashed committed uninstall owns startup semantically even after its
-    # process-scoped OS lease is released. Recover it before competing for
-    # startup; a verified uninstall tombstone returns ``uninstalled`` and
-    # deliberately does not revive the daemon. Every uninstall is
-    # installation-wide, so any journal still in a recoverable phase fences
-    # startup rather than leaving a daemon serving beside it.
     from daecore.relay_support.environment import handoff_value
 
     install_transaction_id = handoff_value(INSTALL_TRANSACTION_ENV_VAR, consume=True)
@@ -170,56 +185,82 @@ def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote
         install_transaction_id,
         require_home=home(),
     )
-    if not recovery.spawn_allowed and not install_start_allowed:
-        stderr_note(json.dumps(recovery.as_dict(), sort_keys=True), bounded=True)
-        publish_spawn_outcome(
-            'uninstalled' if recovery.status is RecoveryStatus.UNINSTALLED else 'maintenance',
-        )
-        return (
-            exit_codes.OK
-            if recovery.status is RecoveryStatus.UNINSTALLED
-            else exit_codes.FAILED
-        )
+    if recovery.spawn_allowed or install_start_allowed:
+        return None, install_transaction_id if install_start_allowed else None
+    stderr_note(json.dumps(recovery.as_dict(), sort_keys=True), bounded=True)
+    uninstalled = recovery.status is RecoveryStatus.UNINSTALLED
+    publish_spawn_outcome('uninstalled' if uninstalled else 'maintenance')
+    return (exit_codes.OK if uninstalled else exit_codes.FAILED), None
 
+
+def _refuse_during_maintenance() -> int | None:
+    """Try once to recover interrupted maintenance, and refuse while its durable record still stands."""
     from dataclasses import replace
 
     from daecore.daemon.automatic_recovery import (
         AutomaticRecoveryState,
         attempt_automatic_maintenance_recovery,
     )
+    from daecore.daemon.spawn_guard import maintenance_artifact_spawn_refusal
 
     # This process owns startup (or handoff to the recovered runtime) below.
     # Recovery must not spawn a competing daemon while this boot is waiting.
     maintenance_recovery = attempt_automatic_maintenance_recovery(restart_daemon=False)
     durable_maintenance = maintenance_artifact_spawn_refusal()
-    if durable_maintenance is not None:
-        if (
-            maintenance_recovery.state is AutomaticRecoveryState.BLOCKED
-            and maintenance_recovery.reason
-        ):
-            durable_maintenance = replace(
-                durable_maintenance,
-                reason=(
-                    f"{durable_maintenance.reason}; "
-                    f"automatic recovery failed: {maintenance_recovery.reason}"
-                ),
-            )
-        render_daemon_spawn_refusal(durable_maintenance, bounded=True)
-        publish_spawn_outcome('maintenance')
-        return exit_codes.FAILED
+    if durable_maintenance is None:
+        return None
+    if (
+        maintenance_recovery.state is AutomaticRecoveryState.BLOCKED
+        and maintenance_recovery.reason
+    ):
+        durable_maintenance = replace(
+            durable_maintenance,
+            reason=(
+                f"{durable_maintenance.reason}; "
+                f"automatic recovery failed: {maintenance_recovery.reason}"
+            ),
+        )
+    return _report_maintenance_refusal(durable_maintenance)
+
+
+def _report_maintenance_refusal(refusal) -> int:
+    from daecore.daemon.spawn_guard import render_daemon_spawn_refusal
+
+    render_daemon_spawn_refusal(refusal, bounded=True)
+    publish_spawn_outcome('maintenance')
+    return exit_codes.FAILED
+
+
+def _refuse_while_disabled() -> int | None:
+    """Exit cleanly while the user's disable switch is on."""
+    from daecore.daemon.spawn_guard import render_daemon_spawn_refusal, user_disabled_spawn_refusal
 
     disabled = user_disabled_spawn_refusal()
-    if disabled is not None:
-        render_daemon_spawn_refusal(disabled, bounded=True)
-        publish_spawn_outcome('disabled')
-        return exit_codes.OK
+    if disabled is None:
+        return None
+    render_daemon_spawn_refusal(disabled, bounded=True)
+    publish_spawn_outcome('disabled')
+    return exit_codes.OK
 
-    # A managed installation that is not the promoted runtime must never
-    # become the daemon: it hands the port to the current runtime and exits,
-    # before competing for the startup lease. Whoever spawned this process is
-    # already waiting on the port, so the successor satisfies them. A process
-    # that IS a handoff successor and still diverges refuses instead of
-    # hopping again.
+
+def _leave_startup_to_the_promoted_runtime(
+    *, host, port, pidfile, allow_remote, install_transaction_id,
+) -> int | None:
+    """Hand the port to the promoted runtime when this process is not it.
+
+    A managed installation that is not the promoted runtime must never
+    become the daemon: it hands the port to the current runtime and exits,
+    before competing for the startup lease. Whoever spawned this process is
+    already waiting on the port, so the successor satisfies them. A process
+    that IS a handoff successor and still diverges refuses instead of
+    hopping again.
+    """
+    import json
+
+    from daecore.daemon.spawn_guard import (
+        hand_off_serve_to_current,
+        outdated_runtime_spawn_divergence,
+    )
     from daecore.relay_support.runtime_selection import DaemonRuntimeError
 
     try:
@@ -228,36 +269,49 @@ def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote
         stderr_note(str(exc), bounded=True)
         publish_spawn_outcome('failed')
         return exit_codes.FAILED
-    if divergence is not None:
-        from daecore.relay_support.spawn_tracking import serve_handoff_received
+    if divergence is None:
+        return None
+    from daecore.relay_support.spawn_tracking import serve_handoff_received
 
-        already_handed_off = serve_handoff_received()
-        handed_off = False
-        if already_handed_off:
-            publish_spawn_outcome('failed')
-        else:
+    already_handed_off = serve_handoff_received()
+    handed_off = False
+    if already_handed_off:
+        publish_spawn_outcome('failed')
+    else:
+        if port is None:
+            # The predecessor waits on a concrete successor endpoint.
+            # Refuse unresolved settings rather than handing off a guess.
+            port = _settings_port_or_refuse()
             if port is None:
-                # The predecessor waits on a concrete successor endpoint.
-                # Refuse unresolved settings rather than handing off a guess.
-                port = _settings_port_or_refuse()
-                if port is None:
-                    return exit_codes.FAILED
-            handed_off = hand_off_serve_to_current(
-                divergence,
-                host=host,
-                port=port,
-                pidfile=pidfile,
-                allow_remote=allow_remote,
-                install_transaction_id=install_transaction_id if install_start_allowed else None,
-            )
-        stderr_note(json.dumps({
-            'kind': 'daecore.serve.outdated_runtime',
-            'running_fingerprint': divergence.running_fingerprint,
-            'current_fingerprint': divergence.current_fingerprint,
-            'current_target': str(divergence.current_target),
-            'handed_off': handed_off,
-        }, sort_keys=True), bounded=True)
-        return exit_codes.OK if handed_off else exit_codes.FAILED
+                return exit_codes.FAILED
+        handed_off = hand_off_serve_to_current(
+            divergence,
+            host=host,
+            port=port,
+            pidfile=pidfile,
+            allow_remote=allow_remote,
+            install_transaction_id=install_transaction_id,
+        )
+    stderr_note(json.dumps({
+        'kind': 'daecore.serve.outdated_runtime',
+        'running_fingerprint': divergence.running_fingerprint,
+        'current_fingerprint': divergence.current_fingerprint,
+        'current_target': str(divergence.current_target),
+        'handed_off': handed_off,
+    }, sort_keys=True), bounded=True)
+    return exit_codes.OK if handed_off else exit_codes.FAILED
+
+
+def _take_startup_lease_and_serve(*, host, port, pidfile, allow_remote):
+    """Serve under the external startup lease, or report who holds it."""
+    import json
+
+    from daecore.daemon.spawn_guard import maintenance_artifact_spawn_refusal
+    from daecore.lifecycle_gate import (
+        LifecycleGateError,
+        LifecycleMode,
+        acquire_lifecycle_lease,
+    )
 
     try:
         attempt = acquire_lifecycle_lease(
@@ -291,9 +345,7 @@ def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote
         # touched.
         durable_maintenance = maintenance_artifact_spawn_refusal()
         if durable_maintenance is not None:
-            render_daemon_spawn_refusal(durable_maintenance, bounded=True)
-            publish_spawn_outcome('maintenance')
-            return exit_codes.FAILED
+            return _report_maintenance_refusal(durable_maintenance)
         return _serve_with_lifecycle_lease(
             host=host, port=port, pidfile=pidfile, allow_remote=allow_remote,
             startup_lease=attempt.lease,

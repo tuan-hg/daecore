@@ -160,27 +160,31 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'daemon_spawn_refusal()',
         'spawn_and_wait(',
     )
-    serve = _function_source('src/daecore/daemon/serve.py', 'run_daemon')
-    assert 'acquire_lifecycle_lease' in serve
-    assert 'LifecycleMode.STARTUP' in serve
-    assert serve.count('maintenance_artifact_spawn_refusal()') == 2
+    serve_module = 'src/daecore/daemon/serve.py'
+    serve = _function_source(serve_module, 'run_daemon')
     # The outdated-runtime handoff spawns the promoted runtime's serve, so it
     # must sit AFTER the durable maintenance/disable refusals (an outdated
     # install must not relaunch anything a fence refuses) and BEFORE the
     # startup lease (the outdated process must never compete for it). The
     # successor re-runs the full serve gauntlet itself.
-    assert serve.index('maintenance_artifact_spawn_refusal()') < serve.index(
-        'outdated_runtime_spawn_divergence()',
+    checks = [serve.index(check) for check in (
+        '_refuse_during_maintenance()',
+        '_refuse_while_disabled()',
+        '_leave_startup_to_the_promoted_runtime(',
+        '_take_startup_lease_and_serve(',
+    )]
+    assert checks == sorted(checks)
+    probe = 'maintenance_artifact_spawn_refusal()'
+    assert _function_source(serve_module, '_refuse_during_maintenance').count(probe) == 1
+    assert (ROOT / serve_module).read_text(encoding='utf-8').count(probe) == 2
+    assert 'user_disabled_spawn_refusal()' in _function_source(serve_module, '_refuse_while_disabled')
+    assert 'outdated_runtime_spawn_divergence()' in _function_source(
+        serve_module, '_leave_startup_to_the_promoted_runtime',
     )
-    assert serve.index('user_disabled_spawn_refusal()') < serve.index(
-        'outdated_runtime_spawn_divergence()',
-    )
-    assert serve.index('outdated_runtime_spawn_divergence()') < serve.rindex(
-        'acquire_lifecycle_lease',
-    )
-    assert serve.index('acquire_lifecycle_lease') < serve.rindex(
-        'maintenance_artifact_spawn_refusal()',
-    )
+    under_lease = _function_source(serve_module, '_take_startup_lease_and_serve')
+    assert 'LifecycleMode.STARTUP' in under_lease
+    assert under_lease.count(probe) == 1
+    assert under_lease.index('acquire_lifecycle_lease(') < under_lease.index(probe)
     publication = _function_source('src/daecore/daemon/serve.py', '_DaemonStartup.publish')
     assert publication.index('self._publish_pidfile()') < publication.index('self.startup_lease.release()')
     publisher = _function_source('src/daecore/daemon/serve.py', '_DaemonStartup._publish_pidfile')
