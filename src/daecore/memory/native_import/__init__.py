@@ -14,11 +14,15 @@ the universal parser so large or structured native files become stable memory
 chunks, but they are not embedded into the canonical corpus SQLite index
 during import; recall consumes them through the generated-memory store.
 
-The implementation lives in this package's modules: `discovery` finds and scans
-each provider's files and maps them to workspaces; `mapping` owns file parsing,
-identity matching and record construction; and `reconcile` owns mirror
-convergence. Consent lives in `daecore.memory.consent`. This initializer is the
-package's whole interface: code outside it, tests included, imports only this.
+The implementation lives in this package's modules. `discovery` runs every
+provider's finder in one bounded pass; `claude` and `codex` find each host's
+folders, and `claude` also places them in workspaces. `store_rules` says which
+files in a store are memory, and `folder_scan` reads one folder as it is now.
+`consented_routes` turns the folders consent already names into sources.
+`mapping` owns file parsing, identity matching and record construction, and
+`reconcile` owns mirror convergence. Consent lives in `daecore.memory.consent`.
+This initializer is the package's whole interface: code outside it, tests
+included, imports only this.
 """
 from __future__ import annotations
 
@@ -31,6 +35,11 @@ from daecore import exception_text
 from daecore.memory import consent as _consent
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_folders import settle_folders
+from daecore.memory.native_import.consented_routes import (
+    consented_native_memory_routes,
+    refresh_consented_native_memory_sources,
+    select_consented_native_memory_sources,
+)
 from daecore.memory.native_import.contracts import (
     NativeImportReport,
     NativeMemoryChunk,
@@ -39,13 +48,10 @@ from daecore.memory.native_import.contracts import (
     NativeReconciliation,
     SkippedItem,
 )
-from daecore.memory.native_import.discovery import (  # noqa: F401
-    consented_native_memory_routes,
-    discover_native_memory_sources,
+from daecore.memory.native_import.discovery import discover_native_memory_sources
+from daecore.memory.native_import.folder_scan import (
     is_importable_native_memory_file,
-    refresh_consented_native_memory_sources,
     refresh_native_memory_source,
-    select_consented_native_memory_sources,
 )
 from daecore.memory.native_import.mapping import _import_file
 from daecore.memory.native_import.reconcile import (
