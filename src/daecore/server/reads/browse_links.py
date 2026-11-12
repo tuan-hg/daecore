@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from itertools import batched
 from typing import Any
 
-from daecore.link_contract import CITATION_STATUSES, LINK_RESOLUTIONS
+from daecore.link_contract import CITATION_STATUSES, LINK_RESOLUTIONS, LinkOwner, public_owner
 from daecore.memory.filtering import WRITTEN_KINDS
 from daecore.storage.index.memory_links import current_link_owner_sql, incoming_memory_mentions_sql
 
@@ -38,15 +38,18 @@ class LinkRow:
     ``side`` is ``out`` when the record writes the link and ``in`` when
     another record writes it to the record. ``target`` is the held item the
     link lands on, or None where it reaches nothing held or was not resolved.
-    A citation carries its ``status``; a written link carries ``resolution``,
-    what it resolves to for this reader, and its text as ``written``.
+    ``owner`` names the text the link is written in, with ``note_id`` for a
+    note; a replaces link is written nowhere and has none. A citation
+    carries its ``status``; a written link carries ``resolution``, what it
+    resolves to for this reader, and its text as ``written``.
     """
 
     kind: str
     side: str
     writer: str
     target: str | None
-    owner: str | None = None
+    owner: LinkOwner | None = None
+    note_id: str | None = None
     status: str | None = None
     resolution: str | None = None
     written: str | None = None
@@ -274,8 +277,9 @@ class LinkFilterRead:
             reached = written_resolution(resolution) if classify else 'held' if resolution.resolved else None
             if classify and reached is None:
                 continue
-            yield LinkRow(link.relationship, 'out', holder.id, resolution.target, owner=owner, resolution=reached,
-                          written=link.written,
+            word, note = public_owner(owner)
+            yield LinkRow(link.relationship, 'out', holder.id, resolution.target, owner=word, note_id=note,
+                          resolution=reached, written=link.written,
                           target_file=resolution.document.id if resolution.document is not None else None)
 
     def _memory_links(self, record):
@@ -324,7 +328,8 @@ class LinkFilterRead:
                     continue
                 if (row.owner is None or (source := self.get(row.source_id)) is not None
                         and source.is_current and link_revisions(source).get(row.owner) == row.revision):
-                    yield LinkRow(row.link.relationship, 'in', row.source_id, holder.id, owner=row.owner,
+                    word, note = public_owner(row.owner)
+                    yield LinkRow(row.link.relationship, 'in', row.source_id, holder.id, owner=word, note_id=note,
                                   resolution='held', written=row.link.written)
             if after is None:
                 return
@@ -342,9 +347,9 @@ class LinkFilterRead:
                     continue
                 predecessor, winner, _detail = link
                 if out and winner == record.id:
-                    yield LinkRow('replaces', 'out', record.id, predecessor, owner='correction')
+                    yield LinkRow('replaces', 'out', record.id, predecessor)
                 if into and predecessor == record.id:
-                    yield LinkRow('replaces', 'in', winner, record.id, owner='correction')
+                    yield LinkRow('replaces', 'in', winner, record.id)
             if not page.rows or len(page.rows) < 64:
                 return
             after = page.rows[-1]['position']
@@ -389,6 +394,7 @@ class LinkFilterRead:
     def _fits(self, row: LinkRow, condition: Mapping[str, Any]) -> bool:
         # A reference to something outside Daecore is no link unless a resolution names it.
         return (('status' not in condition or row.status in condition['status'])
+                and ('owner' not in condition or row.owner in condition['owner'])
                 and (row.resolution in condition['resolution'] if 'resolution' in condition
                      else row.resolution != 'outside')
                 and ('target' not in condition or row.target == self._named_by('target', condition['target']))
@@ -620,8 +626,9 @@ def written_rows(
             resolution = view.resolve(link, source)
             reached = written_resolution(resolution)
             if reached is not None:
+                word, note = public_owner(owner)
                 yield LinkRow(link.relationship, 'out', writer, resolution.target,
-                              owner=owner, resolution=reached, written=link.written,
+                              owner=word, note_id=note, resolution=reached, written=link.written,
                               target_file=resolution.document.id if resolution.document is not None else None)
     if clock() >= deadline:
         raise LinkCountDeadline

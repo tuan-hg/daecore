@@ -17,7 +17,7 @@ _REFERENCE_FIELDS = frozenset({
     'linked_memory_ids', 'superseded_by', 'replaced_by', 'replaces',
     'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped', 'added', 'removed',
     'reasserted',
-    'root', 'via', 'from', 'to', 'item', 'owner', 'passage',
+    'root', 'via', 'from', 'to', 'item', 'passage',
     # A count's bucket of the item its records link to.
     'link_target',
 })

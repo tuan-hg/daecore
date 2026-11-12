@@ -327,7 +327,7 @@ def test_responses_name_references_by_short_forms_that_stay_unambiguous():
     packet = {
         'id': solo, 'retired': [first, second], 'correction_id': correction, 'citations_revision': token,
         'content': first, 'expanded_bodies': {solo: solo}, 'root': 'docs/guide.md',
-        'links': [{'from': first, 'to': solo, 'owner': correction, 'moved_to': solo, 'written': second}],
+        'links': [{'from': first, 'to': solo, 'owner': 'body', 'moved_to': solo, 'written': second}],
         'source_path': solo, 'section_path': first, 'heading': [first, second], 'title': first,
         'context': {'parent': {'content': first}},
         'metadata': {'id': first, 'target_id': second, first: solo, 'expanded_bodies': {first: second}},
@@ -340,8 +340,9 @@ def test_responses_name_references_by_short_forms_that_stay_unambiguous():
     # Evidence text and revision tokens are never rewritten; a body's key is a reference.
     assert displayed['content'] == first and displayed['citations_revision'] == token
     assert displayed['expanded_bodies'] == {shown(solo): solo} and displayed['root'] == 'docs/guide.md'
+    # A link's owner is the word for the text it is written in, never a reference.
     assert displayed['links'] == [{'from': first[:len('mem_') + 17], 'to': shown(solo),
-                                   'owner': shown(correction), 'moved_to': solo, 'written': second}]
+                                   'owner': 'body', 'moved_to': solo, 'written': second}]
     for field in ('source_path', 'section_path', 'heading', 'title', 'context', 'metadata', 'provenance'):
         assert displayed[field] == before[field], field
     assert shortened_references(displayed) == displayed and packet == before

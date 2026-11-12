@@ -14,7 +14,7 @@ from typing import Any
 
 from daecore.documents.locators import passage_span
 from daecore.documents.resolution import LinkSource
-from daecore.link_contract import LinkSide
+from daecore.link_contract import LinkSide, owner_fields
 from daecore.memory.citation_lookup import incoming_citations
 from daecore.memory.citation_upkeep import read_citation, support_state
 from daecore.memory.index_projection import link_revisions, memory_link_page
@@ -153,7 +153,7 @@ class IndexGraph:
     def _cited(self, memory_id: str, owner: str, entry: Mapping[str, Any], position: Any,
                *, reading: CitationReading | None = None) -> Step:
         target = str(entry['target_id'])
-        detail = {'edge': entry['edge_id'], 'owner': owner, 'quote': entry['target_quote']}
+        detail = {'edge': entry['edge_id'], **owner_fields(owner), 'quote': entry['target_quote']}
         judgment = read_citation(entry, self._citations, self._items.visible, lambda _record: True,
                                   fresh=True, reading=reading)
         reading = judgment.reading
@@ -161,7 +161,8 @@ class IndexGraph:
         landed = (self._items.section(reading) if reading is not None and not target.startswith('imp_') else
                   target if judgment.target_held else None)
         detail = _read(detail, reading) if reading is not None else {**detail, 'status': status}
-        revision = (citations_revision_for(self._items.record(memory_id)) if owner == 'body' else entry['edge_id'])
+        # A memory's body makes every citation, so the body's revision binds it.
+        revision = citations_revision_for(self._items.record(memory_id))
         link = Link('cites', memory_id, landed or target, detail, (owner, revision, entry['edge_id']))
         if landed is None or not judgment.followable:
             return _unfollowed(status or 'unresolved', link, position)
@@ -170,7 +171,7 @@ class IndexGraph:
     def _memory_links(self, record: MemoryRecord, start: Any, examine: int) -> Expanded:
         found, resume = memory_link_page(self._conn, record, after=start, limit=examine)
         steps = tuple(
-            _unfollowed('pending', Link('points_to', record.id, '', {'owner': owner},
+            _unfollowed('pending', Link('points_to', record.id, '', owner_fields(owner),
                                        (owner, self._written_revision(record.id, owner), 'pending')), position)
             if link is None else self._linked(record.id, LinkSource(), link, position, owner=owner)
             for position, owner, link in found
@@ -228,7 +229,7 @@ class IndexGraph:
         if link.relationship not in self._request.kinds:
             return Step(position)
         resolution = resolution or self._view.resolve(link, source)
-        detail = {'form': link.form, 'written': link.written, **({'owner': owner} if owner is not None else {})}
+        detail = {'form': link.form, 'written': link.written, **owner_fields(owner)}
         if owner is not None:
             revision = self._written_revision(item, owner)
         occurrence = (owner or 'document', revision, link.start, link.ordinal)
@@ -355,7 +356,8 @@ class IndexGraph:
             if self._written_revision(record.id, incoming.owner) != incoming.revision:
                 # Found in an earlier revision: the memory's links are
                 # pending, as its outgoing view counts them.
-                pending = Link(incoming.link.relationship, incoming.source_id, incoming.resolution.target, {'owner': incoming.owner})
+                pending = Link(incoming.link.relationship, incoming.source_id, incoming.resolution.target,
+                               owner_fields(incoming.owner))
                 return _unfollowed('pending', pending, position)
         step = self._linked(incoming.source_id, LinkSource(), incoming.link, position,
                             owner=incoming.owner, resolution=incoming.resolution, revision=incoming.revision)

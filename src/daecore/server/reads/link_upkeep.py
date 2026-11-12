@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from daecore.documents.resolution import LinkSource
+from daecore.link_contract import owner_fields
 from daecore.memory.citation_lookup import incoming_citations
 from daecore.memory.citation_upkeep import read_citation
 from daecore.memory.index_projection import link_revisions, memory_link_owners
@@ -30,12 +31,13 @@ def outgoing_links(record, conn, snapshot, access):
             judgment = read_citation(entry, citations, snapshot.get, access.admit, fresh=True)
             if not judgment.followable:
                 continue
-            yield {'kind': 'cites', 'target_id': entry['target_id'], 'owner': owner, 'edge_id': entry['edge_id']}
+            yield {'kind': 'cites', 'target_id': entry['target_id'], **owner_fields(owner), 'edge_id': entry['edge_id']}
         for owner, _, links in memory_link_owners(record):
             for link in links:
                 resolved = view.resolve(link, LinkSource(), classify_unheld=False)
                 if resolved.resolved:
-                    yield {'kind': link.relationship, 'target_id': resolved.target, 'owner': owner, 'form': link.form}
+                    yield {'kind': link.relationship, 'target_id': resolved.target, **owner_fields(owner),
+                           'form': link.form}
 
     from itertools import islice
 
@@ -67,7 +69,7 @@ def current_referrers(targets, conn, snapshot, access):
                         after=after, limit=SUMMARY_ITEMS + 1, examine=budget,
                     )
                     candidates = ({'memory_id': row.memory_id, 'target_id': target, 'kind': relation,
-                                   'owner': row.owner, 'edge_id': row.entry['edge_id']}
+                                   **owner_fields(row.owner), 'edge_id': row.entry['edge_id']}
                                   for row in rows)
                 else:
                     rows, resume, examined = view.incoming(target, after=after, examine=budget)
@@ -80,7 +82,7 @@ def current_referrers(targets, conn, snapshot, access):
                             pending = True
                             continue
                         candidates.append({'memory_id': row.source_id, 'target_id': target, 'kind': row.link.relationship,
-                                           'owner': row.owner})
+                                           **owner_fields(row.owner)})
                 for candidate in candidates:
                     if candidate['memory_id'] in seen:
                         continue

@@ -16,6 +16,7 @@ from daecore.link_contract import (
     CITATION_STATUSES,
     DEFAULT_LINK_KINDS,
     LINK_DIRECTIONS,
+    LINK_OWNERS,
     LINK_RESOLUTIONS,
 )
 
@@ -127,10 +128,12 @@ CONTRIBUTION: tuple[Field, ...] = (
 )
 
 # The keys of one link condition. A status, a resolution, a target and the document a target is in
-# describe links the record itself writes; items counts the distinct held items linked, occurrences the links.
+# describe links the record itself writes; the owner, the text a link is written in, is read both ways.
+# Items counts the distinct held items linked, occurrences the links.
 LINK: tuple[Field, ...] = (
     Field('kind', 'choice', LINKED, values=(*DEFAULT_LINK_KINDS, 'any')),
     Field('direction', 'choice', LINKED, values=LINK_DIRECTIONS),
+    Field('owner', 'choices', LINKED, values=LINK_OWNERS),
     Field('status', 'choices', ('mem_',), values=CITATION_STATUSES),
     Field('resolution', 'choices', LINKED, values=LINK_RESOLUTIONS),
     Field('target', 'exact', LINKED, limit=128),
@@ -144,7 +147,7 @@ LINK: tuple[Field, ...] = (
 # back. Two of them in one count take their values from one link, never from two. A record without a
 # link of any kind falls in NO_LINK, which absent lists.
 LINK_GROUPS: dict[str, str] = {'link_kind': 'kind', 'link_status': 'status', 'link_resolution': 'resolution',
-                               'link_items': 'items', 'link_target': 'target'}
+                               'link_items': 'items', 'link_target': 'target', 'link_owner': 'owner'}
 NO_LINK = 'none'
 
 GROUP: tuple[str, ...] = (

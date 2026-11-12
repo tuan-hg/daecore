@@ -2,7 +2,7 @@
 from typing import Any, Literal, NotRequired, TypedDict
 
 from daecore.evidence_dates import ContentDate
-from daecore.link_contract import CitationStatus, LinkKind, LinkProblem, LinkSide
+from daecore.link_contract import CitationStatus, LinkKind, LinkOwner, LinkProblem, LinkSide
 from daecore.memory.citation_upkeep import CitationBacklog, CitationRepair
 from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails, NamesHealth
@@ -527,7 +527,9 @@ class MemoryNeighbor(TypedDict):
 class LinkSummaryItem(TypedDict):
     kind: Literal['cites', 'points_to', 'mentions']
     target_id: str
-    owner: str
+    # The text the link is written in, with the note's id when a note writes it.
+    owner: LinkOwner
+    note_id: NotRequired[str]
     memory_id: NotRequired[str]
     edge_id: NotRequired[str]
     form: NotRequired[str]

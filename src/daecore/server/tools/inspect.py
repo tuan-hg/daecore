@@ -138,9 +138,9 @@ def inspect(
     shows its indexed text and source dates. A `doc_` pages the indexed file
     or heading within 24,000 bytes: join `content` in `offset_chars` order;
     `original_chars` is the full length.
-    With links=true, `links` holds `root`, `items` (type, direction, body or
-    note owner, `edge_id`, `status`, unavailable `reason`, `repair`) and
-    `cursor`.
+    With links=true, `links` holds `root`, `items` (type, direction, `owner`
+    body, note with its `note_id` or document, `edge_id`, `status`,
+    unavailable `reason`, `repair`) and `cursor`.
 
     Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
     from a read reply. Nothing you can read has the id (`not_found`): check it

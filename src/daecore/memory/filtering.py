@@ -509,6 +509,9 @@ def _link_condition(raw: Any) -> tuple[Mapping[str, Any], dict[str, Any]]:
     status, resolution = given.get('status'), given.get('resolution')
     if status is not None and resolution is not None:
         raise ValueError('a citation has a status and a written link a resolution; name one of them')
+    if 'owner' in given and kind == 'replaces':
+        raise ValueError('a replaces link is written nowhere, so it has no owner; owner describes cites, '
+                         'points_to and mentions')
     if status is not None and kind not in ('cites', 'any'):
         raise ValueError('status describes a citation: use kind cites')
     if resolution is not None and kind not in (*WRITTEN_KINDS, 'any'):
@@ -522,10 +525,15 @@ def _link_condition(raw: Any) -> tuple[Mapping[str, Any], dict[str, Any]]:
         raise ValueError('absent takes only kind and direction')
     if kind != 'any':
         kinds = (kind,)
+    elif status is not None:
+        kinds = ('cites',)
+    elif resolution is not None:
+        kinds = WRITTEN_KINDS
     else:
-        kinds = ('cites',) if status is not None else WRITTEN_KINDS if resolution is not None else DEFAULT_LINK_KINDS
+        # Every kind but replaces is written in some text.
+        kinds = tuple(name for name in DEFAULT_LINK_KINDS if name != 'replaces') if 'owner' in given else DEFAULT_LINK_KINDS
     compiled: dict[str, Any] = {'kinds': kinds, 'direction': 'out' if writes else given.get('direction', 'both')}
-    compiled.update({name: given[name] for name in (*_WRITES, 'items', 'occurrences') if name in given})
+    compiled.update({name: given[name] for name in (*_WRITES, 'owner', 'items', 'occurrences') if name in given})
     if given.get('absent'):
         compiled['absent'] = True
     return MappingProxyType(compiled), public
@@ -536,14 +544,13 @@ def compile_link_split(dimensions: Collection[str]) -> Mapping[str, Any]:
 
     A bucket then lists back by that condition with its own values. A split
     by status, resolution or target describes the links a record writes, as
-    those keys do on a condition; kind and items read both directions
+    those keys do on a condition; kind, owner and items read both directions
     otherwise.
     """
     given: dict[str, Any] = {}
-    if 'link_status' in dimensions:
-        given['status'] = list(vocabulary.field(vocabulary.LINK, 'status').values)
-    if 'link_resolution' in dimensions:
-        given['resolution'] = list(vocabulary.field(vocabulary.LINK, 'resolution').values)
+    for dimension, key in (('link_status', 'status'), ('link_resolution', 'resolution'), ('link_owner', 'owner')):
+        if dimension in dimensions:
+            given[key] = list(vocabulary.field(vocabulary.LINK, key).values)
     if 'link_target' in dimensions:
         given['direction'] = 'out'
     if 'status' in given and 'resolution' in given:

@@ -272,6 +272,28 @@ def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(serv
     assert replay['referrers']['more'] is False
 
 
+def test_a_referrer_names_the_text_its_link_is_written_in(served):
+    from daecore.memory.annotation_writes import annotate_record
+
+    tools, base, store = served
+    target = _remember(store, base, 'The installer constraint.')
+    body = _remember(store, base, f'Installer context names {target} in its body.')
+    noted = _remember(store, base, 'Installer context with a note.')
+    note = annotate_record(store, noted, content=f'The constraint {target} may be stale.',
+                           expected_revisions=reviewed_revisions(store, noted))
+    with closing(connections.open_db(base)) as conn:
+        index_projection.project_record(conn, store.get(noted), [1., 0., 0.])
+        conn.commit()
+    result = shown_packet(tools['correct_memory'](
+        operation='retire', correction_reason='The constraint no longer applies.', model='test-model',
+        **correction_arguments(target),
+    ))
+    assert result['ok'], result
+    # The same words as inspect and a link condition: the body, or a note with its id.
+    assert {(row['memory_id'], row['owner'], row.get('note_id')) for row in result['referrers']['items']} == {
+        (shown(body), 'body', None), (shown(noted), 'note', note['note_id'])}
+
+
 def test_correction_reports_unpublished_memory_as_pending_referrers(served):
     tools, _base, store = served
     target = store.remember('The old installer constraint.').record

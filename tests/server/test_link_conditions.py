@@ -1,9 +1,10 @@
 """Link conditions in browse and fetch_stats: a list of independent conditions on a record's links.
 
 Each condition selects records by links of a kind and direction, held target or not. A status, a
-resolution, a target or the document a target is in describes links the record itself writes. Ranges
-count the distinct held items linked that way and the links themselves. Memory and whole documents
-carry links; a passage never writes one, so link conditions leave passages out.
+resolution, a target or the document a target is in describes links the record itself writes; the
+owner, the text a link is written in, is read both ways. Ranges count the distinct held items linked
+that way and the links themselves. Memory and whole documents carry links; a passage never writes one,
+so link conditions leave passages out.
 """
 from __future__ import annotations
 
@@ -71,6 +72,19 @@ def linked(served, graph):
     graph.second_citer = _remember(served, 'The plain note stands again.', graph.plain)
     graph.passage = passage
     return graph
+
+
+@pytest.fixture
+def noted(served, linked):
+    """The linked graph, plus a memory whose note names the plain note: a link written in a note."""
+    from daecore.memory.annotation_writes import annotate_record
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    linked.annotated = _remember(served, 'A memory with a note.')
+    linked.note_id = annotate_record(served.store, linked.annotated, content=f'See {linked.plain} for the plain note.',
+                                     expected_revisions=reviewed_revisions(served.store, linked.annotated))['note_id']
+    _project(served, linked.annotated)
+    return linked
 
 
 def test_a_status_list_matches_any_of_its_conditions_in_citations_the_record_makes(served, linked):
@@ -141,6 +155,35 @@ def test_a_target_is_the_item_linked_to_and_target_in_the_file_holding_it(served
     assert (refused['ok'], refused['code']) == (False, 'invalid_filter'), refused
 
 
+def test_an_owner_names_the_text_a_link_is_written_in(served, noted):
+    # The note names the plain note: one link, out of the noted memory and into the plain note.
+    assert _memories(served, [{'owner': ['note']}]) == {noted.annotated, noted.plain}
+    assert _memories(served, [{'owner': ['note'], 'direction': 'out'}]) == {noted.annotated}
+    # Two bodies cite the plain note; the noted memory's body writes nothing.
+    assert noted.plain in _memories(served, [{'owner': ['body'], 'direction': 'in'}])
+    assert noted.annotated not in _memories(served, [{'owner': ['body']}])
+    # A replacement is written nowhere: the memory whose one link replaced the old port has no owner.
+    assert noted.new not in _memories(served, [{'owner': ['body', 'note', 'document']}])
+    documents = _ids(served, {'id_prefix': ['doc_'], 'links': [{'owner': ['document'], 'direction': 'out'}]},
+                     workspaces=['test'])
+    assert shown(GUIDE) in {item['id'] for item in documents['items']}
+
+
+def test_inspected_links_name_the_text_each_is_written_in(served, noted):
+    def rows(item, workspaces='all'):
+        packet = _call(served.tools['inspect'], id=item, links=True, workspaces=workspaces)
+        assert packet['ok'], packet
+        return packet['inspection']['links']['items']
+
+    # The same words as a condition's owner, with the note's id beside a note.
+    assert [(row['kind'], row['owner'], row.get('note_id')) for row in rows(noted.annotated)] == [
+        ('mentions', 'note', noted.note_id)]
+    assert {(row['owner'], row.get('note_id')) for row in rows(noted.plain)} == {
+        ('body', None), ('note', noted.note_id)}
+    written = [row for row in rows(GUIDE, workspaces=['test']) if row['direction'] == 'out']
+    assert written and {row['owner'] for row in written} == {'document'}
+
+
 def test_link_counts_show_each_conditions_numbers_beside_each_item(served, linked):
     query = {'where': {'links': [{'items': {'min': 2}}, {'kind': 'cites', 'direction': 'out'}]},
              'include': ['link_counts']}
@@ -182,6 +225,9 @@ def test_a_count_and_its_listing_select_the_same_records(served, linked):
     [{'kind': 'cites', 'absent': True, 'status': ['gone']}],
     [{'kind': 'cites', 'absent': True, 'items': {'min': 1}}],
     [{'kind': 'cites', 'status': []}],
+    [{'kind': 'replaces', 'owner': ['body']}],
+    [{'kind': 'cites', 'absent': True, 'owner': ['body']}],
+    [{'owner': ['correction']}],
     [],
 ])
 def test_conditions_without_a_meaning_are_refused(served, links):
@@ -197,7 +243,9 @@ def test_a_link_condition_on_passages_alone_is_refused(served):
 
 # The link condition key each link split is named for, which lists its buckets back.
 SPLIT_KEYS = {'link_kind': 'kind', 'link_status': 'status', 'link_resolution': 'resolution',
-              'link_items': 'items', 'link_target': 'target'}
+              'link_items': 'items', 'link_target': 'target', 'link_owner': 'owner'}
+# The splits whose condition key takes a list of values.
+LISTED_SPLITS = ('link_status', 'link_resolution', 'link_owner')
 EVERY_LINKED = {'id_prefix': ['mem_', 'imp_', 'doc_'], 'state': 'all'}
 
 
@@ -205,8 +253,7 @@ def _listed_back(key: dict) -> dict:
     """The one link condition that lists a bucket of link splits, as the fetch_stats description says."""
     if key.get('link_kind') == 'none':
         return {'absent': True}
-    condition = {SPLIT_KEYS[split]: [value] if split in ('link_status', 'link_resolution') else value
-                 for split, value in key.items()}
+    condition = {SPLIT_KEYS[split]: [value] if split in LISTED_SPLITS else value for split, value in key.items()}
     # Beside another link value, no held item still means at least one such link.
     if condition.get('items') == '0' and len(key) > 1:
         condition['occurrences'] = {'min': 1}
@@ -220,11 +267,12 @@ def _buckets(served, group, where=EVERY_LINKED, workspaces='all'):
 
 
 @pytest.mark.parametrize('group', [
-    ['link_kind'], ['link_items'], ['link_status'], ['link_resolution'], ['link_target'],
+    ['link_kind'], ['link_items'], ['link_status'], ['link_resolution'], ['link_target'], ['link_owner'],
     ['link_kind', 'link_items'], ['link_kind', 'link_target'], ['link_status', 'link_items'],
-    ['link_resolution', 'link_kind'], ['link_target', 'link_items'],
+    ['link_resolution', 'link_kind'], ['link_target', 'link_items'], ['link_owner', 'link_kind'],
+    ['link_owner', 'link_items'], ['link_status', 'link_owner'],
 ])
-def test_every_link_bucket_lists_back_exactly_the_records_it_counts(served, linked, group):
+def test_every_link_bucket_lists_back_exactly_the_records_it_counts(served, noted, group):
     groups = _buckets(served, group)
     assert groups['buckets']
     for bucket in groups['buckets']:
@@ -256,6 +304,18 @@ def test_link_splits_count_records_by_the_links_they_have(served, linked):
     # Paired, items are counted within each kind: the installer note cites one item and is cited by one.
     paired = counted(['link_kind', 'link_items'])
     assert paired[('cites', '2-4')] == 2 and paired[('none', '0')] == kinds[('none',)]
+
+
+def test_a_link_owner_split_counts_records_by_the_text_their_links_are_written_in(served, noted):
+    def owners(where):
+        return {bucket['key']['link_owner']: bucket['records']
+                for bucket in _buckets(served, ['link_owner'], where=where)['buckets']}
+
+    # The note's one link puts both its ends in the note bucket.
+    assert owners({'id_prefix': ['mem_']})['note'] == 2
+    # A replacement is written nowhere, so the memory whose one link replaced the old port is in no bucket.
+    assert owners({'id_prefix': ['mem_'], 'links': [{'kind': 'replaces', 'direction': 'out'}]}) == {}
+    assert owners({'id_prefix': ['doc_'], 'links': [{'direction': 'out'}]})['document'] >= 1
 
 
 def test_a_kind_that_cannot_carry_a_link_split_reads_inapplicable(served, linked):
