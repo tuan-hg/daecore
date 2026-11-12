@@ -87,10 +87,16 @@ class NamesDetails(TypedDict):
 
 
 class NamesHealth(TypedDict):
-    # None means that current complete workspace coverage could not be proved.
+    # Each count is None when the observations could not be read at all.
+    # Memories with at least one name gone from every workspace for 24 hours.
     flagged_memories: int | None
-    # Includes memories with any unresolved name, even if another is flagged.
-    unknown_memories: int | None
+    # Names, not memories: missing from every workspace for less than 24 hours.
+    recently_missing: int | None
+    # Names that some workspace has not checked since the memory was saved.
+    unchecked: int | None
+    # Names no current workspace has ever held: never a problem, so only the
+    # operator's figures carry this count.
+    not_tracked: NotRequired[int | None]
 
 
 NAME_SUPPORT_TIME_PATHS = (('support', 'names', 'items', '[]', 'workspaces', '[]', 'missing_since'),)
@@ -110,12 +116,27 @@ class MissingName:
     name: str
     kinds: frozenset[str]
     workspaces: tuple[MissingWorkspace, ...]
+    # The disappearance itself: the latest sighting in any workspace that held
+    # the name, registered now or not, so a registry change cannot move it.
+    last_seen: float | None = None
 
 
 def latest_sighting(name: MissingName) -> float | None:
     """The disappearance a name's acknowledgment covers: its latest sighting anywhere."""
-    seen = [workspace.history.last_seen for workspace in name.workspaces if workspace.history.last_seen is not None]
-    return max(seen) if seen else None
+    return name.last_seen
+
+
+@dataclass(frozen=True, slots=True)
+class NamesAssessment:
+    """One memory's names, each in exactly one state; present ones are not counted.
+
+    ``gone`` lists the names that flag the memory. An acknowledged name is in
+    none of these: the read's ``acknowledged`` map holds it.
+    """
+    gone: tuple[MissingName, ...] = ()
+    recently_missing: int = 0
+    unchecked: int = 0
+    not_tracked: int = 0
 
 
 class NameSupportRead:
@@ -123,7 +144,9 @@ class NameSupportRead:
 
     The caller supplies already captured registry, effective policy hashes and
     the verified serving process epoch. No source path or Git history is read.
-    Unknown coverage cannot supply or preserve a missing-name warning.
+    Each workspace counts only through its own current complete scan: one
+    that has none leaves its names unchecked instead of hiding every count,
+    and no name can be missing everywhere until every workspace has one.
     """
 
     def __init__(self, reader, index, *, registry, policy_hashes, boot_id):
@@ -131,33 +154,41 @@ class NameSupportRead:
         self.entries = {entry.workspace_id: entry for entry in registry.workspaces if not entry.disabled}
         self.labels = {key: display_label(entry, registry) for key, entry in self.entries.items()}
         self.scans = {}
+        # False when the scans could not be read, as distinct from not finished:
+        # then no count can be given, and memory reads go on without warnings.
+        self.readable = True
         self.events, self.histories, self.reviews, self.targets = {}, {}, {}, {}
         # Per record: names whose current disappearance a reader acknowledged.
         self.acknowledged = {}
+        self._settled = None
         if index is None or not boot_id or not self.entries:
             return
         if not index.in_transaction:
             raise ValueError('name support requires an index snapshot')
         for key, entry in self.entries.items():
             if entry.availability != 'available' or not entry.root_identity:
-                self.scans.clear()
-                return
+                continue
             try:
                 scan = read_scan(index, key)
             except (OSError, ValueError, *DB_ERRORS):
-                # A derived cache failure is unknown coverage. Canonical
-                # history reads happen later and retain their error policy.
+                # A derived cache failure. Canonical history reads happen
+                # later and keep their own error policy.
                 self.scans.clear()
+                self.readable = False
                 return
             if (scan is None or not scan.complete or scan.boot_id != boot_id or scan.coverage_hash is None
                     or scan.policy_hash != policy_hashes.get(key) or scan.root_identity != entry.root_identity):
-                self.scans.clear()
-                return
+                continue
             self.scans[key] = scan
+
+    @property
+    def complete(self) -> bool:
+        """Whether every workspace has a current complete scan, so a name can be missing everywhere."""
+        return bool(self.scans) and len(self.scans) == len(self.entries)
 
     def prefetch(self, records) -> None:
         """Share bounded canonical history reads across an already admitted batch."""
-        if not self.scans:
+        if not self.entries:
             return
         ids = tuple(dict.fromkeys(record.id for record in records if record.id not in self.events))
         for offset in range(0, len(ids), 400):
@@ -168,50 +199,90 @@ class NameSupportRead:
             self.targets.update(self.reader.name_assertion_targets(batch))
 
     def missing(self, record) -> tuple[MissingName, ...]:
-        return self.assess(record)[0] if self.scans else ()
+        return self.assess(record).gone if self.complete else ()
 
-    def assess(self, record) -> tuple[tuple[MissingName, ...], bool]:
-        """Return verified missing names and whether any name is unresolved."""
+    def _settled_scans(self) -> bool:
+        """Whether the check of every current scan reached its end, so stored names are complete.
+
+        A check that stops partway through a very long new memory has stored
+        only the names it reached.
+        """
+        if self._settled is None:
+            markers = self.reader.name_observation_markers(tuple(self.scans))
+            self._settled = bool(self.scans) and all(
+                (markers[key].scan_id, markers[key].finished_at) == (scan.scan_id, scan.finished_at)
+                for key, scan in self.scans.items())
+        return self._settled
+
+    def assess(self, record, *, exhaustive: bool = False) -> NamesAssessment:
+        """Each name's state against the current scans of every workspace.
+
+        Present: some workspace's current scan holds it. Acknowledged, and in
+        no count: a reader acknowledged its disappearance and nothing has seen
+        it since. Unchecked: some workspace has no current scan judging it
+        since the memory was last asserted. Not tracked: every workspace
+        judged it and none ever held it. Otherwise it is missing everywhere:
+        gone once 24 hours have passed since its latest disappearance or
+        sighting, by the earliest current scan, and recently missing before
+        that. ``exhaustive`` also counts names a stopped check never stored,
+        which only a count needs.
+        """
         from daecore.request_deadline import check_read_budget
 
         check_read_budget()
         if record is None or not record.is_current or record.pending_winner_for:
-            return (), False
-        if not self.scans:
-            return (), bool(extract_names(record.content))
+            return NamesAssessment()
+        if not self.entries:
+            # With no workspace at all, no name can ever be checked.
+            return NamesAssessment(not_tracked=len(extract_names(record.content)))
         self.prefetch((record,))
         events = self.events[record.id]
         basis, targets = read_assertion_targets(record, events, self.targets)
-        result, unknown, acknowledged = [], False, []
-        # No stored row means no names or none scanned yet; only extraction can tell.
+        gone, acknowledged = [], []
+        recent = unchecked = untracked = 0
         for target in targets:
             check_read_budget()
             rows = self.histories.get((record.id, basis.identity, target.key), {})
-            if any(key in rows and self._matches(rows[key], scan) and rows[key].state == 'present'
-                   and rows[key].checked_start > basis.recheck_after for key, scan in self.scans.items()):
-                continue
             # Match both independent snapshots to the same completed scan.
             # A newer partial scan, rebuilt index or lagging canonical commit
             # cannot make the preceding observation look current.
-            if (any(key not in rows or not self._matches(rows[key], scan) or rows[key].state == 'unknown'
-                    or rows[key].checked_start <= basis.recheck_after for key, scan in self.scans.items())
-                    or not any(rows[key].first_seen is not None for key in self.entries if key in rows)):
-                unknown = True
+            judged = {key: row for key, scan in self.scans.items()
+                      if (row := rows.get(key)) is not None and self._matches(row, scan)
+                      and row.state != 'unknown' and row.checked_start > basis.recheck_after}
+            if any(row.state == 'present' for row in judged.values()):
                 continue
-            missing = missing_workspaces(rows.values(), workspace_ids=self.entries,
-                                         boot_id=self.boot_id, recheck_after=basis.recheck_after)
-            if missing:
-                name = MissingName(target.reference.value, target.reference.kinds,
-                                   tuple(MissingWorkspace(self.labels[row.workspace_id], row) for row in missing))
-                review = self.reviews.get((record.id, basis.identity, target.key))
-                if review is not None and review.last_seen == latest_sighting(name):
-                    acknowledged.append((name, review))
-                    continue
-                result.append(name)
+            held = sorted((row for row in judged.values() if row.first_seen is not None),
+                          key=lambda row: row.workspace_id)
+            sightings = [row.last_seen for row in rows.values() if row.last_seen is not None]
+            name = MissingName(target.reference.value, target.reference.kinds,
+                               tuple(MissingWorkspace(self.labels[row.workspace_id], row) for row in held),
+                               max(sightings) if sightings else None)
+            review = self.reviews.get((record.id, basis.identity, target.key))
+            if review is not None and review.last_seen == latest_sighting(name):
+                # The acknowledged disappearance, unchanged: nothing has seen the name
+                # since, however long ago and whatever a workspace added or unchecked says.
+                acknowledged.append((name, review))
+            elif len(judged) < len(self.entries):
+                unchecked += 1
+            elif not held:
+                untracked += 1
+            elif any(row.missing_since is None for row in judged.values()):
+                # Absent everywhere, but one workspace's row predates the
+                # check that ended the sighting; the next check starts it.
+                unchecked += 1
+            # Every row, a removed workspace's included, so a sighting there still counts.
+            elif missing_workspaces(rows.values(), workspace_ids=self.entries,
+                                    boot_id=self.boot_id, recheck_after=basis.recheck_after):
+                gone.append(name)
+            else:
+                recent += 1
+        if exhaustive and self.targets.get((record.id, basis.identity)) and not self._settled_scans():
+            _basis, every = read_assertion_targets(record, events, {}, basis=basis)
+            unchecked += len({target.key for target in every} - {target.key for target in targets})
         self.acknowledged[record.id] = tuple(sorted(acknowledged, key=lambda item: item[0].name))
-        return tuple(sorted(result, key=lambda item: item.name)), unknown
+        return NamesAssessment(tuple(sorted(gone, key=lambda item: item.name)), recent, unchecked, untracked)
 
-    def counts(self, records, *, flagged: list | None = None) -> tuple[int, int]:
+    def counts(self, records, *, flagged: list | None = None) -> NamesHealth:
         """Count an admitted page, then release its decoded event/history data.
 
         ``flagged`` receives ``(record_id, names, notes)`` for each flagged memory, in
@@ -220,14 +291,20 @@ class NameSupportRead:
         from daecore.memory.records.annotations import annotation_previews, note_preview_block
 
         records = tuple(records)
+        totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'unchecked', 'not_tracked'), 0)
         try:
             self.prefetch(records)
-            assessments = tuple(self.assess(record) for record in records)
-            if flagged is not None:
-                flagged.extend((record.id, tuple(name.name for name in missing),
-                                note_preview_block(annotation_previews(record)))
-                               for record, (missing, _) in zip(records, assessments, strict=True) if missing)
-            return sum(bool(missing) for missing, _ in assessments), sum(unknown for _, unknown in assessments)
+            for record in records:
+                found = self.assess(record, exhaustive=True)
+                if found.gone:
+                    totals['flagged_memories'] += 1
+                    if flagged is not None:
+                        flagged.append((record.id, tuple(name.name for name in found.gone),
+                                        note_preview_block(annotation_previews(record))))
+                totals['recently_missing'] += found.recently_missing
+                totals['unchecked'] += found.unchecked
+                totals['not_tracked'] += found.not_tracked
+            return totals
         finally:
             self.events.clear()
             self.histories.clear()
@@ -323,7 +400,7 @@ def names_preview(missing, record_id: str) -> NamesSupport | None:
     return result
 
 
-__all__ = ['MissingWorkspace', 'MissingName', 'NameSupportRead', 'NamesSupport',
+__all__ = ['MissingWorkspace', 'MissingName', 'NameSupportRead', 'NamesAssessment', 'NamesSupport',
            'NamesHealth',
            'NamesDetails', 'names_preview', 'names_details', 'NAME_SUPPORT_TIME_PATHS', 'NAME_DETAILS_TIME_PATHS',
            'NAMES_PREVIEW_BYTES', 'NAMES_PREVIEW_LIMIT']

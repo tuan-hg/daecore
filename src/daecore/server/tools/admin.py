@@ -20,6 +20,9 @@ from daecore.server.tool_runtime import mcp_tool_guard
 logger = logging.getLogger(__name__)
 # The operator's figures, which a reply carries only on request.
 TELEMETRY = ('performance', 'faults', 'storage', 'capacity', 'index')
+# Operator figures inside blocks an agent also reads. Names no workspace ever
+# held are never a problem for an agent to act on.
+TELEMETRY_FIELDS = (('names', 'not_tracked'),)
 # Memories one reply names: citations to recheck, each with the repair its worst
 # citation needs, and flagged names to review.
 RECHECK_SHOWN = 5
@@ -94,7 +97,7 @@ def _names_backlog(resolved_index_path) -> dict | None:
         context = get_context()
         with context.inspection_store() as store:
             if store is None:
-                return {'flagged_memories': 0, 'unknown_memories': 0}
+                return {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0, 'not_tracked': 0}
             report = dict(read_names_upkeep(store, resolved_index_path, config=context.config(),
                                             boot_id=current_observation_epoch(), flagged=flagged))
     except (ReadBudgetExceeded, Exception):  # noqa: BLE001 - passive upkeep never hides the rest of health
@@ -115,6 +118,8 @@ def _shown(result: PendingToolResult, telemetry: bool) -> PendingToolResult:
     if not telemetry:
         for key in TELEMETRY:
             result.packet.pop(key, None)
+        for block, field in TELEMETRY_FIELDS:
+            result.packet.get(block, {}).pop(field, None)
     return result
 
 
@@ -133,20 +138,19 @@ def _breach_notice() -> dict | None:
 def health(
     telemetry: Annotated[bool, Field(description=(
         "Add the operator's figures: recent call latency (`performance`), `faults`, disk `storage`, search "
-        '`capacity` and the `index` generation. Omit for the report an agent acts on.'
+        '`capacity`, the `index` generation and `names.not_tracked`. Omit for the report an agent acts on.'
     ))] = False,
     ctx: Context | None = None,
 ) -> HealthPacket:
     """Report Daecore's own state: whether memory and document search can
     serve, content counts, pending search updates, models, citations needing
     a recheck with their repairs, memories with missing names, and problems
-    found. `names.flagged_memories` is null while current complete workspace
-    coverage is unknown. `names.unknown_memories` counts memories with names
-    that lack comparable observations, including ones with another flagged
-    name; it is also null without current coverage. `names.review` lists the
-    first flagged memories with the written names that disappeared from the
-    scanned files, and `names.review_more` counts the rest. Read-only; no
-    model runs.
+    found. `names.flagged_memories` counts memories with a written name gone
+    from every workspace for 24 hours; `names.recently_missing` counts names
+    gone for less, and `names.unchecked` names some workspace has not checked
+    since the memory was saved. `names.review` lists the first flagged
+    memories with the written names that disappeared from the scanned files,
+    and `names.review_more` counts the rest. Read-only; no model runs.
 
     Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
     a write could not confirm its outcome, and to find memories whose
@@ -168,8 +172,8 @@ def health(
 
     Arguments: `telemetry` (default false): add the operator's figures:
     recent call latency (`performance`), `faults`, disk `storage`, search
-    `capacity` and the `index` generation. Omit it for the report an agent
-    acts on.
+    `capacity`, the `index` generation and `names.not_tracked`, names no
+    workspace ever held. Omit it for the report an agent acts on.
 
     Reading the reply: `outcome` is `healthy`, `degraded`, or `unavailable`
     when neither memory nor the document index can serve, with `notices`

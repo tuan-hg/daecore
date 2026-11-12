@@ -96,7 +96,7 @@ def test_reranker_distinguishes_live_faults_recent_failures_and_disabled(indexed
 
 def test_the_operator_figures_appear_only_on_request_while_their_notices_always_do(indexed, monkeypatch):
     from daecore.observability.rolling import health_windows
-    from daecore.server.tools.admin import TELEMETRY
+    from daecore.server.tools.admin import TELEMETRY, TELEMETRY_FIELDS
 
     windows = health_windows()
     windows['rerank_attempts']['objective']['breached'] = True
@@ -104,6 +104,9 @@ def test_the_operator_figures_appear_only_on_request_while_their_notices_always_
     default, _ = surfaces()
     full, _ = surfaces(telemetry=True)
     assert not set(TELEMETRY) & default.keys() and set(TELEMETRY) <= full.keys()
+    for block, field in TELEMETRY_FIELDS:
+        assert field not in default[block] and field in full[block]
+        full[block].pop(field)
     assert {key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')} == {
         key: value for key, value in default.items() if key != 'duration_ms'}
     # A problem the figures reveal is still named without them.

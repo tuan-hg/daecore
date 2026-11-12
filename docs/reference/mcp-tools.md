@@ -1591,13 +1591,12 @@ Description:
 Report Daecore's own state: whether memory and document search can
 serve, content counts, pending search updates, models, citations needing
 a recheck with their repairs, memories with missing names, and problems
-found. `names.flagged_memories` is null while current complete workspace
-coverage is unknown. `names.unknown_memories` counts memories with names
-that lack comparable observations, including ones with another flagged
-name; it is also null without current coverage. `names.review` lists the
-first flagged memories with the written names that disappeared from the
-scanned files, and `names.review_more` counts the rest. Read-only; no
-model runs.
+found. `names.flagged_memories` counts memories with a written name gone
+from every workspace for 24 hours; `names.recently_missing` counts names
+gone for less, and `names.unchecked` names some workspace has not checked
+since the memory was saved. `names.review` lists the first flagged
+memories with the written names that disappeared from the scanned files,
+and `names.review_more` counts the rest. Read-only; no model runs.
 
 Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
 a write could not confirm its outcome, and to find memories whose
@@ -1619,8 +1618,8 @@ These are indexed support judgments, within this reader's visibility.
 
 Arguments: `telemetry` (default false): add the operator's figures:
 recent call latency (`performance`), `faults`, disk `storage`, search
-`capacity` and the `index` generation. Omit it for the report an agent
-acts on.
+`capacity`, the `index` generation and `names.not_tracked`, names no
+workspace ever held. Omit it for the report an agent acts on.
 
 Reading the reply: `outcome` is `healthy`, `degraded`, or `unavailable`
 when neither memory nor the document index can serve, with `notices`
@@ -1651,7 +1650,7 @@ over them.
   "properties": {
     "telemetry": {
       "default": false,
-      "description": "Add the operator's figures: recent call latency (`performance`), `faults`, disk `storage`, search `capacity` and the `index` generation. Omit for the report an agent acts on.",
+      "description": "Add the operator's figures: recent call latency (`performance`), `faults`, disk `storage`, search `capacity`, the `index` generation and `names.not_tracked`. Omit for the report an agent acts on.",
       "type": "boolean"
     }
   },

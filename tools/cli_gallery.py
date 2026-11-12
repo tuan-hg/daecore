@@ -166,7 +166,7 @@ def memory_health():
                    ('changed', 'Backups are encrypted with the store key')))]
     render_memory_health({
         'observed_at': '2026-10-24T09:00:00-05:00',
-        'names': {'state': 'available', 'flagged_memories': 0, 'unknown_memories': 0},
+        'names': {'state': 'available', 'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0, 'not_tracked': 0},
         'citations': {'state': 'available', 'memories': flagged,
                       'counts': {'needs_rechecking': 5, 'gone': 1, 'changed': 4, 'moved': 0, 'pending': 0,
                                  'current': 40, 'checked': 45}},

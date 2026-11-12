@@ -93,7 +93,7 @@ def test_upkeep_views_share_one_flag_and_recall_carries_none(served, monkeypatch
     assert inspected['names']['total'] == 2
     assert inspected['names']['items'][0]['workspaces'][0]['first_seen_basis'] == 'scan'
     assert inspected['names']['items'][0]['workspaces'][0]['checked_at'].endswith('-05:00')
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 1, 'unknown_memories': 0, 'review': [{
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 1, 'recently_missing': 0, 'unchecked': 0, 'review': [{
         'id': shown(record.id), 'names': ['OldInstaller', 'old.py'], 'total': 2,
         'details': {'tool': 'inspect', 'id': shown(record.id), 'include': ['names']}}]}
 
@@ -139,7 +139,7 @@ def test_presence_clears_every_view_without_changing_revisions_or_recall_order(s
     assert revisions == (store.database.query_revision(), store.observe(first.id).memory_revision)
     for name, item in _views(tools, first.id):
         assert 'names' not in item.get('support', {}), name
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'unknown_memories': 0}
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
 
 
 def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(served, monkeypatch):
@@ -160,18 +160,18 @@ def test_a_round_cut_short_flags_no_stale_name_and_the_next_round_finishes_it(se
         for name, item in _views(tools, record.id):
             assert 'names' not in item.get('support', {}), name
     observe(served, present=True)
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'unknown_memories': 0}
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
 
 
 @pytest.mark.parametrize('lost', ['boot', 'partial'])
-def test_unknown_coverage_suppresses_warning_and_reports_unknown_count(served, lost):
+def test_lost_coverage_suppresses_the_warning_and_counts_the_name_unchecked(served, lost):
     tools, _, _ = served
     record = remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
     observe(served, boot='previous-process' if lost == 'boot' else None, complete=lost != 'partial')
     for name, item in _views(tools, record.id):
         assert 'names' not in item.get('support', {}), name
-    assert rendered(tools['health']())['names'] == {'flagged_memories': None, 'unknown_memories': None}
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 1}
 
 
 def test_exact_names_continue_without_duplicates_and_reject_changed_evidence(served):
@@ -213,9 +213,11 @@ def test_operator_count_requires_the_published_live_daemon_and_matches_mcp(serve
     tools, _, store = served
     remember(served, 'The installer uses `OldInstaller`.')
     flag(served)
-    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': None, 'unknown_memories': None}
+    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': None, 'recently_missing': None,
+                                                       'unchecked': None, 'not_tracked': None}
     publish()
-    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': 1, 'unknown_memories': 0}
+    assert build_memory_health(store=store)['names'] == {'state': 'available', 'flagged_memories': 1, 'recently_missing': 0,
+                                                       'unchecked': 0, 'not_tracked': 0}
     assert rendered(tools['health']())['names']['flagged_memories'] == 1
 
 
@@ -330,7 +332,7 @@ def test_unreadable_names_inventory_keeps_all_memory_views_readable(served, monk
     for tool, item in _views(tools, record.id):
         assert item['content'] == record.content, tool
         assert 'names' not in item.get('support', {}), tool
-    assert rendered(tools['health']())['names'] == {'flagged_memories': None, 'unknown_memories': None}
+    assert rendered(tools['health']())['names'] == {'flagged_memories': None, 'recently_missing': None, 'unchecked': None}
 
 
 def test_unreadable_canonical_history_is_still_an_inspection_failure(served, monkeypatch):
@@ -383,7 +385,7 @@ def test_acknowledged_names_leave_every_view_until_withdrawn(served):
     [acknowledged] = inspected['acknowledged']
     assert (acknowledged['name'], acknowledged['reason']) == ('OldInstaller', 'Dated report; the code moved later.')
     assert _acknowledge(tools, record, store, ['old.py'])['still_flagged'] == 0
-    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'unknown_memories': 0}
+    assert rendered(tools['health']())['names'] == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0}
     for name, item in _views(tools, record.id):
         assert 'names' not in item.get('support', {}), name
     reply = _acknowledge(tools, record, store, ['old.py'], operation='withdraw')

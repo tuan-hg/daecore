@@ -176,9 +176,13 @@ mark shortened previews. A correction clears the warning and starts new
 observations for its replacement; a note alone does not. The warning changes
 neither ranking nor the memory's tier.
 
-`health` and `daecore memory health` also count memories with missing names.
-A null count means current complete workspace coverage is unknown, including
-until the running daemon finishes fresh scans after a restart.
+`health` and `daecore memory health` also count the memories with a missing
+name, the names missing everywhere for less than a day, and the names some
+workspace has not checked since the memory was saved; after a restart, names
+read as not checked until Daecore finishes fresh scans. Only a flagged memory
+or a count that could not be read (null) needs attention.
+`daecore memory health -v` and `health` with `telemetry` also count the names
+no registered workspace ever held, which are never a problem.
 
 `health` and `daecore memory health` count visible current citations whose
 support is changed, gone or probably moved. Pending evaluation is separate.

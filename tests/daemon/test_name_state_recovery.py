@@ -263,7 +263,7 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
             'ws-other', 'scan_incomplete', 'TraversalIncompleteError')
 
 
-def test_unknown_history_is_not_presented_as_nothing_to_recheck(prepared_workspace, canonical_store_authority):
+def test_a_name_no_scan_can_judge_is_shown_unchecked_and_leaves_health_green(prepared_workspace, canonical_store_authority):
     import copy
 
     from daecore.cli.commands.memory.health import render_memory_health
@@ -289,7 +289,7 @@ def test_unknown_history_is_not_presented_as_nothing_to_recheck(prepared_workspa
         assert all(item.state == 'present' and item.checked_start == NOW.timestamp() + 1
                    for rows in store.name_histories((record.id,)).values() for item in rows.values())
         names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
-        assert names == {'flagged_memories': 0, 'unknown_memories': 1}
+        assert names == {'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 1, 'not_tracked': 0}
         # The remaining report sections are benign renderer inputs. The name
         # count above came from the real store/index path, not a mocked result.
         report = copy.deepcopy(REPORT)
@@ -298,8 +298,10 @@ def test_unknown_history_is_not_presented_as_nothing_to_recheck(prepared_workspa
                               'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}
         screen = Utf8Pipe()
         render_memory_health(report, stream=screen)
-        summary = screen.getvalue().splitlines()[-1]
-        assert 'nothing to recheck' not in summary
+        lines = screen.getvalue().splitlines()
+        # An unchecked name says so, and leaves its memory as good as it was.
+        assert any('1 name not checked yet' in line for line in lines)
+        assert 'nothing to recheck' in lines[-1]
 
 
 def flagged_memory(config, store):
@@ -323,7 +325,7 @@ def test_a_scanned_memory_is_assessed_without_extracting_its_names_again(
         flagged_memory(config, store)
         monkeypatch.setattr(name_state, 'extract_names', lambda _text: pytest.fail('stored names were extracted again'))
         names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
-    assert names == {'flagged_memories': 1, 'unknown_memories': 0}
+    assert names == {'flagged_memories': 1, 'recently_missing': 0, 'unchecked': 0, 'not_tracked': 0}
 
 
 def test_a_memory_saved_after_the_last_scan_is_unresolved_not_clean(prepared_workspace, canonical_store_authority):
@@ -332,7 +334,7 @@ def test_a_memory_saved_after_the_last_scan_is_unresolved_not_clean(prepared_wor
         flagged_memory(config, store)
         store.remember('Use `later_name`.', now=NOW)
         names = read_names_upkeep(store, config.index_path, config=config, boot_id='scan-boot')
-    assert names == {'flagged_memories': 1, 'unknown_memories': 1}
+    assert names == {'flagged_memories': 1, 'recently_missing': 0, 'unchecked': 1, 'not_tracked': 0}
 
 
 def test_a_name_the_rules_no_longer_find_leaves_with_the_next_scan(

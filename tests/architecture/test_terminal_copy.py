@@ -44,8 +44,9 @@ _EXCEPTION_NAME_OWNERS = {'exception_text.py', 'relay_support/diagnostics.py', '
 _EXCEPTION_VARIABLE = re.compile(r'e|err|exc|error|exception|failure|\w+_(?:error|exc|failure)')
 
 # The process is Daecore to the reader; file names such as daemon.pid and
-# DAECORE_DAEMON_* variables are identifiers, not copy.
-_DAEMON_WORD = re.compile(r'(?<![\w./\\-])daemons?(?![\w.+-])', re.IGNORECASE)
+# DAECORE_DAEMON_* variables are identifiers, not copy. A period that ends a
+# sentence is not a file extension, so "the daemon." is still copy.
+_DAEMON_WORD = re.compile(r'(?<![\w./\\-])daemons?(?![\w+-]|\.\w)', re.IGNORECASE)
 
 # A number written beside its plural noun by hand; term.count agrees the two.
 _HAND_COUNT = re.compile(r'^ (?:[a-z]+ ){0,2}(?:[a-z]+\(s\)|(?:calls|changes|chunks|documents|entries|errors|events|'

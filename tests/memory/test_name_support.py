@@ -66,17 +66,29 @@ def seed(state, *, present=True):
     return round_(state, NOW.timestamp() + 101 + ABSENCE_SECONDS, False)
 
 
-def names(state, record_id=None, *, registry=None, policies=None, boot='boot', index=True):
+def _view(state, read, *, registry=None, policies=None, boot='boot', index=True):
     with closing(connections.open_db_readonly(state.path, encryption_key=KEY, allow_wal=True,
                  metadata_only=True)) as connection, state.store.database.query_snapshot() as reader:
         connection.execute('BEGIN')
         try:
-            view = NameSupportRead(reader, connection if index else None,
-                registry=state.registry if registry is None else registry,
-                policy_hashes=state.policies if policies is None else policies, boot_id=boot)
-            return view.missing(reader.get_record(record_id or state.record.id))
+            return read(reader, NameSupportRead(reader, connection if index else None,
+                        registry=state.registry if registry is None else registry,
+                        policy_hashes=state.policies if policies is None else policies, boot_id=boot))
         finally:
             connection.rollback()
+
+
+def names(state, record_id=None, **options):
+    return _view(state, lambda reader, view: view.missing(reader.get_record(record_id or state.record.id)), **options)
+
+
+def counts(state, **options):
+    return _view(state, lambda reader, view: view.counts((reader.get_record(state.record.id),)), **options)
+
+
+def states(flagged=0, recently_missing=0, unchecked=0, not_tracked=0):
+    return {'flagged_memories': flagged, 'recently_missing': recently_missing, 'unchecked': unchecked,
+            'not_tracked': not_tracked}
 
 
 def test_distinct_names_group_the_workspaces_that_actually_held_them(observed):
@@ -128,12 +140,123 @@ def test_unseen_and_removed_workspaces_do_not_supply_missing_names(observed):
     seed(observed, present={'ws-left': True, 'ws-right': False})
     assert all([item.workspace for item in name.workspaces] == ['Left'] for name in names(observed))
     assert names(observed, registry=Registry((observed.registry.workspaces[1],))) == ()
-    with closing(connections.open_db_readonly(observed.path, encryption_key=KEY, allow_wal=True,
-                 metadata_only=True)) as index, observed.store.database.query_snapshot() as reader:
-        index.execute('BEGIN')
-        view = NameSupportRead(reader, index, registry=Registry((observed.registry.workspaces[1],)),
-                               policy_hashes=observed.policies, boot_id='boot')
-        assert view.counts((reader.get_record(observed.record.id),)) == (0, 1)
+    # Only the removed workspace ever held them: the remaining one does not track them.
+    assert counts(observed, registry=Registry((observed.registry.workspaces[1],))) == states(not_tracked=2)
+
+
+def acknowledge(state, missing):
+    from daecore.memory.name_state import NameReview, assertion_basis, current_targets
+    from daecore.memory.name_support import latest_sighting
+
+    record = state.store.get(state.record.id)
+    events = state.store.database.subject_events_for_record(record.id)
+    keys = {target.reference.value: target.key for target in current_targets(record, events)}
+    state.store.database.change_name_reviews(
+        record.id, memory_revision=state.store.observe(record.id).memory_revision,
+        assertion_id=assertion_basis(record, events).identity,
+        entries={keys[name.name]: NameReview(latest_sighting(name), 'A dated report.', 3.0, None, None)
+                 for name in missing})
+
+
+def test_an_acknowledged_disappearance_survives_removing_the_workspace_that_saw_it_last(observed):
+    left, _right = observed.registry.workspaces
+    round_(observed, NOW.timestamp() + 1, True)
+    round_(observed, NOW.timestamp() + 50, {'ws-left': False, 'ws-right': True})
+    round_(observed, NOW.timestamp() + 100, False)
+    round_(observed, NOW.timestamp() + 101 + ABSENCE_SECONDS, False)
+    acknowledge(observed, names(observed))
+    assert names(observed) == () and counts(observed) == states()
+    # Only another sighting starts a new disappearance; a registry change is not one.
+    alone = Registry((left,))
+    assert names(observed, registry=alone) == () and counts(observed, registry=alone) == states()
+
+
+def test_an_acknowledged_disappearance_stays_acknowledged_when_a_workspace_is_added(observed):
+    left, _right = observed.registry.workspaces
+    alone = SimpleNamespace(**{**vars(observed), 'registry': Registry((left,))})
+    round_(alone, NOW.timestamp() + 1, True)
+    round_(alone, NOW.timestamp() + 100, False)
+    round_(alone, NOW.timestamp() + 101 + ABSENCE_SECONDS, False)
+    acknowledge(alone, names(alone))
+    # The new workspace starts its own absence now, but the disappearance is the same one.
+    round_(observed, NOW.timestamp() + 200 + ABSENCE_SECONDS, False)
+    assert counts(observed) == states()
+
+
+def test_an_acknowledged_disappearance_stays_out_of_every_count_while_a_workspace_is_unchecked(observed):
+    left, _right = observed.registry.workspaces
+    alone = SimpleNamespace(**{**vars(observed), 'registry': Registry((left,))})
+    round_(alone, NOW.timestamp() + 1, True)
+    round_(alone, NOW.timestamp() + 100, False)
+    round_(alone, NOW.timestamp() + 101 + ABSENCE_SECONDS, False)
+    acknowledge(alone, names(alone))
+    # The other workspace is registered but has no scan yet; nothing has seen the names since.
+    assert counts(observed) == states()
+
+
+def test_a_sighting_in_a_workspace_since_removed_still_counts_toward_the_day(observed):
+    left, _right = observed.registry.workspaces
+    round_(observed, NOW.timestamp() + 1, True)
+    round_(observed, NOW.timestamp() + 100, False)
+    # This hour the left workspace cannot be judged while the right one sees the names.
+    seen = NOW.timestamp() + 150 + ABSENCE_SECONDS
+    scan = round_(observed, seen, True, publish=False)['ws-right']
+    capture = observed.store.capture_name_targets()
+    observed.store.commit_name_observations(capture, {target: (NameObservation(
+        'ws-right', scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at, scan.coverage_hash, True),)
+        for target in capture.targets})
+    # Then the right workspace leaves, and the left one finds the names still missing.
+    alone = Registry((left,))
+    round_(SimpleNamespace(**{**vars(observed), 'registry': alone}), seen + 100, False)
+    assert names(observed, registry=alone) == ()
+    assert counts(observed, registry=alone) == states(recently_missing=2)
+
+
+def test_a_check_stopped_partway_counts_the_names_it_never_reached_as_unchecked(observed, monkeypatch):
+    from daecore.memory import name_state
+
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_ROWS', 1)
+    monkeypatch.setattr(name_state, 'ROUND_BATCH_PAUSE_SECONDS', 0)
+    scans = round_(observed, NOW.timestamp() + 1, True, publish=False)
+    capture = observed.store.capture_name_targets()
+    observations = {target: tuple(NameObservation(key, scan.scan_id, scan.boot_id, scan.started_at, scan.finished_at,
+                                                  scan.coverage_hash, True) for key, scan in scans.items())
+                    for target in capture.targets}
+    checks = iter([False, True])
+    with pytest.raises(InterruptedError):
+        observed.store.commit_name_observations(capture, observations, cancelled=lambda: next(checks))
+    # One name was stored and seen; the other was never reached, so it is not checked yet.
+    assert counts(observed) == states(unchecked=1)
+
+
+def test_each_name_is_counted_in_exactly_one_state(observed):
+    """Health counts a memory's names as they stand now, and only a day-old disappearance flags it."""
+    left = observed.registry.workspaces[0]
+    round_(observed, NOW.timestamp() + 1, True)
+    assert counts(observed) == states()
+    round_(observed, NOW.timestamp() + 100, False)
+    assert counts(observed) == states(recently_missing=2)
+    round_(observed, NOW.timestamp() + 101 + ABSENCE_SECONDS, False)
+    assert counts(observed) == states(flagged=1)
+    # A workspace whose check is running judges nothing, so nothing can be gone everywhere.
+    InventoryWriter(observed.index, left.workspace_id, started_at=NOW.timestamp() + 200 + ABSENCE_SECONDS,
+                    boot_id='boot', policy_hash='policy', root_identity=left.root_identity)
+    assert counts(observed) == states(unchecked=2)
+    assert names(observed) == ()
+
+
+def test_one_workspace_without_a_current_scan_hides_nothing_another_one_holds(observed):
+    left, right = observed.registry.workspaces
+    round_(observed, NOW.timestamp() + 1, {'ws-left': True, 'ws-right': False})
+    InventoryWriter(observed.index, right.workspace_id, started_at=NOW.timestamp() + 200,
+                    boot_id='boot', policy_hash='policy', root_identity=right.root_identity)
+    assert counts(observed) == states()
+    InventoryWriter(observed.index, left.workspace_id, started_at=NOW.timestamp() + 200,
+                    boot_id='boot', policy_hash='policy', root_identity=left.root_identity)
+    assert counts(observed) == states(unchecked=2)
+    assert counts(observed, index=False) == states(unchecked=2)
+    # With no workspace registered, no name can ever be checked.
+    assert counts(observed, registry=Registry()) == states(not_tracked=2)
 
 
 @pytest.mark.parametrize('payload', ['[]', '["root","recipe",true,[],[["",[]]],[]]'])

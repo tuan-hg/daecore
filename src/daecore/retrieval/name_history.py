@@ -195,30 +195,31 @@ def current_name_support(reader, index):
 
 @read_budget()
 def read_names_upkeep(store, index_path, *, config, boot_id, flagged: list | None = None) -> NamesHealth:
-    """Count current, visible flagged memories with the ordinary read predicate.
+    """Count current, visible memories' names by state with the ordinary read predicate.
 
-    ``flagged`` receives ``(record_id, names)`` for each one counted.
+    ``flagged`` receives ``(record_id, names, notes)`` for each flagged memory.
+    Every count is None when the configuration or index cannot be read.
     """
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import record_is_consented
     from daecore.memory.support_reads import upkeep_snapshot
 
     consent = consent_state()
+    totals = dict.fromkeys(('flagged_memories', 'recently_missing', 'unchecked', 'not_tracked'))
     with upkeep_snapshot(store, index_path, config=config, withdrawals_only=True) as (reader, index):
         view = read_name_support(reader, index, boot_id=boot_id)
-        count, unknown = None, None
-        if view is not None and (view.scans or not view.entries):
-            count, unknown = 0, 0
+        if view is not None and view.readable:
+            totals = dict.fromkeys(totals, 0)
             for batch in reader.iter_record_batches(batch_size=128):
                 check_read_budget()
-                found, unresolved = view.counts((record for record in batch if record.is_current
-                    and not record.pending_winner_for and record_is_consented(record, consent)), flagged=flagged)
-                count += found
-                unknown += unresolved
+                page = view.counts((record for record in batch if record.is_current
+                                    and not record.pending_winner_for and record_is_consented(record, consent)),
+                                   flagged=flagged)
+                totals = {key: totals[key] + page[key] for key in totals}
     check_read_budget()
     if consent_state() != consent:
         raise RuntimeError('memory source access changed during the names count; retry')
-    return {'flagged_memories': count, 'unknown_memories': unknown}
+    return totals
 
 
 # Readers' acknowledgments that a memory stays valid although written names
@@ -271,7 +272,7 @@ def change_name_reviews(
     with upkeep_snapshot(store, index_path, config=config) as (reader, index):
         view = read_name_support(reader, index, boot_id=boot_id)
         record = reader.get_record(record_id)
-        if view is None or not view.scans or record is None:
+        if view is None or not view.complete or record is None:
             raise _coverage_unknown()
         flagged = {name.name: name for name in view.missing(record)}
         acknowledged = {name.name: name for name, _review in view.acknowledged.get(record.id, ())}

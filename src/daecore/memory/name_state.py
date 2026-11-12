@@ -336,8 +336,9 @@ class NameReview:
     """A reader's acknowledgment that one disappearance leaves a memory valid.
 
     ``last_seen`` names the disappearance: the name's latest sighting before it
-    went missing. Only seeing the name again moves it, so a later
-    disappearance is new, while a failed or narrower check leaves it alone.
+    went missing, in any workspace that held it. Only seeing the name again
+    moves it, so a later disappearance is new, while a failed or narrower
+    check, or a workspace added or removed, leaves it alone.
     """
 
     last_seen: float
