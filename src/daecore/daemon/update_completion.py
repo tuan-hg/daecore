@@ -4,6 +4,7 @@ The decision is already durable here, so a failure in this module is reported an
 """
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 
 from daecore import paths
@@ -36,7 +37,10 @@ def _cleanup_committed(journal: update_journal.Journal):
         except OSError as exc:
             notes.append(f'runtime outcome could not be published: {exc}')
         try:
-            cleanup = update_artifacts.release_preimages(paths.home(), journal.directory)
+            # The kit stays until the update has ended: one stopped before then finishes from it, offline too.
+            cleanup = update_artifacts.release_preimages(
+                paths.home(), journal.directory, names=('preimage', '.preimage-stage'),
+            )
             notes.extend(f'{result.path}: {result.reason}' for result in cleanup
                          if result.status not in {'removed', 'absent'})
         except (OSError, WorkError, LockHeldError) as exc:
@@ -52,6 +56,24 @@ def _cleanup_committed(journal: update_journal.Journal):
         elif state["decision"] == "rollback" and not state.get("completion_reported"):
             _emit_rollback_event(target_dir=old, prior_dir=candidate)
         journal.record(completion_reported=True, cleanup_notes=list(notes))
+
+
+def release_recovery_kit(journal: update_journal.Journal) -> None:
+    """Remove the recovery kit once the update has ended; housekeeping removes one left behind.
+
+    The update has ended by now, so nothing here may change how it is reported, including
+    a refused admission while Doctor holds writes.
+    """
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect, Initiator
+    from daecore.operations.runtime import operation_scope
+
+    # A refused admission, a held lock and an unproven owner are all RuntimeErrors.
+    with contextlib.suppress(OSError, RuntimeError), operation_scope(
+        "daecore.internal.runtime.update.cleanup", initiator=Initiator.INTERNAL,
+    ):
+        require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+        update_artifacts.release_preimages(paths.home(), journal.directory, names=('kit',))
 
 
 @dataclass
@@ -155,5 +177,6 @@ __all__ = [
     'Completion',
     'complete_order',
     'complete_service',
+    'release_recovery_kit',
     'terminal_result',
 ]

@@ -878,6 +878,7 @@ def _finish_execution(config, journal: update_journal.Journal, timings, *, resta
     if not completion.error:
         update_journal.active_path().unlink()
         (paths.home() / "runtime" / "current.rollback").unlink(missing_ok=True)
+        update_completion.release_recovery_kit(journal)
 
 
 def _execute(request, directory, *, restart_service: bool = True):

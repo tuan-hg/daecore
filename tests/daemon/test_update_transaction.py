@@ -1274,12 +1274,34 @@ def test_daemon_completion_honors_intent_without_reversing_decided_data(
     )
     assert result["status"] == expected_status
     assert update_journal.active_path().exists() == should_start
+    # An update that has not ended keeps its kit, so a retry can finish it offline.
+    assert (item.directory / "kit").is_dir() == should_start
     timings = [json.loads(line) for line in (item.home / 'daemon_events.jsonl').read_text().splitlines()]
     restarts = [row for row in timings if row.get('kind') == 'update.phase_duration'
                 and row.get('phase') == 'restart']
     assert len(restarts) == int(should_start)
     assert all(row['duration_ms'] >= 0 and row['update_id'] == item.payload['id']
                for row in restarts)
+
+
+def test_a_refused_kit_cleanup_leaves_the_update_committed(installation, monkeypatch):
+    """Doctor can hold writes as an update ends; the kit then waits for housekeeping."""
+    from daecore.daemon import update_completion
+    from daecore.operations.lease import acquire_operation_admission_lease
+
+    release = update_completion.release_recovery_kit
+
+    def while_writes_are_held(journal):
+        lease = acquire_operation_admission_lease(exclusive=True)
+        assert lease is not None
+        with lease:
+            release(journal)
+
+    monkeypatch.setattr(update_completion, "release_recovery_kit", while_writes_are_held)
+    transaction._execute(installation.payload, installation.directory)
+    assert json.loads((installation.directory / "result.json").read_text())["status"] == "committed"
+    assert not update_journal.active_path().exists()
+    assert (installation.directory / "kit").is_dir()
 
 
 def test_completed_update_never_replays_a_checkpoint_after_new_writes(installation, monkeypatch):

@@ -44,15 +44,14 @@ def _update_directory_identity(home, directory):
     return tuple(identities)
 
 
-def release_preimages(home, directory, *, deadline=None):
+def release_preimages(home, directory, *, deadline=None, names=('preimage', '.preimage-stage', 'kit')):
     from daecore._exclusive_lock import LockHeldError
     from daecore.operation_files import WorkArea, WorkError, WorkResult
 
     identity = _update_directory_identity(home, directory)
     deadline = time.monotonic() + 2.0 if deadline is None else deadline
     results = []
-    # A verified reopening also ends any need for the recovery kit.
-    for name in ('preimage', '.preimage-stage', 'kit'):
+    for name in names:
         path = directory / name
         try:
             info = path.lstat()
