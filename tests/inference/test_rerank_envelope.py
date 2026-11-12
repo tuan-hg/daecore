@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import dataclasses
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,8 +28,7 @@ from daecore.inference.sequence_budget import (
     tokenizer_post_processor_fingerprint,
 )
 
-# Read here, before any test isolates the home directory.
-_INSTALLED_MODEL = Path.home() / ".daecore/models/managed/ettin-150m-memory-reranker-ft-v1"
+_INSTALLED_MODEL = Path(".daecore/models/managed/ettin-150m-memory-reranker-ft-v1")
 _RELEASE_MANIFEST = (
     Path(__file__).resolve().parents[1]
     / "fixtures/model_records/packaging/ettin-150m-memory-reranker-ft-v1/cuda-vulkan"
@@ -35,11 +36,26 @@ _RELEASE_MANIFEST = (
 )
 
 
+def _account_home() -> Path:
+    """The account's own home, which the suite's sandboxed HOME and USERPROFILE hide.
+
+    Only read here, to find the operator's installed model; its hash is checked below.
+    """
+    if os.name == "nt":
+        found = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x28, None, 0, found):  # CSIDL_PROFILE
+            pytest.skip("the Windows profile folder is unavailable")
+        return Path(found.value)
+    import pwd
+
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
 def _registered_tokenizer_path() -> Path:
     """The published tokenizer from installed models; a clean machine skips."""
     release = json.loads(_RELEASE_MANIFEST.read_text(encoding="utf-8"))
     expected = release["files"]["tokenizer.json"]["sha256"]
-    for path in sorted(_INSTALLED_MODEL.glob("*/tokenizer.json")):
+    for path in sorted((_account_home() / _INSTALLED_MODEL).glob("*/tokenizer.json")):
         if hashlib.sha256(path.read_bytes()).hexdigest() == expected:
             return path
     pytest.skip("published Ettin tokenizer is not installed on this machine")

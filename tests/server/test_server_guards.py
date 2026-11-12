@@ -142,10 +142,6 @@ class McpInputClampTests:
     every tool entry point.
     """
 
-    @classmethod
-    def setup_class(cls):
-        cls.server, _ = configured_server(_BASIC_TOML)
-
     def testvalidate_query_rejects_non_string(self):
         with pytest.raises(ValueError):
             server_search_clamps.validate_query(123)

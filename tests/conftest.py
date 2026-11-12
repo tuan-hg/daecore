@@ -476,6 +476,42 @@ if _SRC in sys.path:
     sys.path.remove(_SRC)
 sys.path.insert(0, _SRC)
 
+import atexit as _atexit  # noqa: E402
+import shutil as _shutil  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+
+
+def _sandbox_user_dirs(home: Path, control: Path) -> None:
+    """Point every user-scoped directory at a sandbox instead of the operator's."""
+    os.environ.update({
+        'HOME': str(home),
+        'USERPROFILE': str(home),
+        # Devin's user configuration lives here on Windows, outside the home.
+        'APPDATA': str(home / 'AppData' / 'Roaming'),
+        # The uninstall/startup control plane is intentionally independent of
+        # DAECORE_HOME. Tests must isolate the platform base explicitly so a
+        # real user-wide lifecycle or transaction record is never observed.
+        'LOCALAPPDATA': str(control / 'local-app-data'),
+        'XDG_STATE_HOME': str(control / 'xdg-state'),
+    })
+    for key in ('CODEX_HOME', 'COPILOT_HOME', 'CLAUDE_CONFIG_DIR', 'HERMES_HOME', 'XDG_RUNTIME_DIR'):
+        os.environ.pop(key, None)
+    # Discovery reads git's global config and excludes file under the home.
+    os.environ.pop('XDG_CONFIG_HOME', None)
+
+
+# Collection, class and module setup, and session fixtures run outside every
+# test body, where the per-test isolation below does not reach. One session
+# sandbox covers them before anything imports Daecore: test modules that import
+# ``daecore.server`` resolve configuration during collection, and the
+# configuration authority fails closed on an established installation whose
+# ``daecore.toml`` is missing or invalid. The per-test fixture restores these
+# values after every test, so the operator's real home, profile and control
+# directory stay out of reach at every scope.
+_session = Path(_tempfile.mkdtemp(prefix='daecore-test-session-'))
+_atexit.register(_shutil.rmtree, _session, True)
+_sandbox_user_dirs(_session / 'user-home', _session / 'control')
+
 # Registered operator settings must not affect collection or test defaults.
 # Tests of environment precedence install their own values after isolation.
 from daecore.envconf import REGISTRY as _DAECORE_ENV_REGISTRY  # noqa: E402
@@ -483,24 +519,13 @@ from daecore.envconf import REGISTRY as _DAECORE_ENV_REGISTRY  # noqa: E402
 for _ambient in _DAECORE_ENV_REGISTRY:
     os.environ.pop(_ambient, None)
 
-# Collection-time hermetic home: test modules that import ``daecore.server``
-# run module-level config resolution during collection, before any fixture
-# isolates the environment. The configuration authority fails closed on an
-# established installation whose ``daecore.toml`` is missing or invalid, so
-# collection must never resolve against the operator's real home (or any
-# ambient DAECORE_HOME). The per-test isolation fixture below still owns
-# test-body state — it removes DAECORE_HOME and sandboxes HOME/USERPROFILE
-# for every test.
-import atexit as _atexit  # noqa: E402
-import shutil as _shutil  # noqa: E402
-import tempfile as _tempfile  # noqa: E402
-
-os.environ['DAECORE_HOME'] = _collect_home = _tempfile.mkdtemp(prefix='daecore-collect-home-')
-_atexit.register(_shutil.rmtree, _collect_home, True)
+_collect_home = _session / 'daecore-home'
+_collect_home.mkdir()
+os.environ['DAECORE_HOME'] = str(_collect_home)
 
 from daecore.testing.launch import activate as _activate_test_launch  # noqa: E402
 
-_test_launch = _activate_test_launch(Path(_collect_home).parent)
+_test_launch = _activate_test_launch(_session)
 _test_admission = _test_launch.__enter__()
 os.environ.update(_test_admission)
 _atexit.register(_test_launch.__exit__, None, None, None)
@@ -565,37 +590,17 @@ def _daecore_env_isolation(tmp_path):
     # Some tests deliberately model the whole ``tmp_path`` as DAECORE_HOME, so
     # place the per-test platform control base in a sibling, not beneath it.
     isolated_control = tmp_path.parent / 'daecore-control' / tmp_path.name
-    for key in _DAECORE_ENV_REGISTRY:
+    for key in (*_DAECORE_ENV_REGISTRY, 'DAECORE_CONFIG', 'DAECORE_INDEX'):
         os.environ.pop(key, None)
-    for key in (
-        'DAECORE_CONFIG',
-        'DAECORE_INDEX',
-        'CODEX_HOME',
-        'COPILOT_HOME',
-        'CLAUDE_CONFIG_DIR',
-        'HERMES_HOME',
-    ):
-        os.environ.pop(key, None)
+    _sandbox_user_dirs(isolated_home, isolated_control)
     os.environ.update({
         **_test_admission,
-        'HOME': str(isolated_home),
-        'USERPROFILE': str(isolated_home),
-        # Devin's user configuration lives here on Windows, outside the home.
-        'APPDATA': str(isolated_home / 'AppData' / 'Roaming'),
-        # The uninstall/startup control plane is intentionally independent of
-        # DAECORE_HOME. Tests must isolate the platform base explicitly so a
-        # real user-wide lifecycle or transaction record is never observed.
-        'LOCALAPPDATA': str(isolated_control / 'local-app-data'),
-        'XDG_STATE_HOME': str(isolated_control / 'xdg-state'),
         'TEMP': str(isolated_temp),
         'TMP': str(isolated_temp),
         'TMPDIR': str(isolated_temp),
         'DAECORE_QUERY_LOG_PATH': str(isolated / 'queries.jsonl'),
         'DAECORE_REINDEX_LOG_PATH': str(isolated / 'reindex_events.jsonl'),
     })
-    os.environ.pop('XDG_RUNTIME_DIR', None)
-    # Discovery reads git's global config and excludes file under the home.
-    os.environ.pop('XDG_CONFIG_HOME', None)
     from daecore import paths
     from daecore.filesystem_walk import resolved_logical_path
     from daecore.relay_support import identity

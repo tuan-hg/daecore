@@ -205,6 +205,49 @@ def test_temporary_file_custody_is_isolated_in_tests_and_their_children(tmp_path
     assert Path(child.stdout.strip()).resolve() == temporary
 
 
+def test_code_outside_test_bodies_never_writes_the_operators_profile(tmp_path):
+    """Collection and class setup run before any per-test sandbox; the session's covers them."""
+    import os
+    import subprocess
+    import sys
+
+    profile = tmp_path / 'operator'
+    user_dirs = {
+        'HOME': profile, 'USERPROFILE': profile,
+        'APPDATA': profile / 'AppData' / 'Roaming', 'LOCALAPPDATA': profile / 'AppData' / 'Local',
+    }
+    for path in user_dirs.values():
+        path.mkdir(parents=True, exist_ok=True)
+    scenario = tmp_path / 'test_outside_bodies.py'
+    scenario.write_text(
+        'import os\n'
+        'from pathlib import Path\n'
+        'def mark(stage):\n'
+        '    for folder in (Path.home(), Path(os.environ["APPDATA"]), Path(os.environ["LOCALAPPDATA"])):\n'
+        '        folder.mkdir(parents=True, exist_ok=True)\n'
+        '        (folder / stage).touch()\n'
+        'mark("collection")\n'
+        'class TestOutsideBodies:\n'
+        '    @classmethod\n'
+        '    def setup_class(cls):\n'
+        '        mark("class-setup")\n'
+        '    def test_body(self):\n'
+        '        pass\n',
+        encoding='utf-8',
+    )
+    child = subprocess.run(
+        [sys.executable, '-m', 'pytest', '--noconftest', '-p', 'tests.conftest',
+         '-q', str(scenario), '--basetemp', str(tmp_path / 'child-sandbox'),
+         '--rootdir', str(tmp_path)],
+        cwd=_census.REPO,
+        env={**os.environ, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1',
+             **{name: str(path) for name, path in user_dirs.items()}},
+        capture_output=True, text=True, timeout=60,
+    )
+    assert child.returncode == 0, child.stdout + child.stderr
+    assert [path.name for path in profile.rglob('*') if path.is_file()] == []
+
+
 @pytest.mark.parametrize('location', ['outside', 'inside_extended', 'outside_alias'])
 def test_operation_teardown_enforces_the_resolved_home_boundary(tmp_path, location):
     import os
