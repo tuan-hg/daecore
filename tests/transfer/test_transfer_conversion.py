@@ -188,7 +188,20 @@ def test_a_mirrored_memory_citation_travels_whole_but_an_unconverted_link_refuse
     assert refused.value.code == 'source_state_inconsistent'
 
 
-@pytest.mark.parametrize('kind', ['source_withdrawn', 'returned', 'classified'])
+def test_an_event_type_without_a_transfer_ruling_is_refused() -> None:
+    """A type added later crosses only once the rule names it."""
+    from types import SimpleNamespace
+
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.event_policy import owned_event_transfers
+
+    unruled = SimpleNamespace(record_id='mem_x', event_type=SimpleNamespace(value='a_type_no_rule_names'))
+    with pytest.raises(TransferRefusal) as refused:
+        owned_event_transfers(unruled)
+    assert refused.value.code == 'source_state_inconsistent'
+
+
+@pytest.mark.parametrize('kind', ['returned', 'classified'])
 def test_a_receiver_refuses_an_event_its_own_next_move_would_not_carry(kind) -> None:
     """One rule decides what a sender carries and what a receiver takes."""
     from daecore.memory.records.contracts import MemoryEventType
@@ -201,13 +214,7 @@ def test_a_receiver_refuses_an_event_its_own_next_move_would_not_carry(kind) -> 
     record = make_record('an owned record with history from another installation')
     carried = MemoryEvent(record_id=record.id, event_type=MemoryEventType.CREATED, created_at=record.created_at)
     local = MemoryEvent(record_id=record.id, event_type=MemoryEventType(kind), created_at=record.created_at)
-    if kind == 'source_withdrawn':
-        # Nothing writes this event any more, so an owned record holding one was never converted.
-        with pytest.raises(TransferRefusal) as unruled:
-            owned_event_transfers(local)
-        assert unruled.value.code == 'source_state_inconsistent'
-    else:
-        assert owned_event_transfers(local) is False
+    assert owned_event_transfers(local) is False
 
     validator = MemberValidator()
     validator.observe('record', record.to_dict())
@@ -1084,9 +1091,6 @@ def test_every_event_type_has_an_explicit_conversion_ruling() -> None:
         # Mirrored memory cannot assert citations, so a citation change on a
         # native record is a source the destination cannot interpret.
         MemoryEventType.CITATIONS_CHANGED.value,
-        # A withdrawn mirror is deleted with its events, so a store that still
-        # holds this one has not been converted.
-        MemoryEventType.SOURCE_WITHDRAWN.value,
     }
     local = {
         MemoryEventType.HOLD_CREATED.value, MemoryEventType.HOLD_RELEASED.value,
