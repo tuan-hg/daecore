@@ -31,6 +31,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:forget",
             "cli:memory health",
             "cli:memory reclassify",
+            "cli:memory rebuild-word-index",
             "cli:memory correct",
             "cli:memory revert",
             "cli:remember",

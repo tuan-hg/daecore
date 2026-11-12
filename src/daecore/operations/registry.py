@@ -69,6 +69,7 @@ _CLI_OPERATION_BASES: Mapping[str, str] = {
     "remember": "daecore.cli.remember",
     "memory health": "daecore.cli.memory.health",
     "memory reclassify": "daecore.cli.memory.reclassify",
+    "memory rebuild-word-index": "daecore.cli.memory.rebuild_word_index",
     "memory correct": "daecore.cli.memory.correct_memory",
     "memory revert": "daecore.cli.memory.revert_correction",
 }
@@ -450,6 +451,8 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     # Live canonical-store writers.
     "remember": _STORE_WRITE,
     "memory correct": _STORE_WRITE,
+    # The comparison needs the store's write transaction even when it rebuilds nothing.
+    "memory rebuild-word-index": _STORE_WRITE,
     "memory revert": {**_STORE_WRITE, "recovery": RecoveryKind.CHECKPOINT_RESUME, "recovery_owner": "memory.forget"},
     # Final erasure. Scheduling resolves the approved impact (a store read) and
     # writes encrypted request state; undo mutates only that authority.

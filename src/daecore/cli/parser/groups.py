@@ -114,6 +114,23 @@ def _wire_memory(memory_sub):
         memory_func=lazy('commands.memory.reclassify', 'cmd_reclassify'),
     )
 
+    memory_word_index_p = memory_sub.add_parser(
+        'rebuild-word-index',
+        help='Rebuild the word index that exact-word search reads',
+        description=(
+            'Compare the word index that exact-word search reads with the stored memories, and '
+            'rebuild it from them if they differ. The index holds no text of its own, so no memory '
+            'changes. `daecore doctor` names this command when the two disagree.'
+        ),
+    )
+    memory_word_index_p.add_argument(
+        '--check', action='store_true',
+        help='Report whether the index matches, including its words, without rebuilding it',
+    )
+    memory_word_index_p.set_defaults(
+        memory_func=lazy('commands.memory.word_index', 'cmd_rebuild_word_index'),
+    )
+
     memory_correct_p = memory_sub.add_parser(
         'correct',
         help='Replace, retire or merge memories after reviewing them',

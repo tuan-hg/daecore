@@ -84,6 +84,7 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'send': VisibilityClass.OPERATOR,
     'receive': VisibilityClass.OPERATOR,
     'reclassify': VisibilityClass.OPERATOR,
+    'rebuild-word-index': VisibilityClass.INTERNAL,
     'correct': VisibilityClass.OPERATOR,
     'revert': VisibilityClass.OPERATOR,
 }
@@ -159,6 +160,11 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         DiscoveryKind.FINDING,
         'Integrity findings disclose the exact emergency recovery command; it also works when Doctor cannot run.',
         owner='doctor/guidance.py', evidence='daecore memory restore',
+    ),
+    'memory rebuild-word-index': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'The Doctor finding that the word index and the stored memories disagree prints the repair command.',
+        owner='doctor/guidance.py', evidence='daecore memory rebuild-word-index',
     ),
 }
 

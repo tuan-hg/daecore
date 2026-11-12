@@ -266,6 +266,13 @@ says the measured size and limit; shorten it without losing important names,
 dates or conditions, or ask independent questions separately. For a literal
 text condition, use `where.contains` on browse instead of a semantic question.
 
+Exact-word reads search a word index built from saved memory. If `daecore doctor`
+reports that this index lists different memories than the store holds, such a
+read can miss a memory. Run `daecore memory rebuild-word-index`: it rebuilds the
+index from the stored memories and changes none of them. With `--check` it only
+compares the two, including each memory's words, and exits with status 3 when
+they differ.
+
 ## MCP wiring
 
 ### Tools do not appear or the connection has the wrong identity

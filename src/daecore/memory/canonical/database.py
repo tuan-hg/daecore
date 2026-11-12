@@ -48,6 +48,7 @@ from daecore.memory.canonical import (
     _returns,
     _rows,
     _transfer,
+    word_index,
 )
 from daecore.memory.canonical._erasure import ErasureCommitCounts
 from daecore.memory.canonical._facet_labels import StoredLabel
@@ -580,6 +581,33 @@ class CanonicalDatabase(StoreConnections):
                 return None
             _name_history.finish_round(conn, changed, unused, completed=completed)
             return changed
+
+    # ------------------------------------------------------------------
+    # The word index exact-word reads search
+    # ------------------------------------------------------------------
+
+    @_requires_store_effect(Effect.MUTATE)
+    def repair_word_index(self, *, rebuild: bool) -> dict[str, Any]:
+        """Compare the word index with the records, and rebuild it when asked and it differs.
+
+        The comparison needs the write transaction even when nothing is changed.
+        ``entry_faults`` and ``text_error`` describe the index as found; a rebuild
+        that leaves either standing raises, so ``rebuilt`` means a proven index.
+        """
+        with self._worker_transaction() as conn:
+            found = {'entry_faults': word_index.entry_faults(conn), 'text_error': word_index.text_error(conn),
+                     'rebuilt': False}
+            if rebuild and (found['entry_faults'] or found['text_error'] is not None):
+                word_index.rebuild(conn)
+                faults, error = word_index.entry_faults(conn), word_index.text_error(conn)
+                if faults or error is not None:
+                    raise RuntimeError('the rebuilt word index still differs from the records: '
+                                       f'{error or f"{faults} entries"}')
+                # Exact-word reads now find what they missed, so a cursor taken
+                # before the rebuild must go stale rather than skip those records.
+                _rows.advance_record_revision(conn)
+                found['rebuilt'] = True
+            return found
 
     # ------------------------------------------------------------------
     # Classifier labels, keyed by the exact text they describe

@@ -70,6 +70,7 @@ _REASON_ACTIONS = {
     "host_plan_failed": "Run `daecore setup --check`.",
     "memory_consistency_failed": "Preserve the affected memory store and restore a verified backup if repair is needed.",
     "memory_projection_pending": "Run `daecore sync`.",
+    "memory_word_index_mismatch": "Run `daecore memory rebuild-word-index`, then rerun `daecore doctor`.",
     "missing_intent": "Run `daecore setup`.",
     "model_functional_probe_failed": _MODEL_REPAIR_ACTION,
     "model_probe_unavailable": "Wait for GPU work or memory pressure to clear, then rerun `daecore doctor`.",

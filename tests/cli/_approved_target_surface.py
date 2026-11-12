@@ -51,6 +51,8 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
 APPROVED_WITHOUT_NORMAL_HELP: frozenset[str] = frozenset({
     'refresh',
     'memory reclassify',
+    # Repairs the index exact-word search reads; the Doctor finding prints it.
+    'memory rebuild-word-index',
     'memory restore',
     'relocate',
 })

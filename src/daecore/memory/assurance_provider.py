@@ -36,6 +36,10 @@ class MemoryInspection:
     hold_faults: int = 0
     correction_faults: int = 0
     reference_index_faults: int = 0
+    # Records the word index does not list, and entries whose record is gone.
+    # Words changed behind the index are not seen here: that comparison needs a
+    # write transaction, which `daecore memory rebuild-word-index --check` holds.
+    word_index_faults: int = 0
 
 
 def _missing_superseders(connection) -> int:
@@ -54,6 +58,7 @@ def inspect_memory_connection(
     projection_outbox_count: int,
 ) -> MemoryInspection:
     """Fully validate lifecycle links on an already read-only connection."""
+    from daecore.memory.canonical import word_index
     from daecore.memory.canonical.record_holds import decode_record, payload_sha256
     from daecore.memory.records.contracts import (
         SAC_CORRECTION_PROVENANCE_KEY,
@@ -294,6 +299,7 @@ def inspect_memory_connection(
         hold_faults=hold_faults,
         correction_faults=correction_faults,
         reference_index_faults=reference_index_faults,
+        word_index_faults=word_index.entry_faults(connection),
     )
 
 
@@ -303,6 +309,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
     if not file_probe.path_is_file(store_dir / "store.enc"):
         return MemoryInspection(present=False)
 
+    from daecore.memory.canonical import word_index
     from daecore.memory.canonical.store_schema import open_store_snapshot
     from daecore.security.key_material import derive_memory_key
 
@@ -313,6 +320,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
             record_count=int(connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]),
             projection_outbox_count=int(connection.execute('SELECT COUNT(*) FROM projection_outbox').fetchone()[0]),
             consistency_faults=missing_superseders,
+            word_index_faults=word_index.entry_faults(connection),
         )
 
 
@@ -335,8 +343,8 @@ def inspect_memory_lifecycle_full(home: Path, master_key: bytes) -> MemoryInspec
 
 class MemoryLifecycleProvider:
     provider_id = "memory.lifecycle.provider"
-    # 6: record and event totals are measures, not observation facts.
-    provider_version = "6"
+    # 7: the word index's entries are compared with the records.
+    provider_version = "7"
 
     def __init__(
         self,
@@ -378,10 +386,14 @@ class MemoryLifecycleProvider:
             "payload_faults": inspection.payload_faults,
             "projection_faults": inspection.projection_faults,
             "projection_backlog": inspection.projection_outbox_count,
+            "word_index_faults": inspection.word_index_faults,
         }
         measures = {"events": inspection.event_count, "records": inspection.record_count}
         if inspection.consistency_faults:
             verdict, reason = ObservationVerdict.FAIL, "memory_consistency_failed"
+        elif inspection.word_index_faults:
+            # Its own reason: the index is rebuilt from the records, which a restore would replace.
+            verdict, reason = ObservationVerdict.FAIL, "memory_word_index_mismatch"
         elif not inspection.present:
             verdict, reason = ObservationVerdict.NOT_APPLICABLE, "memory_not_initialized"
         elif inspection.projection_outbox_count:

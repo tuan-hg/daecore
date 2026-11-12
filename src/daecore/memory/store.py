@@ -692,6 +692,12 @@ class MemoryStore:
         except (InterruptedError, StoreAccessBusyError, MemoryStoreLockTimeout):
             return None
 
+    @_canonical_store_mutation
+    def repair_word_index(self, *, rebuild: bool) -> dict[str, Any]:
+        """Compare the word index exact-word reads search with the records; rebuild it if asked and it differs."""
+        with self._locked():
+            return self._database.repair_word_index(rebuild=rebuild)
+
     # Classifier labels: derived results keyed by the exact text they describe.
 
     def facet_labels(self, digests: Iterable[bytes], *, contract: str):

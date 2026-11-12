@@ -79,6 +79,11 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
         ("consistency_faults", "consistency fault", "consistency faults", False),
         ("records", "record", "records", False),
     ),
+    "memory_word_index_mismatch": (
+        ("word_index_faults", "memory missing from or left over in the word index",
+         "memories missing from or left over in the word index", False),
+        ("records", "record", "records", False),
+    ),
     "model_functional_probe_failed": (
         ("failed_model_probes", "failed model probe", "failed model probes", False),
         ("probed_models", "execution route tested", "execution routes tested", False),
@@ -184,6 +189,9 @@ _REASON_MESSAGES = {
     "memory_consistency_failed": "Stored memory links reference data that no longer exists.",
     "memory_not_initialized": "The generated-memory store has not been created yet.",
     "memory_projection_pending": "Generated-memory changes are still waiting to reach retrieval.",
+    "memory_word_index_mismatch": (
+        "The word index that exact-word search reads lists different memories than the store holds."
+    ),
     "missing_intent": "Setup has not recorded which features this installation uses.",
     "model_functional_probe_failed": "A configured model could not execute a test inference.",
     "model_probe_unavailable": "Model verification could not finish while accelerator resources were unavailable.",
