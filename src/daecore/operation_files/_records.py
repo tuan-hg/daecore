@@ -18,6 +18,18 @@ _GROUP = re.compile(r"([a-z][a-z0-9-]{0,31})-([0-9a-f]{32}|[0-9a-f]{64})\Z")
 _ATOMIC = re.compile(r'(?:atomic-file|publication-lock)-[0-9a-f]{32}\.tmp\Z')
 _CONTROL = "control.json"
 _STATES = {"resumable", "retained", "ready"}
+# Every kind of work this release creates. Work of any other kind was left by a
+# one-time tool or another release, so nothing here will resume or release it.
+# tests/architecture/test_work_kinds.py keeps this list equal to what the source creates.
+WORK_KINDS = frozenset({
+    "checkpoint", "checkpoint-prune", "checkpoint-read", "checkpoint-source", "checkpoint-verify",
+    "discovery", "document-admission", "document-extraction", "encrypted-snapshot", "index-rollback",
+    "install-refresh", "maintenance-release", "parser-input", "profile-packages", "relocation",
+    "relocation-metadata", "relocation-prune", "restore-rollback", "restore-stage", "runtime-pointer",
+    "runtime-prune", "runtime-update-rollback", "transfer-candidate", "transfer-invitation",
+    "transfer-receive", "transfer-rollback", "transfer-send", "transfer-tls", "update-preimage",
+    "update-result",
+})
 _MAX_CONTROL_BYTES = 8192
 _MAX_GROUPS = 4096
 _PUBLICATIONS = '.publication-roots.json'

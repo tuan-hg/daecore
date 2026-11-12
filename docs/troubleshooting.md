@@ -427,7 +427,9 @@ checked: Daecore checks hourly, so a file removed since then still appears
 until the next check. `daecore status --json -v` lists every retained file with its declared version,
 what was checked and why cleanup is blocked. A supported
 manifest is not proof that a checkpoint can restore today's installation. Unknown
-artifacts remain protected for review. Restore with
+artifacts remain protected for review. Work that a one-time tool or another Daecore
+version left behind, which nothing in this version resumes or removes, is listed as
+orphaned work: review what it holds, then remove that folder by hand. Restore with
 no argument offers only authenticated checkpoints with supported declarations;
 the restore preview still verifies the complete checkpoint before approval.
 

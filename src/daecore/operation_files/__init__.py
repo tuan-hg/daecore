@@ -63,6 +63,7 @@ from ._records import (
     write_publications,
     write_record,
 )
+from ._records import WORK_KINDS as WORK_KINDS
 from ._types import Retention, WorkError, WorkRemoval, WorkResult
 
 
@@ -533,9 +534,14 @@ class WorkArea(_WorkRoot):
             except (OSError, WorkError) as exc:
                 failure = str(exc)[:4096]
             released = record is not None and record['state'] == 'ready'
+            # Released work of any kind is collected; held work needs an owner in this release.
+            orphan = (f"No code in this release resumes or releases {record['kind']} work."
+                      if record is not None and not released and record['kind'] not in WORK_KINDS else None)
             yield ArtifactObservation(
-                path=str(path), owner='work', purpose='Temporary operation files',
-                role=record['state'] if record is not None else 'unknown', identity=path.name,
+                path=str(path), owner='work',
+                purpose='Work no current owner will release' if orphan else 'Temporary operation files',
+                role='orphaned_work' if orphan else record['state'] if record is not None else 'unknown',
+                identity=path.name,
                 version=str(_WORK_SCHEMA_VERSION) if record is not None else None,
                 compatibility='supported' if record is not None else 'unknown',
                 compatibility_reason=failure or 'Current work ownership metadata; payload contents are not inspected.',
@@ -543,9 +549,12 @@ class WorkArea(_WorkRoot):
                     'Existing work record ownership, state and observed lease availability.'),
                 retention_reason=record['reason'][:4096] if record is not None else 'Ownership is unreadable.',
                 cleanup='protected' if failure or not released else 'deferred' if busy else 'eligible',
-                blockers=(failure,) if failure else ('A process still holds the work lease.',) if busy else (),
-                next_action='The work collector rechecks identity and obtains its exclusive lease before removal.'
-                if released else 'Keep until the owning operation releases this dependency.',
+                blockers=(failure,) if failure else (orphan,) if orphan else (
+                    ('A process still holds the work lease.',) if busy else ()),
+                next_action=(
+                    'The work collector rechecks identity and obtains its exclusive lease before removal.' if released
+                    else 'Review what it holds, then remove the folder by hand once nothing needs it.' if orphan
+                    else 'Keep until the owning operation releases this dependency.'),
             )
 
     @contextlib.contextmanager
