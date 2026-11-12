@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,7 @@ from daecore.memory.consent import (
 )
 from daecore.memory.native_providers import provider_for_kind
 from daecore.sync.identity import consent_identity_fields
+from daecore.sync.recorded_sources import RecordedSource
 
 
 @dataclass(frozen=True)
@@ -87,43 +88,42 @@ def _build_connect_plan(source_ref: str) -> tuple[ConnectPlan, list[Any]]:
         read_mirror_count=False,
     )
     already_current = (
-        resolved['enabled']
-        and resolved['lifecycle'] == LIFECYCLE_CURRENT
-        and bool(resolved.get('last_indexed_at'))
-        and resolved.get('readable', True)
-        and resolved.get('scan_complete', True)
+        resolved.enabled
+        and resolved.lifecycle == LIFECYCLE_CURRENT
+        and bool(resolved.last_indexed_at)
+        and resolved.readable
+        and resolved.scan_complete
     )
     sources: list[Any] = []
     if not already_current:
         sources = _live_sources(resolved)
-        live = _live_source_state(sources)
-        resolved.update(live)
+        resolved = replace(resolved, **_live_source_state(sources))
     fingerprint = _fingerprint(
         'connect',
-        resolved['source_ref'],
-        resolved['source_id'],
-        resolved['paths'],
-        resolved['segments'],
-        resolved.get('file_count'),
-        resolved.get('scan_complete'),
-        resolved.get('lifecycle'),
-        resolved['consent_revision'],
+        resolved.source_ref,
+        resolved.source_id,
+        resolved.paths,
+        resolved.segments,
+        resolved.file_count,
+        resolved.scan_complete,
+        resolved.lifecycle,
+        resolved.consent_revision,
     )
     plan = ConnectPlan(
-        source_ref=resolved['source_ref'],
-        source_id=resolved['source_id'],
-        consent_key=resolved['consent_key'],
-        kind=resolved['kind'],
-        paths=resolved['paths'],
-        segments=resolved['segments'],
-        workspace_id=resolved.get('workspace_id'),
-        display_attribution=resolved['display'],
+        source_ref=resolved.source_ref,
+        source_id=resolved.source_id,
+        consent_key=resolved.consent_key,
+        kind=resolved.kind,
+        paths=resolved.paths,
+        segments=resolved.segments,
+        workspace_id=resolved.workspace_id,
+        display_attribution=resolved.display,
         already_current=already_current,
-        mirror_path=resolved['mirror_path'],
-        consent_revision=resolved['consent_revision'],
+        mirror_path=resolved.mirror_path,
+        consent_revision=resolved.consent_revision,
         fingerprint=fingerprint,
-        file_count=resolved.get('file_count'),
-        scan_complete=resolved.get('scan_complete'),
+        file_count=resolved.file_count,
+        scan_complete=resolved.scan_complete,
     )
     return plan, sources
 
@@ -135,33 +135,33 @@ def plan_disconnect(source_ref: str) -> DisconnectPlan:
         require_discovery_for_new=False,
         read_mirror_count=True,
     )
-    record_ids = tuple(resolved.get('record_ids') or ())
+    record_ids = tuple(resolved.record_ids or ())
     already = (
-        resolved.get('lifecycle') == LIFECYCLE_DISCONNECTED
+        resolved.lifecycle == LIFECYCLE_DISCONNECTED
         and not record_ids
     )
     fingerprint = _fingerprint(
         'disconnect',
-        resolved['source_ref'],
-        resolved['source_id'],
-        resolved['paths'],
-        resolved['segments'],
+        resolved.source_ref,
+        resolved.source_id,
+        resolved.paths,
+        resolved.segments,
         record_ids,
-        resolved.get('lifecycle'),
-        resolved['consent_revision'],
+        resolved.lifecycle,
+        resolved.consent_revision,
     )
     return DisconnectPlan(
-        source_ref=resolved['source_ref'],
-        source_id=resolved['source_id'],
-        consent_key=resolved['consent_key'],
-        kind=resolved['kind'],
-        paths=resolved['paths'],
-        segments=resolved['segments'],
-        workspace_id=resolved.get('workspace_id'),
-        display_attribution=resolved['display'],
+        source_ref=resolved.source_ref,
+        source_id=resolved.source_id,
+        consent_key=resolved.consent_key,
+        kind=resolved.kind,
+        paths=resolved.paths,
+        segments=resolved.segments,
+        workspace_id=resolved.workspace_id,
+        display_attribution=resolved.display,
         already_disconnected=already,
-        mirror_path=resolved['mirror_path'],
-        consent_revision=resolved['consent_revision'],
+        mirror_path=resolved.mirror_path,
+        consent_revision=resolved.consent_revision,
         fingerprint=fingerprint,
         record_ids=record_ids,
     )
@@ -500,13 +500,94 @@ def _add_entries(
         )
 
 
+@dataclass(frozen=True)
+class _Resolved:
+    """The source one displayed source_ref names, with what a plan needs to know about it."""
+
+    source_ref: str
+    source_id: str
+    consent_key: str
+    kind: str
+    paths: tuple[str, ...]
+    segments: tuple[tuple[str, str], ...]
+    workspace_id: Any
+    display: str
+    enabled: bool
+    lifecycle: Any
+    last_indexed_at: Any
+    readable: bool
+    scan_complete: bool
+    file_count: int | None
+    record_ids: tuple[str, ...]
+    mirror_path: str
+    consent_revision: str
+
+
 def _resolve_native(
     source_ref: str,
     *,
     require_discovery_for_new: bool,
     read_mirror_count: bool,
-) -> dict[str, Any]:
+) -> _Resolved:
     _reject_non_ref(source_ref)
+    names, consent, scans = _read_records()
+    _refuse_conflicting_identities(consent, scans)
+    entry, scan = _match_source_ref(source_ref, consent, scans)
+    if entry is None:
+        if require_discovery_for_new and not scan.readable:
+            raise _no_readable_discovery(source_ref)
+        return _Resolved(
+            source_ref=scan.source_ref,
+            source_id=scan.source_id,
+            consent_key=scan.consent_key,
+            kind=scan.kind,
+            paths=scan.paths,
+            segments=scan.segments,
+            workspace_id=scan.workspace_id,
+            display=names.get(scan.workspace_id or '', provider_for_kind(scan.kind).display_name),
+            enabled=False,
+            lifecycle=None,
+            last_indexed_at=None,
+            readable=scan.readable,
+            scan_complete=scan.scan_complete,
+            file_count=scan.file_count,
+            record_ids=(),
+            mirror_path=_mirror_label(scan.kind, scan.paths),
+            consent_revision=_entry_revision(None),
+        )
+    recorded = RecordedSource(entry['consent_key'], entry=entry, scan=scan)
+    # Reconnecting reads what is there now: a disconnected source has no mirror to keep.
+    paths, segments = recorded.folders_to_plan(
+        reconnecting=require_discovery_for_new and entry.get('lifecycle') == LIFECYCLE_DISCONNECTED,
+    )
+    record_ids = _mirror_record_ids(entry['consent_key']) if read_mirror_count else ()
+    # A pathless disconnection may recover workspace attribution from matching
+    # local discovery when the operator reconnects that live source.
+    workspace_id = recorded.workspace_to_plan
+    kind = str(entry.get('kind') or '')
+    return _Resolved(
+        source_ref=entry['source_ref'],
+        source_id=entry['source_id'],
+        consent_key=entry['consent_key'],
+        kind=kind,
+        paths=paths,
+        segments=segments,
+        workspace_id=workspace_id,
+        display=names.get(str(workspace_id or ''), provider_for_kind(kind).display_name),
+        enabled=entry.get('enabled') is True,
+        lifecycle=entry.get('lifecycle'),
+        last_indexed_at=entry.get('last_indexed_at'),
+        readable=bool(scan.readable) if scan is not None else False,
+        scan_complete=bool(scan.scan_complete) if scan is not None else False,
+        file_count=scan.file_count if scan is not None else None,
+        record_ids=record_ids,
+        mirror_path=_mirror_label(kind, paths),
+        consent_revision=_entry_revision(entry),
+    )
+
+
+def _read_records() -> tuple[dict[str, str], dict[str, dict[str, Any]], tuple[Any, ...]]:
+    """Workspace names, consent and the last scan, or one refusal when any cannot be read."""
     from daecore.memory.consent import NativeConsentError, consent_state
     from daecore.sync.discovery import NativeDiscoveryError, read_native_discovery
     from daecore.workspace.registry import load_registry
@@ -514,7 +595,7 @@ def _resolve_native(
     try:
         registry = load_registry()
         consent = consent_state()
-        discovery_rows = read_native_discovery()
+        scans = read_native_discovery()
     except (NativeConsentError, NativeDiscoveryError, OSError, ValueError) as exc:
         raise SourceConsentError(
             f'native source state is unavailable: {exc}'
@@ -523,167 +604,76 @@ def _resolve_native(
         entry.workspace_id: entry.display_name
         for entry in (registry.workspaces if registry is not None else ())
     }
-    for row in discovery_rows:
-        persisted = consent.get(row.consent_key)
-        if persisted is not None and (
-            persisted['source_id'] != row.source_id or persisted['source_ref'] != row.source_ref
-        ):
+    return names, consent, scans
+
+
+def _refuse_conflicting_identities(consent: dict[str, dict[str, Any]], scans: tuple[Any, ...]) -> None:
+    for scan in scans:
+        if RecordedSource(scan.consent_key, entry=consent.get(scan.consent_key), scan=scan).identities_conflict:
             raise SourceConsentError(
-                f'source {row.consent_key!r} has conflicting persisted identities; '
+                f'source {scan.consent_key!r} has conflicting persisted identities; '
                 'run `daecore doctor` before changing its consent'
             )
-    consent_matches: list[dict[str, Any]] = []
-    for key, entry in consent.items():
-        if entry['source_ref'] == source_ref:
-            consent_matches.append({**entry, 'consent_key': key})
-    matched_ids = {
-        str(entry['source_id']) for entry in consent_matches
-    }
-    discovery_matches = [
-        row for row in discovery_rows if row.source_ref == source_ref
+
+
+def _match_source_ref(
+    source_ref: str,
+    consent: dict[str, dict[str, Any]],
+    scans: tuple[Any, ...],
+) -> tuple[dict[str, Any] | None, Any]:
+    """The one consent entry and the one scan row a source_ref names; at least one exists."""
+    consent_matches = [
+        {**entry, 'consent_key': key} for key, entry in consent.items() if entry['source_ref'] == source_ref
     ]
-    matched_ids.update(row.source_id for row in discovery_matches)
-    if (
-        len(matched_ids) > 1
-        or len(consent_matches) > 1
-        or len(discovery_matches) > 1
-    ):
+    scan_matches = [row for row in scans if row.source_ref == source_ref]
+    matched_ids = {str(entry['source_id']) for entry in consent_matches}
+    matched_ids.update(row.source_id for row in scan_matches)
+    if len(matched_ids) > 1 or len(consent_matches) > 1 or len(scan_matches) > 1:
         raise SourceConsentError(
             f'source_ref {source_ref!r} is ambiguous; run `daecore sources` '
             'to inspect the invalid source identities'
         )
-    match_consent = consent_matches[0] if consent_matches else None
-    match_discovery = discovery_matches[0] if discovery_matches else None
-    if match_consent is None and match_discovery is None:
+    if not consent_matches and not scan_matches:
         raise SourceConsentError(f'unknown source_ref {source_ref!r}')
-    needs_local_discovery = match_consent is None
-    if needs_local_discovery and require_discovery_for_new and (
-        match_discovery is None or not match_discovery.readable
-    ):
-        raise SourceConsentError(
-            f'source {source_ref} has no current readable discovery; '
-            'rerun after the source is visible'
-        )
-    if match_consent is None:
-        assert match_discovery is not None
-        return {
-            'source_ref': match_discovery.source_ref,
-            'source_id': match_discovery.source_id,
-            'consent_key': match_discovery.consent_key,
-            'kind': match_discovery.kind,
-            'paths': match_discovery.paths,
-            'segments': match_discovery.segments,
-            'workspace_id': match_discovery.workspace_id,
-            'display': names.get(
-                match_discovery.workspace_id or '',
-                provider_for_kind(match_discovery.kind).display_name,
-            ),
-            'enabled': False,
-            'lifecycle': None,
-            'last_indexed_at': None,
-            'readable': match_discovery.readable,
-            'scan_complete': match_discovery.scan_complete,
-            'file_count': match_discovery.file_count,
-            'record_ids': (),
-            'mirror_path': _mirror_label(match_discovery.kind, match_discovery.paths),
-            'consent_revision': _entry_revision(None),
-        }
-    raw_paths = match_consent.get('source_paths')
-    paths = tuple(
-        str(path) for path in raw_paths
-    ) if isinstance(raw_paths, list) else ()
-    raw_segments = match_consent.get('source_segments')
-    # Reconnecting reads what is there now: a disconnected source has no mirror to keep.
-    reconnecting = (
-        require_discovery_for_new and match_consent.get('lifecycle') == LIFECYCLE_DISCONNECTED
-    )
-    if (not paths or reconnecting) and match_discovery is not None:
-        paths = match_discovery.paths
-        segments = match_discovery.segments
-    elif isinstance(raw_segments, dict):
-        segments = tuple(sorted(
-            (str(path), str(segment))
-            for path, segment in raw_segments.items()
-            if path in paths
-        ))
-    elif match_discovery is not None:
-        segments = match_discovery.segments
-    else:
-        segments = tuple((path, '') for path in paths)
-    readable = bool(match_discovery.readable) if match_discovery is not None else False
-    scan_complete = (
-        bool(match_discovery.scan_complete)
-        if match_discovery is not None
-        else False
-    )
-    record_ids = (
-        _mirror_record_ids(match_consent['consent_key'])
-        if read_mirror_count
-        else ()
-    )
-    # A pathless disconnection may recover workspace attribution from matching
-    # local discovery when the operator reconnects that live source.
-    workspace_id = match_consent.get('workspace_id')
-    if (
-        (not isinstance(workspace_id, str) or not workspace_id)
-        and match_discovery is not None
-    ):
-        workspace_id = match_discovery.workspace_id
-    return {
-        'source_ref': match_consent['source_ref'],
-        'source_id': match_consent['source_id'],
-        'consent_key': match_consent['consent_key'],
-        'kind': str(match_consent.get('kind') or ''),
-        'paths': paths,
-        'segments': segments,
-        'workspace_id': workspace_id,
-        'display': names.get(
-            str(workspace_id or ''),
-            provider_for_kind(str(match_consent.get('kind') or '')).display_name,
-        ),
-        'enabled': match_consent.get('enabled') is True,
-        'lifecycle': match_consent.get('lifecycle'),
-        'last_indexed_at': match_consent.get('last_indexed_at'),
-        'readable': readable,
-        'scan_complete': scan_complete,
-        'file_count': (
-            match_discovery.file_count if match_discovery is not None else None
-        ),
-        'record_ids': record_ids,
-        'mirror_path': _mirror_label(str(match_consent.get('kind') or ''), paths),
-        'consent_revision': _entry_revision(match_consent),
-    }
+    return (consent_matches[0] if consent_matches else None), (scan_matches[0] if scan_matches else None)
 
 
-def _live_sources(resolved: dict[str, Any]) -> list[Any]:
+def _no_readable_discovery(source_ref: str) -> SourceConsentError:
+    return SourceConsentError(
+        f'source {source_ref} has no current readable discovery; '
+        'rerun after the source is visible'
+    )
+
+
+def _live_sources(resolved: _Resolved) -> list[Any]:
     from daecore.memory.consent import NativeConsentError
     from daecore.memory.native_import import NativeMemorySource, refresh_native_memory_source
 
     try:
-        persisted_segments = dict(resolved['segments'])
+        persisted_segments = dict(resolved.segments)
         refreshed = [
             refresh_native_memory_source(
                 NativeMemorySource(
-                    kind=resolved['kind'],
+                    kind=resolved.kind,
                     path=Path(path),
                     files=(),
-                    consent_key=resolved['consent_key'],
-                    workspace_id=resolved.get('workspace_id'),
+                    consent_key=resolved.consent_key,
+                    workspace_id=resolved.workspace_id,
                     readable=True,
                     segment_key=str(persisted_segments[path]),
                 )
             )
-            for path in resolved['paths']
+            for path in resolved.paths
         ]
     except SourceConsentError:
         raise
     except (KeyError, NativeConsentError, OSError, ValueError) as exc:
         raise SourceConsentError(
-            f"source {resolved['source_ref']} could not be refreshed: {exc}"
+            f'source {resolved.source_ref} could not be refreshed: {exc}'
         ) from exc
     if not refreshed or not any(source.readable for source in refreshed):
         raise SourceConsentError(
-            f"source {resolved['source_ref']} is not currently readable"
+            f'source {resolved.source_ref} is not currently readable'
         )
     return refreshed
 

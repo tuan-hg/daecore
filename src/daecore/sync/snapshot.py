@@ -25,6 +25,7 @@ from daecore.sync.discovery import (
     NativeDiscoveryError,
     read_native_discovery,
 )
+from daecore.sync.recorded_sources import RecordedSource, pair_recorded_sources
 from daecore.workspace.identity import (
     reject_workspace_suffix_collisions,
     short_suffix,
@@ -266,13 +267,13 @@ def _collect_records(
         sections['discovery'] = str(exc)
     else:
         sections['discovery'] = None
-    discovery_by_key = {row.consent_key: row for row in discovery_rows}
-    for key, entry in consent.items():
-        refs.append((entry['source_ref'], key))
-        discovered = discovery_by_key.get(key)
+    on_record = pair_recorded_sources(consent, discovery_rows)
+    for recorded in on_record:
+        if recorded.entry is None:
+            continue
+        refs.append((recorded.entry['source_ref'], recorded.consent_key))
         record = _native_consent_record(
-            entry,
-            discovered=discovered,
+            recorded,
             names=names,
             policy=policy,
             daemon_alive=daemon_alive,
@@ -282,9 +283,7 @@ def _collect_records(
             LIFECYCLE_DISCONNECTED, LIFECYCLE_DISCONNECTING,
         }:
             record = replace(record, availability='unknown', lifecycle=LIFECYCLE_UNKNOWN, repair=None)
-        if discovered is not None and (
-            discovered.source_id != entry['source_id'] or discovered.source_ref != entry['source_ref']
-        ):
+        if recorded.identities_conflict:
             record = replace(
                 record,
                 lifecycle=LIFECYCLE_INVALID,
@@ -299,9 +298,9 @@ def _collect_records(
             )
         records.append(record)
     known_source_ids = {record.source_id for record in records}
-    for discovered in discovery_rows:
+    for discovered in (recorded.scan for recorded in on_record if recorded.entry is None):
         source_ref = discovered.source_ref
-        if discovered.consent_key in consent or discovered.source_id in known_source_ids:
+        if discovered.source_id in known_source_ids:
             continue
         refs.append((source_ref, discovered.consent_key))
         # A damaged consent ledger cannot establish that a source is new or
@@ -397,79 +396,35 @@ def _workspace_record(
 
 
 def _native_consent_record(
-    entry: dict[str, Any],
+    recorded: RecordedSource,
     *,
-    discovered: DiscoveredNativeSource | None,
     names: dict[str, str],
     policy: SyncPolicy,
     daemon_alive: bool,
     watcher: dict[str, Any],
 ) -> SourceRecord:
+    entry, discovered = recorded.entry, recorded.scan
     workspace_id = entry.get('workspace_id')
     provider = provider_for_kind(str(entry.get('kind') or ''))
     display = names.get(
         workspace_id or '',
         workspace_id or provider.display_name,
     )
-    lifecycle = str(entry.get('lifecycle') or LIFECYCLE_CURRENT)
     enabled = entry.get('enabled') is True
     native = watcher.get('native_memory') if isinstance(watcher.get('native_memory'), dict) else {}
     watcher_state = str(native.get('state') or 'unknown')
-    keeps_lifecycle = lifecycle in {
-        LIFECYCLE_DISCONNECTING,
-        LIFECYCLE_DISCONNECTED,
-    }
-    consented_paths = entry.get('source_paths') or ()
-    waiting = waiting_folders(consented_paths) if enabled and not keeps_lifecycle else {}
-    unreadable = (
-        LIFECYCLE_MISSING if waiting and len(waiting) == len(consented_paths)
-        else LIFECYCLE_UNAVAILABLE
-    )
-    if discovered is None:
-        availability = 'unavailable'
-        if not keeps_lifecycle:
-            lifecycle = unreadable
-    elif not discovered.readable:
-        availability = 'unavailable'
-        if not keeps_lifecycle:
-            lifecycle = unreadable
-    else:
-        availability = 'available'
-        # A waiting folder is why discovery found less, and it owes no catch-up.
-        if not discovered.scan_complete and lifecycle == LIFECYCLE_CURRENT and not waiting:
-            lifecycle = LIFECYCLE_PENDING
+    availability, lifecycle, waiting = _consented_standing(recorded, enabled=enabled)
     imported = entry.get('imported_count')
     if imported is not None and type(imported) is not int:
         imported = None
-    repair = None
     from daecore.workspace.scope import command_argument
 
-    source_arg = command_argument(str(entry['source_ref']))
-    source_paths = (
-        tuple(discovered.paths)
-        if discovered is not None
-        else tuple(
-            str(path)
-            for path in entry.get('source_paths', ())
-            if isinstance(path, str) and path
-        )
+    lifecycle, repair = _lifecycle_and_repair(
+        lifecycle,
+        enabled=enabled,
+        source_arg=command_argument(str(entry['source_ref'])),
+        watcher_idle=policy.automatic and daemon_alive and watcher_state != 'active',
     )
-    if lifecycle == LIFECYCLE_DISCONNECTING:
-        repair = f'daecore sync disconnect {source_arg}'
-    elif lifecycle == LIFECYCLE_DISCONNECTED:
-        repair = None
-    elif not enabled:
-        repair = f'daecore sync connect {source_arg}'
-    elif lifecycle == LIFECYCLE_PENDING:
-        repair = 'daecore sync'
-    elif lifecycle == LIFECYCLE_UNAVAILABLE:
-        repair = 'daecore sync'
-    elif lifecycle == LIFECYCLE_MISSING:
-        # With every folder gone there is nothing to watch, so an idle watcher is no fault.
-        repair = None
-    elif policy.automatic and daemon_alive and watcher_state != 'active':
-        lifecycle = LIFECYCLE_UNKNOWN
-        repair = 'daecore sync --auto'
     return SourceRecord(
         source_id=str(entry['source_id']),
         source_ref=str(entry['source_ref']),
@@ -477,7 +432,7 @@ def _native_consent_record(
         family=provider.family,
         workspace_id=workspace_id if isinstance(workspace_id, str) else None,
         display_attribution=str(display),
-        paths=source_paths,
+        paths=recorded.paths_last_seen,
         consent='consented' if enabled else 'revoked',
         enabled='enabled' if enabled else 'disabled',
         availability=availability,
@@ -502,6 +457,52 @@ def _native_consent_record(
             {'path': path, 'leaves_at': leaves_at} for path, leaves_at in sorted(waiting.items())
         ],
     )
+
+
+def _consented_standing(recorded: RecordedSource, *, enabled: bool) -> tuple[str, str, dict[str, float]]:
+    """A connected source's availability and lifecycle from its last scan, and its folders counting down."""
+    lifecycle = str(recorded.entry.get('lifecycle') or LIFECYCLE_CURRENT)
+    keeps_lifecycle = lifecycle in {
+        LIFECYCLE_DISCONNECTING,
+        LIFECYCLE_DISCONNECTED,
+    }
+    consented_paths = recorded.consented_paths
+    waiting = waiting_folders(consented_paths) if enabled and not keeps_lifecycle else {}
+    if recorded.scan is not None and recorded.scan.readable:
+        # A waiting folder is why discovery found less, and it owes no catch-up.
+        if not recorded.scan.scan_complete and lifecycle == LIFECYCLE_CURRENT and not waiting:
+            lifecycle = LIFECYCLE_PENDING
+        return 'available', lifecycle, waiting
+    if not keeps_lifecycle:
+        lifecycle = (
+            LIFECYCLE_MISSING if waiting and len(waiting) == len(consented_paths)
+            else LIFECYCLE_UNAVAILABLE
+        )
+    return 'unavailable', lifecycle, waiting
+
+
+def _lifecycle_and_repair(
+    lifecycle: str,
+    *,
+    enabled: bool,
+    source_arg: str,
+    watcher_idle: bool,
+) -> tuple[str, str | None]:
+    """The command that repairs a connected source, if any; an idle watcher makes a current one unknown."""
+    if lifecycle == LIFECYCLE_DISCONNECTING:
+        return lifecycle, f'daecore sync disconnect {source_arg}'
+    if lifecycle == LIFECYCLE_DISCONNECTED:
+        return lifecycle, None
+    if not enabled:
+        return lifecycle, f'daecore sync connect {source_arg}'
+    if lifecycle in {LIFECYCLE_PENDING, LIFECYCLE_UNAVAILABLE}:
+        return lifecycle, 'daecore sync'
+    if lifecycle == LIFECYCLE_MISSING:
+        # With every folder gone there is nothing to watch, so an idle watcher is no fault.
+        return lifecycle, None
+    if watcher_idle:
+        return LIFECYCLE_UNKNOWN, 'daecore sync --auto'
+    return lifecycle, None
 
 
 def _native_discovered_record(
