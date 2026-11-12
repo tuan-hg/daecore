@@ -20,6 +20,7 @@ from daecore.memory.native_folders import waiting_folders
 from daecore.memory.native_providers import validate_provider_identity
 from daecore.paths import home
 from daecore.sync.identity import consent_identity_fields
+from daecore.sync.recorded_sources import RecordedSource
 from daecore.time_utils import parse_time, utc_now
 
 DISCOVERY_SCHEMA_VERSION = 3
@@ -245,6 +246,7 @@ def _project_discovery_rows(
     existing_rows: tuple[DiscoveredNativeSource, ...],
     discovered_at: str | None = None,
 ) -> tuple[DiscoveredNativeSource, ...]:
+    """The scan record these sources give: one row per source, beside the rows a partial scan did not visit."""
     now = discovered_at or datetime.now(UTC).isoformat()
     names = workspace_display or {}
     consent = existing_consent or {}
@@ -254,113 +256,13 @@ def _project_discovery_rows(
         grouped.setdefault(source.consent_key, []).append(source)
     rows: list[DiscoveredNativeSource] = []
     for consent_key, source_group in grouped.items():
-        source = source_group[0]
-        if any(
-            item.kind != source.kind or item.workspace_id != source.workspace_id
-            for item in source_group[1:]
-        ):
-            raise NativeDiscoveryError(
-                f'native source {consent_key!r} spans incompatible source identities'
-            )
         prior = existing_by_key.get(consent_key)
-        previous = consent.get(consent_key, {})
-        if previous and prior is not None and (
-            previous['source_id'] != prior.source_id or previous['source_ref'] != prior.source_ref
-        ):
-            raise NativeDiscoveryError(f'native source {consent_key!r} has conflicting persisted identities')
-        if not previous and prior is not None:
-            previous = {
-                'source_id': prior.source_id,
-                'source_ref': prior.source_ref,
-            }
-        identity = consent_identity_fields(
-            kind=source.kind,
-            consent_key=consent_key,
-            workspace_display=names.get(source.workspace_id or ''),
-            workspace_id=source.workspace_id,
-            existing=previous,
-        )
-        file_count = sum(len(item.files) for item in source_group)
-        segments: dict[str, str] = {}
-        from daecore.workspace.identity import root_key
-
-        segment_owners: dict[str, str] = {}
-        for item in source_group:
-            path = str(item.path)
-            segment = str(getattr(item, 'segment_key', ''))
-            key = root_key(path)
-            if key in segment_owners:
-                raise NativeDiscoveryError(
-                    f'native source path {path!r} duplicates '
-                    f'{segment_owners[key]!r}'
-                )
-            segment_owners[key] = path
-            segments[path] = segment
-        persisted_segments = previous.get('source_segments')
-        missing_persisted_path = False
-        if complete_scan and isinstance(persisted_segments, dict):
-            discovered_keys = {
-                root_key(path)
-                for path in segments
-            }
-            # A folder proved gone is already accounted for, and it owes no catch-up.
-            waiting = waiting_folders(persisted_segments)
-            missing_persisted_path = any(
-                root_key(path) not in discovered_keys and path not in waiting
-                for path in persisted_segments
-            )
-        row = DiscoveredNativeSource(
-            source_id=identity['source_id'],
-            source_ref=identity['source_ref'],
-            kind=source.kind,
-            consent_key=consent_key,
-            paths=tuple(sorted(segments)),
-            segments=tuple(sorted(segments.items())),
-            workspace_id=source.workspace_id,
-            file_count=file_count,
-            readable=any(
-                bool(getattr(item, 'readable', True)) for item in source_group
-            ),
-            scan_complete=all(
-                bool(getattr(item, 'scan_complete', True)) for item in source_group
-            ) and not missing_persisted_path,
-            discovered_at=now,
-            unrecognized=tuple(sorted({
-                name for item in source_group for name in getattr(item, 'unrecognized', ())
-            })),
+        entry = consent.get(consent_key, {})
+        row = _scanned_row(
+            consent_key, source_group, entry=entry, prior=prior, names=names, now=now, complete_scan=complete_scan,
         )
         if not complete_scan and prior is not None:
-            current_segments = dict(row.segments)
-            current_keys = {
-                root_key(path) for path in current_segments
-            }
-            merged_segments = {
-                path: segment
-                for path, segment in prior.segments
-                if root_key(path) not in current_keys
-            }
-            merged_segments.update(current_segments)
-            # Every consented path counts, including one a full scan found missing.
-            consented_keys = (
-                {root_key(path) for path in persisted_segments}
-                if isinstance(persisted_segments, dict)
-                else set()
-            )
-            all_observed = (
-                {root_key(path) for path in merged_segments} | consented_keys
-            ) <= current_keys
-            row = replace(
-                row,
-                paths=tuple(sorted(merged_segments)),
-                segments=tuple(sorted(merged_segments.items())),
-                workspace_id=row.workspace_id or prior.workspace_id,
-                file_count=row.file_count if all_observed else None,
-                readable=row.readable or prior.readable,
-                # A scan that re-read every path of the source judges it whole.
-                scan_complete=row.scan_complete and (all_observed or prior.scan_complete),
-                # Only a full scan looks beside the folders, so only it clears a name.
-                unrecognized=tuple(sorted({*row.unrecognized, *prior.unrecognized})),
-            )
+            row = _beside_earlier_scan(row, prior, entry.get('source_segments'))
         if prior is not None and replace(row, discovered_at=prior.discovered_at) == prior:
             row = replace(row, discovered_at=prior.discovered_at)
         rows.append(row)
@@ -370,6 +272,141 @@ def _project_discovery_rows(
         rows = list(merged.values())
     rows.sort(key=lambda row: (row.kind, row.source_ref, row.source_id))
     return tuple(rows)
+
+
+def _scanned_row(
+    consent_key: str,
+    source_group: list[Any],
+    *,
+    entry: dict[str, Any],
+    prior: DiscoveredNativeSource | None,
+    names: dict[str, str],
+    now: str,
+    complete_scan: bool,
+) -> DiscoveredNativeSource:
+    """One source's row from the folders this scan read, under the identity already on record for it."""
+    source = source_group[0]
+    if any(
+        item.kind != source.kind or item.workspace_id != source.workspace_id
+        for item in source_group[1:]
+    ):
+        raise NativeDiscoveryError(
+            f'native source {consent_key!r} spans incompatible source identities'
+        )
+    if RecordedSource(consent_key, entry=entry or None, scan=prior).identities_conflict:
+        raise NativeDiscoveryError(f'native source {consent_key!r} has conflicting persisted identities')
+    # Consent keeps a source's identity once granted; before that the earlier scan does.
+    identity = consent_identity_fields(
+        kind=source.kind,
+        consent_key=consent_key,
+        workspace_display=names.get(source.workspace_id or ''),
+        workspace_id=source.workspace_id,
+        existing=entry or (
+            {'source_id': prior.source_id, 'source_ref': prior.source_ref} if prior is not None else {}
+        ),
+    )
+    file_count = sum(len(item.files) for item in source_group)
+    segments = _folder_segments(source_group)
+    unseen = complete_scan and _connected_folder_unseen(entry.get('source_segments'), segments)
+    return DiscoveredNativeSource(
+        source_id=identity['source_id'],
+        source_ref=identity['source_ref'],
+        kind=source.kind,
+        consent_key=consent_key,
+        paths=tuple(sorted(segments)),
+        segments=tuple(sorted(segments.items())),
+        workspace_id=source.workspace_id,
+        file_count=file_count,
+        readable=any(
+            bool(getattr(item, 'readable', True)) for item in source_group
+        ),
+        scan_complete=all(
+            bool(getattr(item, 'scan_complete', True)) for item in source_group
+        ) and not unseen,
+        discovered_at=now,
+        unrecognized=tuple(sorted({
+            name for item in source_group for name in getattr(item, 'unrecognized', ())
+        })),
+    )
+
+
+def _folder_segments(source_group: list[Any]) -> dict[str, str]:
+    """Each scanned folder's segment by its path; two spellings of one folder are refused."""
+    from daecore.workspace.identity import root_key
+
+    segments: dict[str, str] = {}
+    segment_owners: dict[str, str] = {}
+    for item in source_group:
+        path = str(item.path)
+        segment = str(getattr(item, 'segment_key', ''))
+        key = root_key(path)
+        if key in segment_owners:
+            raise NativeDiscoveryError(
+                f'native source path {path!r} duplicates '
+                f'{segment_owners[key]!r}'
+            )
+        segment_owners[key] = path
+        segments[path] = segment
+    return segments
+
+
+def _connected_folder_unseen(persisted_segments: object, segments: dict[str, str]) -> bool:
+    """Whether a full scan missed a folder the connection lists, other than one already counting down."""
+    from daecore.workspace.identity import root_key
+
+    if not isinstance(persisted_segments, dict):
+        return False
+    discovered_keys = {
+        root_key(path)
+        for path in segments
+    }
+    # A folder proved gone is already accounted for, and it owes no catch-up.
+    waiting = waiting_folders(persisted_segments)
+    return any(
+        root_key(path) not in discovered_keys and path not in waiting
+        for path in persisted_segments
+    )
+
+
+def _beside_earlier_scan(
+    row: DiscoveredNativeSource,
+    prior: DiscoveredNativeSource,
+    persisted_segments: object,
+) -> DiscoveredNativeSource:
+    """A partial scan's row with the folders it did not visit kept from the earlier scan."""
+    from daecore.workspace.identity import root_key
+
+    current_segments = dict(row.segments)
+    current_keys = {
+        root_key(path) for path in current_segments
+    }
+    merged_segments = {
+        path: segment
+        for path, segment in prior.segments
+        if root_key(path) not in current_keys
+    }
+    merged_segments.update(current_segments)
+    # Every consented path counts, including one a full scan found missing.
+    consented_keys = (
+        {root_key(path) for path in persisted_segments}
+        if isinstance(persisted_segments, dict)
+        else set()
+    )
+    all_observed = (
+        {root_key(path) for path in merged_segments} | consented_keys
+    ) <= current_keys
+    return replace(
+        row,
+        paths=tuple(sorted(merged_segments)),
+        segments=tuple(sorted(merged_segments.items())),
+        workspace_id=row.workspace_id or prior.workspace_id,
+        file_count=row.file_count if all_observed else None,
+        readable=row.readable or prior.readable,
+        # A scan that re-read every path of the source judges it whole.
+        scan_complete=row.scan_complete and (all_observed or prior.scan_complete),
+        # Only a full scan looks beside the folders, so only it clears a name.
+        unrecognized=tuple(sorted({*row.unrecognized, *prior.unrecognized})),
+    )
 
 
 def _row_from_payload(row: object) -> DiscoveredNativeSource:
