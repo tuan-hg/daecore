@@ -230,6 +230,50 @@ def test_incoming_filter_ignores_an_edited_notes_stale_projection(served, absent
     assert counted['complete'] and counted['totals']['records'] == len(selected)
 
 
+def test_a_link_in_text_the_index_does_not_hold_yet_lands_on_what_it_names(served):
+    target = _remember(served, 'A target named by a note the index has not read.')
+    source = _remember(served, 'A source whose note is saved after the index caught up.')
+    note = annotate_record(served.store, source, content=f'See {target} and [the guide](docs/guide.md#guide).',
+                           expected_revisions=reviewed_revisions(served.store, source))['note_id']
+    guide = document_id(WS, 'docs/guide.md')
+
+    def landing():
+        """Each link a note writes to a memory or a document, and the records a condition and a count select by them."""
+        rows = _call(served.browse, query={'from': 'links', 'where': {
+            'id_prefix': ['mem_', 'doc_'], 'links': [{'direction': 'in', 'owner': ['note']}]}}, workspaces='all')
+        assert rows['ok'], rows
+        counted = _call(served.stats, query={'where': {'links': [{'kind': 'mentions', 'direction': 'in'}]}},
+                        workspaces='all')
+        assert counted['ok'] and counted['complete'], counted
+        return ({(row['from'], row['to'], row['kind'], row['owner'], row.get('note_id')) for row in rows['items']},
+                _listed(served, {'kind': 'mentions', 'direction': 'in'}), counted['totals']['records'])
+
+    # No projection follows the note: the index holds no link of it, and its saved text is read.
+    # The link to the guide names its heading, and lands on the file that holds it.
+    expected = ({(shown(source), shown(target), 'mentions', 'note', note),
+                 (shown(source), shown(guide), 'points_to', 'note', note)}, {target}, 1)
+    assert landing() == expected
+    # A mention is no points_to link: a condition on that kind finds no memory by it.
+    assert _listed(served, {'kind': 'points_to', 'direction': 'in'}) == set()
+    # Once the index holds the note, it answers the same.
+    _project(served, source)
+    assert landing() == expected
+
+
+def test_unindexed_text_of_a_retired_memory_lands_on_nothing(served):
+    target = _remember(served, 'A target a retired memory names in a note.')
+    source = _remember(served, 'A source that is retired with its note unread by the index.')
+    annotate_record(served.store, source, content=f'See {target}.',
+                    expected_revisions=reviewed_revisions(served.store, source))
+    assert _listed(served, {'kind': 'mentions', 'direction': 'in'}) == {target}
+    supersede_record(served.store, source, CorrectionRequest(
+        reason='No longer needed.', expected_revisions=reviewed_revisions(served.store, source),
+    ),
+    )
+    # Only a current memory's present text links to anything.
+    assert _listed(served, {'kind': 'mentions', 'direction': 'in'}) == set()
+
+
 def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(served):
     cited = _remember(served, 'The guide supports this.', (WS, 'docs/guide.md'))
     path = 'docs/guide.md'

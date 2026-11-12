@@ -6,7 +6,9 @@ SQL narrows candidates; canonical assertion ownership, citation conditions,
 written-link resolution and correction history each retain one owner. A
 memory's written links come from the index where it holds the memory's text
 at its current revision, and from the saved text otherwise: a retired memory,
-or text saved since the index last caught up. A current memory's document
+or text saved since the index last caught up. The links such text of a current
+memory writes are found on the items they land on as well, parsed once a read.
+A current memory's document
 citations read the index's last judgment, pending until it has one; a retired
 memory's, which the index keeps no judgment for, are judged as they are read.
 Hidden or absent targets are unresolved; a moved citation has its own
@@ -77,24 +79,27 @@ def citation_condition(entry, view, record_for, *, holder_current: bool) -> str:
     return read_citation(entry, view, record_for, lambda _record: True, fresh=not holder_current).status
 
 
-def link_candidates_sql(conditions: Sequence[Mapping[str, Any]], *, consent: dict) -> tuple[str, list[Any]]:
+def link_candidates_sql(conditions: Sequence[Mapping[str, Any]], *, consent: dict,
+                        landed=tuple) -> tuple[str, list[Any]]:
     """A superset of the memories that can meet every condition; the shared readers decide membership.
 
     A condition that a memory without links can meet, absence among them,
     narrows nothing. Retired text, text saved since the index last caught up
     and retained correction events stay candidates without an index
-    projection or a surviving replacement route.
+    projection or a surviving replacement route. ``landed`` gives the
+    memories that such unindexed text links to, which no index row names;
+    it is asked only when a condition reads written links into a memory.
     """
     clauses, parameters = [], []
     for condition in conditions:
         if requires_a_link(condition):
-            clause, values = _condition_candidates_sql(condition, consent=consent)
+            clause, values = _condition_candidates_sql(condition, consent=consent, landed=landed)
             clauses.append(clause)
             parameters.extend(values)
     return ' AND '.join(clauses) or '1', parameters
 
 
-def _condition_candidates_sql(condition: Mapping[str, Any], *, consent: dict) -> tuple[str, list[Any]]:
+def _condition_candidates_sql(condition: Mapping[str, Any], *, consent: dict, landed) -> tuple[str, list[Any]]:
     from daecore.memory.policy import canonical_selection_sql, indexed_memory_selection
     from daecore.storage.index.memory_links import unindexed_owner_sql
 
@@ -118,6 +123,9 @@ def _condition_candidates_sql(condition: Mapping[str, Any], *, consent: dict) ->
                                                           targets=indexed_memory_selection(consent, current=False))
             clauses.append(clause)
             parameters.extend(values)
+            if unindexed := landed():
+                clauses.append('rec.id IN (SELECT value FROM json_each(?))')
+                parameters.append(json.dumps(unindexed))
     if 'replaces' in kinds:
         clauses.append(_may_replace_sql(database='canonical_memory', query='r', record='rec'))
     return '(' + ' OR '.join(clauses) + ')', parameters
@@ -199,6 +207,7 @@ class LinkFilterRead:
         self._prefetched: frozenset[str] = frozenset()
         self._named: dict[str, Any] = {}
         self._held_items: dict[str, tuple[str | None, str | None]] = {}
+        self._unindexed_in: dict[str, list[tuple[str, str, Any]]] | None = None
         self._counts: dict[str, tuple[tuple[int, int], ...]] = {}
         self.documents = IndexLinkView(
             conn, workspaces, roots=roots, imports=tuple(scope for scope in scopes if scope not in workspaces),
@@ -387,7 +396,59 @@ class LinkFilterRead:
                     yield LinkRow(row.link.relationship, 'in', row.source_id, holder.id, owner=word, note_id=note,
                                   resolution='held', written=row.link.written)
             if after is None:
-                return
+                break
+        for writer, owner, link in self._unindexed_incoming().get(holder.id, ()):
+            if link.relationship in kinds:
+                word, note = public_owner(owner)
+                yield LinkRow(link.relationship, 'in', writer, holder.id, owner=word, note_id=note,
+                              resolution='held', written=link.written)
+
+    def _unindexed_incoming(self) -> dict[str, list[tuple[str, str, Any]]]:
+        """``(writer, owner, link)`` by the held item it lands on, for each link a current visible
+        memory writes in text the index does not hold at its present revision.
+
+        The index finds a link by the keys stored beside it, so it cannot find these. Their text
+        is parsed once a read, under the read's deadline: usually little, the text saved since
+        the index last caught up. A link lands on the item it names and on the file holding it.
+        """
+        if self._unindexed_in is None:
+            self._unindexed_in = {}
+            if self.database is not None:
+                self._read_unindexed_incoming(self._unindexed_in)
+        return self._unindexed_in
+
+    def _read_unindexed_incoming(self, landing: dict[str, list[tuple[str, str, Any]]]) -> None:
+        from daecore.documents.resolution import LinkSource
+        from daecore.memory.index_projection import saved_links
+        from daecore.memory.policy import canonical_selection_sql
+        from daecore.memory.records.schema import MemoryRecord
+        from daecore.request_deadline import check_read_budget
+        from daecore.storage.index.memory_links import (
+            read_unindexed_link_owners,
+            unindexed_owner_sql,
+        )
+
+        eligible, parameters = canonical_selection_sql(self.consent, current=True, database='canonical_memory')
+        writers = [str(row[0]) for row in self.conn.execute(
+            'SELECT rec.id FROM canonical_memory.record_queries r '
+            'CROSS JOIN canonical_memory.records rec ON rec.id=r.id '
+            f'WHERE {eligible} AND {unindexed_owner_sql()} ORDER BY rec.id', parameters)]
+        for chunk in batched(writers, _CHUNK):
+            with closing(read_unindexed_link_owners(self.conn, chunk)) as unindexed:
+                for memory_id, payload, owners in unindexed:
+                    check_read_budget()
+                    for owner, link in saved_links(MemoryRecord.from_dict(json.loads(payload)), owners):
+                        resolution = self.documents.resolve(link, LinkSource(), classify_unheld=False)
+                        if not resolution.resolved:
+                            continue
+                        file = resolution.document.id if resolution.document is not None else None
+                        for landed in dict.fromkeys((resolution.target, file)):
+                            if landed is not None:
+                                landing.setdefault(landed, []).append((memory_id, owner, link))
+
+    def landed_memories(self) -> list[str]:
+        """The memories that a current memory's unindexed text links to."""
+        return sorted(item for item in self._unindexed_incoming() if item.startswith(('mem_', 'imp_')))
 
     def replacements(self, record, *, out: bool, into: bool) -> Iterator[LinkRow]:
         """The corrections around the memory: one it replaced (out) and one that replaced it (in)."""

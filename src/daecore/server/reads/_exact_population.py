@@ -191,8 +191,8 @@ def corpus_relation(contract: str | None, *, membership: bytes | None = None) ->
     return relation, params
 
 
-def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
-                      database: str = 'main', contract: str | None = None) -> tuple[str, list[Any]]:
+def _memory_predicate(filters: Filters, *, consent: dict, now_text: str, database: str = 'main',
+                      contract: str | None = None, link_read=None) -> tuple[str, list[Any]]:
     from daecore.memory.filtering import memory_filter_sql
     from daecore.memory.policy import canonical_selection_sql
 
@@ -203,7 +203,8 @@ def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
     if filters.links is not None:
         from daecore.server.reads.browse_links import link_candidates_sql
 
-        linked, linked_params = link_candidates_sql(filters.links, consent=consent)
+        linked, linked_params = link_candidates_sql(filters.links, consent=consent,
+                                                    landed=link_read.landed_memories)
         clauses.append(linked)
         params.extend(linked_params)
     return ' AND '.join(clauses), params
@@ -222,7 +223,7 @@ def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order
     if include_size or filters.size is not None:
         read_memory_size(conn)
     predicate, params = _memory_predicate(filters, consent=consent, now_text=now_text,
-                                          database=database, contract=contract)
+                                          database=database, contract=contract, link_read=link_read)
     if filters.named_file is not None:
         if name_read is None:
             raise ValueError('a named-file filter requires its canonical presence read')
