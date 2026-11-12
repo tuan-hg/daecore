@@ -1,10 +1,17 @@
 """Background service loops started by serve."""
 from __future__ import annotations
 
+import logging
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from daecore import envconf, exception_text
+
+_log = logging.getLogger(__name__)
 
 
 def page_breach_disproved(home: Path) -> bool:
@@ -65,91 +72,41 @@ def start_scheduler(
     memory.
 
     """
-    import logging as _logging
-    import threading as _threading
-    import time as _time
-
     from daecore.config import load_daemon_config
-    from daecore.daemon.quiescence import background_mutation_unit
     from daecore.daemon.release_notices import (
         DEFAULT_POLL_INTERVAL_SEC,
         start_release_notice_refresh,
     )
-    from daecore.daemon.scheduler import DEFERRED, Scheduler, default_state_path
+    from daecore.daemon.scheduler import Scheduler, default_state_path
 
+    admitted_task = _admitted_tasks()
     if config is None:
         # Singleton-daemon scheduler: policy comes from the global daemon
         # config, never from the launch cwd's daecore.toml.
         config = load_daemon_config()
 
-    _release_checks_enabled = config.updates.check
-    _prune_enabled = not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
+    release_checks_enabled = config.updates.check
+    prune_enabled = not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED')
 
-    _log = _logging.getLogger(__name__)
     scheduler = Scheduler(default_state_path())
-
-    def _admitted_task(name, callback):
-        def _run():
-            with background_mutation_unit(name) as admitted:
-                return callback() if admitted else DEFERRED
-
-        return _run
-
-    if _release_checks_enabled:
+    if release_checks_enabled:
         scheduler.register(
             'release_notice_refresh',
             DEFAULT_POLL_INTERVAL_SEC,
-            _admitted_task(
+            admitted_task(
                 'release-notice',
                 start_release_notice_refresh,
             ),
         )
-
-
-    if _prune_enabled:
-        def _report_cleanup(report):
-            for outcome in report.get('outcomes', ()):
-                if outcome.status in {'retained', 'deferred'}:
-                    _log.info(
-                        'daecore housekeeping [%s]: %s — %s',
-                        outcome.status, outcome.path, outcome.reason,
-                    )
-            if report['deleted'] or report['skipped'] or report.get('cache_entries_removed'):
-                _log.info(
-                    "daecore housekeeping [artifact_prune]: deleted=%d "
-                    "skipped=%d bytes=%d cache_entries=%d",
-                    report['deleted'], report['skipped'],
-                    report['bytes_removed'], report.get('cache_entries_removed', 0),
-                )
-            if report['errors']:
-                raise RuntimeError('; '.join(report['errors']))
-
-        def _released_work_task():
-            from daecore.artifact_cleanup import incremental_cleanup_owners
-            from daecore.paths import home
-            from daecore.storage.janitor import collect_released_work
-
-            index_path = getattr(config, 'index_path', None)
-            _report_cleanup(collect_released_work(
-                home(), index_paths=(Path(index_path),) if index_path else (),
-                owner_collections=incremental_cleanup_owners(home(), index_path=Path(index_path) if index_path else None),
-            ))
-
+    if prune_enabled:
         scheduler.register(
             'released_work_prune', 300.0,
-            _admitted_task('artifact-prune', _released_work_task),
+            admitted_task('artifact-prune', lambda: _collect_released_work(config)),
         )
-
-        def _prune_task():
-            from daecore.artifact_cleanup import reclaim_space
-            from daecore.paths import home
-            index_path = getattr(config, 'index_path', None)
-            _report_cleanup(reclaim_space(home(), index_path=Path(index_path) if index_path else None))
-
         scheduler.register(
             'artifact_prune',
             86400.0,
-            _admitted_task('artifact-prune', _prune_task),
+            admitted_task('artifact-prune', lambda: _reclaim_space(config)),
         )
 
     _replay_scheduler_if_due(scheduler)
@@ -161,7 +118,7 @@ def start_scheduler(
     from daecore.resources import REFRESH_SECONDS
 
     scheduler.register('resource_observation', REFRESH_SECONDS,
-                       _admitted_task('daemon-scheduler', resource_observation_task(config, checkpoint_observer=observe_managed)))
+                       admitted_task('daemon-scheduler', resource_observation_task(config, checkpoint_observer=observe_managed)))
 
     from daecore.daemon.name_observation import (
         NAME_SCAN_INTERVAL,
@@ -170,34 +127,94 @@ def start_scheduler(
     )
 
     scheduler.register('name_observation', NAME_SCAN_INTERVAL,
-                       _admitted_task('name-observation', name_observation_task(config, stop_event=stop_event)),
+                       admitted_task('name-observation', name_observation_task(config, stop_event=stop_event)),
                        startup_delay_sec=NAME_SCAN_STARTUP_DELAY)
 
-    _loop_cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
+    cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
+    t = threading.Thread(
+        target=lambda: _run_scheduler(scheduler, stop_event=stop_event, cadence=cadence),
+        name='daecore-scheduler', daemon=True,
+    )
+    t.start()
+    return scheduler
 
-    def _next_wait() -> float:
+
+def _admitted_tasks():
+    """Wrap a task so it runs only while background work is admitted, and stays due otherwise."""
+    from daecore.daemon.quiescence import background_mutation_unit
+    from daecore.daemon.scheduler import DEFERRED
+
+    def admitted_task(unit, callback):
+        def run():
+            with background_mutation_unit(unit) as admitted:
+                return callback() if admitted else DEFERRED
+
+        return run
+
+    return admitted_task
+
+
+def _report_cleanup(report) -> None:
+    """Log what a cleanup kept or removed, and fail the task when the cleanup reported errors."""
+    for outcome in report.get('outcomes', ()):
+        if outcome.status in {'retained', 'deferred'}:
+            _log.info(
+                'daecore housekeeping [%s]: %s — %s',
+                outcome.status, outcome.path, outcome.reason,
+            )
+    if report['deleted'] or report['skipped'] or report.get('cache_entries_removed'):
+        _log.info(
+            "daecore housekeeping [artifact_prune]: deleted=%d "
+            "skipped=%d bytes=%d cache_entries=%d",
+            report['deleted'], report['skipped'],
+            report['bytes_removed'], report.get('cache_entries_removed', 0),
+        )
+    if report['errors']:
+        raise RuntimeError('; '.join(report['errors']))
+
+
+def _collect_released_work(config) -> None:
+    """The five-minute pass: retry releases, retire runtimes, reclaim database space in steps."""
+    from daecore.artifact_cleanup import incremental_cleanup_owners
+    from daecore.paths import home
+    from daecore.storage.janitor import collect_released_work
+
+    index_path = getattr(config, 'index_path', None)
+    _report_cleanup(collect_released_work(
+        home(), index_paths=(Path(index_path),) if index_path else (),
+        owner_collections=incremental_cleanup_owners(home(), index_path=Path(index_path) if index_path else None),
+    ))
+
+
+def _reclaim_space(config) -> None:
+    """The daily pass: bounded cleanup of recovery artifacts and managed-model cache data."""
+    from daecore.artifact_cleanup import reclaim_space
+    from daecore.paths import home
+
+    index_path = getattr(config, 'index_path', None)
+    _report_cleanup(reclaim_space(home(), index_path=Path(index_path) if index_path else None))
+
+
+def _run_scheduler(scheduler, *, stop_event, cadence: float) -> None:
+    """Replay due tasks until stopped, waking for the earliest due one."""
+    def next_wait() -> float:
         # Wake in time for the earliest due task, such as a census follow-up,
         # but no more often than the floor while due work stays deferred.
         due_in = scheduler.seconds_until_due()
-        return _loop_cadence if due_in is None else min(_loop_cadence, max(_SHORTEST_WAKE_SEC, due_in))
+        return cadence if due_in is None else min(cadence, max(_SHORTEST_WAKE_SEC, due_in))
 
-    def _loop():
-        while True:
-            if stop_event is not None and stop_event.is_set():
+    while True:
+        if stop_event is not None and stop_event.is_set():
+            return
+        try:
+            _replay_scheduler_if_due(scheduler)
+        except Exception as exc:  # noqa: BLE001 - retry reservation/publication failures on the next cadence
+            _log.error('daecore scheduler: %s', exception_text.diagnostic_text(exc))
+        if stop_event is not None:
+            if stop_event.wait(next_wait()):
                 return
-            try:
-                _replay_scheduler_if_due(scheduler)
-            except Exception as exc:  # noqa: BLE001 - retry reservation/publication failures on the next cadence
-                _log.error('daecore scheduler: %s', exception_text.diagnostic_text(exc))
-            if stop_event is not None:
-                if stop_event.wait(_next_wait()):
-                    return
-            else:
-                _time.sleep(_next_wait())
-
-    t = _threading.Thread(target=_loop, name='daecore-scheduler', daemon=True)
-    t.start()
-    return scheduler
+        else:
+            time.sleep(next_wait())
 
 
 _DRIFT_MONITOR_INITIAL_DELAY_SEC = 8.0
@@ -326,10 +343,6 @@ def start_assurance_monitor(
     if poll_seconds <= 0:
         raise ValueError("assurance monitor poll_seconds must be positive")
 
-    import logging
-    import threading
-    import time
-
     from daecore.assurance.intent import load_validated_intent_registry
     from daecore.assurance.monitoring import AssuranceMonitor
     from daecore.assurance.repair.engine import RepairEngine
@@ -344,7 +357,6 @@ def start_assurance_monitor(
     from daecore.storage.meta_store import open_meta_store
 
     resolved_home = Path(home)
-    log = logging.getLogger(__name__)
     meta_store = open_meta_store(resolved_home, master_key)
     try:
         ledger = meta_store.assurance_ledger()
@@ -400,93 +412,20 @@ def start_assurance_monitor(
             repair_engine=repair_engine,
             integrity_owner=integrity_owner,
         )
-        checkpoint_schedule = _ManagedCheckpointSchedule(
-            normal_interval=_MANAGED_CHECKPOINT_POLL_SECONDS,
-            failure_base=_MANAGED_CHECKPOINT_FAILURE_BASE_SECONDS,
-            failure_cap=_MANAGED_CHECKPOINT_FAILURE_CAP_SECONDS,
+        passes = _AssurancePasses(
+            monitor=monitor,
+            repair_engine=repair_engine,
+            checkpoint_engine=checkpoint_engine,
+            checkpoint_schedule=_ManagedCheckpointSchedule(
+                normal_interval=_MANAGED_CHECKPOINT_POLL_SECONDS,
+                failure_base=_MANAGED_CHECKPOINT_FAILURE_BASE_SECONDS,
+                failure_cap=_MANAGED_CHECKPOINT_FAILURE_CAP_SECONDS,
+            ),
+            reap_scratch=reap_stale_checkpoint_scratch,
+            meta_store=meta_store,
         )
-
-        def _loop() -> None:
-            from daecore.daemon.quiescence import background_mutation_unit
-
-            initial_pass = True
-            try:
-                while stop_event is None or not stop_event.is_set():
-                    with background_mutation_unit(
-                        ASSURANCE_MONITOR_UNIT,
-                        trace_routine_lifecycle=False,
-                    ) as admitted:
-                        if admitted:
-                            checkpoint_changed = False
-                            checkpoint_due = checkpoint_schedule.due(time.monotonic())
-                            if checkpoint_due:
-                                checkpoint_now = time.monotonic()
-                                idle = False
-                                try:
-                                    from daecore.daemon.quiescence import (
-                                        get_quiescence_controller,
-                                    )
-
-                                    active = (
-                                        get_quiescence_controller().snapshot().active_units
-                                    )
-                                    idle = active == ((ASSURANCE_MONITOR_UNIT, 1),)
-                                    if idle:
-                                        checkpoint_changed = (
-                                            checkpoint_engine.maybe_create_managed(idle=True)
-                                            is not None
-                                        )
-                                except Exception as exc:  # noqa: BLE001 - checkpoint failure records backoff and retries
-                                    checkpoint_changed = bool(
-                                        getattr(exc, "failure_recorded", False)
-                                    )
-                                    checkpoint_schedule.record_failure(checkpoint_now)
-                                    log.warning(
-                                        "managed checkpoint pass failed: %s",
-                                        exception_text.diagnostic_text(exc),
-                                    )
-                                else:
-                                    # A busy daemon did not attempt checkpoint work.
-                                    # Keep the pass due so the first later idle poll
-                                    # can act without reopening stores while busy.
-                                    if idle:
-                                        checkpoint_schedule.record_success(checkpoint_now)
-                                if idle:
-                                    try:
-                                        reap_stale_checkpoint_scratch()
-                                    except Exception as exc:  # noqa: BLE001 - scratch cleanup must not invalidate a completed checkpoint
-                                        log.warning(
-                                            "checkpoint scratch janitor failed: %s",
-                                            exception_text.diagnostic_text(exc),
-                                        )
-                            if checkpoint_changed:
-                                monitor.record_event("canonical.changed")
-                            try:
-                                monitor.reconcile_all_freshness()
-                                # Seed every missing/stale proof before startup can
-                                # claim readiness. Later cadence boundaries are
-                                # spread across ticks so model, store, and host
-                                # probes do not form a periodic CPU burst.
-                                monitor.run_due(
-                                    max_checks=None if initial_pass else 1,
-                                )
-                                initial_pass = False
-                                repair_engine.run_queued()
-                            except Exception as exc:  # noqa: BLE001 - monitor failures retry on the next poll
-                                log.warning(
-                                    "assurance monitor pass failed: %s",
-                                    exception_text.diagnostic_text(exc),
-                                )
-                    if stop_event is not None:
-                        if stop_event.wait(poll_seconds):
-                            return
-                    else:
-                        time.sleep(poll_seconds)
-            finally:
-                meta_store.close()
-
         thread = threading.Thread(
-            target=_loop,
+            target=lambda: passes.run(stop_event=stop_event, poll_seconds=poll_seconds),
             name="daecore-assurance-monitor",
             daemon=True,
         )
@@ -495,3 +434,101 @@ def start_assurance_monitor(
     except BaseException:  # close startup ownership before propagating failure or cancellation
         meta_store.close()
         raise
+
+
+@dataclass(slots=True)
+class _AssurancePasses:
+    """The assurance monitor's worker: one admitted pass per poll, until stopped."""
+
+    monitor: Any
+    repair_engine: Any
+    checkpoint_engine: Any
+    checkpoint_schedule: _ManagedCheckpointSchedule
+    reap_scratch: Callable[[], Any]
+    meta_store: Any
+    _initial_pass: bool = True
+
+    def run(self, *, stop_event, poll_seconds: float) -> None:
+        from daecore.daemon.quiescence import background_mutation_unit
+
+        try:
+            while stop_event is None or not stop_event.is_set():
+                with background_mutation_unit(
+                    ASSURANCE_MONITOR_UNIT,
+                    trace_routine_lifecycle=False,
+                ) as admitted:
+                    if admitted:
+                        self._one_pass()
+                if stop_event is not None:
+                    if stop_event.wait(poll_seconds):
+                        return
+                else:
+                    time.sleep(poll_seconds)
+        finally:
+            self.meta_store.close()
+
+    def _one_pass(self) -> None:
+        if self._checkpoint_when_due_and_idle():
+            self.monitor.record_event("canonical.changed")
+        try:
+            self.monitor.reconcile_all_freshness()
+            # Seed every missing/stale proof before startup can
+            # claim readiness. Later cadence boundaries are
+            # spread across ticks so model, store, and host
+            # probes do not form a periodic CPU burst.
+            self.monitor.run_due(
+                max_checks=None if self._initial_pass else 1,
+            )
+            self._initial_pass = False
+            self.repair_engine.run_queued()
+        except Exception as exc:  # noqa: BLE001 - monitor failures retry on the next poll
+            _log.warning(
+                "assurance monitor pass failed: %s",
+                exception_text.diagnostic_text(exc),
+            )
+
+    def _checkpoint_when_due_and_idle(self) -> bool:
+        """Make the managed checkpoint when one is due and nothing else is running; whether it changed anything."""
+        if not self.checkpoint_schedule.due(time.monotonic()):
+            return False
+        checkpoint_now = time.monotonic()
+        changed = False
+        idle = False
+        try:
+            from daecore.daemon.quiescence import (
+                get_quiescence_controller,
+            )
+
+            active = (
+                get_quiescence_controller().snapshot().active_units
+            )
+            idle = active == ((ASSURANCE_MONITOR_UNIT, 1),)
+            if idle:
+                changed = (
+                    self.checkpoint_engine.maybe_create_managed(idle=True)
+                    is not None
+                )
+        except Exception as exc:  # noqa: BLE001 - checkpoint failure records backoff and retries
+            changed = bool(
+                getattr(exc, "failure_recorded", False)
+            )
+            self.checkpoint_schedule.record_failure(checkpoint_now)
+            _log.warning(
+                "managed checkpoint pass failed: %s",
+                exception_text.diagnostic_text(exc),
+            )
+        else:
+            # A busy daemon did not attempt checkpoint work.
+            # Keep the pass due so the first later idle poll
+            # can act without reopening stores while busy.
+            if idle:
+                self.checkpoint_schedule.record_success(checkpoint_now)
+        if idle:
+            try:
+                self.reap_scratch()
+            except Exception as exc:  # noqa: BLE001 - scratch cleanup must not invalidate a completed checkpoint
+                _log.warning(
+                    "checkpoint scratch janitor failed: %s",
+                    exception_text.diagnostic_text(exc),
+                )
+        return changed
