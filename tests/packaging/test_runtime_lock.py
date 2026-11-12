@@ -92,6 +92,25 @@ def test_every_overlay_exists_and_shares_the_base_list_versions() -> None:
         assert {name: locked[name] for name in shared} == {name: base[name] for name in shared}
 
 
+def test_a_new_lock_keeps_what_the_old_one_pinned(tmp_path, monkeypatch) -> None:
+    """Adding a package must not quietly move the others: real uv, offline, from local wheels."""
+    from tests._helpers.wheels import minimal_wheel
+
+    links = tmp_path / 'links'
+    for version in ('1.0', '1.1'):
+        minimal_wheel(links, 'kept', version)
+    minimal_wheel(links, 'added', '1.0')
+    monkeypatch.setenv('UV_NO_INDEX', '1')
+    monkeypatch.setenv('UV_FIND_LINKS', str(links))
+    previous = tmp_path / 'runtime.lock'
+    previous.write_bytes(lock_runtime.compile_list(['kept==1.0'], python_version='3.14', previous=None).encode())
+
+    grown = lock_runtime.compile_list(['kept', 'added'], python_version='3.14', previous=previous)
+    assert lock_runtime.locked_versions(grown) == {'kept': '1.0', 'added': '1.0'}
+    upgraded = lock_runtime.compile_list(['kept', 'added'], python_version='3.14', previous=None)
+    assert lock_runtime.locked_versions(upgraded)['kept'] == '1.1', 'without the old list uv picks the newest'
+
+
 def test_the_uv_that_builds_a_runtime_is_the_uv_inside_it() -> None:
     tools = lock_runtime.locked_versions(lock_runtime.TOOLS_LOCK.read_text(encoding='utf-8'))
     assert tools == {'uv': lock_runtime.locked_versions(RUNTIME)['uv']}

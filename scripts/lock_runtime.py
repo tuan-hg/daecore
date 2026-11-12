@@ -13,12 +13,15 @@ into hashed lists under ``src/daecore/_release``:
 - ``core.lock``: the compiled core, which is on no index until release day, so it is
   written from wheels already built, with ``--core-wheels <folder>``.
 
+A run keeps every version the lists already pin while the inputs still allow it, so adding
+one package moves no other. ``--upgrade`` picks the newest of everything instead.
+
 One list serves every platform, so a version with wheels for only some of them would
 break the others. ``--check-platforms`` asks uv to resolve each list binary-only for each
 supported platform, without installing anything.
 
 Usage:
-    python scripts/lock_runtime.py
+    python scripts/lock_runtime.py [--upgrade]
     python scripts/lock_runtime.py --core-wheels <folder> [--require-all-platforms]
     python scripts/lock_runtime.py --check
     python scripts/lock_runtime.py --check-platforms
@@ -105,20 +108,28 @@ def handover_list(runtime: str) -> str:
     return '\n'.join(chosen) + '\n'
 
 
-def _compile(inputs: list[str], *, python_version: str, constraints: Path | None = None) -> str:
-    """One ``uv pip compile`` of ``inputs``, as plain text with no machine-specific header."""
+def compile_list(inputs: list[str], *, python_version: str, previous: Path | None,
+             constraints: Path | None = None) -> str:
+    """One ``uv pip compile`` of ``inputs``, as plain text with no machine-specific header.
+
+    uv keeps each version ``previous`` pins while ``inputs`` still allow it.
+    """
     with tempfile.TemporaryDirectory(prefix='daecore-lock-') as directory:
         source = Path(directory) / 'requirements.in'
         source.write_text('\n'.join(inputs) + '\n', encoding='utf-8')
+        output = Path(directory) / 'requirements.txt'
+        if previous is not None and previous.is_file():
+            output.write_bytes(previous.read_bytes())
         command = [
             sys.executable, '-m', 'uv', 'pip', 'compile', '--no-config', str(source), '--universal',
             '--generate-hashes', '--python-version', python_version, '--no-header', '--no-annotate', '--quiet',
+            '--output-file', str(output),
             *(['--constraint', str(constraints)] if constraints is not None else []),
         ]
         done = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', cwd=directory, check=False)
-    if done.returncode:
-        raise LockError(f'uv could not compile the list: {done.stderr.strip()}')
-    return done.stdout.replace('\r\n', '\n')
+        if done.returncode:
+            raise LockError(f'uv could not compile the list: {done.stderr.strip()}')
+        return output.read_text(encoding='utf-8')
 
 
 def overlay_requirements() -> dict[str, tuple[str, ...]]:
@@ -130,16 +141,22 @@ def overlay_requirements() -> dict[str, tuple[str, ...]]:
     return {mode: requirements for mode, requirements in plans.items() if requirements}
 
 
-def compiled_lists(python_version: str) -> dict[Path, str]:
-    """Every list that follows from the inputs; ``core.lock`` follows from built wheels instead."""
+def compiled_lists(python_version: str, *, upgrade: bool = False) -> dict[Path, str]:
+    """Every list that follows from the inputs; ``core.lock`` follows from built wheels instead.
+
+    Each keeps the versions its current list pins, unless ``upgrade``.
+    """
+    def kept(path: Path) -> Path | None:
+        return None if upgrade else path
+
     third_party = [raw for raw in runtime_group() if requirement_name(raw) != CORE]
-    runtime = _compile(third_party, python_version=python_version)
+    runtime = compile_list(third_party, python_version=python_version, previous=kept(RUNTIME_LOCK))
     pinned = locked_versions(runtime)
     if 'uv' not in pinned:
         raise LockError('the runtime list must carry uv')
     lists = {
         RUNTIME_LOCK: runtime,
-        TOOLS_LOCK: _compile([f'uv=={pinned["uv"]}'], python_version=python_version),
+        TOOLS_LOCK: compile_list([f'uv=={pinned["uv"]}'], python_version=python_version, previous=kept(TOOLS_LOCK)),
         HANDOVER_LOCK: handover_list(runtime),
     }
     with tempfile.TemporaryDirectory(prefix='daecore-lock-') as directory:
@@ -150,8 +167,9 @@ def compiled_lists(python_version: str) -> dict[Path, str]:
                 + ''.join(f'{line}\n' for line in OVERLAY_CONSTRAINTS.get(mode, ())),
                 encoding='utf-8',
             )
-            lists[RELEASE / f'overlay-{mode}.lock'] = _compile(
-                list(requirements), python_version=python_version, constraints=constraints,
+            overlay = RELEASE / f'overlay-{mode}.lock'
+            lists[overlay] = compile_list(
+                list(requirements), python_version=python_version, previous=kept(overlay), constraints=constraints,
             )
     return lists
 
@@ -233,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--check-platforms', action='store_true', help='Refuse a list some platform cannot install.')
     parser.add_argument('--core-wheels', type=Path, help='Write core.lock from the wheels in this folder.')
     parser.add_argument('--require-all-platforms', action='store_true', help='Refuse a core lock missing a platform.')
+    parser.add_argument('--upgrade', action='store_true', help='Pick the newest versions, not the locked ones.')
     args = parser.parse_args(argv)
     try:
         requirement = core_requirement()
@@ -255,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
             for problem in problems:
                 print(problem, file=sys.stderr)
             return 1 if problems else 0
-        for path, text in compiled_lists(python_version).items():
+        for path, text in compiled_lists(python_version, upgrade=args.upgrade).items():
             _write(path, text)
         if not CORE_LOCK.exists():
             _write(CORE_LOCK, requirement + '\n')
