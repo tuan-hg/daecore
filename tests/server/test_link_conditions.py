@@ -8,26 +8,23 @@ so link conditions leave passages out.
 """
 from __future__ import annotations
 
-from contextlib import closing
-
 import pytest
 
-from daecore.documents.identity import document_id
-from daecore.memory.records.citations import CitationInput
-from daecore.storage.index import connections
-from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.replies import rendered
 from tests.server._link_fixture import (
-    QUOTES,
-    TEXTS,
-    WS,
+    GUIDE,
     _call,
-    _project,
     _remember,
 )
 from tests.server._link_fixture import (
     graph as graph,
+)
+from tests.server._link_fixture import (
+    linked as linked,
+)
+from tests.server._link_fixture import (
+    noted as noted,
 )
 from tests.server._link_fixture import (
     served as served,
@@ -35,7 +32,6 @@ from tests.server._link_fixture import (
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
-GUIDE = document_id(WS, 'docs/guide.md')
 
 
 def _ids(served, where, *, workspaces='all', include=()):
@@ -47,44 +43,6 @@ def _ids(served, where, *, workspaces='all', include=()):
 def _memories(served, links, *, workspaces='all'):
     packet = _ids(served, {'links': links}, workspaces=workspaces)
     return {stored(served.store, item['id']) for item in packet['items']}
-
-
-def _guide_passage(served) -> str:
-    with closing(connections.open_db(served.base)) as conn:
-        return str(conn.execute("SELECT id FROM chunks WHERE source_path = 'docs/guide.md' "
-                                'AND memory_id IS NULL').fetchone()[0])
-
-
-@pytest.fixture
-def linked(served, graph):
-    """The graph, plus a memory citing the guide's passage and one citing a memory that cites the guide."""
-    passage = _guide_passage(served)
-    text = TEXTS[(WS, 'docs/guide.md')]
-    record = served.store.remember(
-        'The guide passage says to run it twice.',
-        citations=(CitationInput(passage, target_quote=QUOTES['docs/guide.md']),),
-        corpus_resolver=lambda reference: document_target(reference, text, scope=WS, path='docs/guide.md',
-                                                          near=QUOTES['docs/guide.md']),
-    ).record.id
-    _project(served, record)
-    graph.passage_citer = record
-    graph.chain = _remember(served, 'The installer note stands.', graph.current)
-    graph.second_citer = _remember(served, 'The plain note stands again.', graph.plain)
-    graph.passage = passage
-    return graph
-
-
-@pytest.fixture
-def noted(served, linked):
-    """The linked graph, plus a memory whose note names the plain note: a link written in a note."""
-    from daecore.memory.annotation_writes import annotate_record
-    from tests._helpers.memory_revisions import reviewed_revisions
-
-    linked.annotated = _remember(served, 'A memory with a note.')
-    linked.note_id = annotate_record(served.store, linked.annotated, content=f'See {linked.plain} for the plain note.',
-                                     expected_revisions=reviewed_revisions(served.store, linked.annotated))['note_id']
-    _project(served, linked.annotated)
-    return linked
 
 
 def test_a_status_list_matches_any_of_its_conditions_in_citations_the_record_makes(served, linked):

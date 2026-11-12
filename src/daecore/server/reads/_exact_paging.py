@@ -21,6 +21,9 @@ from ._exact_types import (
     Continuation,
     ExactMatch,
     ExactPage,
+    LinkPage,
+    LinkResume,
+    ListedLink,
     Omission,
     PageLimits,
     Position,
@@ -251,7 +254,8 @@ def _request_binding(request, selection):
         dates = getattr(filters, name)
         predicates[name] = None if dates is None else [
             [None if day is None else day.isoformat() for day in dates.days], plain_filter(dates.spans)]
-    return digest([predicates, [request.order, request.by, request.descending], selection.workspace_ids])
+    return digest([predicates, [request.order, request.by, request.descending], selection.workspace_ids,
+                   request.rows])
 
 
 class _PageRead:
@@ -263,11 +267,24 @@ class _PageRead:
         # The request as this read's instant answers it; a cursor binds the request as written.
         self.asked = request
         self.binding = _request_binding(request, selection)
-        self.decoded = decode_cursor(cursor, kind='browse', frozen_time=True, undated=True)
+        self.kind = 'browse_links' if request.of_links else 'browse'
+        self.decoded = decode_cursor(cursor, kind=self.kind, frozen_time=True, undated=True,
+                                     opaque_position=request.of_links)
         if self.decoded and self.decoded['request'] != self.binding:
             raise PageError('invalid_cursor',
                             'the cursor belongs to a different where, order or workspace; restart without it')
-        self.after = Position(*self.decoded['after']) if self.decoded else None
+        # A listing of links can stop inside a record; it resumes after the last record it finished.
+        self.link_resume = LinkResume(None)
+        if self.decoded and request.of_links:
+            try:
+                self.link_resume = LinkResume.decoded(self.decoded['after'])
+            except ValueError as exc:
+                raise PageError('invalid_cursor', 'invalid continuation; restart without a cursor') from exc
+            self.after = self.link_resume.after
+        else:
+            self.after = Position(*self.decoded['after']) if self.decoded else None
+        self.links: list[ListedLink] = []
+        self.links_resume: LinkResume | None = None
         self.query = request.where.query
         self.confirming = request.where.needs_confirmation
         self.deadline_exhausted = False
@@ -335,7 +352,9 @@ class _PageRead:
         self.lanes = [_Lane(source, self.after, positions=self.positions, confirming=self.confirming)
                       for source in sources]
 
-    def finish(self, snapshot, totals):
+    def _ordered(self):
+        """The page's records in order, the position after which the next page's records start, and the
+        lanes not read to their end."""
         if self.asked.by is not None and not all(lane.source.ordered for lane in self.lanes):
             # A list by a number resumes only from a kind it finished ordering: a cursor from before
             # that would repeat the same work and stop at the same place.
@@ -354,8 +373,49 @@ class _PageRead:
                          key=lambda entry: entry.position, reverse=order == 'newest_first')
         shown = entries[:self.limits.max_positions]
         resume = shown[-1].position if len(entries) > self.limits.max_positions else frontier
+        return shown, resume, unfinished
+
+    def list_links(self, snapshot):
+        """The links of the page's records that meet the one condition, in record order, up to the page's
+        limit, each with where the listing continues after it. Read inside the page's snapshot."""
+        from daecore.read_vocabulary import DOCUMENT
+        from daecore.server.reads.browse_links import LinkedDocument
+
+        shown, resume, _unfinished = self._ordered()
+        condition = self.asked.where.links[0]
+        reader = snapshot.link_read(self.asked.where, self.selection)
+        finished = self.after
+        self.links = []
+        with sql_read_budget((snapshot.reader._connection() if snapshot.reader else None,
+                              snapshot.searcher.conn if snapshot.searcher else None)):
+            for entry in shown:
+                if isinstance(entry, ExactMatch):
+                    holder = (LinkedDocument(entry.id, entry.facts.workspace_id, entry.facts.source_path)
+                              if entry.id.startswith(DOCUMENT) else reader.get(entry.id))
+                    found = reader.links_of(holder, condition) if holder is not None else []
+                    start = self.link_resume.listed if entry.id == self.link_resume.within else 0
+                    for index in range(start, len(found)):
+                        last = index + 1 == len(found)
+                        self.links.append(ListedLink(found[index], entry.id, LinkResume(entry.position) if last
+                                                     else LinkResume(finished, entry.id, index + 1)))
+                        if len(self.links) > self.limits.max_links:
+                            return
+                finished = entry.position
+        self.links_resume = LinkResume(resume) if resume is not None else None
+
+    def finish(self, snapshot, totals):
+        shown, resume, unfinished = self._ordered()
         work = ScanWork(self.confirmations['memory'], self.confirmations['corpus'] + self.confirmations['documents'],
                         bool(unfinished and (self.deadline_exhausted or self.confirming and self.remaining == 0)))
+        if self.request.of_links:
+            listed = tuple(self.links[:self.limits.max_links])
+            # Past the limit, the listing continues after the last link listed.
+            after = listed[-1].resume if len(self.links) > self.limits.max_links else self.links_resume
+            codes = tuple(dict.fromkeys((*snapshot.degradations,
+                                         *(entry.code for entry in shown if isinstance(entry, Omission)))))
+            return LinkPage(self.request, tuple(self.selection.workspace_ids), listed, codes,
+                            Continuation(self.binding, snapshot.state, self.kind, self.now_text, after),
+                            totals, snapshot.name_metadata())
         return ExactPage(
             self.request, tuple(self.selection.workspace_ids),
             tuple(entry for entry in shown if isinstance(entry, ExactMatch)),
@@ -367,13 +427,14 @@ class _PageRead:
 
 
 def read_exact_page(request: Request, *, sources: Sources,
-                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS) -> ExactPage:
+                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS) -> ExactPage | LinkPage:
     """One detached page at the common confirmed frontier of all active lanes.
 
     A request that includes totals also counts the whole population in the
     same snapshot and clock, with fetch_stats' engine: exact counts, or why
     there are none. A passage dated only by its day sorts at its midnight in
-    the request's calendar.
+    the request's calendar. A listing of links lists the links of the page's
+    records, read in the same snapshot.
     """
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
@@ -385,6 +446,12 @@ def read_exact_page(request: Request, *, sources: Sources,
                   labels=requires_labels(filters), support=True, names=filters.named_file is not None)
     def scan(snapshot, stack):
         read.scan(snapshot, stack)
+        if request.of_links:
+            if read.deadline_exhausted:
+                # Listing a record's links reads more; past the deadline no record can be listed whole.
+                raise PageError('read_incomplete', 'the read deadline was reached before the links could be listed; '
+                                'narrow where, or name fewer kinds of record')
+            read.list_links(snapshot)
         totals = None
         if 'totals' in request.include:
             counted = statistics.count_population(

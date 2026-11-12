@@ -24,7 +24,7 @@ from itertools import batched
 from typing import Any
 
 from daecore.link_contract import CITATION_STATUSES, LINK_RESOLUTIONS, LinkOwner, public_owner
-from daecore.memory.filtering import WRITTEN_KINDS
+from daecore.memory.filtering import WRITTEN_KINDS, requires_a_link
 from daecore.storage.index.memory_links import current_link_owner_sql, incoming_memory_mentions_sql
 
 _CHUNK = 500
@@ -77,14 +77,6 @@ def citation_condition(entry, view, record_for, *, holder_current: bool) -> str:
     return read_citation(entry, view, record_for, lambda _record: True, fresh=not holder_current).status
 
 
-def _requires_a_link(condition: Mapping[str, Any]) -> bool:
-    """Whether only a record with a link of the condition's kind and direction can meet it."""
-    if condition.get('absent'):
-        return False
-    ranges = [condition[name] for name in ('items', 'occurrences') if name in condition]
-    return not ranges or any((low or 0) >= 1 for low, _high in ranges)
-
-
 def link_candidates_sql(conditions: Sequence[Mapping[str, Any]], *, consent: dict) -> tuple[str, list[Any]]:
     """A superset of the memories that can meet every condition; the shared readers decide membership.
 
@@ -95,7 +87,7 @@ def link_candidates_sql(conditions: Sequence[Mapping[str, Any]], *, consent: dic
     """
     clauses, parameters = [], []
     for condition in conditions:
-        if _requires_a_link(condition):
+        if requires_a_link(condition):
             clause, values = _condition_candidates_sql(condition, consent=consent)
             clauses.append(clause)
             parameters.extend(values)
@@ -370,16 +362,17 @@ class LinkFilterRead:
             self._named[key, value] = (target if key == 'target' else file) or _NOTHING
         return self._named[key, value]
 
-    def _rows(self, holder, condition: Mapping[str, Any], *, place: bool) -> Iterator[LinkRow]:
+    def _rows(self, holder, condition: Mapping[str, Any], *, place: bool, judge: bool = False) -> Iterator[LinkRow]:
         """The holder's links of the condition's kinds and direction; with ``place``, each citation
-        with the held item it names."""
+        with the held item it names, and with ``judge`` with its status, which a status condition
+        always reads."""
         kinds, direction = condition['kinds'], condition['direction']
         out, into = direction in ('out', 'both'), direction in ('in', 'both')
         document = isinstance(holder, LinkedDocument)
         # Without a memory store nothing cites anything.
         if 'cites' in kinds and self.database is not None:
             if out and not document:
-                yield from self.citations_out(holder, judge='status' in condition, place=place)
+                yield from self.citations_out(holder, judge=judge or 'status' in condition, place=place)
             if into:
                 yield from self.citations_in(holder)
         written = tuple(kind for kind in kinds if kind in WRITTEN_KINDS)
@@ -457,6 +450,28 @@ class LinkFilterRead:
             return frozenset(counterparts)
         at = dimensions.index('link_items')
         return frozenset((*value[:at], bucket('items', len(found)), *value[at:]) for value, found in counterparts.items())
+
+    def links_of(self, holder, condition: Mapping[str, Any]) -> list[LinkRow]:
+        """The holder's links that meet ``condition``, as a listing of links shows them: each citation
+        judged and placed, in the order the holder's links are read."""
+        if not isinstance(holder, LinkedDocument):
+            self._current_record = holder
+        return [row for row in self._rows(holder, condition, place=True, judge=True) if self._fits(row, condition)]
+
+    def row_values(self, holder, condition: Mapping[str, Any], dimensions: Sequence[str]) -> list[tuple]:
+        """Each link of ``holder`` that meets ``condition``, as its values of the link splits ``dimensions``.
+
+        A status, a resolution and a target describe a link the record writes, so a link into the record
+        has none of them, and a count of links leaves it out of those splits' buckets, as the condition
+        that lists a bucket back reads direction out.
+        """
+        from daecore.read_vocabulary import LINK_GROUPS
+
+        def value(row: LinkRow, dimension: str):
+            key = LINK_GROUPS[dimension]
+            return getattr(row, key) if row.side == 'out' or key in ('kind', 'owner') else None
+
+        return [tuple(value(row, dimension) for dimension in dimensions) for row in self.links_of(holder, condition)]
 
     def matches(self, holder) -> bool:
         """Whether ``holder``, a memory or a whole document, meets every condition."""

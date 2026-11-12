@@ -122,6 +122,8 @@ def query_type(tool: str, *, where, group, parts) -> type:
     """
     parts = list[Literal[tuple(parts)]] | None
     keys = {
+        'from': Annotated[Literal[vocabulary.ROWS] | None, Field(description=(
+            'records (default) or links: each link the one links condition matches'))],
         'where': conditions_type('Where', where) | None,
         'order': Literal[vocabulary.ORDERS] | NumberOrder,
         'include': parts,

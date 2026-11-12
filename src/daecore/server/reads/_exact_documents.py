@@ -142,12 +142,15 @@ def _group_keys(row, dimension: str, dates: DateBuckets | None, body: str | None
 
 
 def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str, ...], *, matcher,
-                    dates: DateBuckets | None = None, measured: str | None = None, link_read=None) -> dict[str, Any]:
+                    dates: DateBuckets | None = None, measured: str | None = None, link_read=None,
+                    link_condition=None) -> dict[str, Any]:
     """The selection's documents, their groups and their files, confirmed as a listing confirms them.
 
     ``dates`` places each document's date when a grouping reads it,
     ``measured`` names the number whose tally the count and each group carry,
     and ``link_read`` confirms the link conditions and gives the link splits' values.
+    With ``link_condition``, the one condition of a count of links, the total
+    and the groups count each document's links of that condition.
     """
     from ._exact_reports import Tally, bucket_keys
 
@@ -156,6 +159,7 @@ def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str
     tallies: dict[tuple, Tally] = {}
     whole = Tally()
     files: list[tuple[str, str]] = []
+    links = 0
     link_dims = tuple(dimension for dimension in dimensions if dimension in LINK_GROUPS)
     plain_dims = [dimension for dimension in dimensions if dimension not in link_dims]
     # A file's text is read only when words, a size condition, a size grouping or a measure of size needs it.
@@ -170,16 +174,26 @@ def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str
             continue
         files.append((str(row['workspace_id']), str(row['source_path'])))
         body = match.body if match is not None else None
+        plain = {dimension: _group_keys(row, dimension, dates, body) for dimension in plain_dims}
+        if link_condition is not None:
+            # One count per link; a link without a value of a grouped split is in none of its buckets.
+            values = link_read.row_values(linked_document(row), link_condition, link_dims)
+            links += len(values)
+            for value in values:
+                if None not in value:
+                    for key in bucket_keys(dimensions, plain, [(link_dims, [value])]):
+                        counted[key] = counted.get(key, 0) + 1
+            continue
         value = None if measured is None else len(body) if measured == 'size' else int(row['passages'])
         if value is not None:
             whole.add(value)
         joint = [(link_dims, link_read.split_keys(linked_document(row)))] if link_dims else []
-        for key in bucket_keys(dimensions, {dimension: _group_keys(row, dimension, dates, body)
-                                            for dimension in plain_dims}, joint):
+        for key in bucket_keys(dimensions, plain, joint):
             counted[key] = counted.get(key, 0) + 1
             if value is not None:
                 tallies.setdefault(key, Tally()).add(value)
     groups = [{'key': dict(zip(dimensions, key, strict=True)), 'records': records,
                **({'tally': tallies[key]} if measured is not None else {})}
               for key, records in counted.items()] if dimensions else []
-    return {'total': len(files), 'groups': groups, 'files': files, **({'tally': whole} if measured is not None else {})}
+    total = links if link_condition is not None else len(files)
+    return {'total': total, 'groups': groups, 'files': files, **({'tally': whole} if measured is not None else {})}

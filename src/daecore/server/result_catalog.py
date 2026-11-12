@@ -71,9 +71,17 @@ def _remove(root, paths):
 
 def _require(root, requirements):
     for path, fields in requirements.items():
+        bound = False
         for parent in _nodes(root, root, path):
+            # A requirement binds an open shape and those declaring its fields: a listed link is no record item.
+            declared = parent.get('properties')
+            if declared and not set(fields) <= set(declared):
+                continue
             required = parent.setdefault('required', [])
             required.extend(field for field in fields if field not in required)
+            bound = True
+        if not bound:
+            raise ValueError(f'no declared shape at {path} carries {", ".join(fields)}')
 
 
 def _prune_definitions(schema):

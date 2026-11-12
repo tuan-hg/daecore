@@ -141,9 +141,10 @@ def detail_units(packet: dict, view: ReplyView, body: dict):
     calendar = view.calendar or UTC_CALENDAR
     holders = []
     for field in ('items', 'pending'):
-        raw = {item['id']: item for item in packet.get(field, ())}
+        # A listed link names no item of its own and carries no details.
+        raw = {item['id']: item for item in packet.get(field, ()) if 'id' in item}
         for position, item in enumerate(body.get(field, ())):
-            if item['id'] in raw:
+            if item.get('id') in raw:
                 holders.append((item['id'], raw[item['id']], lambda result, f=field, p=position: result[f][p]))
     payload = packet.get('inspection') or {}
     if tool == 'inspect' and payload.get('record'):
@@ -176,8 +177,9 @@ def detail_units(packet: dict, view: ReplyView, body: dict):
                 item.pop('origin_details', None)
             units.append(DetailUnit(2, identity, add_origins))
 
-    if tool == 'browse' and 'full_text' not in view.include:
-        bodies = {item['id']: item for item in packet.get('full_text', ())}
+    # A page of links holds no full text to complete.
+    if tool == 'browse' and 'full_text' not in view.include and packet.get('full_text'):
+        bodies = {item['id']: item for item in packet['full_text']}
         for position, item in enumerate(body.get('items', ())):
             whole = bodies.get(item['id'])
             if whole is None or whole.get('shortened') or whole['content'] == item.get('content'):

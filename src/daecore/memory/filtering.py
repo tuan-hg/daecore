@@ -539,6 +539,15 @@ def _link_condition(raw: Any) -> tuple[Mapping[str, Any], dict[str, Any]]:
     return MappingProxyType(compiled), public
 
 
+def requires_a_link(condition: Mapping[str, Any]) -> bool:
+    """Whether only a record with a link of the compiled condition's kind and direction can meet it:
+    absence, and a range that zero meets, select records without one."""
+    if condition.get('absent'):
+        return False
+    ranges = [condition[name] for name in ('items', 'occurrences') if name in condition]
+    return not ranges or any((low or 0) >= 1 for low, _high in ranges)
+
+
 def compile_link_split(dimensions: Collection[str]) -> Mapping[str, Any]:
     """The links a count's link splits read, compiled as the condition that holds every value of their keys.
 

@@ -1,0 +1,275 @@
+"""Rows of links: with from links, browse lists and fetch_stats counts the links one condition matches
+among the records where selects.
+
+Each row is one link as a selected record has it, naming its direction: the record writing it, the held
+item it lands on, the text it is written in, the citation's status or the written link's resolution,
+and its text as written. A link between two selected records read both ways is a row of each, so a
+count of links is the sum of the records' occurrences.
+"""
+from __future__ import annotations
+
+import pytest
+
+from tests._helpers.evidence_ids import shown
+from tests._helpers.replies import rendered
+from tests.server._link_fixture import (
+    GUIDE,
+    _call,
+)
+from tests.server._link_fixture import (
+    graph as graph,
+)
+from tests.server._link_fixture import (
+    linked as linked,
+)
+from tests.server._link_fixture import (
+    noted as noted,
+)
+from tests.server._link_fixture import (
+    served as served,
+)
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+EVERY_LINKED = {'id_prefix': ['mem_', 'imp_', 'doc_'], 'state': 'all'}
+
+
+def _listed(served, where, *, workspaces='all', **query) -> dict:
+    """Every page of links one query lists."""
+    items, cursor = [], None
+    for _page in range(64):
+        packet = rendered(served.browse(query={'from': 'links', 'where': where, **query}, workspaces=workspaces,
+                                        cursor=cursor))
+        assert 'items' in packet and packet.get('code') is None, packet
+        items.extend(packet['items'])
+        cursor = packet.get('cursor')
+        if cursor is None:
+            return {**packet, 'items': items}
+    pytest.fail('the listing never finished')
+
+
+def _counted(served, where, *, workspaces='all', group=None) -> dict:
+    packet = _call(served.stats, query={'from': 'links', 'where': where, **({'group': group} if group else {})},
+                   workspaces=workspaces)
+    assert packet['ok'] and packet['complete'] and packet['unit'] == 'links', packet
+    assert 'cursor' not in packet, packet
+    return packet
+
+
+def test_a_document_s_unresolved_link_is_one_row_with_its_text_as_written(served, linked):
+    listed = _listed(served, {'id_prefix': ['doc_'], 'links': [{'direction': 'out', 'resolution': ['unresolved']}]},
+                     workspaces=['test'])
+    # The guide links to the notes, which were deleted: nothing holds them, so the row has no target.
+    assert listed['items'] == [{'from': shown(GUIDE), 'kind': 'points_to', 'direction': 'out', 'owner': 'document',
+                                'resolution': 'unresolved', 'written': '[the notes](notes.md)'}]
+
+
+def test_a_link_between_two_selected_records_is_a_row_of_each(served, linked):
+    rows = _listed(served, {'links': [{'kind': 'cites'}]})['items']
+    # The chain cites the installer note: one citation, out of one selected memory and into the other.
+    chain = [row for row in rows if row['from'] == shown(linked.chain) and row.get('to') == shown(linked.current)]
+    assert sorted(row['direction'] for row in chain) == ['in', 'out']
+    # Only a citation the record makes has a status; it describes links a record writes.
+    assert {row['direction'] for row in rows if 'status' in row} == {'out'}
+    assert all(row['owner'] == 'body' for row in rows)
+
+
+def test_a_note_s_link_names_its_note(served, noted):
+    rows = _listed(served, {'links': [{'owner': ['note'], 'direction': 'out'}]})['items']
+    assert rows == [{'from': shown(noted.annotated), 'kind': 'mentions', 'direction': 'out',
+                     'to': shown(noted.plain), 'owner': 'note', 'note_id': noted.note_id, 'resolution': 'held',
+                     'written': noted.plain}]
+
+
+def test_a_count_of_links_is_the_sum_of_the_records_occurrences_and_lists_back(served, noted):
+    for condition in ({'kind': 'cites'}, {}, {'direction': 'out'}):
+        records = rendered(served.browse(query={'where': {**EVERY_LINKED, 'links': [condition]},
+                                                'include': ['link_counts']}, workspaces='all'))
+        assert 'cursor' not in records or records['cursor'] is None, records
+        occurrences = sum(entry['occurrences'][0] for entry in records['link_counts'])
+        where = {**EVERY_LINKED, 'links': [condition]}
+        counted = _counted(served, where)
+        assert counted['totals']['links'] == occurrences, condition
+        listed = _listed(served, where, include=['totals'])
+        assert len(listed['items']) == listed['totals']['links'] == occurrences, condition
+
+
+# The link condition key each link split is named for, and the record dimension's where key.
+SPLIT_KEYS = {'link_kind': 'kind', 'link_status': 'status', 'link_resolution': 'resolution',
+              'link_target': 'target', 'link_owner': 'owner'}
+LISTED_SPLITS = ('link_status', 'link_resolution', 'link_owner')
+
+
+@pytest.mark.parametrize('group', [
+    ['link_kind'], ['link_owner'], ['link_status'], ['link_resolution'], ['link_target'],
+    ['id_prefix', 'link_kind'], ['link_owner', 'link_kind'], ['state', 'link_owner'],
+])
+def test_every_bucket_of_links_lists_back_exactly_the_links_it_counts(served, noted, group):
+    counted = _counted(served, {**EVERY_LINKED, 'links': [{}]}, group=group)
+    assert counted['groups']['buckets'], counted
+    for bucket in counted['groups']['buckets']:
+        condition, where = {}, {**EVERY_LINKED}
+        for dimension, value in bucket['key'].items():
+            if dimension in SPLIT_KEYS:
+                condition[SPLIT_KEYS[dimension]] = [value] if dimension in LISTED_SPLITS else value
+            else:
+                where[dimension] = [value] if dimension == 'id_prefix' else value
+        listed = _listed(served, {**where, 'links': [condition]}, include=['totals'])
+        assert listed['totals']['links'] == len(listed['items']) == bucket['links'], (bucket, condition)
+
+
+def _small_pages(monkeypatch, **limits):
+    from daecore.server.reads import exact
+
+    read = exact.read_exact_page
+    monkeypatch.setattr(exact, 'read_exact_page',
+                        lambda request, **arguments: read(request, **arguments, limits=exact.PageLimits(**limits)))
+
+
+def _selected_record(row: dict) -> str:
+    """The selected record a row of links is listed under."""
+    return row['from'] if row['direction'] == 'out' else row['to']
+
+
+@pytest.mark.parametrize('order', ['newest_first', 'oldest_first'])
+def test_a_page_of_links_continues_inside_a_record(served, noted, monkeypatch, order):
+    where = {'id_prefix': ['mem_'], 'links': [{}]}
+    whole = _listed(served, where, order=order)['items']
+    # Under the plain note alone are three links: two citations into it and the note's mention.
+    assert len([row for row in whole if row.get('to') == shown(noted.plain) and row['direction'] == 'in']) == 3
+    _small_pages(monkeypatch, max_links=1)
+    paged, cursor = [], None
+    for _page in range(64):
+        packet = rendered(served.browse(query={'from': 'links', 'where': where, 'order': order}, workspaces='all',
+                                        cursor=cursor))
+        assert len(packet['items']) <= 1, packet
+        paged.extend(packet['items'])
+        cursor = packet.get('cursor')
+        if cursor is None:
+            break
+    else:
+        pytest.fail('the listing never ended')
+    # One link a page, continuing inside a record: nothing listed twice or left out.
+    assert paged == whole
+
+
+def test_links_follow_the_order_of_their_records(served, noted):
+    from itertools import groupby
+
+    def by_record(order):
+        rows = _listed(served, {'id_prefix': ['mem_'], 'links': [{}]}, order=order)['items']
+        return [(record, list(group)) for record, group in groupby(rows, key=_selected_record)]
+
+    newest = by_record('newest_first')
+    # Each record's links keep their reading order; the records reverse.
+    assert by_record('oldest_first') == newest[::-1]
+    assert len({record for record, _rows in newest}) == len(newest)
+
+
+def test_a_cursor_continues_only_the_kind_of_listing_it_came_from(served, noted, monkeypatch):
+    _small_pages(monkeypatch, max_positions=1, max_links=1)
+    where = {'id_prefix': ['mem_'], 'links': [{}]}
+    records = _call(served.browse, query={'where': where}, workspaces='all')['cursor']
+    links = _call(served.browse, query={'from': 'links', 'where': where}, workspaces='all')['cursor']
+    assert records and links
+    for query, cursor in (({'from': 'links', 'where': where}, records), ({'where': where}, links)):
+        refused = _call(served.browse, query=query, workspaces='all', cursor=cursor)
+        assert (refused['ok'], refused['code']) == (False, 'invalid_cursor'), refused
+
+
+def test_a_long_written_link_is_shown_shortened(served, linked):
+    from tests.server._link_fixture import _remember
+
+    label = 'the guide ' * 400
+    long = _remember(served, f'Read [{label.strip()}](docs/guide.md) first.')
+    rows = _listed(served, {'id_prefix': ['mem_'], 'links': [{'kind': 'points_to', 'direction': 'out',
+                                                               'target': GUIDE}]})['items']
+    (row,) = [row for row in rows if row['from'] == shown(long)]
+    assert row['shortened'] is True and len(row['written']) <= 512 and row['written'].startswith('[the guide')
+    assert row['to'] == shown(GUIDE)
+
+
+def test_bounded_links_group_by_their_records_and_list_back(served, noted):
+    condition = {'items': {'min': 2}}
+    counted = _counted(served, {**EVERY_LINKED, 'links': [condition]}, group=['id_prefix'])
+    assert counted['groups']['buckets'], counted
+    for bucket in counted['groups']['buckets']:
+        where = {**EVERY_LINKED, 'id_prefix': [bucket['key']['id_prefix']], 'links': [condition]}
+        listed = _listed(served, where, include=['totals'])
+        assert listed['totals']['links'] == len(listed['items']) == bucket['links'], bucket
+
+
+def _answered(tool, **arguments) -> tuple[dict, dict]:
+    """One tool's reply and what it reports for the audit, read in this thread so the test's read budget is the call's."""
+    import time
+
+    from tests._helpers.replies import shown_packet
+
+    pending = tool.__wrapped__(**arguments, ctx=None)
+    return shown_packet(pending.serialize(time.perf_counter())), pending.audit
+
+
+def test_links_past_the_read_deadline_are_refused_not_listed_in_part(served, linked, monkeypatch):
+    from daecore.request_deadline import read_budget
+    from daecore.server.reads.browse_links import LinkFilterRead
+    from daecore.server.tools.browse import browse
+
+    matches, now = LinkFilterRead.matches, [0.0]
+
+    def spend_the_budget(read, holder):
+        matched = matches(read, holder)
+        now[0] = 60.0
+        return matched
+
+    arguments = {'query': {'from': 'links', 'where': {'links': [{'kind': 'cites'}]}}, 'workspaces': 'all'}
+    with read_budget(clock=lambda: now[0]):
+        assert _answered(browse, **arguments)[0]['items']
+    monkeypatch.setattr(LinkFilterRead, 'matches', spend_the_budget)
+    with read_budget(clock=lambda: now[0]):
+        packet, _audit = _answered(browse, **arguments)
+    # The records found before the stop cannot be listed whole, and a part would read as all of their links.
+    assert (packet['ok'], packet['code']) == (False, 'read_incomplete'), packet
+    assert 'before the links could be listed' in packet['error'], packet
+
+
+def test_a_count_of_links_reports_the_links_it_counted_for_the_audit(served, linked):
+    from daecore.server.tools.browse import fetch_stats
+
+    packet, audit = _answered(fetch_stats, query={'from': 'links', 'where': {'links': [{'kind': 'cites'}]}},
+                              workspaces='all')
+    assert packet['totals']['links'] > 0 and audit == {'records_read': packet['totals']['links']}
+
+
+def test_a_count_of_links_offers_no_report_it_refuses(served, linked):
+    packet = rendered(served.stats(query={'from': 'links', 'where': {'links': [{'kind': 'cites'}]}},
+                                   workspaces='all'))
+    assert packet['totals']['links'] > 0 and not packet.get('more'), packet
+
+
+@pytest.mark.parametrize(('query', 'code'), [
+    ({'from': 'links', 'where': {'links': [{'kind': 'cites'}, {'direction': 'out'}]}}, 'invalid_request'),
+    ({'from': 'links', 'where': {}}, 'invalid_request'),
+    ({'from': 'links', 'where': {'links': [{'kind': 'cites', 'absent': True}]}}, 'invalid_request'),
+    # A range that zero meets selects records without such a link, which have none to list.
+    ({'from': 'links', 'where': {'links': [{'occurrences': {'max': 0}}]}}, 'invalid_request'),
+    ({'from': 'links', 'where': {'links': [{'items': {'min': 0, 'max': 3}}]}}, 'invalid_request'),
+    ({'from': 'links', 'where': {'links': [{}]}, 'include': ['link_counts']}, 'invalid_request'),
+    ({'from': 'links', 'where': {'links': [{}]}, 'include': ['full_text']}, 'invalid_request'),
+    ({'from': 'nothing', 'where': {'links': [{}]}}, 'invalid_request'),
+])
+def test_a_listing_of_links_refuses_what_describes_records(served, query, code):
+    packet = _call(served.browse, query=query, workspaces='all')
+    assert (packet['ok'], packet['code']) == (False, code), packet
+
+
+@pytest.mark.parametrize(('query', 'code'), [
+    ({'from': 'links', 'where': {'links': [{}]}, 'group': ['link_items']}, 'invalid_group'),
+    ({'from': 'links', 'where': {'links': [{}]}, 'measure': {'op': 'sum', 'of': 'size'}}, 'invalid_request'),
+    ({'from': 'links', 'where': {'links': [{}]}, 'reports': ['links']}, 'invalid_request'),
+    # A link split's bucket added to the condition would change the records its items select.
+    ({'from': 'links', 'where': {'links': [{'items': {'min': 2}}]}, 'group': ['link_target']}, 'invalid_group'),
+    ({'from': 'links', 'where': {'links': [{'occurrences': {'min': 2}}]}, 'group': ['link_kind']}, 'invalid_group'),
+])
+def test_a_count_of_links_refuses_what_describes_records(served, query, code):
+    packet = _call(served.stats, query=query, workspaces='all')
+    assert (packet['ok'], packet['code']) == (False, code), packet

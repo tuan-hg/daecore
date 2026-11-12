@@ -2,7 +2,14 @@
 from typing import Any, Literal, NotRequired, TypedDict
 
 from daecore.evidence_dates import ContentDate
-from daecore.link_contract import CitationStatus, LinkKind, LinkOwner, LinkProblem, LinkSide
+from daecore.link_contract import (
+    CitationStatus,
+    LinkKind,
+    LinkOwner,
+    LinkProblem,
+    LinkResolution,
+    LinkSide,
+)
 from daecore.memory.citation_upkeep import CitationBacklog, CitationRepair
 from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails, NamesHealth
@@ -186,8 +193,17 @@ class BrowseFullText(TypedDict):
     original_chars: NotRequired[int]
 
 
+# One link of a listing of links: the record writing it and the held item it lands on, with direction
+# naming which end is the selected record.
+LinkRowItem = TypedDict('LinkRowItem', {
+    'from': str, 'kind': LinkKind, 'direction': LinkSide, 'to': NotRequired[str], 'owner': NotRequired[LinkOwner],
+    'note_id': NotRequired[str], 'status': NotRequired[CitationStatus], 'resolution': NotRequired[LinkResolution],
+    'written': NotRequired[str], 'shortened': NotRequired[bool],
+})
+
+
 class BrowsePacket(ToolPacket):
-    items: list[BrowseItem]
+    items: list[BrowseItem | LinkRowItem]
     count: int
     cursor: str | None
     order: str | None

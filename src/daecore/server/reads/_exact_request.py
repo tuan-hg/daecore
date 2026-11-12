@@ -8,7 +8,13 @@ from typing import Any
 
 from daecore import read_vocabulary as vocabulary
 from daecore.classifier import agent_contract as classifier
-from daecore.memory.filtering import Filters, at_read_day, compile_filters, compile_link_split
+from daecore.memory.filtering import (
+    Filters,
+    at_read_day,
+    compile_filters,
+    compile_link_split,
+    requires_a_link,
+)
 from daecore.server.reads.pagination import PageError
 from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
 
@@ -28,9 +34,12 @@ class Request:
     request's dates were written in: it resolved the selection's days, and
     it places a record on its local day. ``link_split`` is the links the
     count's link splits read, compiled as a condition, when it has any.
+    ``rows`` is what one row is: a selected record, or with ``links`` each
+    link the one link condition matches on a selected record.
     """
 
     where: Filters
+    rows: str = 'records'
     order: str = 'newest_first'
     include: frozenset[str] = frozenset()
     group: tuple[str, ...] = ()
@@ -40,6 +49,11 @@ class Request:
     desc: bool = True
     measure: tuple[str, str] | None = None
     link_split: Mapping[str, Any] | None = None
+
+    @property
+    def of_links(self) -> bool:
+        """Whether each row is a link in place of a record."""
+        return self.rows == 'links'
 
     @property
     def link_groups(self) -> tuple[str, ...]:
@@ -92,6 +106,10 @@ def compile_request(tool: str, raw: Any, *, resolve_workspace, calendar: Calenda
             except IncludeError as exc:
                 raise PageError('invalid_request', str(exc)) from exc
     compiled['where'] = compile_filters(given.get('where'), resolve_workspace=resolve_workspace, calendar=calendar)
+    if 'from' in given:
+        if given['from'] not in vocabulary.ROWS:
+            raise PageError('invalid_request', 'from must be one of ' + ', '.join(vocabulary.ROWS))
+        compiled['rows'] = given['from']
     if 'order' in given:
         compiled.update(_order(given['order']))
     if 'group' in given:
@@ -103,11 +121,40 @@ def compile_request(tool: str, raw: Any, *, resolve_workspace, calendar: Calenda
                 raise PageError('invalid_group', str(exc)) from exc
     if 'measure' in given:
         compiled['measure'] = _measure(given['measure'])
+    if compiled.get('rows') == 'links':
+        _check_link_rows(compiled)
+        # A link's own values split it, one link at a time; no record's links are gathered first.
+        compiled.pop('link_split', None)
     # A number is read only from the kinds of record that carry it.
     for key, number in (('order', compiled.get('by')), ('measure', (compiled.get('measure') or (None, None))[1])):
         if number is not None:
             compiled['where'] = _carrying(compiled['where'], number, key)
     return Request(**compiled)
+
+
+def _check_link_rows(compiled: dict[str, Any]) -> None:
+    """Rows of links are the links one condition matches on the records where selects; what describes a
+    record alone has no link to describe."""
+    links = compiled['where'].links or ()
+    if len(links) != 1:
+        raise PageError('invalid_request', 'from links lists the links of one condition: give where.links exactly one')
+    if not requires_a_link(links[0]):
+        raise PageError('invalid_request', 'absent, or a range that zero meets, selects records without such a '
+                        'link, so they have no links to list; give a condition every selected record has a link of')
+    if parts := sorted(compiled.get('include', frozenset()) - {'totals'}):
+        raise PageError('invalid_request', f'{", ".join(parts)} describe records; with from links, include takes totals')
+    group = compiled.get('group', ())
+    if 'link_items' in group:
+        raise PageError('invalid_group', 'link_items counts the items a record links; with from links each link is '
+                        'counted once')
+    if set(links[0]) & {'items', 'occurrences'} and set(group) & set(vocabulary.LINK_GROUPS):
+        # Adding a bucket's value to the condition would change which records its ranges select.
+        raise PageError('invalid_group', 'items and occurrences select records by all their links of the condition, '
+                        "so a link split's bucket could not be listed back; group by the records' dimensions or "
+                        'leave items and occurrences out')
+    if compiled.get('measure') is not None or compiled.get('reports'):
+        raise PageError('invalid_request', 'measure and reports describe records; with from links, count the links '
+                        'and group them')
 
 
 def _order(raw: Any) -> dict[str, Any]:

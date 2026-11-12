@@ -261,7 +261,7 @@ def test_whole_documents_order_and_measure_by_size_and_passages(served):
     ('fetch_stats', {'measure': {'op': 'median', 'of': 'size'}}, 'measure must be an object with op'),
     ('fetch_stats', {'measure': {'of': 'size'}}, 'measure must be an object with op'),
     ('fetch_stats', {'measure': {'op': 'sum', 'of': 'passages'}}, 'measure reads passages, which only doc_ records carry'),
-    ('browse', {'measure': {'op': 'sum', 'of': 'size'}}, 'browse query takes where, order, include; not measure'),
+    ('browse', {'measure': {'op': 'sum', 'of': 'size'}}, 'browse query takes from, where, order, include; not measure'),
 ])
 def test_an_order_or_a_measure_that_cannot_be_read_is_refused(tool, query, message):
     with pytest.raises(PageError, match=message):

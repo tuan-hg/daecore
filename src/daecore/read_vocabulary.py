@@ -163,10 +163,12 @@ NUMBERS = tuple(row.name for row in WHERE if row.shape == 'number')
 # What a count can report of a number in place of how many records there are.
 MEASURES = ('sum', 'avg', 'min', 'max')
 
+# What one row of a read is: a selected record, or one link a selected record has.
+ROWS = ('records', 'links')
 # The keys of a request, by the read that takes it: a list is ordered and a count is grouped or measured.
 REQUEST: dict[str, tuple[str, ...]] = {
-    'browse': ('where', 'order', 'include'),
-    'fetch_stats': ('where', 'group', 'measure', 'reports'),
+    'browse': ('from', 'where', 'order', 'include'),
+    'fetch_stats': ('from', 'where', 'group', 'measure', 'reports'),
 }
 
 

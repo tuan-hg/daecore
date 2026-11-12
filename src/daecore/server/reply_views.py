@@ -327,8 +327,9 @@ def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mappin
     # are opaque; a field called "note" inside a grouping key is still data.
     sections = {key: {field: value for field, value in packet[key].items() if field not in {'unit', 'note'}}
                 for key in STATS_DETAIL.sections if key in packet}
+    # A count of links takes no report, so it offers none.
     select_details(STATS_DETAIL, view, sections, include,
-                   availability=dict.fromkeys(STATS_DETAIL.sections, True))
+                   availability=dict.fromkeys(STATS_DETAIL.sections, packet.get('unit') != 'links'))
     return _result(packet, view, StatsView)
 
 
@@ -339,6 +340,10 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
     # Whole bodies make the preview of each one redundant.
     previews = 'full_text' not in include
     for item in packet['items']:
+        if 'from' in item:
+            # A listed link already holds only what it shows.
+            items.append(deepcopy(item))
+            continue
         shown = {key: item[key] for key in ('id', 'memory_revision', 'recorded_at', 'time_basis', 'roles') if key in item}
         shown.update({key: item[key] for key in MemoryDecisionFacts.__annotations__ if key in item})
         if item.get('origin_workspace_ids'):

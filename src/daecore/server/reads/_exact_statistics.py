@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import date
@@ -134,10 +134,13 @@ class _MemoryFactProjection:
 
 def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float,
                   include: frozenset[str], dimensions: tuple[str, ...], link_read=None, name_read=None, clock=time.monotonic,
-                  contract: str | None = None, dates: DateBuckets | None = None, measured: str | None = None):
+                  contract: str | None = None, dates: DateBuckets | None = None, measured: str | None = None,
+                  link_rows: tuple[Mapping[str, Any], tuple[str, ...]] | None = None):
     """Confirm the memory population and gather facts, or explain why it is incomplete.
 
-    ``measured`` names the number each fact carries for a measure.
+    ``measured`` names the number each fact carries for a measure, and
+    ``link_rows`` the condition and link splits whose links a count of links
+    reads: each fact then carries its links' split values.
     """
     facts: list[dict[str, Any]] = []
     projection = _MemoryFactProjection(include, dimensions, now_text, dates, measured, sized=filters.size is not None)
@@ -194,6 +197,8 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                     fact['named_files'] = name_read.files(fact['id'])
                 if link_read is not None and link_read.split is not None:
                     fact['link_keys'] = link_read.split_keys(record)
+                if link_rows is not None:
+                    fact['link_rows'] = link_read.row_values(record, *link_rows)
                 facts.append(fact)
             if clock() >= budget_deadline:
                 return facts, False, 'the aggregate exceeded its time budget'
@@ -449,9 +454,20 @@ class _Count:
     reason: str | None
     # Whole documents are counted only when the request names them.
     documents: dict[str, Any] | None = None
+    # What one counted row is: a record, or one link a selected record has.
+    unit: str = 'records'
 
     @property
     def totals(self) -> dict[str, int]:
+        if self.unit == 'links':
+            # A passage writes no link, so link conditions never read passages.
+            owned = sum(len(fact['link_rows']) for fact in self.facts if fact['type'] == 'owned')
+            imported = sum(len(fact['link_rows']) for fact in self.facts if fact['type'] == 'imported')
+            totals = {'links': owned + imported, 'mem_': owned, 'imp_': imported}
+            if self.documents is not None:
+                totals[DOCUMENT] = self.documents['total']
+                totals['links'] += self.documents['total']
+            return totals
         corpus = self.corpus['total'] if self.corpus else 0
         owned = sum(1 for fact in self.facts if fact['type'] == 'owned')
         imported = sum(1 for fact in self.facts if fact['type'] == 'imported')
@@ -479,11 +495,13 @@ class _PopulationCounter:
         self.now_text, self.deadline = now_text, deadline
         self.group_by, self.include = request.group, request.reports
         self.split = (request.link_groups, request.link_split) if request.link_split is not None else None
+        # A count of links reads each selected record's links of the one condition, with their split values.
+        self.link_rows = (request.where.links[0], request.link_groups) if request.of_links else None
         self.measured = request.measure[1] if request.measure is not None else None
         self.clock = clock
         self.dates = (DateBuckets(request.calendar, request.today(now_text))
                       if DATE_DIMENSIONS & set(request.group) else None)
-        self.count = _Count([], {}, None, None, True, None)
+        self.count = _Count([], {}, None, None, True, None, unit=request.rows)
 
     def _availability(self):
         # Priority is part of the result when more than one lane is unavailable.
@@ -509,7 +527,7 @@ class _PopulationCounter:
             budget_deadline=self.deadline, include=self.include, dimensions=self.group_by,
             link_read=snapshot.link_read(self.filters, self.selection, split=self.split), clock=self.clock,
             name_read=snapshot.name_read(self.filters, grouped='named_file' in self.group_by),
-            contract=snapshot.label_contract, dates=self.dates, measured=self.measured,
+            contract=snapshot.label_contract, dates=self.dates, measured=self.measured, link_rows=self.link_rows,
         )
 
     def _attribution(self):
@@ -553,6 +571,7 @@ class _PopulationCounter:
                 snapshot, self.selection, self.filters,
                 () if 'named_file' in self.group_by else self.group_by, matcher=matcher, dates=self.dates,
                 measured=self.measured, link_read=snapshot.link_read(self.filters, self.selection, split=self.split),
+                link_condition=self.link_rows[0] if self.link_rows is not None else None,
             )
 
     def read(self):
@@ -611,7 +630,7 @@ def _stats_result(snapshot, filters, selection, count, *, group_by, include, dea
     result: dict[str, Any] = {
         'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
                        'workspaces': list(selection.workspace_ids), 'where': plain_filter(filters.public)},
-        'unit': 'records',
+        'unit': count.unit,
         'snapshot': {'memory_store_revision': snapshot.memory_store_revision, 'index_revision': snapshot.index_revision},
         'complete': count.complete,
         'degradations': snapshot.degradations,
@@ -648,7 +667,7 @@ def fetch_stats(request: Request, *, sources: Sources,
     filters, group_by, include = request.where, request.group, request.reports
     decoded = decode_cursor(cursor, kind='stats_groups', frozen_time=True)
     binding = digest([plain_filter(filters.public), list(group_by), sorted(include), list(selection.workspace_ids),
-                      list(request.measure or ())])
+                      list(request.measure or ()), request.rows])
     offset = 0
     if decoded is not None:
         if not group_by or decoded['request'] != binding:
@@ -705,7 +724,7 @@ def fetch_stats(request: Request, *, sources: Sources,
         return {
             'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
                            'workspaces': list(selection.workspace_ids), 'where': plain_filter(filters.public)},
-            'unit': 'records', 'snapshot': {'memory_store_revision': None, 'index_revision': None},
+            'unit': request.rows, 'snapshot': {'memory_store_revision': None, 'index_revision': None},
             'complete': False, 'reason': 'the aggregate exceeded its time budget', 'degradations': [],
         }
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:

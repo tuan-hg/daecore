@@ -152,9 +152,10 @@ def _spelled_models(contributions: dict[str, list[dict[str, Any]]]) -> dict[str,
 
 def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, Any]]],
            dimensions: tuple[str, ...], source_groups: list[dict[str, Any]],
-           operation: str | None = None) -> dict[str, Any]:
+           operation: str | None = None, unit: str = 'records') -> dict[str, Any]:
     """The population's buckets. With ``operation`` each also carries that measure of its records'
-    number, and the buckets run from the largest measure down in place of the largest count."""
+    number, and the buckets run from the largest measure down in place of the largest count. With
+    ``unit`` links, each counts the links of its records that carry its link values, once a link."""
     if {'creator_model', 'contributor_model'} & set(dimensions):
         contributions = _spelled_models(contributions)
     contributor_dims = tuple(dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS)
@@ -173,10 +174,22 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
                 tuple(item[dimension[len('contributor_'):]] for dimension in contributor_dims)
                 for item in items if item['matched']
             } or {tuple(None for _ in contributor_dims)}))
+        plain = {dimension: _bucket_keys(dimension, fact, items) for dimension in plain_dims}
+        if unit == 'links':
+            # Each link once in each bucket its record's values and its own reach; a link without a value
+            # of a grouped split is in none of that split's buckets.
+            for values in fact['link_rows']:
+                if None in values:
+                    continue
+                keys = bucket_keys(dimensions, plain, [*joint, (link_dims, [values])])
+                buckets.update(keys)
+                if 'named_file' in dimensions:
+                    for key in keys:
+                        name_matches[key, fact['named_files'][key[dimensions.index('named_file')]]] += 1
+            continue
         if link_dims:
             joint.append((link_dims, fact['link_keys']))
-        keys = bucket_keys(dimensions, {dimension: _bucket_keys(dimension, fact, items) for dimension in plain_dims},
-                           joint)
+        keys = bucket_keys(dimensions, plain, joint)
         buckets.update(keys)
         if operation is not None:
             for key in keys:
@@ -184,8 +197,9 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
         if 'named_file' in dimensions:
             for key in keys:
                 name_matches[key, fact['named_files'][key[dimensions.index('named_file')]]] += 1
-    # A record is in one bucket of the items it links, and in each bucket of every other link split.
-    overlapping = bool(contributor_dims) or link_dims not in ((), ('link_items',)) or bool(
+    # A record is in one bucket of the items it links, and in each bucket of every other link split; a link
+    # is in one bucket of each link split.
+    overlapping = bool(contributor_dims) or (unit == 'records' and link_dims not in ((), ('link_items',))) or bool(
         {'label', 'strict_label', 'origin_workspace', 'named_file', 'recorded_within'} & set(dimensions))
     merged: dict[str, dict[str, Any]] = {}
     for bucket in [
@@ -205,8 +219,10 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
     for bucket in rendered:
         if operation is not None:
             bucket['value'] = bucket.pop('tally').value(operation)
+        if unit == 'links':
+            bucket['links'] = bucket.pop('records')
     rendered.sort(key=lambda bucket: (
-        -(bucket['value'] or 0) if operation is not None else -bucket['records'],
+        -(bucket['value'] or 0) if operation is not None else -bucket[unit],
         json.dumps(bucket['key'], sort_keys=True, default=str)))
     return {'dimensions': list(dimensions), 'buckets': rendered, 'overlapping': overlapping}
 
@@ -299,5 +315,5 @@ def measurements(count, *, include, group_by, links, measure=None):
         result['links'] = links
     if group_by:
         result['groups'] = _group(count.facts, count.contributions, group_by, count.source_groups,
-                                  measure[0] if measure is not None else None)
+                                  measure[0] if measure is not None else None, unit=count.unit)
     return result

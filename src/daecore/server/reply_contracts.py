@@ -19,6 +19,7 @@ from daecore.memory.name_state import FileNameMatch
 from daecore.memory.name_support import NamesDetails
 from daecore.memory.read_facts import MemoryDecisionFacts
 from daecore.memory.records.annotations import NoteDisclosure
+from daecore.server.packet_contracts import LinkRowItem
 
 ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
 INTERNAL_FIELDS = ('tool', 'ok')
@@ -421,7 +422,8 @@ class BrowseFullTextView(TypedDict, total=False):
 
 
 class BrowseView(TypedDict, total=False):
-    items: list[BrowseItemView]
+    # Records, or with from links the links listed; a listed link already shows only its own fields.
+    items: list[BrowseItemView | LinkRowItem]
     count: int
     cursor: str
     population: dict[str, Any]

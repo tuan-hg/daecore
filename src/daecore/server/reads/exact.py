@@ -17,6 +17,7 @@ from ._exact_types import (
     ExactPage,
     ExactPrefix,
     IncompleteStatsRead,
+    LinkPage,
     Omission,
     PageLimits,
     Position,
@@ -28,8 +29,8 @@ from ._exact_types import (
 
 
 def read_exact_page(request: Request, *, searcher, memory_database, selection, policy_snapshot,
-                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS) -> ExactPage:
-    """One detached page at the common confirmed frontier of all active lanes."""
+                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS) -> ExactPage | LinkPage:
+    """One detached page at the common confirmed frontier of all active lanes; of links when asked."""
     with read_budget():
         return _exact_paging.read_exact_page(
             request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot),
@@ -51,7 +52,7 @@ def fetch_stats(request: Request, *, searcher, memory_database, selection, polic
 
 __all__ = [
     'Request', 'PageLimits', 'Position', 'Omission', 'ScanWork', 'Creator', 'RecordFacts',
-    'ExactMatch', 'ExactPrefix', 'ExactPage', 'StatsLimits', 'CompleteStatsRead', 'IncompleteStatsRead',
+    'ExactMatch', 'ExactPrefix', 'ExactPage', 'LinkPage', 'StatsLimits', 'CompleteStatsRead', 'IncompleteStatsRead',
     'compile_request', 'continuation_for', 'DEFAULT_PAGE_LIMITS', 'GROUP_DIMENSIONS',
     'DEFAULT_STATS_LIMITS', 'read_exact_page', 'fetch_stats',
 ]

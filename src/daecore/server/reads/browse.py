@@ -7,7 +7,7 @@ from daecore.evidence_dates import shown_time
 from daecore.memory.filtering import Filters
 from daecore.memory.read_facts import show_note_times
 from daecore.read_vocabulary import SOURCES
-from daecore.server.reads.exact import ExactPrefix, continuation_for
+from daecore.server.reads.exact import ExactPrefix, LinkPage, continuation_for
 from daecore.storage.index.text_match import excerpt
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
@@ -28,7 +28,7 @@ class BrowseReadPage(TypedDict):
     next: NotRequired[str]
 
 
-def _empty_next(filters: Filters, *, cursor: str | None, degraded: bool) -> str:
+def _empty_next(filters: Filters, *, cursor: str | None, degraded: bool, unit: str = 'records') -> str:
     if cursor:
         return 'Continue browse with the returned cursor and the same query; this page does not exhaust the listing.'
     if degraded:
@@ -47,7 +47,42 @@ def _empty_next(filters: Filters, *, cursor: str | None, degraded: bool) -> str:
         changes.append('if other memory revisions matter, set where.state: "all"')
     if not changes:
         changes.append('review where and remove a condition only if the task allows it')
-    return 'No records matched this query. To change the listing, ' + '; '.join(changes) + '.'
+    return f'No {unit} matched this query. To change the listing, ' + '; '.join(changes) + '.'
+
+
+def link_item(row) -> dict:
+    """One listed link: the record writing it and the held item it lands on, the text it is written in,
+    the citation's status or the written link's resolution, and its text as written, an opening of at
+    most 512 characters marked shortened when longer. ``direction`` says which end is the selected
+    record: ``out`` when it writes the link, ``in`` when the link lands on it."""
+    from daecore.server.reads.link_presentation import excerpt
+
+    item = {'from': row.writer, 'kind': row.kind, 'direction': row.side}
+    for key, value in (('to', row.target), ('owner', row.owner), ('note_id', row.note_id), ('status', row.status),
+                       ('resolution', row.resolution)):
+        if value is not None:
+            item[key] = value
+    if row.written is not None:
+        item['written'], shortened = excerpt(row.written)
+        if shortened:
+            item['shortened'] = True
+    return item
+
+
+def links_projection(page: LinkPage) -> dict:
+    """One page of links, in the order of the records they were found on."""
+    projected = {'items': [link_item(listed.row) for listed in page.links], 'cursor': continuation_for(page),
+                 'order': page.request.by or page.request.order, 'population': page.population(),
+                 'degradations': list(page.degradations)}
+    if page.totals is not None:
+        projected['totals'] = dict(page.totals)
+    if page.name_metadata is not None:
+        projected.update(page.name_metadata)
+    if not projected['items']:
+        projected['next'] = _empty_next(page.request.where, cursor=projected['cursor'],
+                                        degraded=bool(page.degradations)
+                                        or bool((page.name_metadata or {}).get('names_unchecked')), unit='links')
+    return projected
 
 
 def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) -> BrowseReadPage:

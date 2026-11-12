@@ -160,8 +160,8 @@ recorded, which memories have a broken citation. Use fetch_stats when the
 answer is a number or a split, recall for the best few answers, and
 inspect for one item in full.
 
-query holds where, order and include; the schema names every key and
-value. Without a query it lists current memory and the selected
+query holds from, where, order and include; the schema names every key
+and value. Without a query it lists current memory and the selected
 workspaces' passages, newest first. workspaces selects whose documents
 and named files count; memory comes from every workspace. Broaden it
 only for a reason in the task; an empty result alone is not one.
@@ -171,8 +171,7 @@ What the schema cannot say:
   key is left out.
 - A whole document (doc_) is read only when id_prefix names it; contains
   then searches its whole text.
-- state is current unless given; retired and all reach retired memory,
-  and retired_how says how it ended. lifecycle and tier belong to current
+- state is current unless given. lifecycle and tier belong to current
   owned memory; dormant means outside the working set, not wrong or
   erased. inapplicable selects the records such a field cannot describe.
 - contains matches words in a record's own text, ignoring case, accents
@@ -184,9 +183,8 @@ What the schema cannot say:
   unknown attribution. The parts of contributed_by all match one retained
   event, or for annotated one current note.
 - recorded_from and recorded_to are inclusive local days, YYYY-MM-DD:
-  memory save time, imported text's write time or document date.
-  recorded_within spans 7, 30 or 365 such days ending today, or the year
-  so far. dated false selects undated passages and documents.
+  memory save time, imported text's write time or document date. dated
+  false selects undated passages and documents.
 - size is a record's own text in characters; lineage_members counts the
   memories sharing its correction history.
 - links is a list of conditions, each met on its own by memory or a
@@ -195,6 +193,9 @@ What the schema cannot say:
   when resolution names it. status, resolution, target and target_in (a
   doc_ id) describe links the record writes. items bounds the distinct
   held items linked, occurrences the links; absent true means none.
+- from links lists one row per link, under every selected record it
+  joins: from, to, direction, owner, status or resolution, and the text
+  written.
 - named_file is a path or filename in the selected workspaces; a bare
   name in a memory applies only to its own workspace. source_path is a
   file's exact path; format and heading (an exact title) hold for whole
@@ -233,6 +234,14 @@ cursor without it.
       "additionalProperties": false,
       "description": "What to list: conditions that must all hold, the order and what to show beside each item.",
       "properties": {
+        "from": {
+          "description": "records (default) or links: each link the one links condition matches",
+          "enum": [
+            "records",
+            "links"
+          ],
+          "type": "string"
+        },
         "include": {
           "items": {
             "enum": [
@@ -1012,9 +1021,9 @@ answer is a number or a split: how many match, how they divide by author,
 kind, state, workspace or link. Use browse with the same where to list
 what a count counted, and recall for relevant answers.
 
-query holds where, group, measure and reports; the schema names every key
-and its allowed values. where means what it means in browse: every key
-must hold, and state is current unless given, so retired memory counts only under
+query holds from, where, group, measure and reports; the schema names
+every key and its allowed values. where means what it means in browse:
+state is current unless given, so retired memory counts only under
 retired or all. Without a query it counts current memory and the selected
 workspaces' passages; whole documents (doc_) count only when id_prefix
 names them. workspaces selects whose documents and named files
@@ -1032,9 +1041,10 @@ What the schema cannot say:
 - Two link dimensions read one link; paired, link_items counts held
   items within the other's value. status, resolution and target read
   links a record writes, the others both directions.
+- from links counts each link once in every bucket of its own and its
+  record's values.
 - measure gives the sum, average, least or greatest of one number over
-  the kinds that carry it, overall and per bucket, and buckets then run
-  from the largest value down.
+  the kinds that carry it, overall and per bucket, largest value first.
 - Contributor dimensions refer to one retained event or note. named_file
   buckets count memory only and keep clear and possible matches apart.
   document splits passages by their file, format whole documents.
@@ -1058,7 +1068,7 @@ What the schema cannot say:
 Reading the reply: totals counts records by kind. Group pages hold at
 most 100 buckets, largest first, and a cursor reaches the rest. complete
 false means the count could not finish, and no partial total is given. A
-notice names a report left out for size or for measuring no records.
+notice names a report left out.
 
 Refusals name the key, value or rule to fix. Restart a stale or mismatched
 cursor without it. If snapshot_changed or retrieval_changed remains after
@@ -1080,6 +1090,14 @@ the built-in retry, retry.
       "additionalProperties": false,
       "description": "What to count: conditions that must all hold, up to two groupings, a measure and reports.",
       "properties": {
+        "from": {
+          "description": "records (default) or links: each link the one links condition matches",
+          "enum": [
+            "records",
+            "links"
+          ],
+          "type": "string"
+        },
         "group": {
           "items": {
             "enum": [

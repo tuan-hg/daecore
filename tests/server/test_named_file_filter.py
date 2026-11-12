@@ -136,6 +136,13 @@ def test_grouped_clear_and_possible_counts_have_exact_browse_memberships(served,
         assert {item['named_file_match'] for item in listing['items']} == {match}
 
 
+def test_links_count_by_named_file_and_a_link_split_beside_documents(served, named_files):
+    # Documents fall in no named_file bucket, but their links are still counted in the total.
+    packet = rendered(served.stats(query={'from': 'links', 'where': {'id_prefix': ['mem_', 'doc_'], 'links': [{}]},
+                                          'group': ['named_file', 'link_kind']}, workspaces=['test']))
+    assert 'groups' in packet and packet['totals']['doc_'] >= 1, packet
+
+
 def test_new_memories_are_counted_as_unchecked_without_claiming_absence(served, named_files):
     fresh = served.store.remember('A fresh assertion names `src/worker.py`.', author=MemoryAuthor(workspace_id=WS)).record
     for tool in (served.browse, served.stats):
