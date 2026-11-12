@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
 import time
 from dataclasses import replace
@@ -37,6 +38,17 @@ from daecore.storage.index.name_inventory import (
     encode_tokens,
 )
 
+
+def _removed(path: Path) -> bool:
+    """Whether a path is positively gone; one that cannot be examined is not."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        # Denied access hides what the folder holds; it does not prove it empty.
+        return False
+    return False
 
 def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
                    declared_sources=(), ignore_patterns=(), discovery_enabled=True,
@@ -92,6 +104,13 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
 
         def prune_directory(relative: str) -> str | None:
             check_cancelled()
+            try:
+                return prune_reason(relative)
+            except FileNotFoundError:
+                # Removed since its parent listed it: nothing is left to walk or to hide.
+                return 'directory removed during the scan'
+
+        def prune_reason(relative: str) -> str | None:
             resolved = resolved_logical_path(root / relative)
             try:
                 actual = resolved.relative_to(resolved_root).as_posix()
@@ -112,8 +131,26 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             return None
 
         def visit(path: Path, *, declared=False) -> None:
-            nonlocal files_read
+            """Observe one file, reading ordinary work in the workspace as what it is.
+
+            A file removed since it was listed is not there now. One that changed
+            while it was read is read once more; if it is still changing, its bytes
+            stay unread and the coverage says so, which keeps this scan from
+            judging absence but lets it finish.
+            """
             check_cancelled()
+            try:
+                try:
+                    observe(path, declared=declared)
+                except FileChangedError:
+                    observe(path, declared=declared)
+            except FileNotFoundError:
+                return
+            except FileChangedError:
+                excluded.add((lexical_path(path).relative_to(root).as_posix(), 'unstable'))
+
+        def observe(path: Path, *, declared: bool) -> None:
+            nonlocal files_read
             relative = lexical_path(path).relative_to(root).as_posix()
             resolved = resolved_logical_path(path)
             try:
@@ -171,7 +208,11 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
                                 containment_root=root, preserve_aliases=True, cancelled=cancelled,
                                 directory_prune_reason=prune_directory,
                                 keep_file=keep_file)
-            if not result.report.complete:
+            unlisted = [issue for issue in result.report.issues if issue.affects_completeness]
+            # A folder removed after its parent listed it could not be opened, and holds nothing now.
+            if not result.report.complete and not (unlisted and all(
+                    issue.reason.startswith('unreadable') and _removed(root / issue.rel_path)
+                    for issue in unlisted)):
                 raise TraversalIncompleteError(result.report)
             excluded.update((issue.rel_path, issue.reason) for issue in result.report.issues
                             if issue.reason.startswith(('resolves outside', 'directory alias cycle')))
@@ -179,10 +220,15 @@ def scan_workspace(conn, *, root: Path, workspace_id: str, policy_hash: str,
             visit_source_files(source.path, source.files, root, lambda path: visit(path, declared=True),
                                cancelled=cancelled, preserve_aliases=True)
         check_cancelled()
-        for relative, actual, kind in hidden:
+        for relative, actual, kind in tuple(hidden):
             check_cancelled()
             path = root / relative
-            mode = path.stat().st_mode
+            try:
+                mode = path.stat().st_mode
+            except FileNotFoundError:
+                # An ignored entry removed during the scan hides nothing.
+                hidden.discard((relative, actual, kind))
+                continue
             if (resolved_logical_path(path).relative_to(resolved_root).as_posix() != actual
                     or not (stat.S_ISDIR(mode) if kind == 'directory' else stat.S_ISREG(mode))):
                 raise FileChangedError('ignored entry changed type or target during scan')

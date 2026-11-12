@@ -179,15 +179,99 @@ def test_missing_workspace_and_replaced_root_are_unknown(workspace):
 def test_a_file_changed_before_open_cannot_stamp_other_bytes_as_cached(workspace, monkeypatch):
     root, _ = workspace
     write(root, 'changing.py')
-    read = name_scan.read_regular_observation
+    read, writes = name_scan.read_regular_observation, []
 
     def replace_then_read(path, **options):
-        path.write_bytes(b'another_name')
+        # A longer file each time: equal bytes written within one clock tick would look unchanged.
+        writes.append(None)
+        path.write_bytes(b'another_name' + b'_' * len(writes))
         return read(path, **options)
 
     monkeypatch.setattr(name_scan, 'read_regular_observation', replace_then_read)
     scan = observe(workspace)
-    assert not scan.complete and scan.error == 'FileChangedError'
+    # Still changing on the second read: the scan finishes, stores none of its bytes and says so.
+    assert scan.complete and 'changing.py' not in files(workspace, scan)
+    assert ('changing.py', 'unstable') in scan.coverage.excluded
+
+
+def test_ordinary_work_during_a_scan_does_not_fail_it(workspace, monkeypatch):
+    """Files edited, removed or cleaned up while a scan runs are read for what they are now."""
+    import shutil
+
+    root, _ = workspace
+    (root / '.git').mkdir()
+    (root / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
+    write(root, '.gitignore', b'build/\n')
+    write(root, 'build/output.py')
+    write(root, 'edited.py')
+    write(root, 'removed.py')
+    write(root, 'kept.py')
+    quiet = observe(workspace)
+    assert quiet.complete and ('build', 'build', 'directory') in quiet.coverage.hidden
+    read, edits = name_scan.read_regular_observation, []
+
+    def work_happens(path, **options):
+        if path.name == 'edited.py' and not edits:
+            edits.append(path.write_bytes(b'saved_again'))  # one save lands while it is read
+        elif path.name == 'removed.py':
+            path.unlink()
+        elif path.name == 'kept.py':
+            shutil.rmtree(root / 'build', ignore_errors=True)  # an ignored folder is cleaned up
+        return read(path, **options)
+
+    monkeypatch.setattr(name_scan, 'read_regular_observation', work_happens)
+    busy = observe(workspace)
+
+    assert busy.complete and busy.error is None
+    seen = files(workspace, busy)
+    assert decode_tokens(seen['edited.py'].tokens) == ('saved_again',)
+    assert 'removed.py' not in seen and 'kept.py' in seen
+    # Nothing was left unread and the removed folder hides nothing, so absence stays comparable.
+    assert busy.coverage.excluded == quiet.coverage.excluded and busy.coverage.hidden == ()
+
+
+def test_a_folder_removed_after_it_was_listed_does_not_fail_the_scan(workspace, monkeypatch):
+    from daecore import filesystem_walk
+
+    root, _ = workspace
+    write(root, 'kept.py')
+    scratch = write(root, 'temporary/scratch.py')
+    scandir = filesystem_walk.os.scandir
+
+    def removed_before_opening(path):
+        if str(path).endswith('temporary'):
+            scratch.unlink()
+            scratch.parent.rmdir()
+        return scandir(path)
+
+    monkeypatch.setattr(filesystem_walk.os, 'scandir', removed_before_opening)
+    scan = observe(workspace)
+    assert scan.complete and set(files(workspace, scan)) == {'kept.py'}
+
+
+def test_a_folder_that_cannot_be_examined_is_not_taken_for_removed(workspace, monkeypatch):
+    """Denied access hides what a folder holds, so the scan cannot judge any name as gone."""
+    import os
+
+    from daecore import filesystem_walk
+
+    root, _ = workspace
+    write(root, 'kept.py')
+    write(root, 'locked/inside.py')
+
+    def refused(real):
+        def call(path, *args, **kwargs):
+            if str(path).rstrip('\\/').endswith('locked'):
+                raise PermissionError(str(path))
+            return real(path, *args, **kwargs)
+        return call
+
+    for name in ('scandir', 'lstat', 'stat'):
+        monkeypatch.setattr(filesystem_walk.os, name, refused(getattr(os, name)))
+    # The operating system's own existence test reports a denied path as absent.
+    exists = os.path.exists
+    monkeypatch.setattr(os.path, 'exists', lambda path: not str(path).rstrip('\\/').endswith('locked') and exists(path))
+    assert not observe(workspace).complete
 
 
 def test_index_layout_requires_the_inventory_tables_without_repairing_them(workspace):
