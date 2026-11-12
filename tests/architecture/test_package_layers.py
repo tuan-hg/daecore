@@ -118,6 +118,7 @@ LAYERS = {
             'daecore.daemon.scheduler',
             'daecore.daemon.resource_observation',
             'daecore.daemon.name_observation',
+            'daecore.daemon.process',
             'daecore.daemon.serve',
             'daecore.daemon.services',
         ),

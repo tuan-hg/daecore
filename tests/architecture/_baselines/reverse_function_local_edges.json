@@ -7,7 +7,7 @@
   "daemon/update_transaction.py"
  ],
  "daemon->server": [
-  "daemon/serve.py"
+  "daemon/process.py"
  ],
  "memory->daemon": [
   "memory/canonical/record_holds.py",

@@ -120,6 +120,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.runtime.packages',
         'daecore.daemon.runtime_change',
         'daecore.daemon.scheduler',
+        'daecore.daemon.process',
         'daecore.daemon.serve',
         'daecore.daemon.services',
         'daecore.daemon.name_observation',

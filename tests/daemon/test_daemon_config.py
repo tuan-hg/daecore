@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from daecore.config import load_config, load_daemon_config
-from daecore.daemon.serve import _effective_config_identity
+from daecore.daemon.process import effective_config_identity
 from daecore.paths import home
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
@@ -63,12 +63,12 @@ class TestGetConfigComposition:
 class TestEffectiveConfigIdentity:
     def test_registered_installation_uses_authority_path(self):
         _make_registry()
-        assert _effective_config_identity() == str(home() / "daecore.toml")
+        assert effective_config_identity() == str(home() / "daecore.toml")
 
     def test_unregistered_installation_uses_same_authority_path(self):
         path = home() / 'daecore.toml'
         path.write_text('schema_version = 2\n', encoding='utf-8')
-        assert _effective_config_identity() == str(path)
+        assert effective_config_identity() == str(path)
 
     def test_unprovisioned_installation_still_has_stable_home_identity(self):
-        assert _effective_config_identity() == str(home() / 'daecore.toml')
+        assert effective_config_identity() == str(home() / 'daecore.toml')

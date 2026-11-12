@@ -32,7 +32,7 @@ def test_singleton_accepts_matching_pidfile_and_health(monkeypatch, tmp_path):
     pidfile = tmp_path / 'daemon.pid'
     write_pidfile(pidfile, _record(os.getpid(), str(config)))
     _live_listener(monkeypatch)
-    monkeypatch.setattr(serve, '_effective_config_identity', lambda: str(config))
+    monkeypatch.setattr(serve, 'effective_config_identity', lambda: str(config))
     monkeypatch.setattr(
         'daecore.daemon.trust.daemon_health',
         lambda *_a, **_k: {
@@ -52,7 +52,7 @@ def test_singleton_refuses_a_recycled_pidfile_bound_to_another_listener(
     pidfile = tmp_path / 'daemon.pid'
     write_pidfile(pidfile, _record(os.getpid(), str(config)))
     _live_listener(monkeypatch)
-    monkeypatch.setattr(serve, '_effective_config_identity', lambda: str(config))
+    monkeypatch.setattr(serve, 'effective_config_identity', lambda: str(config))
     monkeypatch.setattr(
         'daecore.daemon.trust.daemon_health',
         lambda *_a, **_k: {

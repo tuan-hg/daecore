@@ -88,6 +88,7 @@ class ServeKeyMaterialTests:
         capsys,
     ) -> None:
         import daecore.config as configuration
+        import daecore.daemon.process as daemon_process
         import daecore.daemon.serve as daemon_serve
         import daecore.daemon.services as daemon_services
         import daecore.security.key_material as key_material
@@ -171,14 +172,14 @@ class ServeKeyMaterialTests:
                 'daecore.config.write_runtime_config_stamp',
                 return_value=True,
             ) as stamp, mock.patch.object(
-                daemon_serve, '_ensure_daemon_store_filesystems', return_value=None,
+                daemon_process, '_ensure_daemon_store_filesystems', return_value=None,
             ), mock.patch.object(
                 key_material, 'bootstrap_master', side_effect=missing,
             ), mock.patch(
                 'daecore.daemon_lock.acquire_exclusive',
                 side_effect=lambda _path: nullcontext(),
             ), mock.patch.object(
-                daemon_serve, '_start_heartbeat', return_value=None,
+                daemon_process, '_start_heartbeat', return_value=None,
             ), mock.patch.object(
                 daemon_services, 'start_scheduler',
             ) as scheduler, mock.patch.object(
@@ -188,7 +189,7 @@ class ServeKeyMaterialTests:
             ) as convergence, mock.patch(
                 'threading.Thread', side_effect=make_thread,
             ), mock.patch(
-                'daecore.daemon.serve._daemon_listener_owned',
+                'daecore.daemon.process._daemon_listener_owned',
                 return_value=True,
             ), mock.patch(
                 'daecore.server.transport.run_http', side_effect=run_service,

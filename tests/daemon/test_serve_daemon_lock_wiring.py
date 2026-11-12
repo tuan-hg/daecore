@@ -18,6 +18,7 @@ import pytest
 
 import daecore.cli.commands.serve as serve_command
 import daecore.config as configuration
+import daecore.daemon.process as daemon_process
 import daecore.daemon.serve as daemon_serve
 import daecore.daemon.services as daemon_services
 import daecore.security.key_material as key_material
@@ -37,7 +38,7 @@ def _make_args(tmp_path: Path) -> Namespace:
 def _neutralise_cmd_serve_side_effects(monkeypatch, srv_mod):
     """Patch out singleton check, heartbeat, and run_http."""
     monkeypatch.setattr(daemon_serve, '_check_singleton', lambda *_a, **_k: None)
-    monkeypatch.setattr(daemon_serve, '_start_heartbeat', lambda *_a, **_k: None)
+    monkeypatch.setattr(daemon_process, '_start_heartbeat', lambda *_a, **_k: None)
     # The assurance monitor is a daemon thread that outlives cmd_serve's return
     # when run_http is stubbed, so it would keep touching this test's stale home.
     # Leaked threads then fire inside LATER tests' mock windows — the
@@ -59,7 +60,7 @@ class CmdServeLockWiringTests:
         stops = []
         workers = []
         real_thread = threading.Thread
-        real_heartbeat = serve._start_heartbeat
+        real_heartbeat = daemon_process._start_heartbeat
 
         def heartbeat(path, *, stop_event):
             stops.append(stop_event)
@@ -78,7 +79,7 @@ class CmdServeLockWiringTests:
                 workers.append(worker)
             return worker
 
-        monkeypatch.setattr(serve, '_start_heartbeat', heartbeat)
+        monkeypatch.setattr(daemon_process, '_start_heartbeat', heartbeat)
         monkeypatch.setattr(threading, 'Thread', thread)
         try:
             with pytest.raises(RuntimeError, match=f'{failure} unavailable'):
@@ -350,7 +351,7 @@ class LockContractIntegrationTests:
             release_signal.wait(timeout=5.0)
 
         monkeypatch.setattr(daemon_serve, '_check_singleton', lambda *_a, **_k: None)
-        monkeypatch.setattr(daemon_serve, '_start_heartbeat', lambda *_a, **_k: None)
+        monkeypatch.setattr(daemon_process, '_start_heartbeat', lambda *_a, **_k: None)
         # See _neutralise_cmd_serve_side_effects: the assurance monitor thread
         # must never start, or it leaks past this test into later mock windows.
         monkeypatch.setattr(daemon_services, 'start_assurance_monitor', lambda *_a, **_k: None)
