@@ -148,6 +148,7 @@ def _catch_up_native() -> list[LaneResult]:
     from daecore.memory.native_import import import_native_memory_sources
     from daecore.sync.consent import retire_gone_sources
     from daecore.sync.full_scan import FullScan
+    from daecore.sync.recorded_sources import found_but_unconnected, pair_recorded_sources
     from daecore.workspace.scope import command_argument
 
     lanes: list[LaneResult] = []
@@ -164,9 +165,7 @@ def _catch_up_native() -> list[LaneResult]:
             repair='daecore sync',
         )]
     consent, selected = scan.consent, scan.sources
-    for row in scan.rows:
-        if row.consent_key in consent:
-            continue
+    for row in (recorded.scan for recorded in found_but_unconnected(pair_recorded_sources(consent, scan.rows))):
         lanes.append(LaneResult(
             lane_id=row.consent_key,
             family='native',

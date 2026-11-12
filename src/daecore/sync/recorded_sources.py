@@ -10,6 +10,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from daecore.workspace.identity import root_key
+
 if TYPE_CHECKING:
     from daecore.sync.discovery import DiscoveredNativeSource
 
@@ -82,4 +84,28 @@ def pair_recorded_sources(
     return tuple(paired)
 
 
-__all__ = ['RecordedSource', 'pair_recorded_sources']
+def found_but_unconnected(on_record: Iterable[RecordedSource]) -> tuple[RecordedSource, ...]:
+    """Sources only a scan names, leaving out one whose every folder a connection of the same tool lists.
+
+    A scan can file a connected folder under a new name, for instance once its
+    project directory is removed. Sync still reads that folder through its
+    connection, so it is not a new source to offer. Another tool's connection
+    does not count: each tool reads a folder by its own rules.
+    """
+    on_record = tuple(on_record)
+    connected = {
+        (recorded.entry.get('kind'), root_key(path))
+        for recorded in on_record
+        if recorded.entry is not None and recorded.entry.get('enabled') is True
+        for path in recorded.consented_paths
+    }
+    return tuple(
+        recorded for recorded in on_record
+        if recorded.entry is None and not (
+            recorded.scan.paths
+            and all((recorded.scan.kind, root_key(path)) in connected for path in recorded.scan.paths)
+        )
+    )
+
+
+__all__ = ['RecordedSource', 'found_but_unconnected', 'pair_recorded_sources']

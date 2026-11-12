@@ -25,7 +25,11 @@ from daecore.sync.discovery import (
     NativeDiscoveryError,
     read_native_discovery,
 )
-from daecore.sync.recorded_sources import RecordedSource, pair_recorded_sources
+from daecore.sync.recorded_sources import (
+    RecordedSource,
+    found_but_unconnected,
+    pair_recorded_sources,
+)
 from daecore.workspace.identity import (
     reject_workspace_suffix_collisions,
     short_suffix,
@@ -298,7 +302,7 @@ def _collect_records(
             )
         records.append(record)
     known_source_ids = {record.source_id for record in records}
-    for discovered in (recorded.scan for recorded in on_record if recorded.entry is None):
+    for discovered in (recorded.scan for recorded in found_but_unconnected(on_record)):
         source_ref = discovered.source_ref
         if discovered.source_id in known_source_ids:
             continue

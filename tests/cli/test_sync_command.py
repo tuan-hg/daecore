@@ -170,6 +170,7 @@ def test_bare_sync_reports_new_sources_without_granting_consent(
     discovered = SimpleNamespace(
         consent_key='imported:codex',
         source_ref='codex',
+        paths=(),
     )
     with (
         _catchup_home(tmp_path, monkeypatch, entries=()),
@@ -271,8 +272,11 @@ def test_sync_refuses_model_work_when_its_settings_cannot_be_read(tmp_path, monk
 def test_native_configuration_failure_preserves_discovered_unconnected_sources(
     tmp_path, monkeypatch, capsys,
 ):
-    source = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None, files=())
-    available = SimpleNamespace(consent_key='imported:claude', source_ref='claude')
+    source = SimpleNamespace(
+        kind='codex', consent_key='imported:codex', workspace_id=None, files=(),
+        path=tmp_path / 'codex' / 'memories', readable=True,
+    )
+    available = SimpleNamespace(consent_key='imported:claude', source_ref='claude', paths=())
     with (
         _catchup_home(tmp_path, monkeypatch, entries=(), native=(source,)),
         patch('daecore.sync.discovery.persist_native_discovery', return_value=(available,)),
