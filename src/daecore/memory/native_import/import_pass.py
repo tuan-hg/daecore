@@ -1,0 +1,267 @@
+"""One import pass over connected sources: read each file, settle each folder, converge the mirror, record the receipt."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from daecore import exception_text
+from daecore.memory import consent as _consent
+from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
+from daecore.memory.native_folders import settle_folders
+from daecore.memory.native_import.contracts import (
+    NativeImportReport,
+    NativeMemoryFile,
+    NativeMemorySource,
+    NativeReconciliation,
+    SkippedItem,
+)
+from daecore.memory.native_import.mapping import _import_file
+from daecore.memory.native_import.reconcile import (
+    _new_reconciliation,
+    _reconcile_native_records,
+)
+from daecore.memory.store import MemoryStore
+from daecore.workspace.identity import root_key
+
+MutationScope = Callable[[NativeMemorySource, NativeMemoryFile | None], AbstractContextManager[None]]
+
+
+def import_native_memory_sources(
+    config: Any,
+    sources: list[NativeMemorySource] | tuple[NativeMemorySource, ...],
+    *,
+    touch_unchanged: bool = True,
+    store: Any = None,
+    reconciliation: NativeReconciliation | None = None,
+    complete_source_set: bool = True,
+    mutation_scope: MutationScope | None = None,
+) -> NativeImportReport:
+    """Import selected native-memory sources into the generated-memory store.
+
+    This path is fail-open per file: unreadable files are recorded in the
+    report and do not abort the install flow.
+
+    ``store``: reuse a caller-owned store instead of opening a fresh one. The
+    daemon passes its singleton to reuse its connections and lock. Projection
+    obligations commit in the canonical outbox and survive either store's close.
+
+    ``touch_unchanged=False`` preserves an existing successful scan receipt
+    byte-for-byte when every selected source is unchanged. Install uses that
+    mode so an already-ready rerun remains non-mutating; explicit sync keeps
+    the default timestamped scan receipt.
+
+    ``complete_source_set=False`` marks a watcher-sized refresh containing
+    only the changed physical directory. Its successful receipt merges that
+    route into the saved consent inventory instead of replacing unscanned
+    sibling directories. A pending source stays pending until a full-source
+    reconciliation completes. Full discovery and catch-up keep the default.
+
+    ``mutation_scope`` lets a daemon caller admit each source file as one
+    externally coordinated mutation unit. It is entered once per file and
+    once more with ``item=None`` for that logical source's reconciliation and receipt.
+    The default keeps direct import behavior unchanged.
+
+    A folder proved gone fails nothing: it waits in ``report.waiting_folders``
+    until it leaves. A source that loses its last folder lands in
+    ``report.gone_sources`` with nothing changed, for a caller that can
+    disconnect it; any other caller's report simply repeats at the next sync.
+    """
+    owned_store = store is None
+    store = store or MemoryStore(config)
+    try:
+        reconciliation = reconciliation or _new_reconciliation(config)
+        grouped_sources: dict[str, list[NativeMemorySource]] = {}
+        for source in sources:
+            grouped_sources.setdefault(source.consent_key, []).append(source)
+        report = NativeImportReport(
+            sources_detected=len(grouped_sources),
+            sources_selected=len(grouped_sources),
+            files_seen=sum(len(source.files) for source in sources),
+        )
+        import_pass = _ImportPass(
+            store, report, reconciliation,
+            touch_unchanged=touch_unchanged, complete_source_set=complete_source_set, mutation_scope=mutation_scope,
+        )
+        for consent_key, source_group in grouped_sources.items():
+            import_pass.import_source(consent_key, source_group)
+        return report
+    finally:
+        if owned_store:
+            store.close()
+
+
+@dataclass
+class _SourceImport:
+    """One connected source inside a pass: its connection as read under the guard, and what the pass has found."""
+
+    consent_key: str
+    source_id: str
+    consent: dict[str, Any]
+    reproject_unchanged: bool
+    changed_before: int
+    errors_before: int
+    seen_record_ids: set[str] = field(default_factory=set)
+    blocked_paths: set[Path] = field(default_factory=set)
+    complete: bool = True
+
+
+class _ImportPass:
+    """What every source of one pass shares: the store, the report and the caller's choices."""
+
+    def __init__(
+        self,
+        store: Any,
+        report: NativeImportReport,
+        reconciliation: NativeReconciliation,
+        *,
+        touch_unchanged: bool,
+        complete_source_set: bool,
+        mutation_scope: MutationScope | None,
+    ) -> None:
+        self.store = store
+        self.report = report
+        self.reconciliation = reconciliation
+        self.touch_unchanged = touch_unchanged
+        self.complete_source_set = complete_source_set
+        self.mutation_scope = mutation_scope
+
+    def import_source(self, consent_key: str, source_group: list[NativeMemorySource]) -> None:
+        """Import one source's folders while nothing else may connect or disconnect it."""
+        selected = _consent.consent_state().get(consent_key)
+        if not selected or selected.get('enabled') is not True:
+            self.report.errors.append(f'{consent_key}: native source is not connected')
+            return
+        source_id = selected['source_id']
+        with _consent.source_transition_guard(source_id):
+            consents = _consent.consent_state()
+            current_consent = consents.get(consent_key)
+            if (not current_consent or current_consent.get('enabled') is not True
+                    or current_consent['source_id'] != source_id):
+                self.report.errors.append(
+                    f'{consent_key}: native source is not connected'
+                )
+                return
+            state = _SourceImport(
+                consent_key, source_id, current_consent,
+                reproject_unchanged=current_consent.get('lifecycle') == 'pending',
+                changed_before=self.report.changed_records,
+                errors_before=len(self.report.errors),
+            )
+            self._read_files(source_group, state)
+            with self._unit(source_group[0], None):
+                self._settle_and_record(source_group, consents, state)
+
+    def _unit(self, source: NativeMemorySource, item: NativeMemoryFile | None) -> AbstractContextManager[None]:
+        return self.mutation_scope(source, item) if self.mutation_scope is not None else nullcontext()
+
+    def _read_files(self, source_group: list[NativeMemorySource], state: _SourceImport) -> None:
+        """Import every file, each as its own unit; a file that fails is kept for a later pass."""
+        report = self.report
+        for source in source_group:
+            for item in source.files:
+                with self._unit(source, item):
+                    try:
+                        skipped_before = len(report.skipped)
+                        imported, file_complete = _import_file(
+                            self.store, source, item, report, source_id=state.source_id,
+                            reproject_unchanged=state.reproject_unchanged,
+                        )
+                        state.seen_record_ids.update(imported)
+                        if not file_complete:
+                            # Its earlier mirrors stay either way. Only a
+                            # failure that a retry could repair, not a size
+                            # refusal, keeps the source pending.
+                            state.blocked_paths.add(item.path)
+                            if len(report.skipped) == skipped_before:
+                                state.complete = False
+                    except Exception as exc:  # noqa: BLE001 - fail-open import surface
+                        report.errors.append(
+                            f'{item.path}: {exception_text.reason(exc)}'
+                        )
+                        state.blocked_paths.add(item.path)
+                        state.complete = False
+
+    def _settle_and_record(
+        self,
+        source_group: list[NativeMemorySource],
+        consents: dict[str, dict[str, Any]],
+        state: _SourceImport,
+    ) -> None:
+        """Settle what each folder's absence means, converge the mirror, and record the receipt it earned."""
+        report = self.report
+        source_group = settle_folders(source_group, consents)
+        expired = {
+            root_key(route.path) for route in source_group
+            if route.absence is not None and route.absence.expired
+        }
+        if expired and expired >= {
+            root_key(path) for path in (
+                *state.consent['source_paths'], *(route.path for route in source_group),
+            )
+        }:
+            report.gone_sources.append(state.consent_key)
+            return
+        report.waiting_folders.update({
+            route.path: route.absence.leaves_at for route in source_group
+            if route.absence is not None and not route.absence.expired
+        })
+        # Judged after the folders settle: a root proved gone is no
+        # longer a file that could not be read.
+        blocked_files = {Path(path) for route in source_group for path in route.blocked_files}
+        _report_blocked_files(blocked_files, report)
+        state.blocked_paths |= blocked_files
+        # A folder proved gone owes nothing more; an outage still does.
+        state.complete = state.complete and all(
+            route.absence is not None or (route.readable and route.scan_complete)
+            for route in source_group
+        )
+        imported_count = _reconcile_native_records(
+            self.store,
+            tuple(source_group),
+            state.seen_record_ids,
+            state.blocked_paths,
+            report,
+            reconciliation=self.reconciliation,
+            source_id=state.source_id,
+            reproject_unchanged=state.reproject_unchanged,
+        )
+        report.left_folders.extend(route.path for route in source_group
+                                   if root_key(route.path) in expired)
+        if self._receipt_owed(state):
+            _consent.record_import_complete(
+                source_group,
+                imported_count=imported_count,
+                complete_source_set=self.complete_source_set,
+                departed=expired,
+            )
+
+    def _receipt_owed(self, state: _SourceImport) -> bool:
+        """Whether this source read whole and its saved receipt should change."""
+        prior_receipt = state.consent
+        complete = state.complete and len(self.report.errors) == state.errors_before
+        return complete and (
+            self.touch_unchanged
+            or (self.complete_source_set and state.reproject_unchanged)
+            or self.report.changed_records > state.changed_before
+            or not prior_receipt.get('last_indexed_at')
+            or type(prior_receipt.get('imported_count')) is not int
+        )
+
+
+def _report_blocked_files(paths: set[Path], report: NativeImportReport) -> None:
+    for blocked_path in sorted(paths):
+        try:
+            blocked_size = blocked_path.stat().st_size
+        except OSError as exc:
+            report.errors.append(f'{blocked_path}: {exception_text.reason(exc)}')
+        else:
+            if blocked_size > MAX_NATIVE_MEMORY_BYTES:
+                report.skipped.append(SkippedItem(
+                    blocked_path,
+                    f'{blocked_size} bytes is over the {MAX_NATIVE_MEMORY_BYTES}-byte limit for one file',
+                ))
+            else:
+                report.errors.append(f'{blocked_path}: source file could not be read safely')
