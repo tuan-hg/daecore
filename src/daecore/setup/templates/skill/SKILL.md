@@ -22,11 +22,10 @@ Read only the reference needed for the user's task:
   Doctor findings or missing evidence despite a healthy service.
 
 If the CLI is absent, confirm that the release is available and use one installer:
-`uv tool install --python 3.14 daecore`, or
-`pipx install --python 3.14 --fetch-python=missing daecore` with pipx 1.12 or later.
-Both routes can supply Python 3.14 without changing the system default. Keep
-the interpreter inside the intended release's `Requires-Python` range. Use a
-persistent installation; ephemeral `uvx` launching is unsupported. Then run
+`uv tool install daecore` or `pipx install daecore`. The command needs Python
+3.12 or newer; when the default is older, add `--python 3.14`, and with pipx 1.12
+or later also `--fetch-python=missing`. Setup fetches the Python Daecore runs on
+without changing the system default. Use a persistent installation; ephemeral `uvx` launching is unsupported. Then run
 `daecore setup` with the intended scope. Installation is user-wide and does
 not register the current directory.
 

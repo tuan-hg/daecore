@@ -52,8 +52,8 @@ py -m pip install --user --upgrade pipx
 py -m pipx ensurepath
 ```
 
-If Python itself is missing and pipx is preferred, install the 64-bit Python
-3.14 first, then run the commands above:
+If Python itself is missing and pipx is preferred, install a 64-bit Python
+3.12 or newer first, such as 3.14, then run the commands above:
 
 ```powershell
 winget install --exact --id Python.Python.3.14 --architecture x64
@@ -71,20 +71,22 @@ Once the release is available, use the chosen installer.
 **uv:**
 
 ```bash
-uv tool install --python 3.14 daecore
+uv tool install daecore
 daecore setup
 ```
 
 **pipx:**
 
 ```bash
-pipx install --python 3.14 --fetch-python=missing daecore
+pipx install daecore
 daecore setup
 ```
 
-The commands select Python 3.14 and obtain it when missing. A system default
-of Python 3.15 can remain unchanged. If Python downloads are disabled by local
-policy, install a supported interpreter first and supply its path with `--python`.
+The `daecore` command runs on the Python the installer picks, 3.12 or newer,
+and setup fetches the Python Daecore runs on. If your default Python is older
+than 3.12, add `--python 3.14` to either command, and `--fetch-python=missing`
+for pipx. If Python downloads are disabled by local policy, install Python 3.12
+or newer first and supply its path with `--python`.
 
 If `daecore` is not found, run `uv tool update-shell` or `pipx ensurepath` for
 the chosen installer, then reopen the terminal. Use `Get-Command daecore -All`
@@ -206,7 +208,7 @@ removes host wiring and the managed runtime, and is not part of this handover.
 
 ```bash
 pipx uninstall daecore
-uv tool install --python 3.14 daecore
+uv tool install daecore
 daecore setup --refresh-templates
 daecore setup --check
 ```
@@ -215,7 +217,7 @@ daecore setup --check
 
 ```bash
 uv tool uninstall daecore
-pipx install --python 3.14 --fetch-python=missing daecore
+pipx install daecore
 daecore setup --refresh-templates
 daecore setup --check
 ```

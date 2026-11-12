@@ -246,8 +246,8 @@ def test_distributions_leave_out_evaluation_code(tmp_path: Path, relay_bundle) -
 def test_readme_documents_canonical_install_and_language_limit() -> None:
     text = (ROOT / 'README.md').read_text(encoding='utf-8')
 
-    assert 'uv tool install --python 3.14 daecore\ndaecore setup' in text
-    assert 'pipx install --python 3.14 --fetch-python=missing daecore\ndaecore setup' in text
+    assert 'uv tool install daecore\ndaecore setup' in text
+    assert 'pipx install daecore\ndaecore setup' in text
     assert 'daecore install' not in text
     assert 'English-focused' in text
     assert 'docs/limitations.md' in text

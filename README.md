@@ -12,7 +12,7 @@
 
 [![MCP compatible](https://img.shields.io/badge/MCP-compatible-536556?style=flat-square)](https://github.com/tuan-hg/daecore/blob/main/docs/integrations/README.md)
 [![Inference: local](https://img.shields.io/badge/Inference-local-536556?style=flat-square)](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md)
-[![Python: 3.12–3.14](https://img.shields.io/badge/Python-3.12%E2%80%933.14-3776AB?style=flat-square)](https://github.com/tuan-hg/daecore/blob/main/pyproject.toml)
+[![Python: 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square)](https://github.com/tuan-hg/daecore/blob/main/pyproject.toml)
 [![Windows 11 x64](https://img.shields.io/badge/Windows_11-x64-3775A9?style=flat-square)](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#supported-operating-conditions)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-555555?style=flat-square)](https://github.com/tuan-hg/daecore/blob/main/LICENSE)
 
@@ -38,9 +38,8 @@ share the same memory.
 > and its compiled core package to be published.
 
 Daecore is tested on **Windows 11 x64**, using **uv or pipx**.
-Both can install Python 3.14 for Daecore while leaving your system Python unchanged.
-Daecore runs on Python **3.12–3.14**; a system default of 3.15 is fine when
-the installation selects a supported version as shown below.
+The `daecore` command runs on Python **3.12 or newer**. Setup then fetches the
+Python Daecore runs on into a private folder, leaving your system Python unchanged.
 Use local storage outside cloud-sync folders. A GPU is optional; setup checks
 the available hardware and prepares an execution profile. The CPU profile
 provides search without the GPU reranker.
@@ -69,22 +68,24 @@ has alternatives when WinGet is unavailable. Python does not need a separate ins
 **Install the release and run setup:**
 
 ```bash
-uv tool install --python 3.14 daecore
+uv tool install daecore
 daecore setup
 ```
 
-uv supplies Python 3.14 if needed. If the command is not found after installation,
-run `uv tool update-shell` and reopen the terminal.
+uv downloads a Python when it finds none. If your default Python is older than 3.12,
+add `--python 3.14` to the install command. If the command is not found after
+installation, run `uv tool update-shell` and reopen the terminal.
 
 <details open>
 <summary><strong>Use pipx instead</strong></summary>
 
-With pipx 1.12 or later:
-
 ```bash
-pipx install --python 3.14 --fetch-python=missing daecore
+pipx install daecore
 daecore setup
 ```
+
+pipx installs Daecore on the Python it runs on. If that Python is older than 3.12,
+use `pipx install --python 3.14 --fetch-python=missing daecore` with pipx 1.12 or later.
 
 The [quickstart](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md#1-choose-an-installer)
 covers prerequisites and PATH setup. Use one installation route at a time;

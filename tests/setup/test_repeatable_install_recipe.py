@@ -15,10 +15,10 @@ pytestmark = pytest.mark.ci
 
 
 @pytest.mark.parametrize(('relative', 'install'), [
-    ('README.md', 'pipx install --python 3.14 --fetch-python=missing daecore'),
-    ('docs/quickstart.md', 'pipx install --python 3.14 --fetch-python=missing daecore'),
-    ('README.md', 'uv tool install --python 3.14 daecore'),
-    ('docs/quickstart.md', 'uv tool install --python 3.14 daecore'),
+    ('README.md', 'pipx install daecore'),
+    ('docs/quickstart.md', 'pipx install daecore'),
+    ('README.md', 'uv tool install daecore'),
+    ('docs/quickstart.md', 'uv tool install daecore'),
 ])
 def test_first_use_recipe_is_package_then_setup(relative, install):
     text = (ROOT / relative).read_text(encoding='utf-8')
