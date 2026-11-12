@@ -278,6 +278,16 @@ def _validate_consent_entry(entry: object, *, subject: str) -> str:
     return key
 
 
+def entry_segments(consent_key: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """One entry's folders, each with the segment that keeps its record identities apart."""
+    segments = entry.get('source_segments')
+    if not isinstance(segments, dict):
+        raise NativeConsentError(
+            f'native source {consent_key!r} has no segment identity map'
+        )
+    return segments
+
+
 def record_import_complete(
     sources: Sequence[NativeMemorySource],
     *,
@@ -517,6 +527,7 @@ __all__ = [
     'consent_state',
     'consent_write_guard',
     'eligible_consent_keys',
+    'entry_segments',
     'imported_record_is_eligible',
     'record_import_complete',
     'save_consent_entries',

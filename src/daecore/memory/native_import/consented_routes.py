@@ -1,6 +1,7 @@
 """The folders consent already names, as sources: for event routing, for catch-up, and beside a fresh scan."""
 from __future__ import annotations
 
+from collections.abc import Collection, Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -57,38 +58,50 @@ def select_consented_native_memory_sources(
                         workspace_id=str(prior_workspace),
                     )
                 out.append(source)
-        source_paths = entry.get('source_paths')
-        source_segments = entry.get('source_segments')
-        if not isinstance(source_segments, dict):
-            raise _consent.NativeConsentError(
-                f'native source {consent_key!r} has no segment identity map'
-            )
-        kind = str(entry.get('kind') or '')
-        if not isinstance(source_paths, list) or not source_paths:
-            continue
-        validate_provider_identity(kind, consent_key)
-        if live_sources and not include_all_consent:
-            continue
         live_path_keys = {
             root_key(source.path)
             for source in live_sources
         }
+        routes = _entry_routes(consent_key, entry, already_read=live_path_keys)
+        if live_sources and not include_all_consent:
+            continue
         live_segments = {source.segment_key for source in live_sources}
-        for source_path in source_paths:
-            if root_key(source_path) in live_path_keys:
-                continue
-            out.append(_consented_route(NativeMemorySource(
-                kind=kind,
-                path=Path(str(source_path)),
-                files=(),
-                consent_key=consent_key,
-                workspace_id=(
-                    str(entry['workspace_id']) if entry.get('workspace_id') else None
-                ),
-                readable=False,
-                segment_key=str(source_segments[str(source_path)]),
-            ), live_segments))
+        out.extend(_consented_route(route, live_segments) for route in routes)
     return out
+
+
+def _entry_routes(
+    consent_key: str,
+    entry: dict[str, object],
+    *,
+    already_read: Collection[str] = (),
+) -> Iterator[NativeMemorySource]:
+    """One connected entry's folders as sources not yet read, leaving out those ``already_read``.
+
+    The entry is checked at once. Each source is built only when it is asked
+    for, so a folder that is left out is never looked up.
+    """
+    source_paths = entry.get('source_paths')
+    source_segments = _consent.entry_segments(consent_key, entry)
+    kind = str(entry.get('kind') or '')
+    if not isinstance(source_paths, list) or not source_paths:
+        return iter(())
+    validate_provider_identity(kind, consent_key)
+    return (
+        NativeMemorySource(
+            kind=kind,
+            path=Path(str(source_path)).expanduser(),
+            files=(),
+            consent_key=consent_key,
+            workspace_id=(
+                str(entry['workspace_id']) if entry.get('workspace_id') else None
+            ),
+            readable=False,
+            segment_key=str(source_segments[str(source_path)]),
+        )
+        for source_path in source_paths
+        if root_key(source_path) not in already_read
+    )
 
 
 def _consented_route(route: NativeMemorySource, live_segments: set[str]) -> NativeMemorySource:
@@ -119,33 +132,12 @@ def consented_native_memory_routes() -> list[NativeMemorySource]:
     for consent_key, entry in sorted(_consent.consent_state().items()):
         if entry.get('enabled') is not True:
             continue
-        kind = str(entry.get('kind') or '')
-        source_paths = entry.get('source_paths')
-        source_segments = entry.get('source_segments')
-        if not isinstance(source_segments, dict):
-            raise _consent.NativeConsentError(
-                f'native source {consent_key!r} has no segment identity map'
-            )
-        if not isinstance(source_paths, list) or not source_paths:
-            continue
-        validate_provider_identity(kind, consent_key)
-        for source_path in source_paths:
-            path = Path(str(source_path)).expanduser()
+        for route in _entry_routes(consent_key, entry):
             try:
-                readable = file_probe.path_is_dir(path)
+                readable = file_probe.path_is_dir(route.path)
             except OSError:
                 readable = False
-            routes.append(NativeMemorySource(
-                kind=kind,
-                path=path,
-                files=(),
-                consent_key=consent_key,
-                workspace_id=(
-                    str(entry['workspace_id']) if entry.get('workspace_id') else None
-                ),
-                readable=readable,
-                segment_key=str(source_segments[str(source_path)]),
-            ))
+            routes.append(replace(route, readable=readable))
     return routes
 
 

@@ -341,15 +341,10 @@ def _claude_workspace_consent_keys(
             if not resolved or len(set(resolved)) != 1:
                 continue
             workspace_id = resolved[0]
-        raw_segments = entry.get('source_segments')
-        if not isinstance(raw_segments, dict):
-            raise _consent.NativeConsentError(
-                f'native source {consent_key!r} has no segment identity map'
-            )
         candidates.setdefault(workspace_id, []).append((
             consent_key,
             str(entry.get('source_ref') or consent_key),
-            {str(path): str(segment) for path, segment in raw_segments.items()},
+            {str(path): str(segment) for path, segment in _consent.entry_segments(consent_key, entry).items()},
             bool(
                 entry.get('enabled') is True
                 and entry.get('lifecycle') not in {'disconnecting', 'disconnected'}
