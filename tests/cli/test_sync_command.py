@@ -86,7 +86,7 @@ def _catchup_home(tmp_path, monkeypatch, *, entries=None, native=()):
             return_value=list(native),
         ),
         patch('daecore.memory.consent.consent_state', return_value=consent),
-        patch('daecore.sync.catchup.persist_native_discovery'),
+        patch('daecore.sync.discovery.persist_native_discovery'),
     ):
         yield registry
 
@@ -140,7 +140,7 @@ def test_bare_sync_does_not_restart_and_does_not_write_policy(
             'daecore.memory.native_import.discover_native_memory_sources',
             return_value=[],
         ) as discover,
-        patch('daecore.sync.catchup.persist_native_discovery') as persist,
+        patch('daecore.sync.discovery.persist_native_discovery') as persist,
     ):
         rc = cmd_sync(_args())
 
@@ -182,7 +182,7 @@ def test_bare_sync_reports_new_sources_without_granting_consent(
             return_value=[],
         ),
         patch(
-            'daecore.sync.catchup.persist_native_discovery',
+            'daecore.sync.discovery.persist_native_discovery',
             return_value=(discovered,),
         ),
     ):
@@ -275,7 +275,7 @@ def test_native_configuration_failure_preserves_discovered_unconnected_sources(
     available = SimpleNamespace(consent_key='imported:claude', source_ref='claude')
     with (
         _catchup_home(tmp_path, monkeypatch, entries=(), native=(source,)),
-        patch('daecore.sync.catchup.persist_native_discovery', return_value=(available,)),
+        patch('daecore.sync.discovery.persist_native_discovery', return_value=(available,)),
         patch('daecore.config.load_config', side_effect=ValueError('unreadable config')),
     ):
         rc = cmd_sync(_args(json_mode=True))

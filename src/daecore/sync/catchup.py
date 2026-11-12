@@ -5,7 +5,6 @@ from collections.abc import Callable
 from typing import Any
 
 from daecore import exit_codes
-from daecore.sync.discovery import persist_native_discovery
 from daecore.sync.result import LaneResult
 
 
@@ -146,37 +145,15 @@ def _finished_disconnections() -> list[LaneResult]:
 def _catch_up_native() -> list[LaneResult]:
     from daecore.config import load_config
     from daecore.memory.native_folders import leaving_note
-    from daecore.memory.native_import import (
-        discover_native_memory_sources,
-        import_native_memory_sources,
-        select_consented_native_memory_sources,
-    )
-    from daecore.workspace.registry import load_registry
+    from daecore.memory.native_import import import_native_memory_sources
+    from daecore.sync.consent import retire_gone_sources
+    from daecore.sync.full_scan import FullScan
     from daecore.workspace.scope import command_argument
 
     lanes: list[LaneResult] = []
+    scan = FullScan()
     try:
-        discovered = discover_native_memory_sources(include_empty=True)
-        registry = load_registry()
-        names = {
-            entry.workspace_id: entry.display_name
-            for entry in (registry.workspaces if registry is not None else ())
-        }
-        from daecore.memory.consent import consent_state
-        from daecore.sync.consent import connect_registered_workspaces, retire_gone_sources
-
-        discovery_rows = persist_native_discovery(
-            discovered,
-            complete_scan=True,
-            workspace_display=names,
-        )
-        connect_registered_workspaces(discovered, registry)
-        consent = consent_state()
-        selected = select_consented_native_memory_sources(
-            discovered,
-            state=consent,
-            include_all_consent=True,
-        )
+        scan.run()
     except Exception as exc:  # noqa: BLE001 - discovery is one independently failing lane
         return [LaneResult(
             lane_id='native-discovery',
@@ -186,7 +163,8 @@ def _catch_up_native() -> list[LaneResult]:
             detail=str(exc),
             repair='daecore sync',
         )]
-    for row in discovery_rows:
+    consent, selected = scan.consent, scan.sources
+    for row in scan.rows:
         if row.consent_key in consent:
             continue
         lanes.append(LaneResult(

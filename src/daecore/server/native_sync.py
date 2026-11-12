@@ -251,47 +251,23 @@ class NativeSync:
         """Synchronize native memory through file-sized admission checkpoints."""
         if not watch_routing._automatic_sync_enabled():
             return False
-        full_discovery_completed = False
+        from daecore.sync.full_scan import FullScan
+
+        def admission():
+            from daecore.daemon.quiescence import background_mutation_unit
+
+            return background_mutation_unit('native-memory-sync')
+
+        scan = FullScan(admission=admission)
         try:
-            from daecore.memory.consent import consent_state
-            from daecore.memory.native_import import (
-                discover_native_memory_sources,
-                refresh_consented_native_memory_sources,
-                select_consented_native_memory_sources,
-            )
-            from daecore.sync.consent import connect_registered_workspaces
-            from daecore.sync.discovery import persist_native_discovery
-            from daecore.workspace.registry import load_registry
+            from daecore.memory.native_import import refresh_consented_native_memory_sources
 
             if startup:
                 sources = refresh_consented_native_memory_sources()
             else:
-                from daecore.daemon.quiescence import (
-                    background_mutation_unit,
-                )
-
-                discovered = discover_native_memory_sources(include_empty=True)
-                registry = load_registry()
-                with background_mutation_unit('native-memory-sync') as admitted:
-                    if not admitted:
-                        return False
-                    persist_native_discovery(
-                        discovered,
-                        complete_scan=True,
-                        workspace_display={
-                            entry.workspace_id: entry.display_name
-                            for entry in (
-                                registry.workspaces if registry is not None else ()
-                            )
-                        },
-                    )
-                    connect_registered_workspaces(discovered, registry)
-                full_discovery_completed = True
-                sources = select_consented_native_memory_sources(
-                    discovered,
-                    state=consent_state(),
-                    include_all_consent=True,
-                )
+                if not scan.run():
+                    return False
+                sources = scan.sources
         except Exception as exc:  # noqa: BLE001 - catch-up still runs from persisted consent
             stderr_note(f'daecore: native memory discovery skipped ({exc})')
             try:
@@ -307,7 +283,7 @@ class NativeSync:
         synchronized = self.sync_sources(config, sources, startup=startup)
         if startup:
             self._record_scan(sources)
-        return synchronized and (startup or full_discovery_completed)
+        return synchronized and (startup or scan.recorded)
 
 
     def start(self, config: Config) -> None:
