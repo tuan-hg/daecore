@@ -124,7 +124,7 @@ class StorageIntegrityProvider:
     """Translate native storage probes into content-free assurance evidence."""
 
     provider_id = "storage.integrity-signals.provider"
-    provider_version = "2"
+    provider_version = "3"
 
     def __init__(
         self,
@@ -189,7 +189,7 @@ class StorageIntegrityProvider:
                 "plaintext_residue_detected",
                 counts,
             )
-        if counts["breaches"] or counts["external_blocks"] or counts["failures"]:
+        if counts["breaches"] or counts["external_blocks"] or counts["weak_keys"] or counts["failures"]:
             return self._result_for_counts(counts)
         if counts["plaintext_unverified"]:
             return self._result(
@@ -204,6 +204,8 @@ class StorageIntegrityProvider:
             return self._result(ObservationVerdict.FAIL, "storage_breach_detected", counts)
         if counts["external_blocks"]:
             return self._result(ObservationVerdict.FAIL, "storage_external_block", counts)
+        if counts["weak_keys"]:
+            return self._result(ObservationVerdict.FAIL, "storage_weak_key", counts)
         if counts["failures"]:
             return self._result(ObservationVerdict.FAIL, "storage_integrity_failed", counts)
         if counts["warnings"]:
@@ -218,6 +220,7 @@ class StorageIntegrityProvider:
             "failures": 0,
             "findings": len(findings),
             "warnings": 0,
+            "weak_keys": 0,
         }
         for finding in findings:
             status = _value(finding, "status")
@@ -235,6 +238,8 @@ class StorageIntegrityProvider:
                 "FAIL",
             }:
                 counts["external_blocks"] += 1
+            elif failure_mode == "weak_key_tier" and normalized_status in {"ACTIVATION", "FAIL"}:
+                counts["weak_keys"] += 1
             elif normalized_status in {"ACTIVATION", "FAIL"}:
                 counts["failures"] += 1
             elif normalized_status == "WARN":
@@ -271,13 +276,17 @@ def _collect_integrity_findings(home: Path) -> tuple[Any, ...]:
     from daecore.storage.integrity import inspect_page_integrity
 
     report = inspect_page_integrity(home)
-    if not report.key_available or not report.strong_key_tier:
+    if not report.key_available:
         return (
             _IntegritySignal(
                 "FAIL",
                 _IntegrityFailure("keychain_unreachable_at_startup"),
             ),
         )
+    if not report.strong_key_tier:
+        # Only the development key, which admitted tests may enable, is weak;
+        # its stores are never inspected, so the check fails and says why.
+        return (_IntegritySignal("FAIL", _IntegrityFailure("weak_key_tier")),)
     if report.breach_count:
         return (
             _IntegritySignal("FAIL", _IntegrityFailure("page_checksum_mismatch")),

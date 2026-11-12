@@ -294,6 +294,13 @@ _REASON_MESSAGES = {
     "storage_not_initialized": "Encrypted storage has not been created yet.",
     "storage_probe_crashed": "Encrypted-storage inspection could not complete.",
     "storage_probe_degraded": "Encrypted-storage inspection returned incomplete evidence.",
+    "storage_weak_key": (
+        "Encrypted storage has only the development key, which anyone on this machine can "
+        "recompute, so its stores were not inspected."
+    ),
+    "weak_key_tier": (
+        "Encrypted storage has only the development key, which anyone on this machine can recompute."
+    ),
     "store_locked": "The encrypted assurance record could not be opened.",
     "subject_identity_changed": "The inspected state changed before the scan could seal.",
     "subject_identity_unverified": "The inspected state could not be rechecked; these results are unavailable.",

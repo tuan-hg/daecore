@@ -15,6 +15,8 @@ _RECOVERY_ACTION = (
     'an automatic checkpoint, then rerun `daecore doctor`. For a separate manual copy, '
     'run `daecore memory backup <path>`.'
 )
+# Only admitted tests may enable the development key, so the remedy is a real credential store.
+_WEAK_KEY_ACTION = "Run Daecore on a host with a working OS credential store; the development key is for tests only."
 
 _REASON_ACTIONS = {
     "background_tasks_failed": "Run `daecore status` for failed tasks and their planned retries.",
@@ -147,6 +149,8 @@ _REASON_ACTIONS = {
         "Preserve the affected state and restore a "
         "trusted checkpoint with `daecore memory restore`."
     ),
+    "storage_weak_key": _WEAK_KEY_ACTION,
+    "weak_key_tier": _WEAK_KEY_ACTION,
     "checkpoint_boundary_invalid": (
         "Preserve the Daecore home: the scan could not verify its signed "
         "boundary. Restore a trusted checkpoint with "

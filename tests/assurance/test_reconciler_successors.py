@@ -41,6 +41,37 @@ def test_storage_integrity_provider_preserves_breach_and_external_classification
     )
 
 
+def test_storage_integrity_names_the_development_key_apart_from_an_unreadable_key(
+    tmp_path, monkeypatch,
+) -> None:
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import message_for_reason
+    from daecore.storage import assurance, integrity
+    from daecore.storage.assurance_provider import StorageIntegrityProvider
+
+    health = _health(assurance, "storage.integrity-signals.health")
+
+    def observe(*, key_available: bool, strong_key_tier: bool):
+        report = integrity.PageIntegrityReport(1, 0, 0, 0, key_available, strong_key_tier)
+        monkeypatch.setattr(integrity, "inspect_page_integrity", lambda _home: report)
+        return StorageIntegrityProvider(tmp_path).observe(health)
+
+    weak = observe(key_available=True, strong_key_tier=False)
+    unreadable = observe(key_available=False, strong_key_tier=False)
+    # A full Doctor run also counts unverified residue, which must not hide the weak key.
+    campaign = StorageIntegrityProvider(
+        findings_supplier=lambda: (_finding("FAIL", "weak_key_tier"),),
+        plaintext_inspector=lambda: SimpleNamespace(exposure_count=0, unverified_count=1),
+    ).observe_campaign(health, None)
+
+    assert (weak.verdict.value, weak.reason_code) == ("fail", "storage_weak_key")
+    assert (campaign.verdict.value, campaign.reason_code) == ("fail", "storage_weak_key")
+    assert (unreadable.verdict.value, unreadable.reason_code) == ("fail", "storage_external_block")
+    for reason in ("storage_weak_key", "weak_key_tier"):
+        assert "development key" in message_for_reason(reason)
+        assert "credential store" in action_for_reason(reason)
+
+
 def test_storage_integrity_provider_keeps_warning_distinct_from_failure() -> None:
     from daecore.storage import assurance
     from daecore.storage.assurance_provider import StorageIntegrityProvider
