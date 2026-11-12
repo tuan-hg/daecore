@@ -105,6 +105,23 @@ def test_a_link_between_two_selected_records_is_a_row_of_each(served, linked):
     assert all(row['owner'] == 'body' for row in rows)
 
 
+def test_a_link_written_as_a_path_is_a_row_of_its_memory_and_of_the_document(served, linked):
+    written = '[the guide](docs/guide.md)'
+    rows = _listed(served, {'id_prefix': ['mem_', 'doc_'], 'links': [{'kind': 'points_to'}]})['items']
+    # The memory names the guide by its path, never by its id: the link still lands on the guide.
+    pair = [row for row in rows if row['from'] == shown(linked.linking) and row.get('to') == shown(GUIDE)]
+    assert sorted(row['direction'] for row in pair) == ['in', 'out']
+    assert {row['written'] for row in pair} == {written}
+    into = _listed(served, {'id_prefix': ['doc_'], 'links': [{'kind': 'points_to', 'direction': 'in'}]})
+    assert [(row['from'], row['to'], row['owner']) for row in into['items']] == [
+        (shown(linked.linking), shown(GUIDE), 'body')]
+    # A count of the documents such a link lands on selects the guide, as the listing does.
+    counted = _call(served.stats, query={'where': {'id_prefix': ['doc_'],
+                                                   'links': [{'kind': 'points_to', 'direction': 'in'}]}},
+                    workspaces='all')
+    assert counted['ok'] and counted['totals']['doc_'] == 1, counted
+
+
 def test_a_note_s_link_names_its_note(served, noted):
     rows = _listed(served, {'links': [{'owner': ['note'], 'direction': 'out'}]})['items']
     assert rows == [{'from': shown(noted.annotated), 'kind': 'mentions', 'direction': 'out',

@@ -365,12 +365,19 @@ class LinkFilterRead:
 
     def written_in(self, holder, *, kinds: Collection[str] = WRITTEN_KINDS) -> Iterator[LinkRow]:
         """The written links of ``kinds`` landing on the holder from documents and from current
-        memories' present text."""
+        memories' present text. A link lands on a document by any path that names its file, and
+        by naming anything the file holds."""
         from daecore.memory.index_projection import link_revisions
 
+        landing = holder.id
+        if isinstance(holder, LinkedDocument):
+            # The file as this reader sees it: its paths find the links that its id alone would not.
+            landing = self.documents.document(holder.workspace_id, holder.source_path)
+            if landing is None:
+                return
         after = None
         while True:
-            rows, after, _examined = self.documents.incoming(holder.id, after=after, examine=64)
+            rows, after, _examined = self.documents.incoming(landing, after=after, examine=64)
             for row in rows:
                 if row.link.relationship not in kinds:
                     continue
