@@ -171,6 +171,24 @@ with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initi
         assert connection.execute('PRAGMA synchronous').fetchone()[0] == 2
 
 
+def test_a_runtime_missing_its_storage_driver_is_sent_to_update():
+    # The driver ships in the compiled core, so a runtime that cannot import it is damaged.
+    import subprocess
+
+    child = subprocess.run([sys.executable, '-c', '''
+import sys
+sys.modules['daecore_core.sqlcipher'] = None
+from daecore.storage.database import EncryptedDbUnavailable, require_storage_driver
+try:
+    require_storage_driver()
+except EncryptedDbUnavailable as exc:
+    print(exc)
+'''], capture_output=True, text=True, timeout=20)
+    assert child.returncode == 0, child.stderr
+    assert 'missing its storage driver' in child.stdout
+    assert 'run `daecore update`' in child.stdout
+
+
 class OpenEncryptedDbTests:
     @pytest.fixture(autouse=True)
     def _tmp_dir(self, tmp_path) -> None:

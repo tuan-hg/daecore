@@ -232,6 +232,32 @@ def test_storage_provider_reports_locked_and_weak_key_states(tmp_path) -> None:
     )
 
 
+def test_storage_provider_reports_a_missing_driver_as_a_damaged_runtime(tmp_path, monkeypatch) -> None:
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import message_for_reason
+    from daecore.storage import database
+    from daecore.storage.assurance_provider import StorageEncryptionProvider
+
+    def driver_missing():
+        raise database.EncryptedDbUnavailable("this runtime is missing its storage driver")
+
+    (tmp_path / "meta.enc").write_bytes(b"encrypted")
+    monkeypatch.setattr(database, "require_storage_driver", driver_missing)
+    result = StorageEncryptionProvider(
+        tmp_path,
+        master_supplier=lambda: pytest.fail("no key is resolved without a storage driver"),
+    ).observe(_health("storage.encryption.health"))
+
+    # Not `store_locked`, whose action sends the operator after their key.
+    assert (result.verdict, result.reason_code) == (
+        ObservationVerdict.FAIL,
+        "storage_driver_missing",
+    )
+    assert "missing its storage driver" in message_for_reason(result.reason_code)
+    assert action_for_reason(result.reason_code) == "Run `daecore update`."
+
+
 def test_background_provider_treats_cold_on_demand_service_as_passing(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import (

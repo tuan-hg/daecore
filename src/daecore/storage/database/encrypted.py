@@ -147,12 +147,17 @@ class EncryptedDbUnavailable(RuntimeError):
     """
 
 
-def _ensure_driver_loaded() -> None:
+def require_storage_driver() -> None:
+    """Raise :class:`EncryptedDbUnavailable` when this runtime lacks its storage driver.
+
+    The driver ships in the compiled core, so its absence is a damaged runtime,
+    which `daecore update` rebuilds; no store or key is at fault.
+    """
     if _sqlcipher is None:
         raise EncryptedDbUnavailable(
-            'Daecore storage driver is not available; cannot open encrypted store. '
-            'Reinstall Daecore and its required storage dependency; the import failed: '
-            f'{exception_text.reason(_sqlcipher_import_error)}.'
+            'this Daecore runtime is missing its storage driver, so it cannot open encrypted '
+            'storage; run `daecore update` to repair the runtime (the import failed: '
+            f'{exception_text.reason(_sqlcipher_import_error)}).'
         )
 
 
@@ -306,7 +311,7 @@ def open_encrypted_db(
     the parent directory is unwritable, the key has the wrong length, or
     the supplied key cannot decrypt an existing database file.
     """
-    _ensure_driver_loaded()
+    require_storage_driver()
     connection_factory = (
         connection_factory_builder(_sqlcipher.Connection, _sqlcipher.Cursor)
         if connection_factory_builder is not None
@@ -414,7 +419,7 @@ def verify_page_integrity(conn: Any) -> bool:
     pass-through "not applicable" rather than a failure — only file-
     backed databases produce meaningful integrity verdicts.
     """
-    _ensure_driver_loaded()
+    require_storage_driver()
     try:
         rows = conn.execute('PRAGMA cipher_integrity_check').fetchall()
     except _sqlcipher.DatabaseError as exc:

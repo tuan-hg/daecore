@@ -142,6 +142,7 @@ _REASON_ACTIONS = {
         "reads without damage. If this stays, preserve the affected state and restore a "
         "trusted checkpoint from before it opened with `daecore memory restore`."
     ),
+    "storage_driver_missing": "Run `daecore update`.",
     "storage_integrity_failed": (
         "Preserve the affected state and restore a "
         "trusted checkpoint with `daecore memory restore`."

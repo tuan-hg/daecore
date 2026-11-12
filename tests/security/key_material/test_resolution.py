@@ -116,6 +116,27 @@ def test_witness_close_failure_preserves_the_proved_key(isolated_home, keychain_
     assert 'key witness connection cleanup failed (OSError)' in caplog.text
 
 
+def test_a_runtime_without_its_storage_driver_is_damaged_not_holding_a_wrong_key(
+    isolated_home, keychain_only, monkeypatch,
+):
+    # With no driver no stored file opens, so the right key must not be called wrong.
+    from daecore.storage import database
+
+    master = km.bootstrap_master()
+    _write_meta(isolated_home, master.key)
+
+    def driver_missing(*_args, **_kwargs):
+        raise database.EncryptedDbUnavailable('this runtime is missing its storage driver')
+
+    monkeypatch.setattr(database, 'require_storage_driver', driver_missing)
+    monkeypatch.setattr(database, 'open_encrypted_db', driver_missing)
+    before = len(keychain_only.writes)
+    with pytest.raises(km.KeyMaterialUnavailableError, match='missing its storage driver') as caught:
+        km.resolve_master()
+    assert 'does not open' not in str(caught.value)
+    assert len(keychain_only.writes) == before
+
+
 def _write_index_generation(home, master: bytes):
     """Create a real encrypted index generation under ``master``."""
     from daecore.storage.database import open_encrypted_db

@@ -419,7 +419,9 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None, *, deadline: f
     A provider handing back 32 bytes proves nothing: SQLCipher accepts a
     connection before it reads the first page, so the bytes must open a real
     artifact. Every witness is tried, because the newest one can be a torn
-    build that opens for nobody.
+    build that opens for nobody. A runtime without its storage driver can open
+    none, which says nothing about the key, so that raises
+    :class:`KeyMaterialUnavailableError` naming the damaged runtime instead.
 
     A home with no witness at all answers True. There is no ciphertext for the
     candidate to contradict, so demanding proof would refuse a perfectly good
@@ -456,8 +458,17 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None, *, deadline: f
             return True
     from daecore._exclusive_lock import LockHeldError
     from daecore.operation_files import WorkArea, WorkError
-    from daecore.storage.database import is_database_interruption, open_encrypted_db
+    from daecore.storage.database import (
+        EncryptedDbUnavailable,
+        is_database_interruption,
+        open_encrypted_db,
+        require_storage_driver,
+    )
 
+    try:
+        require_storage_driver()
+    except EncryptedDbUnavailable as exc:
+        raise KeyMaterialUnavailableError(str(exc)) from exc
     unavailable = None
     for path, domain in witnesses:
         if deadline is not None and time.monotonic() >= deadline:

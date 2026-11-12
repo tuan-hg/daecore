@@ -65,6 +65,17 @@ class StorageEncryptionProvider:
                 "storage_authority_invalid",
                 {"encrypted_meta_stores": 1, "strong_key_tiers": 0},
             )
+        from daecore.storage.database import EncryptedDbUnavailable, require_storage_driver
+
+        try:
+            require_storage_driver()
+        except EncryptedDbUnavailable:
+            # The runtime is damaged, not the key: no key could open the store.
+            return self._result(
+                ObservationVerdict.FAIL,
+                "storage_driver_missing",
+                {"encrypted_meta_stores": 1, "strong_key_tiers": 0},
+            )
         try:
             master = self._master_supplier()
         except Exception:  # noqa: BLE001 - unavailable key is health evidence

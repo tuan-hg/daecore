@@ -288,6 +288,7 @@ _REASON_MESSAGES = {
     "storage_authority_invalid": "The encrypted storage authority is invalid.",
     "storage_authority_unreadable": "The encrypted storage authority could not be read.",
     "storage_breach_detected": "Encrypted storage failed a security integrity check.",
+    "storage_driver_missing": "This runtime is missing its storage driver, so it cannot open encrypted storage.",
     "storage_external_block": "Another operation prevented a complete storage inspection.",
     "storage_integrity_failed": "Encrypted storage failed its structural integrity check.",
     "storage_not_initialized": "Encrypted storage has not been created yet.",
