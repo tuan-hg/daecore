@@ -168,7 +168,7 @@ def memory_health():
         'observed_at': '2026-10-24T09:00:00-05:00',
         'code_references': {'state': 'available', 'flagged_memories': 0, 'recently_missing': 0, 'unchecked': 0, 'not_tracked': 0},
         'citations': {'state': 'available', 'memories': flagged,
-                      'counts': {'needs_rechecking': 5, 'gone': 1, 'changed': 4, 'moved': 0, 'pending': 0,
+                      'counts': {'needs_rechecking': 5, 'gone': 1, 'changed': 4, 'unresolved': 0, 'moved': 0, 'pending': 0,
                                  'current': 40, 'checked': 45}},
         'composition': {'state': 'available',
                         'saved': {'current': 982, 'long_term': 24, 'short_term': 958, 'active': 800, 'dormant': 182},
@@ -185,7 +185,7 @@ def memory_health():
         'models': {'state': 'available', 'unknown': 610,
                    'counts': [{'name': 'claude-opus-5-5', 'count': 251}, {'name': 'gpt-6-astra', 'count': 121}]},
         'changes': {'state': 'available', 'days': 7,
-                    'actions': {'created': 140, 'superseded': 31, 'cited': 22, 'annotated': 18, 'reaffirmed': 3}},
+                    'actions': {'created': 140, 'corrected': 31, 'cited': 22, 'annotated': 18, 'reaffirmed': 3}},
     })
 
 
@@ -321,7 +321,7 @@ def recovery():
         term.step('fail', 'Verifying the new version, models and stored data',
                   detail='the new version did not answer its health check', elapsed='12.4s')
         render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=True),
-                                  flow=flow, remains_disabled=False, no_restart=False)
+                                  flow=flow, remains_disabled=False)
 
 
 def failure():
@@ -350,7 +350,7 @@ def failure():
         with observe('embedder', 'example') as report:
             report(RolePrepareOutcome('embedder', 'failed', problem, refusal.path, remedy))
         render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=False),
-                                  flow=flow, remains_disabled=True, no_restart=False)
+                                  flow=flow, remains_disabled=True)
 
 
 def refused():

@@ -308,11 +308,13 @@ def test_every_push_tests_every_platform_and_the_whole_suite_on_windows(test_wor
         assert 'strategy' not in job, name
 
 
-def test_the_default_python_is_the_one_ci_tests_and_the_guides_install(test_workflow) -> None:
-    """An installation follows the guides, so CI must prove that same Python.
+def test_ci_proves_the_python_every_installation_runs_on(test_workflow) -> None:
+    """Setup installs the Python the release pins, so CI must prove that same Python.
 
     Every system runs the default on each push, and the whole suite and the
-    wheel check use it. The rest of the range holds only the launcher.
+    wheel check use it. The rest of the range holds only the launcher, which
+    the guides install on any supported Python; their fallback for an older
+    one names the default.
     """
     def installed(steps):
         return next(step['with']['python-version'] for step in steps
@@ -322,8 +324,10 @@ def test_the_default_python_is_the_one_ci_tests_and_the_guides_install(test_work
     assert installed(test_workflow['jobs']['wheel']['steps']) == DEFAULT_PYTHON
     assert installed(test_workflow['jobs']['contracts']['steps']) == '${{ matrix.python }}'
     assert '--managed-python --python "${{ matrix.python }}"' in _runs(test_workflow, 'contracts')
+    pinned = (REPO / 'src/daecore/_release/python-version').read_text(encoding='utf-8').strip()
+    assert pinned.rpartition('.')[0] == DEFAULT_PYTHON
     for guide in ('README.md', 'docs/quickstart.md'):
-        assert f'uv tool install --python {DEFAULT_PYTHON} daecore' in (REPO / guide).read_text(encoding='utf-8')
+        assert f'--python {DEFAULT_PYTHON}' in (REPO / guide).read_text(encoding='utf-8')
 
 
 def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_workflow) -> None:
