@@ -24,15 +24,15 @@ from daecore.term.capabilities import (
     use_unicode,
 )
 from daecore.term.live_region import (
-    _ACTIVE_LIFECYCLE_RAILS,
+    _ACTIVE_LIFECYCLE_FLOWS,
     _acquire_live,
-    _active_lifecycle_rail,
+    _active_lifecycle_flow,
     _active_live_renderer,
     _release_live,
-    _resume_lifecycle_rail,
+    _resume_lifecycle_flow,
     _start_renderer,
     _stop_renderer,
-    _suspend_lifecycle_rail,
+    _suspend_lifecycle_flow,
 )
 from daecore.term.loader import LABEL_COLUMN, appear_at, frame, lead, working
 from daecore.term.rendering import (
@@ -124,7 +124,7 @@ def _start_state_line(stream, *, appear_at: float, label: str = ''):
     return _start_renderer(stream, rp, label, total=None, t0=time.monotonic(), detail=None)
 
 
-class LifecycleRail:
+class LifecycleFlow:
     """The staged register for staged or mutating foreground verbs.
 
     A color UTF-8 TTY gets one live region that follows routine stages in
@@ -153,7 +153,7 @@ class LifecycleRail:
         self._transient: tuple[str, str | None] | None = None
         self._t0 = 0.0
 
-    def __enter__(self) -> LifecycleRail:
+    def __enter__(self) -> LifecycleFlow:
         self._t0 = time.monotonic() if self._started is None else self._started
         try:
             if self._live and _acquire_live(self._s):
@@ -163,7 +163,7 @@ class LifecycleRail:
             # Captured output keeps the same title as the finished screen.
             if self.title is not None:
                 self._s.write(style(self.title, 'bold', stream=self._s) + '\n')
-            _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
+            _ACTIVE_LIFECYCLE_FLOWS[id(self._s)] = self
             _flush_terminal(self._s)
         except BaseException:
             self._release()
@@ -255,7 +255,7 @@ class LifecycleRail:
         if not self._live or self._suspended:
             return
         if self._display_state() is None:
-            # A rail with no stage shows nothing once its last activity ends.
+            # A flow with no stage shows nothing once its last activity ends.
             self._stop_live_row()
             return
         description, detail = self._display_state()
@@ -288,7 +288,7 @@ class LifecycleRail:
             _stop_renderer(self._s, rp)
 
     def _persist_active(self) -> None:
-        """Record the active stage as one row inside the rail, through the
+        """Record the active stage as one row inside the flow, through the
         same row renderer every other problem and receipt uses."""
         if self._active is None:
             return
@@ -380,8 +380,8 @@ class LifecycleRail:
         self._set_live_state(reset_clock=True)
 
     def _release(self) -> None:
-        if _ACTIVE_LIFECYCLE_RAILS.get(id(self._s)) is self:
-            _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s))
+        if _ACTIVE_LIFECYCLE_FLOWS.get(id(self._s)) is self:
+            _ACTIVE_LIFECYCLE_FLOWS.pop(id(self._s))
         if self._owns_live:
             self._owns_live = False
             _release_live(self._s)
@@ -448,17 +448,17 @@ class LifecycleRail:
         return False
 
 
-def lifecycle(title: str, *, stream=None, started: float | None = None) -> LifecycleRail:
+def lifecycle(title: str, *, stream=None, started: float | None = None) -> LifecycleFlow:
     """Create the connected staged-flow register for one foreground verb.
 
     ``started`` is an earlier ``time.monotonic()`` reading, for a receipt
     rendered after the work it times.
     """
-    return LifecycleRail(title, stream=stream, started=started)
+    return LifecycleFlow(title, stream=stream, started=started)
 
 
 class ChildFlow:
-    """Render composed child stages without opening or closing a parent rail.
+    """Render composed child stages without opening or closing a parent flow.
 
     A parent lifecycle remains the sole owner of dependency-order kinds and
     the terminal verdict. Child stages become ordinary subordinate detail
@@ -468,7 +468,7 @@ class ChildFlow:
 
     def __init__(self, *, stream=None) -> None:
         self._s = _resolve(stream)
-        self._parent = _active_lifecycle_rail(self._s)
+        self._parent = _active_lifecycle_flow(self._s)
         self._started = time.monotonic()
         try:
             self._tty = bool(self._s.isatty())
@@ -482,11 +482,11 @@ class ChildFlow:
         self._current: tuple[str, str | None] | None = None
         self._activities: list[tuple[str, str | None]] = []
         self.finished = False
-        # A same-process child delegates to the already-active parent rail.
+        # A same-process child delegates to the already-active parent flow.
         # A connected subprocess has no such parent, so register this compact
-        # rail to fold ordinary term.step/task/progress output into its loader.
+        # flow to fold ordinary term.step/task/progress output into its loader.
         if self._parent is None:
-            _ACTIVE_LIFECYCLE_RAILS[id(self._s)] = self
+            _ACTIVE_LIFECYCLE_FLOWS[id(self._s)] = self
 
     def stage(
         self,
@@ -524,8 +524,8 @@ class ChildFlow:
             try:
                 self._stop_live_row()
             finally:
-                if _ACTIVE_LIFECYCLE_RAILS.get(id(self._s)) is self:
-                    _ACTIVE_LIFECYCLE_RAILS.pop(id(self._s))
+                if _ACTIVE_LIFECYCLE_FLOWS.get(id(self._s)) is self:
+                    _ACTIVE_LIFECYCLE_FLOWS.pop(id(self._s))
                 if self._owns_live:
                     self._owns_live = False
                     _release_live(self._s)
@@ -671,7 +671,7 @@ class _SuspendedLiveOutput:
 
     def __enter__(self):
         try:
-            self._token = _suspend_lifecycle_rail(self._s)
+            self._token = _suspend_lifecycle_flow(self._s)
             renderer = _active_live_renderer(self._s)
             if renderer is not None and renderer.live.is_started:
                 self._renderer = renderer
@@ -701,12 +701,12 @@ class _SuspendedLiveOutput:
             token, self._token = self._token, (None, False)
             # Repainting cannot replace the child operation's result.
             with suppress(Exception):
-                _resume_lifecycle_rail(token)
+                _resume_lifecycle_flow(token)
         return False
 
 
 def suspend_live_output(*, stream=None) -> _SuspendedLiveOutput:
-    """Protect the active rail around inherited subprocess/direct output.
+    """Protect the active flow around inherited subprocess/direct output.
 
     Normal renderers already suspend automatically. Use this only when a
     child process or third-party library writes directly to the same stream.

@@ -72,7 +72,7 @@ def _render_failure(label: str, exc: Exception, *, fix: str, json_mode: bool,
             f'{label}: {exc}',
         )
     elif flow is not None:
-        # Inside a rail the problem keeps its fix, and the verdict closes the rail.
+        # Inside a flow the problem keeps its fix, and the verdict closes the flow.
         term.step('fail', label, detail=str(exc), fix=fix, stream=sys.stdout)
         flow.finish('failed', title=verdict)
     else:
@@ -129,7 +129,7 @@ def _impact_counts(impact: ForgetPlan | ForgetRequest) -> dict:
 
 
 def _render_impact(plan: ForgetPlan) -> None:
-    # Every row is the impact being approved, so each stays in the rail.
+    # Every row is the impact being approved, so each stays in the flow.
     count = plan.record_count
     noun = 'memory record' if count == 1 else 'memory records'
     term.step(
@@ -245,7 +245,7 @@ def _schedule(args, show) -> int:
         return exit_codes.FAILED
     config = load_config()
     title = 'Previewing permanent erasure' if args.dry_run else 'Scheduling permanent erasure'
-    # Human output is one rail; --json keeps stdout for its one envelope.
+    # Human output is one flow; --json keeps stdout for its one envelope.
     with nullcontext() if json_mode else term.lifecycle(title, stream=sys.stdout) as flow:
         try:
             raw_filter = None

@@ -472,12 +472,12 @@ def _action(text: str) -> str:
     return str(text or '').removesuffix('. . .').strip()
 
 
-def render_human(result: DoctorResult, *, rail, verbose: bool = False, stream=None,
+def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=None,
                  seconds: Mapping[str, float] | None = None) -> None:
-    """Close Doctor's rail: each area with its time, problems beneath it, then the counts.
+    """Close Doctor's flow: each area with its time, problems beneath it, then the counts.
 
-    ``rail`` is the rail the checks ran in, or a child flow inside another
-    command's rail, which keeps that command's verdict. ``seconds`` maps each
+    ``flow`` is the flow the checks ran in, or a child flow inside another
+    command's flow, which keeps that command's verdict. ``seconds`` maps each
     check to the time :class:`CheckProgress` measured.
     """
     output = stream or sys.stdout
@@ -524,7 +524,7 @@ def render_human(result: DoctorResult, *, rail, verbose: bool = False, stream=No
     status = "fail" if result.blocker else summary_status(
         result.areas, result.verdict, completed=result.completed,
     )
-    rail.finish({'ok': 'complete', 'warn': 'partial', 'fail': 'failed'}[status],
+    flow.finish({'ok': 'complete', 'warn': 'partial', 'fail': 'failed'}[status],
                 title=' · '.join(part for part in parts if part) or None)
 
 

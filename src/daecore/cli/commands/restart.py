@@ -77,7 +77,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
     flow.stage('preflight', 'Verifying Daecore ownership', detail='before termination')
 
     # A process that outlived its own termination poll is the one fact a
-    # successful restart still owes the operator: the rail collapses its
+    # successful restart still owes the operator: the flow collapses its
     # intermediate lines on success, so the caveat has to ride the verdict.
     lingering_pid: int | None = None
     was_running = False

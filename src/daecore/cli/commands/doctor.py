@@ -65,7 +65,7 @@ def render_admission_refusal(args, refusal) -> int:
     else:
         from daecore.doctor.render import TITLE
 
-        with term.lifecycle(TITLE, stream=sys.stdout) as rail:
+        with term.lifecycle(TITLE, stream=sys.stdout) as flow:
             term.step(
                 "warn",
                 "Complete diagnosis is unavailable",
@@ -73,7 +73,7 @@ def render_admission_refusal(args, refusal) -> int:
                 fix=refusal.recovery_action,
                 stream=sys.stdout,
             )
-            rail.finish("partial", title="Diagnosis incomplete")
+            flow.finish("partial", title="Diagnosis incomplete")
     return exit_codes.FAILED
 
 
@@ -85,8 +85,8 @@ def cmd_doctor(args, *, config_override=None) -> int:
     from daecore.status.snapshot import setup_absent
 
     machine = bool(getattr(args, 'json', False))
-    # One rail carries the live check, each area's row and the counted verdict.
-    with nullcontext() if machine else term.lifecycle(TITLE, stream=sys.stdout) as rail:
+    # One flow carries the live check, each area's row and the counted verdict.
+    with nullcontext() if machine else term.lifecycle(TITLE, stream=sys.stdout) as flow:
         if setup_absent():
             # Every check would only restate that setup has not run.
             missing = 'Daecore is not set up for this account yet'
@@ -95,7 +95,7 @@ def cmd_doctor(args, *, config_override=None) -> int:
                              owner='setup', action='daecore setup')
             else:
                 term.precondition(missing, 'setup', stream=sys.stdout)
-                rail.finish('failed', title='Nothing was checked')
+                flow.finish('failed', title='Nothing was checked')
             return exit_codes.FAILED
         started = time.monotonic()
         progress = None if machine else CheckProgress(sys.stdout)
@@ -113,7 +113,7 @@ def cmd_doctor(args, *, config_override=None) -> int:
                 emit_failure(exc, duration_ms=duration_ms)
             else:
                 progress.phase(None)
-                rail.finish('failed', title='Diagnosis did not complete', detail=shown_error(exc))
+                flow.finish('failed', title='Diagnosis did not complete', detail=shown_error(exc))
             return exit_codes.FAILED
         finally:
             if progress is not None:
@@ -124,7 +124,7 @@ def cmd_doctor(args, *, config_override=None) -> int:
 
             data.emit_json(shown_times(result.as_dict(), DOCTOR_TIMES, calendar()), stream=sys.stdout)
         else:
-            render_human(result, rail=rail, verbose=bool(getattr(args, 'verbose', False)), stream=sys.stdout,
+            render_human(result, flow=flow, verbose=bool(getattr(args, 'verbose', False)), stream=sys.stdout,
                          seconds=progress.seconds)
     if (result.scan.completeness is ScanCompleteness.INTERRUPTED and result.blocker
             and result.blocker['reason_code'] == 'operator_interrupted'):

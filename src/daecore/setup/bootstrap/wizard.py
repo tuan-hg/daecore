@@ -16,7 +16,7 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 
 from daecore import term
 from daecore.setup.bootstrap.types import InstallBack
-from daecore.term.lifecycle import LifecycleRail
+from daecore.term.lifecycle import LifecycleFlow
 from daecore.term.wizard import literal_transcript_line
 
 
@@ -102,7 +102,7 @@ class Transcript(io.TextIOBase):
                 reader.join()
 
 
-class WizardFlow(LifecycleRail):
+class WizardFlow(LifecycleFlow):
     def __init__(self, stream):
         super().__init__('Daecore installation', stream=stream)
         self.measured = None

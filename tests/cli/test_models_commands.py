@@ -228,7 +228,7 @@ def test_release_model_mismatch_refuses_before_any_work(capsys):
     assert 'fix: daecore status' in out
 
 
-def test_connected_mode_stays_quiet_for_the_install_rail(capsys):
+def test_connected_mode_stays_quiet_for_the_install_flow(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     with ExitStack() as stack:
         _prepare_patches(stack)

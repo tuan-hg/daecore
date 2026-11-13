@@ -150,8 +150,8 @@ def doctor(*, verbose=False):
                 action=action_for_reason('recovery_checkpoint_missing'))
         if check.check_id == 'recovery.checkpoints.health' else check for check in checks)
     for result in (doctor_result(), doctor_result(checks=unavailable), doctor_result(checks=missing_recovery)):
-        with term.lifecycle(TITLE, stream=sys.stdout) as rail:
-            render_human(result, rail=rail, stream=sys.stdout, seconds=seconds, verbose=verbose)
+        with term.lifecycle(TITLE, stream=sys.stdout) as flow:
+            render_human(result, flow=flow, stream=sys.stdout, seconds=seconds, verbose=verbose)
 
 
 def memory_health():
@@ -381,7 +381,7 @@ def capacity():
 
 
 def progress():
-    """The shared loader and bar: transient inside a rail, one settled row outside."""
+    """The shared loader and bar: transient inside a flow, one settled row outside."""
     with term.lifecycle(r'Adding C:\Users\person\atlas', stream=sys.stdout) as flow:
         flow.stage('apply', 'Indexing files', settled='Workspace files indexed')
         with term.task('Reading workspace files', stream=sys.stdout):
@@ -408,7 +408,7 @@ def setup():
 
 
 def live():
-    """Live rows held long enough to watch: a rail's loader through several states, a bar, a standalone task."""
+    """Live rows held long enough to watch: a flow's loader through several states, a bar, a standalone task."""
     import time
 
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:

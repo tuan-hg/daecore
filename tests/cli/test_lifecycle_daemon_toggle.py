@@ -101,8 +101,8 @@ def test_disable_user_noop_daemon_reconciliation_failure_fails_command(
     # pre-check finds no expected transition), and a retry lands on the
     # flat no-op path -- `_reconcile_daemon_for_noop` -> the
     # `_render_lifecycle_results` error branch, NOT the `_run_lifecycle_transition`
-    # rail. Forcing `is_disabled` True pins that path; without it the test
-    # would take the already-covered rail-error path instead.
+    # flow. Forcing `is_disabled` True pins that path; without it the test
+    # would take the already-covered flow-error path instead.
     monkeypatch.setattr(
         "daecore.enablement.is_disabled",
         lambda **_kwargs: True,
@@ -944,7 +944,7 @@ def test_disable_retry_partial_failure_also_states_the_sentinel_holds(
 ):
     # The likelier path after the incident: the operator re-runs `disable`,
     # the sentinel needs no change, and only the daemon leg fails again. That
-    # lands on the flat renderer, not the rail.
+    # lands on the flat renderer, not the flow.
     monkeypatch.setattr(
         "daecore.enablement.is_disabled",
         lambda **_kwargs: True,

@@ -901,12 +901,12 @@ def quiet_hub_progress():
 
 
 def _staging_output_guard():
-    """Step an active CLI rail aside while the hub draws its progress bar.
+    """Step an active CLI flow aside while the hub draws its progress bar.
 
     The bar is a third-party direct write to the same terminal: without this
-    the rail repaints over it and leaves stale rows behind. Inert when
+    the flow repaints over it and leaves stale rows behind. Inert when
     progress is suppressed, and never a hard dependency — if the renderer
-    cannot be reached there is no rail to suspend."""
+    cannot be reached there is no flow to suspend."""
     if not staging_progress_allowed():
         return contextlib.nullcontext()
     try:

@@ -30,7 +30,7 @@ def workspace_root(args) -> Path:
 
 
 def title(args) -> str:
-    """The rail header names what a refresh rebuilds."""
+    """The flow header names what a refresh rebuilds."""
     if getattr(args, 'rebuild_global', False):
         return 'Rebuilding every workspace from scratch' if getattr(args, 'cold', False) else 'Refreshing every workspace'
     return f'Refreshing {workspace_root(args)}'

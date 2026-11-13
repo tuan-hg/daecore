@@ -394,7 +394,7 @@ class OrchestratorTests:
 
         The host's own rules directory is occupied by a file, so planning
         resolves a clean CREATE and only the write fails. That keeps the
-        failure inside the step rail, where the verdict must name the step
+        failure inside the step flow, where the verdict must name the step
         rather than report a preflight refusal.
         """
         from daecore.setup import bootstrap as install
@@ -424,7 +424,7 @@ class OrchestratorTests:
         assert rc == 1
         assert "Steps requiring attention: setup" in captured.out
         # A preflight refusal reports on stderr and never reaches the step
-        # rail; reading the wrong stream here would hide that regression.
+        # flow; reading the wrong stream here would hide that regression.
         assert "preflight failed" not in captured.err
 
     def test_run_install_is_idempotent(self, tmp_path, capsys, monkeypatch):

@@ -116,7 +116,7 @@ class TestStatusHelpers:
             assert ch not in text
 
 
-class TestLifecycleRail:
+class TestLifecycleFlow:
     class _TTY(io.StringIO):
         encoding = "utf-8"
 
@@ -318,7 +318,7 @@ class TestLifecycleRail:
         assert "Apply approved plan" not in visible
         assert "✓" in visible
 
-    def test_stderr_prompt_output_suspends_stdout_rail_on_shared_console(
+    def test_stderr_prompt_output_suspends_stdout_flow_on_shared_console(
         self, monkeypatch,
     ):
         monkeypatch.delenv("NO_COLOR", raising=False)
@@ -353,7 +353,7 @@ class TestLifecycleRail:
         assert not any('Approval' in row and 'prompt refused' in row for row in rows)
         assert raw.count('Approval') >= 2
 
-    def test_prompt_suite_suspends_and_restores_shared_console_rail(
+    def test_prompt_suite_suspends_and_restores_shared_console_flow(
         self, monkeypatch,
     ):
         monkeypatch.delenv("NO_COLOR", raising=False)

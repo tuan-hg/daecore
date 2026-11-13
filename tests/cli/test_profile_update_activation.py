@@ -107,7 +107,7 @@ class RenderedTransitionOutcomeTests:
         assert result.rc == exit_codes.FAILED
         assert 'previous version was not fully restored' in result.stderr
         assert 'the profile record still names the candidate' in result.stderr
-        # The lifecycle rail must close on the preserved journal, because the
+        # The lifecycle flow must close on the preserved journal, because the
         # next `daecore update` resumes recovery instead of starting fresh.
         assert 'the recovery record was kept' in result.stdout
 

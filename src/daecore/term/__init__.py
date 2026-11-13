@@ -20,7 +20,7 @@ from daecore.term.capabilities import (  # noqa: F401
 )
 from daecore.term.lifecycle import (  # noqa: F401
     ChildFlow,
-    LifecycleRail,
+    LifecycleFlow,
     child_flow,
     consume_interrupt_receipt,
     lifecycle,

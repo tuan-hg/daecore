@@ -156,7 +156,7 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
 
     from daecore.daemon import update_ownership, update_transaction
     from daecore.term import live_region
-    from daecore.term.live_region import _active_lifecycle_rail
+    from daecore.term.live_region import _active_lifecycle_flow
 
     output = _InteractiveStream()
     lock = mock.Mock()
@@ -166,7 +166,7 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
     monkeypatch.setattr(update_transaction, 'recover_pending', lambda **_kw: None)
 
     def check(_args, *, activate_flow, **_kwargs):
-        checking = _active_lifecycle_rail(output)
+        checking = _active_lifecycle_flow(output)
         assert checking._rich is not None
         assert 'Checking the installed version' in checking._display_state()[0]
         flow = activate_flow('Updating from the published package')
@@ -178,7 +178,7 @@ def test_currency_checks_have_a_loader_before_the_update_header(monkeypatch):
 
     monkeypatch.setattr(update, '_cmd_update', check)
     assert update.cmd_update(SimpleNamespace()) == 0
-    assert _active_lifecycle_rail(output) is None
+    assert _active_lifecycle_flow(output) is None
     assert not live_region._LIVE_STREAMS
     lock.release.assert_called_once()
 

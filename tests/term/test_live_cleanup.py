@@ -22,7 +22,7 @@ def terminal(monkeypatch):
     for renderer in list(live_region._LIVE_RENDERERS.values()):
         renderer.stop()
     live_region._LIVE_RENDERERS.clear()
-    live_region._ACTIVE_LIFECYCLE_RAILS.clear()
+    live_region._ACTIVE_LIFECYCLE_FLOWS.clear()
     live_region._LIVE_STREAMS.clear()
     live_region._detach_log_bridge()
 
@@ -76,7 +76,7 @@ def test_partial_renderer_start_cleans_up_and_allows_reuse(terminal, monkeypatch
         assert renderers[0].live._refresh_thread is None
         assert not live_region._LIVE_STREAMS
         assert not live_region._LIVE_RENDERERS
-        assert not live_region._ACTIVE_LIFECYCLE_RAILS
+        assert not live_region._ACTIVE_LIFECYCLE_FLOWS
         assert not logging.getLogger().handlers
         with term.task('Next operation', stream=terminal) as task:
             assert task._rich[0].live.is_started
@@ -88,26 +88,26 @@ def test_partial_renderer_start_cleans_up_and_allows_reuse(terminal, monkeypatch
 
 @pytest.mark.parametrize('seam', ['write', 'flush'])
 @pytest.mark.parametrize('when', ['entry', 'finish'])
-def test_rail_output_failure_releases_ownership(terminal, monkeypatch, seam, when):
+def test_flow_output_failure_releases_ownership(terminal, monkeypatch, seam, when):
     monkeypatch.setattr(logging.getLogger(), 'handlers', [])
-    rail = term.lifecycle('Operation', stream=terminal)
+    flow = term.lifecycle('Operation', stream=terminal)
     if when == 'finish':
-        rail.__enter__()
-        rail.stage('apply', 'Working', settled='Work verified')
+        flow.__enter__()
+        flow.stage('apply', 'Working', settled='Work verified')
     with monkeypatch.context() as fault:
         fault.setattr(terminal, seam, lambda *args: (_ for _ in ()).throw(OSError('output failed')))
         with pytest.raises(OSError, match='output failed'):
             if when == 'entry':
-                rail.__enter__()
+                flow.__enter__()
             else:
-                rail.finish('complete')
+                flow.finish('complete')
     assert not live_region._LIVE_STREAMS
     assert not live_region._LIVE_RENDERERS
-    assert not live_region._ACTIVE_LIFECYCLE_RAILS
+    assert not live_region._ACTIVE_LIFECYCLE_FLOWS
     assert not logging.getLogger().handlers
-    with term.lifecycle('Next operation', stream=terminal) as next_rail:
-        next_rail.stage('apply', 'Working')
-        next_rail.finish('complete')
+    with term.lifecycle('Next operation', stream=terminal) as next_flow:
+        next_flow.stage('apply', 'Working')
+        next_flow.finish('complete')
     assert 'Complete' in '\n'.join(terminal_screen(terminal.getvalue()))
 
 
@@ -137,7 +137,7 @@ def test_failed_nested_entry_restores_parent_activity(terminal, monkeypatch, own
         visible = '\n'.join(terminal_screen(terminal.getvalue()))
         assert 'Parent work' in visible
         assert 'Nested work' not in visible
-        assert live_region._ACTIVE_LIFECYCLE_RAILS[id(terminal)] is flow
+        assert live_region._ACTIVE_LIFECYCLE_FLOWS[id(terminal)] is flow
         assert id(terminal) in live_region._LIVE_STREAMS
         with term.task('Following work', stream=terminal):
             pass
@@ -301,7 +301,7 @@ def test_failed_verdict_cannot_replace_work_failure(terminal, monkeypatch, kind)
             raise ValueError('work failed')
     assert not live_region._LIVE_STREAMS
     assert not live_region._LIVE_RENDERERS
-    assert not live_region._ACTIVE_LIFECYCLE_RAILS
+    assert not live_region._ACTIVE_LIFECYCLE_FLOWS
     assert not logging.getLogger().handlers
 
 

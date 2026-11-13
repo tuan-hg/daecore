@@ -162,7 +162,7 @@ def _finish_lifecycle_transition(
     results,
     daemon_result: DaemonControlResult | None,
 ) -> int:
-    """Close a live enable/disable rail with one truthful verdict."""
+    """Close a live enable/disable flow with one truthful verdict."""
     errors = [
         f'{result.scope} {result.target_path}: {result.detail}'
         for result in results
@@ -218,7 +218,7 @@ def _run_lifecycle_transition(
 ) -> int:
     """Run one real toggle through a single live lifecycle row.
 
-    A toggle takes seconds and acts on no target worth naming, so its rail
+    A toggle takes seconds and acts on no target worth naming, so its flow
     has no header.
     """
     with term.lifecycle(None, stream=sys.stdout) as flow:

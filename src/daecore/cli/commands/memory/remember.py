@@ -180,7 +180,7 @@ def cmd_remember(args) -> int:
         result, warning = complete_memory_write(store, action)
         return replace(result, warnings=(*result.warnings, warning)) if warning is not None else result
 
-    # The content is read first, so the rail never runs while input is typed.
+    # The content is read first, so the flow never runs while input is typed.
     with ExitStack() as preparation, (
         nullcontext() if json_mode else term.lifecycle('Saving a memory', stream=sys.stdout)
     ) as flow:

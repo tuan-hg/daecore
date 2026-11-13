@@ -99,13 +99,13 @@ class LiveRowWidthTests(unittest.TestCase):
     def _render(self, width: int) -> list[str]:
         s = ColorTTY()
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': '', 'COLUMNS': str(width)}):
-            with term.lifecycle('update', stream=s) as rail:
-                rail.stage('apply', LABEL, detail=DETAIL)
-                self.assertIsNotNone(rail._rich, 'the live row must actually render')
+            with term.lifecycle('update', stream=s) as flow:
+                flow.stage('apply', LABEL, detail=DETAIL)
+                self.assertIsNotNone(flow._rich, 'the live row must actually render')
         return terminal_screen(s.getvalue())
 
     def _live_frame(self, width: int) -> tuple[str, str]:
-        """A settled rail row and the live row below it, mid-command."""
+        """A settled flow row and the live row below it, mid-command."""
         stream = ColorTTY()
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': '', 'COLUMNS': str(width)}):
             with term.lifecycle('Update Daecore', stream=stream) as flow:

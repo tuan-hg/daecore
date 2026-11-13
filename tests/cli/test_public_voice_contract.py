@@ -37,7 +37,7 @@ def test_terminal_titles_do_not_echo_the_typed_command() -> None:
 
 
 def test_refresh_build_paths_do_not_write_around_terminal_renderer() -> None:
-    """Raw prints corrupt the lifecycle rail and leave frozen progress rows."""
+    """Raw prints corrupt the lifecycle flow and leave frozen progress rows."""
     root = Path(__file__).resolve().parents[2]
     paths = [
         root / 'src' / 'daecore' / 'retrieval' / 'delta.py',

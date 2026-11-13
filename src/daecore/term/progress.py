@@ -18,7 +18,7 @@ from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
 from daecore.term.live_region import (
     _LIVE_RENDERERS,
     _acquire_live,
-    _active_lifecycle_rail,
+    _active_lifecycle_flow,
     _release_live,
     _start_renderer,
     _stop_renderer,
@@ -81,16 +81,16 @@ class _Task:
         self._done = False
         self._animate = use_color(self._s) and use_unicode(self._s)
         self._rich = None
-        self._rail = None
+        self._flow = None
         self._note = ''
         self._observer = _OBSERVER.get()
 
     def __enter__(self) -> _Task:
         self._t0 = time.monotonic()
         _notify(self._observer, self.label, None, None, '')
-        self._rail = _active_lifecycle_rail(self._s)
-        if self._rail is not None:
-            self._rail._begin_activity(self.label)
+        self._flow = _active_lifecycle_flow(self._s)
+        if self._flow is not None:
+            self._flow._begin_activity(self.label)
             return self
         if self._animate and _acquire_live(self._s):
             try:
@@ -114,10 +114,10 @@ class _Task:
         self._done = True
         elapsed = fmt_secs(time.monotonic() - self._t0)
         interrupted = status in {'cancel', 'cancelled', 'interrupted'}
-        if self._rail is not None:
-            rail = self._rail
-            self._rail = None
-            rail._end_activity()
+        if self._flow is not None:
+            flow = self._flow
+            self._flow = None
+            flow._end_activity()
             if status != 'ok' and not interrupted:
                 step(
                     status,
@@ -150,8 +150,8 @@ class _Task:
             return
         self._note = text
         _notify(self._observer, self.label, None, None, text)
-        if self._rail is not None:
-            self._rail._update_activity(text or None)
+        if self._flow is not None:
+            self._flow._update_activity(text or None)
         elif self._rich is not None:
             rp, task_id = self._rich
             try:
@@ -342,7 +342,7 @@ class Progress:
             self._tty = False
         self._color_tty = self._tty and use_color(self.stream) and use_unicode(self.stream)
         self._rich = None
-        self._rail = None
+        self._flow = None
         self._borrowed_live = False
         self._reveal = None
         self._observer = _OBSERVER.get()
@@ -474,7 +474,7 @@ class Progress:
     def _appear_at(self) -> float:
         """When the bar may first draw: once its wait has run a second, or at
         once inside a flow whose live row already shows."""
-        return self._rail._appear_at() if self._rail is not None else appear_at(self._start)
+        return self._flow._appear_at() if self._flow is not None else appear_at(self._start)
 
     def _render_line(self, pct: int, eta: str) -> str:
         """Static (plain-TTY) frame of the shared bar row, without animation."""
@@ -500,14 +500,14 @@ class Progress:
             if renderer.live.is_started or _LIVE_RENDERERS.get(id(self.stream)) is renderer:
                 return  # a registered stopped row is deliberately paused
             self._rich = None  # failed resume retired this renderer; retain the owned slot
-        if not restarting and self._rail is None and not _acquire_live(self.stream):
+        if not restarting and self._flow is None and not _acquire_live(self.stream):
             self._color_tty = False
             self._tty = False
             return
         try:
-            if self._rail is not None:
+            if self._flow is not None:
                 self._borrowed_live = True
-                if not self._rail._lend_live_region():
+                if not self._flow._lend_live_region():
                     self._borrowed_live = False
                     return
             shown_at = self._appear_at()
@@ -519,13 +519,13 @@ class Progress:
                 self._borrowed_live = False
                 # A second repaint failure must not replace the startup error.
                 with suppress(BaseException):
-                    self._rail._reclaim_live_region()
+                    self._flow._reclaim_live_region()
             else:
                 _release_live(self.stream)
             self._rich = None
             if not isinstance(exc, Exception):
                 raise
-            if self._rail is None:
+            if self._flow is None:
                 self._color_tty = False
                 self._tty = False
 
@@ -584,11 +584,11 @@ class Progress:
         _notify(self._observer, self.label, self._done, self.total, self._note)
         now = time.monotonic()
         eta = self._eta(now - self._start)
-        if self._rail is not None and self._rail._update_progress(
+        if self._flow is not None and self._flow._update_progress(
             self.label, self._done, self.total, self._note,
         ):
             return
-        if self._rail is not None and not self._rail._live:
+        if self._flow is not None and not self._flow._live:
             return
         if self._color_tty:
             self._ensure_rich()
@@ -605,7 +605,7 @@ class Progress:
                 except Exception:  # noqa: BLE001 — rendering must never break the work
                     pass
                 return
-            if self._rail is not None:
+            if self._flow is not None:
                 # The lifecycle spinner remains the fail-soft indicator when a
                 # Rich bar cannot start; never fall through to sparse rows.
                 return
@@ -638,7 +638,7 @@ class Progress:
         self._closed = True
         if self._reveal is not None:
             self._reveal.cancel()
-        rail = self._rail
+        flow = self._flow
         try:
             if self._rich is not None:
                 rp, _ = self._rich
@@ -646,22 +646,22 @@ class Progress:
                 try:
                     _stop_renderer(self.stream, rp)
                 finally:
-                    if rail is None:
+                    if flow is None:
                         _release_live(self.stream)
         finally:
-            if rail is not None:
-                self._rail = None
+            if flow is not None:
+                self._flow = None
                 try:
-                    rail._end_activity()
+                    flow._end_activity()
                 finally:
                     if self._borrowed_live:
                         self._borrowed_live = False
-                        rail._reclaim_live_region()
+                        flow._reclaim_live_region()
         if self.total <= 0:
             return
         elapsed = fmt_secs(time.monotonic() - self._start)
         interrupted = status in {'cancel', 'cancelled', 'interrupted'}
-        if rail is not None:
+        if flow is not None:
             if status != 'ok' and not interrupted:
                 step(
                     status,
@@ -683,9 +683,9 @@ class Progress:
             _mark_interrupt_receipt()
 
     def __enter__(self) -> Progress:
-        self._rail = _active_lifecycle_rail(self.stream)
-        if self._rail is not None:
-            self._rail._begin_activity(self.label.strip())
+        self._flow = _active_lifecycle_flow(self.stream)
+        if self._flow is not None:
+            self._flow._begin_activity(self.label.strip())
             return self
         return self
 

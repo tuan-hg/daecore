@@ -305,7 +305,7 @@ class RestartFlowTests:
         mocks['_wait_for_tcp_down'].assert_called_once_with('127.0.0.1', 7424)
 
     def test_unconfirmed_termination_reports_the_process_was_slow_to_exit(self):
-        # The rail collapses its intermediate lines on success, so a caveat
+        # The flow collapses its intermediate lines on success, so a caveat
         # left on a transient step would never reach the operator. It has to
         # survive on the closing verdict.
         code, out = self._run_captured(terminate_ok=False)

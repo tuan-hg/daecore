@@ -393,7 +393,7 @@ class StagingProgressTests:
             assert os.environ.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
 
     @pytest.mark.parametrize("suppressed", [False, True])
-    def test_download_suspends_the_rail_only_while_progress_is_visible(
+    def test_download_suspends_the_flow_only_while_progress_is_visible(
         self, model_home, monkeypatch, suppressed,
     ):
         import importlib

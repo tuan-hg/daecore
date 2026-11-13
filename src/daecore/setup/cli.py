@@ -113,7 +113,7 @@ def parse_args(argv: list[str] | None = None):
 
 
 def _focused_setup_title(options) -> str:
-    """The rail header names what focused setup acts on."""
+    """The flow header names what focused setup acts on."""
     if options.refresh_templates:
         return 'Refreshing agent connections'
     if options.plan_file:

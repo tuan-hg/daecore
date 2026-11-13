@@ -63,8 +63,8 @@ def test_lifecycle_toggle_noop_daemon_repair_is_still_flat(
     The sentinel not changing is not proof the daemon already matched it — a
     prior run may have written the disable sentinel and then failed to stop
     the daemon. That repair surfaces as an extra line, but the verdict stays the
-    single-command flat form (no `term.lifecycle` rail), since only the
-    already-mismatched-sentinel path escalates to the rail.
+    single-command flat form (no `term.lifecycle` flow), since only the
+    already-mismatched-sentinel path escalates to the flow.
     """
     result = SimpleNamespace(
         status="noop",

@@ -291,7 +291,7 @@ def test_removal_preview_keeps_its_impact_on_a_strict_ascii_stream(installation,
     first, _second, _base, _memory = installation
     output = io.BytesIO()
     stream = io.TextIOWrapper(output, encoding='ascii', errors='strict')
-    # The preview renders inside the removal's rail on stdout.
+    # The preview renders inside the removal's flow on stdout.
     monkeypatch.setattr(sys, 'stdout', stream)
     with operation_scope('daecore.cli.unregister.preview', initiator=Initiator.CLI, trace_routine_lifecycle=False):
         assert cmd_remove(SimpleNamespace(workspace=first.workspace_id, dry_run=True, yes=False, json=False)) == 0

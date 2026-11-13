@@ -168,11 +168,11 @@ def _index_rebuild_outlook() -> tuple[str, dict | None] | None:
 
 
 def cmd_update(args) -> int:
-    """Run a managed update, using a lifecycle rail for mutating convergence."""
+    """Run a managed update, using a lifecycle flow for mutating convergence."""
     from daecore import exit_codes
     from daecore.daemon import update_ownership
 
-    rail = None
+    flow = None
     preflight = ExitStack()
     # An explicit update has one authority window, including currency reads
     # and the no-op convergence path. Acquiring later would let a peer update
@@ -190,12 +190,12 @@ def cmd_update(args) -> int:
         return exit_codes.FAILED
 
     def _activate_flow(title: str):
-        nonlocal rail
-        if rail is None:
+        nonlocal flow
+        if flow is None:
             preflight.close()
-            rail = term.lifecycle(title, stream=sys.stdout)
-            rail.__enter__()
-        return rail
+            flow = term.lifecycle(title, stream=sys.stdout)
+            flow.__enter__()
+        return flow
 
     try:
         if sys.stdout.isatty():
@@ -210,8 +210,8 @@ def cmd_update(args) -> int:
         rc = _cmd_update(
             args, activate_flow=_activate_flow, update_lock=update_lock, finish_checking=preflight.close,
         )
-        if rail is not None and not rail.finished:
-            rail.finish(
+        if flow is not None and not flow.finished:
+            flow.finish(
                 'complete' if rc == exit_codes.OK else 'failed',
                 detail=(
                     'update finished without a final check'
@@ -223,8 +223,8 @@ def cmd_update(args) -> int:
     finally:
         try:
             preflight.close()
-            if rail is not None:
-                rail.__exit__(*sys.exc_info())
+            if flow is not None:
+                flow.__exit__(*sys.exc_info())
         finally:
             update_lock.release()
 

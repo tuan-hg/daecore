@@ -197,7 +197,7 @@ def _run(args, flow, out) -> tuple[int, str, dict]:
 def cmd_add(args) -> int:
     as_json, preview = bool(getattr(args, 'json', False)), bool(getattr(args, 'dry_run', False))
     root = Path(getattr(args, 'path', None) or '.').absolute()
-    # The JSON result owns stdout; human output keeps the rail beside the prompt there.
+    # The JSON result owns stdout; human output keeps the flow beside the prompt there.
     out = sys.stderr if as_json else sys.stdout
     with term.lifecycle(f"{'Previewing' if preview else 'Adding'} {root}", stream=out) as flow:
         try:

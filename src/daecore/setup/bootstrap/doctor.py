@@ -29,9 +29,9 @@ def _inspect(config):
                          on_wait=lambda: term.step('info', 'Waiting for active Daecore work',
                                                    detail='Ctrl-C stops only verification.', stream=sys.stderr)) as context:
         result = run_doctor(config_override=config)
-        # Setup's own rail and receipt carry the verdict; Doctor adds its rows.
+        # Setup's own flow and receipt carry the verdict; Doctor adds its rows.
         with term.child_flow(stream=sys.stdout) as flow:
-            render_human(result, rail=flow, stream=sys.stdout)
+            render_human(result, flow=flow, stream=sys.stdout)
         if result.blocker and result.blocker.get('reason_code') == 'operator_interrupted':
             raise KeyboardInterrupt
         failed = not result.completed or not result.evidence_persisted or result.verdict is DoctorVerdict.FAILED

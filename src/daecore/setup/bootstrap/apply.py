@@ -528,7 +528,7 @@ class _InstallApplication:
 
 
 def _print_step_header(name: str) -> None:
-    # A lightweight step marker, not a second header: the rail's header owns
+    # A lightweight step marker, not a second header: the flow's header owns
     # the one header for the whole command (the house one-header-per-verb
     # style); each step is a `[name]` line above its delegated output. Install
     # deliberately does not use `term.section` — that renders a titled band

@@ -21,8 +21,8 @@ def test_doctor_reports_its_checks_and_nothing_about_memory_content_or_files():
 
     result = doctor_result()
     stream = io.StringIO()
-    with term.lifecycle(TITLE, stream=stream) as rail:
-        render_human(result, rail=rail, stream=stream, verbose=True)
+    with term.lifecycle(TITLE, stream=stream) as flow:
+        render_human(result, flow=flow, stream=stream, verbose=True)
     text = stream.getvalue()
     # Citations belong to memory health and retained files to status.
     assert 'itation' not in text and 'Retained' not in text
@@ -116,8 +116,8 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 80)
 
-    with term.lifecycle(TITLE, stream=stream) as rail:
-        render_human(result, rail=rail, stream=stream, seconds={"test.0.health": 2.0})
+    with term.lifecycle(TITLE, stream=stream) as flow:
+        render_human(result, flow=flow, stream=stream, seconds={"test.0.health": 2.0})
 
     rendered = stream.getvalue()
     plain = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in rendered.splitlines()]
@@ -162,8 +162,8 @@ def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
         if blocked else None,
     )
     output = _Tty()
-    with term.lifecycle(TITLE, stream=output) as rail:
-        render_human(result, rail=rail, stream=output)
+    with term.lifecycle(TITLE, stream=output) as flow:
+        render_human(result, flow=flow, stream=output)
     assert "could not run" in output.getvalue()
     assert "✗" in output.getvalue().splitlines()[-1]
     if blocked:

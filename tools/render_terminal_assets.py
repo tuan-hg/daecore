@@ -56,7 +56,7 @@ def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]
             # out of this illustration rather than inventing a faster result.
             with patch('daecore.term.lifecycle.fmt_secs', return_value=''):
                 flow = term.lifecycle(r'Adding C:\projects\cedar', stream=stream)
-                # Freeze animation only; the actual rail owns receipts and wrapping.
+                # Freeze animation only; the actual flow owns receipts and wrapping.
                 flow._live = False
                 with flow:
                     flow.stage('preflight', 'Resolving workspace intake')

@@ -32,7 +32,7 @@ def cmd_remove(args) -> int:
         return exit_codes.USAGE
     title = (f'Previewing {"cancellation of " if cancel else ""}removal of {args.workspace}' if dry_run
              else f'Cancelling removal of {args.workspace}' if cancel else f'Removing {args.workspace}')
-    # Human output is one rail; --json keeps stdout for its one envelope.
+    # Human output is one flow; --json keeps stdout for its one envelope.
     out = sys.stderr if as_json else sys.stdout
     with nullcontext() if as_json else term.lifecycle(title, stream=out) as flow:
         entry = None

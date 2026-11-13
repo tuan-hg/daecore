@@ -11,11 +11,11 @@ from contextlib import contextmanager, suppress
 
 from daecore.term.safety import safe_text
 
-# One live region (spinner, bar, phase row, or lifecycle rail) per stream.
-# Lifecycle rails also register here so ordinary term output can suspend and
+# One live region (spinner, bar, phase row, or lifecycle flow) per stream.
+# Lifecycle flows also register here so ordinary term output can suspend and
 # redraw the active row instead of writing through it.
 _LIVE_STREAMS: set[int] = set()
-_ACTIVE_LIFECYCLE_RAILS: dict[int, object] = {}
+_ACTIVE_LIFECYCLE_FLOWS: dict[int, object] = {}
 
 # The renderer hosting each stream's live region. Diagnostics use its console;
 # inherited output pauses the renderer itself. Both follow the same ownership.
@@ -67,30 +67,30 @@ def _active_live_renderer(stream):
     return _LIVE_RENDERERS.get(id(stream)) or _LIVE_RENDERERS.get(id(_shared_terminal_stream(stream)))
 
 
-def _active_lifecycle_rail(stream):
-    """Independent streams never borrow a rail just because they are terminals."""
-    return (_ACTIVE_LIFECYCLE_RAILS.get(id(stream))
-            or _ACTIVE_LIFECYCLE_RAILS.get(id(_shared_terminal_stream(stream))))
+def _active_lifecycle_flow(stream):
+    """Independent streams never borrow a flow just because they are terminals."""
+    return (_ACTIVE_LIFECYCLE_FLOWS.get(id(stream))
+            or _ACTIVE_LIFECYCLE_FLOWS.get(id(_shared_terminal_stream(stream))))
 
 
-def _suspend_lifecycle_rail(stream):
-    rail = _active_lifecycle_rail(stream)
-    was_suspended = bool(rail is not None and rail._suspended)
-    if rail is not None:
+def _suspend_lifecycle_flow(stream):
+    flow = _active_lifecycle_flow(stream)
+    was_suspended = bool(flow is not None and flow._suspended)
+    if flow is not None:
         try:
-            rail._suspend_for_output()
+            flow._suspend_for_output()
         except BaseException:
             if not was_suspended:
                 with suppress(BaseException):
-                    rail._reclaim_live_region()
+                    flow._reclaim_live_region()
             raise
-    return rail, bool(rail is not None and rail._suspended and not was_suspended)
+    return flow, bool(flow is not None and flow._suspended and not was_suspended)
 
 
-def _resume_lifecycle_rail(token) -> None:
-    rail, suspended_here = token
-    if rail is not None and suspended_here:
-        rail._resume_after_output()
+def _resume_lifecycle_flow(token) -> None:
+    flow, suspended_here = token
+    if flow is not None and suspended_here:
+        flow._resume_after_output()
 
 
 class _LiveLogBridge(logging.Handler):
@@ -105,7 +105,7 @@ class _LiveLogBridge(logging.Handler):
     records instead and prints them through the console hosting the region,
     which scrolls them cleanly above the row. Semantics mirror lastResort:
     WARNING threshold, bare message, plain-stderr fallback when the region's
-    console is not available (e.g. a suspended rail).
+    console is not available (e.g. a suspended flow).
 
     Per-file build mirrors (one warning per admitted file) opt into
     aggregation with ``extra={'live_aggregate': <label>}`` (plus an optional

@@ -51,14 +51,14 @@ def _next_steps(plan) -> list:
 
 
 def render_completion(plan, result, *, outcome_shown=False, started=None, stream=None, home=None):
-    """Close setup like every long command: result rows in the rail, the
+    """Close setup like every long command: result rows in the flow, the
     version beside the logo (with the tagline on a device's first setup),
     one verdict, then a Next block when a next step remains.
 
-    The captured path already closed its rail with the same verdict. The
-    wizard's progress screen leaves no rail behind, so its receipt replays the
+    The captured path already closed its flow with the same verdict. The
+    wizard's progress screen leaves no flow behind, so its receipt replays the
     step results in one, timed from ``started``. ``home`` names the installed
-    home in the rail's header; it defaults to the active Daecore home.
+    home in the flow's header; it defaults to the active Daecore home.
     """
     stream = stream or sys.stdout
     if not outcome_shown:

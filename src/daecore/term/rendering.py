@@ -31,9 +31,9 @@ from daecore.term.capabilities import (
     use_unicode,
 )
 from daecore.term.live_region import (
-    _active_lifecycle_rail,
-    _resume_lifecycle_rail,
-    _suspend_lifecycle_rail,
+    _active_lifecycle_flow,
+    _resume_lifecycle_flow,
+    _suspend_lifecycle_flow,
 )
 from daecore.term.safety import safe_text
 
@@ -283,25 +283,25 @@ def _emit_text(stream, text: str) -> None:
 
             renderer.console.print(Text.from_ansi(text), end='', soft_wrap=True)
             return
-        rail = _suspend_lifecycle_rail(stream)
+        token = _suspend_lifecycle_flow(stream)
         try:
             stream.write(text)
             _flush_terminal(stream)
         finally:
-            _resume_lifecycle_rail(rail)
+            _resume_lifecycle_flow(token)
     except (OSError, ValueError):
         if stream is not sys.stderr:
             raise
 
 
 def emit_line(text: str, *, stream=None) -> None:
-    """Write one plain diagnostic line without corrupting a live rail row.
+    """Write one plain diagnostic line without corrupting a live flow row.
 
     The raw-print escape hatch for modules below the term renderers: a bare
-    ``print`` to a stream hosting an animating rail lands ON the spinner row,
+    ``print`` to a stream hosting an animating flow lands ON the spinner row,
     and every repaint then drags a stale copy of the row behind it. This
-    suspends the rail, writes exactly one newline-terminated line, and
-    resumes. Behaves like a plain print when no rail is live.
+    suspends the flow, writes exactly one newline-terminated line, and
+    resumes. Behaves like a plain print when no flow is live.
     """
     _emit_text(_resolve(stream), safe_text(text).rstrip('\n') + '\n')
 
@@ -467,9 +467,9 @@ def step(
     label = safe_text(label)
     detail = safe_text(detail) if detail is not None else None
     elapsed = safe_text(elapsed) if elapsed is not None else None
-    rail = _active_lifecycle_rail(s)
-    if rail is not None and status in {'ok', 'info'} and not persistent and path is None and fix is None:
-        rail._show_transient(label, detail)
+    flow = _active_lifecycle_flow(s)
+    if flow is not None and status in {'ok', 'info'} and not persistent and path is None and fix is None:
+        flow._show_transient(label, detail)
         return
     if status == 'ok':
         head = _MARGIN + _marked(label, (), s)

@@ -201,7 +201,7 @@
  ],
  "daecore.term.live_region": [
   "_acquire_live",
-  "_active_lifecycle_rail",
+  "_active_lifecycle_flow",
   "_detach_log_bridge",
   "_release_live"
  ],

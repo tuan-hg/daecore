@@ -97,7 +97,7 @@ def _labels(tree, *, copy=False):
         index = None
         if isinstance(owner, ast.Name) and owner.id == 'term' and name in _TERM_LABEL_CALLS:
             index = _TERM_LABEL_CALLS[name]
-        elif name in _FLOW_LABEL_CALLS and isinstance(owner, ast.Name) and owner.id in {'flow', 'rail', 'parent'}:
+        elif name in _FLOW_LABEL_CALLS and isinstance(owner, ast.Name) and owner.id in {'flow', 'parent'}:
             index = _FLOW_LABEL_CALLS[name]
         if index is not None and len(node.args) > index:
             for text in _texts(node.args[index]):

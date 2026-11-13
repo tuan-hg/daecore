@@ -933,7 +933,7 @@ def main(argv=None) -> int:
         # Indexing writes to stderr, while model preparation writes to stdout.
         # This dedicated CLI worker has no stdout data protocol: its result is
         # journaled. Give both existing renderers one stream and one child row;
-        # captured output uses the same child rail, so only problems print.
+        # captured output uses the same child flow, so only problems print.
         flow = term.ChildFlow(stream=sys.stderr)
         with contextlib.redirect_stdout(sys.stderr), flow:
             update_progress.progress_stage("Checking the prepared update")

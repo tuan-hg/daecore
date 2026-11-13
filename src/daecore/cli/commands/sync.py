@@ -41,7 +41,7 @@ def cmd_sync(args) -> int:
         term.step('fail', result.summary, stream=sys.stderr)
         return result.exit_code
 
-    # Human output is one rail; --json keeps stdout for its one envelope.
+    # Human output is one flow; --json keeps stdout for its one envelope.
     with nullcontext() if json_mode else term.lifecycle(_title(args, action, mode), stream=sys.stdout) as flow:
         def finish(result: SyncResult) -> int:
             if json_mode:
@@ -87,8 +87,8 @@ def _title(args, action: str | None, mode: str) -> str:
 def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
     """Render one domain result without putting UI dependencies in sync.
 
-    Human output reports each lane inside ``flow``, the command's rail, then
-    closes it with the result.
+    Human output reports each lane inside the command's ``flow``, then closes
+    it with the result.
     """
     if json_mode:
         from daecore.status.snapshot import LIVE_UPDATE_TIMES
@@ -510,7 +510,7 @@ def _approve_plan(args, flow, *, title: str, detail: str, prompt: str) -> bool:
     assume_yes = bool(getattr(args, 'yes', False))
     if bool(getattr(args, 'json', False)) and not assume_yes:
         return False
-    # Human approval happens inside the command's rail; --json keeps stdout for its envelope.
+    # Human approval happens inside the command's flow; --json keeps stdout for its envelope.
     out = sys.stderr if flow is None else sys.stdout
     term.step('warn', title, detail=detail, stream=out)
     if flow is not None:
@@ -611,7 +611,7 @@ def _restart(args) -> int:
     if bool(getattr(args, 'json', False)):
         with contextlib.redirect_stdout(sys.stderr):
             return cmd_restart(args)
-    # The restart renders inside sync's rail.
+    # The restart renders inside sync's flow.
     return cmd_restart(args, flow=term.child_flow(stream=sys.stdout))
 
 
@@ -635,5 +635,5 @@ def _refresh_for_sync(args: argparse.Namespace, entry: Any | None) -> int:
         # useful, but it must stay on stderr in that mode.
         with contextlib.redirect_stdout(sys.stderr):
             return cmd_refresh(child)
-    # The refresh renders inside sync's rail.
+    # The refresh renders inside sync's flow.
     return cmd_refresh(child, flow=term.child_flow(stream=sys.stdout))

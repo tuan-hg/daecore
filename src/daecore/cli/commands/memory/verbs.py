@@ -16,7 +16,7 @@ def cmd_correction_revert(args):
 
     A newly created replacement is removed; an existing replacement survives.
 
-    Human output is a rail; ``--json`` prints the revert record instead."""
+    Human output is a flow; ``--json`` prints the revert record instead."""
     from daecore.cli.common import shown_error
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
@@ -178,7 +178,7 @@ def cmd_memory_correct(args):
     It applies the same correction as the agents' tool, in one transaction
     with a one-hour receipt, so the identical command repeated within the hour
     reports the first result instead of applying it twice. Human output is a
-    rail; ``--json`` prints the correction record instead and requires --yes.
+    flow; ``--json`` prints the correction record instead and requires --yes.
     """
     from daecore.cli.common import shown_error
     from daecore.config import load_config
