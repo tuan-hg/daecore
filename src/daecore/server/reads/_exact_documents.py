@@ -13,7 +13,6 @@ from daecore.memory.filter_sql import range_sql
 from daecore.memory.filtering import Filters, within
 from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, LINK_GROUPS, bucket
 from daecore.request_deadline import check_read_budget
-from daecore.server.reads.browse_links import LinkedDocument
 from daecore.server.reads.dating import (
     DATE_DIMENSIONS,
     DateBuckets,
@@ -21,6 +20,7 @@ from daecore.server.reads.dating import (
     day_placement,
     sort_key_sql,
 )
+from daecore.server.reads.link_rows import LinkedDocument
 from daecore.storage.index.document_reads import read_whole_text
 from daecore.storage.index.link_view import IndexLinkView
 from daecore.storage.index.search_atoms import document_timeline_sql

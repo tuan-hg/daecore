@@ -209,7 +209,7 @@ class _PageRead:
         """The links of the page's records that meet the one condition, in record order, up to the page's
         limit, each with where the listing continues after it. Read inside the page's snapshot."""
         from daecore.read_vocabulary import DOCUMENT
-        from daecore.server.reads.browse_links import LinkedDocument
+        from daecore.server.reads.link_rows import LinkedDocument
 
         shown, resume, _unfinished = self._ordered()
         condition = self.asked.where.links[0]

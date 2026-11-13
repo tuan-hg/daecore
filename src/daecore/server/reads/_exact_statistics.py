@@ -295,7 +295,7 @@ class _CountRead:
 
         from daecore.memory.canonical.errors import MemoryQueryChanged
         from daecore.retrieval.searcher import RetrievalStateChanged
-        from daecore.server.reads.browse_links import LinkCountDeadline
+        from daecore.server.reads.link_report import LinkCountDeadline
         from daecore.storage.database import DB_ERRORS, ReadPoolRetired
 
         searcher = self.sources.searcher
@@ -329,7 +329,7 @@ class _CountRead:
         past the deadline. A passage writes no link: its file's links count only
         when the file is selected as a whole document."""
         from daecore.memory.policy import consented_source_ids
-        from daecore.server.reads.browse_links import citation_counts, written_link_counts
+        from daecore.server.reads.link_report import citation_counts, written_link_counts
 
         selection, deadline, clock = self.selection, self.deadline, self.clock
         memories = [fact['id'] for fact in count.facts]

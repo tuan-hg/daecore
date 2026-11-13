@@ -413,11 +413,8 @@ def recall_support(
     from daecore.memory.citation_upkeep import read_citation
     from daecore.memory.records.citations import record_citations
     from daecore.memory.support import memory_support
-    from daecore.server.reads.browse_links import (
-        LinkFilterRead,
-        cited_memories,
-        incoming_written_kinds,
-    )
+    from daecore.server.reads.browse_links import cited_memories, incoming_written_kinds
+    from daecore.server.reads.link_rows import HolderLinks
     from daecore.storage.index.citation_reading import IndexCitationView
 
     memories = [reference for reference in references if reference.startswith(('mem_', 'imp_'))]
@@ -463,9 +460,9 @@ def recall_support(
             if any(read_citation(entry, view, record_for, access.admit, need_target=True).followable
                    for entry in citations_for(record)):
                 connect(memory_id, 'cites', 'out')
-        written = LinkFilterRead(conn, None if isinstance(snapshot, _NoMemory) else snapshot.database,
-                                 consent=access.consent, workspaces=access.workspaces, scopes=access.scopes,
-                                 roots=access.roots)
+        written = HolderLinks(conn, None if isinstance(snapshot, _NoMemory) else snapshot.database,
+                              consent=access.consent, workspaces=access.workspaces, scopes=access.scopes,
+                              roots=access.roots)
         if records:
             # The index names memories a current citation targets; as for outgoing
             # citations, a walk must also be able to follow one of them.

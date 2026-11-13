@@ -191,16 +191,16 @@ def test_paths_missing_from_a_scan_share_one_pass_over_its_files(served):
 
 
 def test_batching_written_links_alone_asks_the_memory_store_nothing(served):
-    """A reader with no condition and no split reads only the links a memory's text writes, so batching
+    """A reader asked for written links alone reads only the links a memory's text writes, so batching
     its memories reads none of their citations or corrections."""
-    from daecore.server.reads.browse_links import LinkFilterRead
+    from daecore.server.reads.link_rows import HolderLinks
 
     reference = _remember(served, 'Read [the guide](docs/guide.md) first.', (WS, 'docs/guide.md'))
     access, _ = reader_access('all', cwd=None)
     with link_snapshot(get_context().searcher(allow_build=False), served.store, access) as (conn, snapshot):
         record, statements = snapshot.get(reference), []
-        written = LinkFilterRead(conn, snapshot.database, consent=access.consent, workspaces=access.workspaces,
-                                 scopes=access.scopes, roots=access.roots)
+        written = HolderLinks(conn, snapshot.database, consent=access.consent, workspaces=access.workspaces,
+                              scopes=access.scopes, roots=access.roots)
         store = snapshot.database._connection()
         store.set_trace_callback(statements.append)
         try:

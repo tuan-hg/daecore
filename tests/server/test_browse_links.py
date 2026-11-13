@@ -421,7 +421,7 @@ def test_a_written_link_two_selected_workspaces_could_mean_counts_as_ambiguous(s
 def test_citation_counts_batch_distinct_target_reads(served):
     from time import monotonic
 
-    from daecore.server.reads.browse_links import citation_counts
+    from daecore.server.reads.link_report import citation_counts
     from tests._helpers.serving_index import index_memory_snapshot
 
     sources = []
@@ -480,26 +480,26 @@ def test_a_citation_status_filter_works_once_an_imported_source_is_consented(ser
 
 
 def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, graph, monkeypatch):
-    from daecore.server.reads import browse_links
+    from daecore.server.reads import link_report
 
     exact = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['citations', 'links']}, workspaces='all')
 
     def late(*_args, **_kwargs):
-        raise browse_links.LinkCountDeadline
+        raise link_report.LinkCountDeadline
 
-    monkeypatch.setattr(browse_links, 'written_link_counts', late)
+    monkeypatch.setattr(link_report, 'written_link_counts', late)
     packet = _call(served.stats, query={'where': {'id_prefix': ['mem_', 'imp_']}, 'reports': ['citations', 'links']}, workspaces='all')
     assert packet['ok'] and packet['complete'] is True and 'links' not in packet
     assert [notice['code'] for notice in packet['notices']] == ['links_incomplete']
     assert (packet['totals'], packet['citations']) == (exact['totals'], exact['citations'])
     monkeypatch.undo()
-    with closing(connections.open_db(served.base)) as conn, pytest.raises(browse_links.LinkCountDeadline):
-        browse_links.written_link_counts(conn, memory_ids=[graph.linking], files=[], selected=[WS], imports=(),
-                                         roots={}, deadline=0)
+    with closing(connections.open_db(served.base)) as conn, pytest.raises(link_report.LinkCountDeadline):
+        link_report.written_link_counts(conn, memory_ids=[graph.linking], files=[], selected=[WS], imports=(),
+                                        roots={}, deadline=0)
 
 
 def test_a_link_count_deadline_stops_loading_a_large_files_remaining_links(served):
-    from daecore.server.reads import browse_links
+    from daecore.server.reads import link_report
 
     loaded = 0
 
@@ -515,10 +515,10 @@ def test_a_link_count_deadline_stops_loading_a_large_files_remaining_links(serve
             return make_row(cursor, row) if make_row is not None else row
 
         conn.row_factory = counted
-        with pytest.raises(browse_links.LinkCountDeadline):
-            browse_links.written_link_counts(conn, memory_ids=[], files=[(WS, 'docs/many.md')],
-                                             selected=[WS], imports=(), roots={}, deadline=1,
-                                             clock=lambda: 0 if loaded == 0 else 2)
+        with pytest.raises(link_report.LinkCountDeadline):
+            link_report.written_link_counts(conn, memory_ids=[], files=[(WS, 'docs/many.md')],
+                                            selected=[WS], imports=(), roots={}, deadline=1,
+                                            clock=lambda: 0 if loaded == 0 else 2)
     assert 0 < loaded <= 256, loaded
 
 
