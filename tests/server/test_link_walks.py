@@ -414,6 +414,30 @@ def test_an_item_that_cannot_fit_an_empty_page_is_skipped_without_blocking_later
                for page in pages)
 
 
+def test_an_item_too_large_for_any_page_still_spends_its_visited_place():
+    class LargeItem(Graph):
+        def present(self, reached):
+            return {'id': reached.item, 'text': 'x' * (30_000 if reached.item == 'large' else 10)}
+
+    items, pages = _walk(LargeItem({'root': ['large', 'small', 'later']}), WalkRequest('root'),
+                         ceilings=WalkLimits(visited=3, examined=10_000))
+    assert [item.item for item in items] == ['root', 'small']
+    assert sum(page.skipped.get('oversized', 0) for page in pages) == 1
+    assert pages[-1].status == 'limit_reached'
+
+
+def test_the_attention_list_keeps_the_most_serious_link_problems():
+    statuses = {'t0': 'moved', 't1': 'unresolved', 't2': 'moved', 't3': 'changed', 't4': 'moved', 't5': 'gone'}
+
+    class Problems(Graph):
+        def attention(self, link):
+            return {'status': statuses[link.target], 'target': link.target}
+
+    _items, pages = _walk(Problems({'root': list(statuses)}), WalkRequest('root'))
+    assert [problem['status'] for problem in pages[-1].attention] == ['gone', 'changed', 'unresolved', 'moved', 'moved']
+    assert pages[-1].attention_total == 6
+
+
 def test_an_oversized_route_does_not_hide_a_later_route_that_fits():
     class LargeRoute(Graph):
         def present(self, reached):

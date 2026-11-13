@@ -228,6 +228,40 @@ def test_incomplete_statistics_never_publish_partial_counts(exact_population, ca
     assert set(result) == {'complete', 'reason', 'snapshot', 'unit', 'degradations'}
 
 
+def test_a_count_by_links_names_a_memory_it_could_not_read_for_its_links(exact_population):
+    from daecore.memory.index_projection import project_record
+
+    searcher, database, deps = exact_population
+    records = [make_record(f'Record {index} mentions `guide.md`.') for index in range(2)]
+    commit_test_records(database, records)
+    for record in records:
+        project_record(searcher.conn, record, [1., 0., 0.])
+    searcher.conn.commit()
+    database._connection().execute("UPDATE records SET payload='{}' WHERE id=?", (records[-1].id,))
+    database._connection().commit()
+    filters = compile_filters({'links': [{'kind': 'mentions', 'direction': 'out'}]}, resolve_workspace=lambda value: value)
+    result = fetch_stats(Request(filters), **deps)
+    assert result['complete'] is False
+    assert result['reason'] == 'a candidate memory could not be read for its links'
+
+
+def test_a_count_by_link_occurrences_counts_every_link_not_only_the_first(exact_population):
+    from daecore.memory.index_projection import project_record
+
+    searcher, database, deps = exact_population
+    target = make_record('The held target.')
+    twice = make_record(f'See {target.id}, and again {target.id}.')
+    once = make_record(f'See {target.id}.')
+    commit_test_records(database, [target, twice, once])
+    for record in (target, twice, once):
+        project_record(searcher.conn, record, [1., 0., 0.])
+    searcher.conn.commit()
+    filters = compile_filters({'links': [{'kind': 'mentions', 'direction': 'out', 'occurrences': {'min': 2}}]},
+                              resolve_workspace=lambda value: value)
+    result = fetch_stats(Request(filters), **deps)
+    assert result['complete'] and result['totals']['records'] == 1
+
+
 def test_a_whole_identifier_keeps_the_symbols_its_words_join_in_both_lanes(exact_population):
     searcher, database, deps = exact_population
     brain = '\U0001f9e0'

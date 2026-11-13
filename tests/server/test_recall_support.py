@@ -516,6 +516,31 @@ def test_each_item_names_its_own_followable_connections(served):
     assert (flags, found) == ({}, {})
 
 
+def test_a_memory_the_reader_may_not_see_reads_unavailable_and_shows_no_links(served):
+    """A memory outside the reader's consent is flagged unavailable, and no link it wrote shows, even one
+    the index still holds from before its consent was withheld."""
+    from daecore.memory.records.coordinates import Origin
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.records import make_record
+
+    _tools, base, store = served
+    cited = _remember(store, base, 'The installer writes its log beside the binary.')
+    source = 'src_' + '0' * 32
+    hidden = make_record(f'An imported installer note; see {cited}.', origin=Origin.IMPORTED,
+                         origin_subtype='codex', metadata={'_daecore_source_id': source})
+    set_exact_record_state(store, [hidden])
+    # Indexed while its source was still consented, so the index holds its written link.
+    with closing(connections.open_db(base)) as conn:
+        index_projection.project_record(conn, store.get(hidden.id), [1., 0., 0.],
+                                        consent={'imported:codex': {'enabled': True, 'source_id': source}})
+        conn.commit()
+    visible = _remember(store, base, f'An owned installer note; see {cited}.')
+    flags, found = _support([hidden.id, visible], store)
+    assert visible in found, 'a memory the reader may see shows the same written link'
+    assert flags == {hidden.id: {'status': 'unavailable'}}
+    assert hidden.id not in found
+
+
 def _support(references, store):
     from daecore.server.reads.links import reader_access, recall_support
 
