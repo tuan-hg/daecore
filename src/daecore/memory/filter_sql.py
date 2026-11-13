@@ -3,6 +3,7 @@ contributions, sizes and labels it reads to decide."""
 from __future__ import annotations
 
 import string
+from collections.abc import Iterable
 from typing import Any
 
 from daecore import read_vocabulary as vocabulary
@@ -201,6 +202,21 @@ def retired_how_sql(*, database: str = 'main') -> str:
     return f"CASE WHEN {_CURRENT_SQL} THEN '{vocabulary.INAPPLICABLE}' ELSE {retirement_sql(database=database)} END"
 
 
+class _Where:
+    """Conditions that must all hold, with their parameters in the order the SQL reads them."""
+
+    def __init__(self) -> None:
+        self.clauses: list[str] = []
+        self.params: list[Any] = []
+
+    def add(self, clause: str, params: Iterable[Any] = ()) -> None:
+        self.clauses.append(clause)
+        self.params.extend(params)
+
+    def sql(self) -> tuple[str, list[Any]]:
+        return ' AND '.join(self.clauses), self.params
+
+
 def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main',
                       contract: str | None = None) -> tuple[str, list[Any]]:
     """Match a captured view's metadata; the caller supplies visibility or erasure eligibility.
@@ -212,86 +228,107 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
     """
     if database not in ('main', 'canonical_memory'):
         raise ValueError('unknown canonical memory database')
-    clauses: list[str] = []
-    params: list[Any] = []
+    where = _Where()
+    _kinds_and_state(where, filters)
+    _recorded_days(where, filters)
+    _labels(where, filters, database, contract)
+    _origin(where, filters)
+    _retirement(where, filters, database)
+    _lifecycle(where, filters, now_text)
+    _tier(where, filters, now_text)
+    _numbers(where, filters)
+    _authors(where, filters, database)
+    return where.sql()
+
+
+def _kinds_and_state(where: _Where, filters: Filters) -> None:
     # The compact query projection mirrors origin and retirement, so these
     # filters read no record rows; only the page's records are read whole.
     prefixes = [prefix for prefix in filters.lanes if prefix in vocabulary.MEMORY]
     origins = {'mem_': 'authored', 'imp_': 'imported'}
-    clauses.append('r.origin IN (' + ','.join('?' for _ in prefixes) + ')')
-    params.extend(origins[prefix] for prefix in prefixes)
+    where.add('r.origin IN (' + ','.join('?' for _ in prefixes) + ')', (origins[prefix] for prefix in prefixes))
     if filters.state == 'current':
-        clauses.append(_CURRENT_SQL)
+        where.add(_CURRENT_SQL)
     elif filters.state == 'retired':
-        clauses.append(f'NOT ({_CURRENT_SQL})')
+        where.add(f'NOT ({_CURRENT_SQL})')
+
+
+def _recorded_days(where: _Where, filters: Filters) -> None:
     if filters.dated is False:
         # Every memory is dated by when it was saved or written.
-        clauses.append('0')
+        where.add('0')
     if filters.recorded is not None:
         # A memory's timeline is always an instant, so its spans alone decide.
-        clause, clause_params = filters.recorded.sql('r.timeline_at')
-        clauses.append(clause)
-        params.extend(clause_params)
-    label_clauses, label_params = label_filter_sql(
-        filters, input_expr='rec.classifier_input_digest', contract=contract, database=database,
-    )
-    clauses.extend(label_clauses)
-    params.extend(label_params)
+        where.add(*filters.recorded.sql('r.timeline_at'))
+
+
+def _labels(where: _Where, filters: Filters, database: str, contract: str | None) -> None:
+    clauses, params = label_filter_sql(
+        filters, input_expr='rec.classifier_input_digest', contract=contract, database=database)
+    where.clauses.extend(clauses)
+    where.params.extend(params)
+
+
+def _origin(where: _Where, filters: Filters) -> None:
     if filters.source_provider is not None:
         # Only an import names the tool it came from; the read holds no other kind.
-        clauses.append("json_extract(rec.payload, '$.metadata._daecore_source_kind') = ?")
-        params.append(filters.source_provider)
+        where.add("json_extract(rec.payload, '$.metadata._daecore_source_kind') = ?", [filters.source_provider])
     if filters.origin_workspace is not None:
-        clauses.append(workspace_origin_sql())
-        params.extend((filters.origin_workspace, filters.origin_workspace))
+        where.add(workspace_origin_sql(), (filters.origin_workspace, filters.origin_workspace))
+
+
+def _retirement(where: _Where, filters: Filters, database: str) -> None:
     if filters.retired_how is not None:
-        clauses.append(f"({retired_how_sql(database=database)}) IN ({','.join('?' for _ in filters.retired_how)})")
-        params.extend(filters.retired_how)
+        where.add(f"({retired_how_sql(database=database)}) IN ({','.join('?' for _ in filters.retired_how)})",
+                  filters.retired_how)
+
+
+def _lifecycle(where: _Where, filters: Filters, now_text: str) -> None:
     if filters.lifecycle == vocabulary.INAPPLICABLE:
-        clauses.append(f'NOT ({_LIVE_SQL})')
+        where.add(f'NOT ({_LIVE_SQL})')
     elif filters.lifecycle is not None:
         # Attention is derived from the stored deadline. Deadlines are stored
         # times, so they compare through the same fixed-precision key as the
         # read instant.
         dormant_key = padded_time_sql('rec.dormant_at')
-        clauses.append(_LIVE_SQL)
-        clauses.append(f'{dormant_key} > ?' if filters.lifecycle == 'active' else f'{dormant_key} <= ?')
-        params.append(now_text)
+        where.add(_LIVE_SQL)
+        where.add(f'{dormant_key} > ?' if filters.lifecycle == 'active' else f'{dormant_key} <= ?', [now_text])
+
+
+def _tier(where: _Where, filters: Filters, now_text: str) -> None:
     if filters.tier == vocabulary.INAPPLICABLE:
-        clauses.append(f'NOT ({_LIVE_SQL})')
+        where.add(f'NOT ({_LIVE_SQL})')
     elif filters.tier is not None:
         # Tier is derived the way the lifecycle derivation does: long while
         # an automatic long period is still running at the instant of the
         # read. A stored tier mode this build cannot interpret has no tier.
-        clauses.append(f"{_LIVE_SQL} AND rec.tier_mode = 'auto'")
+        where.add(f"{_LIVE_SQL} AND rec.tier_mode = 'auto'")
         long_now = ("(rec.auto_long_until IS NOT NULL AND "
                     f"{padded_time_sql('rec.auto_long_until')} > ?)")
-        clauses.append(long_now if filters.tier == 'long' else 'NOT ' + long_now)
-        params.append(now_text)
+        where.add(long_now if filters.tier == 'long' else 'NOT ' + long_now, [now_text])
+
+
+def _numbers(where: _Where, filters: Filters) -> None:
     if filters.size is not None:
         # A size that cannot be read stays a candidate, so the reader that confirms the record reports it.
-        clause, clause_params = range_sql(memory_size_sql(), filters.size)
-        clauses.append(f'({memory_size_sql()} IS NULL OR {clause})')
-        params.extend(clause_params)
+        clause, params = range_sql(memory_size_sql(), filters.size)
+        where.add(f'({memory_size_sql()} IS NULL OR {clause})', params)
     if filters.citations is not None:
         from daecore.memory.citation_lookup import assertion_count_sql
 
-        clause, clause_params = range_sql(
-            assertion_count_sql('rec.payload'), filters.citations)
-        clauses.append(clause)
-        params.extend(clause_params)
+        where.add(*range_sql(assertion_count_sql('rec.payload'), filters.citations))
+
+
+def _authors(where: _Where, filters: Filters, database: str) -> None:
     if filters.created_by is not None:
-        inner, inner_params = _attribution_sql(_EVENT_FIELD, filters.created_by)
-        clauses.append(
+        inner, params = _attribution_sql(_EVENT_FIELD, filters.created_by)
+        where.add(
             f"EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id AND e.event_type = 'created'"
-            + ''.join(' AND ' + clause for clause in inner) + ')'
+            + ''.join(' AND ' + clause for clause in inner) + ')',
+            params,
         )
-        params.extend(inner_params)
     if filters.contributed_by is not None:
-        clause, clause_params = _contribution_sql(filters, database=database)
-        clauses.append(clause)
-        params.extend(clause_params)
-    return ' AND '.join(clauses), params
+        where.add(*_contribution_sql(filters, database=database))
 
 
 def contribution_sql(filters: Filters, source: str) -> tuple[str, list[Any]] | None:
