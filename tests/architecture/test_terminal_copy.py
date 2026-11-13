@@ -25,12 +25,12 @@ _COPY_KEYWORDS = {'detail', 'title', 'settled', 'fix'}
 # Standard-stream writers outside the facade, each a data or protocol channel.
 _RAW_OUTPUT_OWNERS = {
     '_handover.py': 'runs on the launcher\'s Python, which cannot import the package terminal renderer',
+    'entry.py': 'the answers of the stable entries, read by the runtime that asked',
     'release_install.py': 'runs before this release has a runtime that holds the terminal renderer',
     'runtime_use.py': 'runtime admission can fail before importing the package terminal renderer',
     'cli/data.py': 'the plain data channel for records and search results',
     'cli/machine.py': 'the versioned JSON channel and its error envelope',
     'daemon/spawn_guard.py': 'the spawn handshake read by the parent process',
-    'daemon/update_transaction.py': 'the worker result line read by the update command',
     'inference/probe.py': 'the probe result protocol read by its parent',
     'relay.py': 'the MCP relay stdio protocol',
     'relay_support/diagnostics.py': 'the relay diagnostics protocol',

@@ -279,7 +279,6 @@
   "setup/_uninstall_runtime.py",
   "setup/bootstrap/__init__.py",
   "setup/bootstrap/_acceleration.py",
-  "setup/bootstrap/doctor.py",
   "setup/bootstrap/planning.py",
   "setup/bootstrap/readiness.py",
   "setup/cli.py",

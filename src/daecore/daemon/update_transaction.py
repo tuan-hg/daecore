@@ -29,7 +29,7 @@ from daecore.daemon import (
 from daecore.daemon.maintenance.events import measure_update_phases, measure_update_step
 from daecore.daemon.update_protocol import PROTOCOL_VERSION as PROTOCOL_VERSION
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
-from daecore.relay_support.environment import capture_handoffs, child_environment
+from daecore.relay_support.environment import child_environment
 from daecore.tree_copy import remove_control_tree
 
 OPERATION = "daecore.internal.runtime.update"
@@ -71,7 +71,7 @@ def verify_protocol(candidate: Path) -> None:
     from daecore.subprocesses import no_window_kwargs
 
     probe = runtime_use.runtime_run(
-        [candidate_exe(candidate, "python"), "-I", "-X", "utf8", "-m", __name__, "--protocol"],
+        [candidate_exe(candidate, "python"), "-I", "-X", "utf8", "-m", "daecore.entry", "update-protocol"],
         env=child_environment(),
         capture_output=True,
         text=True,
@@ -144,7 +144,8 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
                 *(['-X', 'utf8'] if (getattr(sys.stdout, 'encoding', '') or '').lower().replace('-', '') == 'utf8' else []),
                 "-u",
                 "-m",
-                __name__,
+                "daecore.entry",
+                "update",
                 request["id"],
                 str(os.getpid()),
                 str(process_start_identity(os.getpid())),
@@ -904,19 +905,17 @@ def _execute(request, directory, *, restart_service: bool = True):
     _finish_execution(config, journal, timings, restart_service=restart_service)
 
 
-def main(argv=None) -> int:
-    capture_handoffs()
-    from daecore.daemon import admission_barriers
+def run_candidate(arguments: list[str]) -> int:
+    """Carry out the update a predecessor dispatched to this candidate (the ``update`` entry of daecore.entry).
 
-    admission_barriers.install()
+    ``arguments`` are the journal id, the predecessor's process id and start identity, and
+    ``--defer-service-start`` when the predecessor restarts the daemon itself.
+    """
     from daecore import term
     from daecore.daemon.update_ownership import update_owner_is_live
     from daecore.held_lock import acquire_held_lock
 
-    args = list(sys.argv[1:] if argv is None else argv)
-    if args == ["--protocol"]:
-        print(json.dumps({"runtime_update_protocol": PROTOCOL_VERSION}))
-        return 0
+    args = list(arguments)
     restart_service = not (len(args) == 4 and args[-1] == "--defer-service-start")
     if not restart_service:
         args.pop()
@@ -944,7 +943,3 @@ def main(argv=None) -> int:
                 update_progress.show_failure(exc)
                 return 1
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -96,15 +96,15 @@ def validate_runtime_state_compatibility(config) -> None:
         check(label, path, readers[label])
 
 
-# The answer schema of :mod:`daecore.server.candidate_check` this updater reads.
+# The answer schema of the candidate's ``candidate-check`` entry this updater reads.
 _CANDIDATE_CHECK_SCHEMA = 1
 
 
 def validate_runtime_candidate(venv_dir: Path) -> None:
     """Fail unless a candidate serves this installation and has clean deps.
 
-    The check runs in the candidate interpreter as
-    :mod:`daecore.server.candidate_check`. The updater itself is still
+    The check runs in the candidate interpreter, as the ``candidate-check``
+    entry of :mod:`daecore.entry`. The updater itself is still
     executing old in-memory code, so importing in-process would validate the
     wrong runtime. The candidate receives the exact live home and must read
     every saved file the installation keeps at one exact version, then build
@@ -147,7 +147,7 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
     # One process runs the state and server checks, within the time the two
     # separate probes it replaces had together.
     proc = run('candidate check', lambda: [
-        str(python), '-I', '-B', '-X', 'utf8', '-m', 'daecore.server.candidate_check',
+        str(python), '-I', '-B', '-X', 'utf8', '-m', 'daecore.entry', 'candidate-check',
     ], 240)
     answer = _candidate_answer(proc)
     if answer is None:

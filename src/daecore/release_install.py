@@ -91,7 +91,7 @@ def enter_runtime(target: Path, argv: list[str]) -> int:
 
 
 def first_activation(target: Path, *source: str) -> None:
-    if _in_runtime(target, '-m', 'daecore.daemon.handover_steps', 'activate', *source):
+    if _in_runtime(target, '-m', 'daecore.entry', 'activate', *source):
         raise InstallFailed('the new runtime could not be selected; nothing was changed')
 
 
@@ -199,7 +199,7 @@ def recover(request: dict) -> int:
             python, wheels=wheels, requirement=f'daecore=={pending["version"]}', uv=request['uv'],
         )
         restore_install_record(target, pending['folder'] / 'kit')
-    return _in_runtime(target, '-m', 'daecore.daemon.handover_steps', 'finish-update')
+    return _in_runtime(target, '-m', 'daecore.entry', 'finish-update')
 
 
 def restore_install_record(target: Path, kit: Path) -> None:

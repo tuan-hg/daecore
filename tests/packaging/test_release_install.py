@@ -422,7 +422,7 @@ def test_recovery_rebuilds_the_candidate_where_its_journal_names_it(handed, rebu
     assert rebuilt.created == [rebuilt.target]
     assert rebuilt.installed == [{'wheels': (), 'requirement': 'daecore==1.0.0', 'uv': 'locked-uv'}]
     assert rebuilt.restored == [(rebuilt.target, rebuilt.folder / 'kit')]
-    assert rebuilt.ran == [['-m', 'daecore.daemon.handover_steps', 'finish-update']]
+    assert rebuilt.ran == [['-m', 'daecore.entry', 'finish-update']]
 
 
 @pytest.mark.parametrize(('wheels', 'takes_the_lock'), [
@@ -463,7 +463,7 @@ def test_a_recovery_without_uv_finishes_on_the_surviving_candidate(handed, rebui
     monkeypatch.setattr(release_install, 'acquire_held_lock', lambda _path: SimpleNamespace(release=lambda: None))
     assert release_install.run({**handed.request, 'mode': 'recover', 'uv': None}) == 0
     assert rebuilt.created == [] and rebuilt.installed == []
-    assert rebuilt.ran == [['-m', 'daecore.daemon.handover_steps', 'finish-update']]
+    assert rebuilt.ran == [['-m', 'daecore.entry', 'finish-update']]
 
 
 def test_a_partial_candidate_is_left_for_a_person_to_look_at(handed, rebuilt):

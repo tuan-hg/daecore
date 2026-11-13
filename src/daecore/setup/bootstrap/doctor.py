@@ -1,4 +1,8 @@
-"""Full installation verification in the interpreter that will serve agents."""
+"""Full installation verification in the interpreter that will serve agents.
+
+When setup runs in another runtime, it asks the selected one through the ``doctor`` entry of
+:mod:`daecore.entry`.
+"""
 from __future__ import annotations
 
 import argparse
@@ -90,8 +94,8 @@ def verify(runtime_config):
             result = _inspect(runtime_config.config)
         else:
             executable = target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-            completed = run_captured([str(executable), '-I', '-X', 'utf8', '-m', __name__, '--authority', digest,
-                                      '--runtime', str(target)], cwd=home())
+            completed = run_captured([str(executable), '-I', '-X', 'utf8', '-m', 'daecore.entry', 'doctor',
+                                      '--authority', digest, '--runtime', str(target)], cwd=home())
             if completed.returncode == 130:
                 raise KeyboardInterrupt
             try:
@@ -116,17 +120,15 @@ def verify(runtime_config):
     return result
 
 
-def main(argv=None):
-    from daecore.relay_support.environment import capture_handoffs
+def report(arguments: list[str]) -> int:
+    """Verify this runtime for the setup that asked, and print the step and its text as one JSON line.
 
-    capture_handoffs()
-    from daecore.daemon import admission_barriers
-
-    admission_barriers.install()
+    Its entry ends an interruption with status 130, which the asking setup turns back into one.
+    """
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--authority', required=True)
     parser.add_argument('--runtime', required=True, type=Path)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
     from daecore.config import load_daemon_config
     from daecore.paths import home
     from daecore.relay_support.runtime_selection import select_runtime
@@ -143,10 +145,3 @@ def main(argv=None):
     validate()
     term.emit_line(json.dumps({'step': asdict(result), 'text': output.getvalue()}))
     return result.rc
-
-
-if __name__ == '__main__':
-    try:
-        raise SystemExit(main())
-    except KeyboardInterrupt:
-        raise SystemExit(130) from None

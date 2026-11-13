@@ -67,16 +67,20 @@ def test_mcp_captures_before_routing(monkeypatch, entry_probe, source_entry, tmp
             mcp_launcher.main()
 
 
-@pytest.mark.parametrize('protocol', [False, True])
-def test_update_continuation_captures_before_custody(monkeypatch, entry_probe, protocol):
-    from daecore.daemon import update_ownership, update_transaction
+@pytest.mark.parametrize('name', ['update-protocol', 'update', 'doctor'])
+def test_runtime_entries_that_take_handoffs_capture_before_work(monkeypatch, entry_probe, name):
+    from daecore import entry
+    from daecore.daemon import update_ownership
+    from daecore.setup.bootstrap import doctor
 
-    if protocol:
-        monkeypatch.setattr(update_transaction.json, 'dumps', entry_probe())
-    else:
+    if name == 'update-protocol':
+        monkeypatch.setattr(entry.json, 'dumps', entry_probe())
+    elif name == 'update':
         monkeypatch.setattr(update_ownership, 'update_owner_is_live', entry_probe())
+    else:
+        monkeypatch.setattr(doctor.argparse, 'ArgumentParser', entry_probe())
     with pytest.raises(ReachedBoundary):
-        update_transaction.main(['--protocol'] if protocol else ['request', '42', 'birth'])
+        entry.main([name, *(['request', '42', 'birth'] if name == 'update' else [])])
 
 
 @pytest.mark.parametrize('bundled', [False, True])
@@ -96,8 +100,7 @@ def test_relay_entries_capture_before_threads_or_request_reads(monkeypatch, entr
 
 
 @pytest.mark.parametrize('module_name', [
-    'daecore.setup.bootstrap.doctor', 'daecore.setup.refresh_snapshot',
-    'daecore.transfer._verify', 'daecore.testing.launch',
+    'daecore.setup.refresh_snapshot', 'daecore.transfer._verify', 'daecore.testing.launch',
 ])
 def test_helper_entries_capture_before_work(monkeypatch, entry_probe, module_name):
     module = importlib.import_module(module_name)

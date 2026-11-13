@@ -11,7 +11,7 @@ import pytest
 from daecore.daemon import candidate_checks
 
 ROOT = Path(__file__).resolve().parents[2]
-CHECK = ['-I', '-B', '-X', 'utf8', '-m', 'daecore.server.candidate_check']
+CHECK = ['-I', '-B', '-X', 'utf8', '-m', 'daecore.entry', 'candidate-check']
 ANSWER_OK = json.dumps({'schema_version': 1, 'ok': True})
 
 
@@ -172,7 +172,7 @@ def test_probe_reports_live_state_incompatibility_before_dependency_check(
 
 
 @pytest.mark.parametrize(('stdout', 'returncode'), [
-    ("ModuleNotFoundError: No module named 'daecore.server.candidate_check'", 1),
+    ("ModuleNotFoundError: No module named 'daecore.entry'", 1),
     (json.dumps({'schema_version': 2, 'ok': True}), 0),
     (ANSWER_OK, 1),
     (json.dumps({'schema_version': 1, 'ok': False}), 1),
@@ -193,18 +193,19 @@ def test_a_candidate_answer_outside_the_protocol_fails_closed(stdout, returncode
 
 
 def test_the_candidate_check_answers_with_one_json_object(capsys, monkeypatch) -> None:
+    from daecore import entry
     from daecore.server import candidate_check
 
     def noisy():
         print('a library writes to stdout')
 
     monkeypatch.setattr(candidate_check, '_CHECKS', (('noisy check', noisy),))
-    assert candidate_check.main([]) == 0
+    assert entry.main(['candidate-check']) == 0
     output = capsys.readouterr()
     assert json.loads(output.out) == {'schema_version': 1, 'ok': True}
     assert 'a library writes to stdout' in output.err
 
-    assert candidate_check.main(['--extra']) == 1
+    assert entry.main(['candidate-check', '--extra']) == 1
     assert json.loads(capsys.readouterr().out) == {
         'schema_version': 1, 'ok': False, 'check': 'arguments',
         'error': 'the candidate check takes no arguments',
@@ -405,8 +406,8 @@ def test_candidate_interpreter_executes_the_state_compatibility_probe(
         # -I and the real probe's environment and compatibility checks.
         assert command[1:] == CHECK
         bootstrap = (f'import runpy, sys\nsys.path.insert(0, {str(ROOT / "src")!r})\n'
-                     "runpy.run_module('daecore.server.candidate_check', run_name='__main__')\n")
-        return real_run([*command[:5], '-c', bootstrap], **kwargs)
+                     "runpy.run_module('daecore.entry', run_name='__main__')\n")
+        return real_run([*command[:5], '-c', bootstrap, 'candidate-check'], **kwargs)
 
     monkeypatch.setattr(subprocess, 'run', execute_candidate)
     candidate_root = Path(sys.executable).resolve().parents[1]

@@ -1260,7 +1260,7 @@ def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp
     )
     monkeypatch.chdir(shadow)
     exposed = subprocess.run(
-        [candidate_exe(candidate, "python"), "-m", transaction.__name__, "--protocol"],
+        [candidate_exe(candidate, "python"), "-m", "daecore.entry", "update-protocol"],
         capture_output=True,
         text=True,
         timeout=30,

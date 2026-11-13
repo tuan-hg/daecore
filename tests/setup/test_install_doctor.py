@@ -63,8 +63,21 @@ def test_active_interpreter_receipt_and_staleness_are_enforced(switched, monkeyp
         assert result.status == ('ok' if fault == 'none' else 'failed')
     assert len(calls) == 1
     assert str(target) in calls[0][0]
-    assert calls[0][1:6] == ['-I', '-X', 'utf8', '-m', 'daecore.setup.bootstrap.doctor']
+    assert calls[0][1:7] == ['-I', '-X', 'utf8', '-m', 'daecore.entry', 'doctor']
 
+
+
+def test_an_interrupted_verification_exits_with_the_status_setup_reads_as_an_interrupt(monkeypatch):
+    from daecore import entry
+    from daecore.relay_support import environment
+
+    def interrupted(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(doctor.argparse, 'ArgumentParser', interrupted)
+    assert entry.main(['doctor', '--authority', '0' * 64, '--runtime', 'runtime']) == 130
+    monkeypatch.setattr(environment, 'capture_handoffs', interrupted)
+    assert entry.main(['doctor']) == 130, 'an interruption while the entry starts counts too'
 
 @pytest.mark.parametrize('persisted', [False, True])
 def test_in_process_diagnostics_record_the_actual_exit_status(switched, monkeypatch, persisted):

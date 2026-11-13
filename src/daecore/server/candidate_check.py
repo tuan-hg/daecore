@@ -1,14 +1,14 @@
 """Prove, inside a staged runtime, that it can serve the live installation.
 
 The process staging a runtime still has its own release imported, so it runs
-this module in the candidate's interpreter (``python -I -m
-daecore.server.candidate_check``) with the live home in ``DAECORE_HOME``. The
+these checks in the candidate's interpreter, through the ``candidate-check``
+entry of :mod:`daecore.entry`, with the live home in ``DAECORE_HOME``. The
 checks read saved state and change nothing. The answer is exactly one JSON
 object on stdout: ``{"schema_version": 1, "ok": true}``, or ``"ok": false``
 with the failed ``check`` and its ``error``, and a nonzero exit.
 
-An updater from one release runs this module in the next, so the module name,
-its empty argument list and that answer stay stable; fields are only added.
+An updater from one release asks the next, so the empty argument list and that
+answer stay stable; fields are only added.
 """
 from __future__ import annotations
 
@@ -55,12 +55,9 @@ def run_checks() -> dict[str, object]:
     return {'schema_version': CANDIDATE_CHECK_SCHEMA, 'ok': True}
 
 
-def main(argv: list[str] | None = None) -> int:
-    from daecore.daemon import admission_barriers
-
-    admission_barriers.install()
-    args = sys.argv[1:] if argv is None else argv
-    if args:
+def report(arguments: list[str]) -> int:
+    """Print the one JSON answer of the ``candidate-check`` entry; the exit status says whether it passed."""
+    if arguments:
         answer = {'schema_version': CANDIDATE_CHECK_SCHEMA, 'ok': False,
                   'check': 'arguments', 'error': 'the candidate check takes no arguments'}
     else:
@@ -69,7 +66,3 @@ def main(argv: list[str] | None = None) -> int:
             answer = run_checks()
     print(json.dumps(answer))
     return 0 if answer['ok'] else 1
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())

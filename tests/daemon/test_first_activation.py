@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import __version__
+from daecore import __version__, entry
 from daecore.daemon import (
     candidate_checks,
     handover_steps,
@@ -50,7 +50,7 @@ def test_a_runtime_that_cannot_serve_changes_nothing(built, monkeypatch, capsys)
         raise RuntimeError('the candidate cannot open this home')
 
     monkeypatch.setattr(candidate_checks, 'validate_runtime_candidate', refuse)
-    assert handover_steps.main(['activate']) == 1
+    assert entry.main(['activate']) == 1
     assert 'cannot open this home' in capsys.readouterr().err
     assert runtime.current_target() is None and update_state.read_update_state() is None
 
@@ -79,7 +79,7 @@ def test_a_purge_warns_about_a_private_python_it_could_not_finish_removing(monke
 
 def test_finishing_an_update_with_nothing_interrupted_is_quiet(monkeypatch, capsys):
     monkeypatch.setattr(update_transaction, 'recover_pending', lambda: None)
-    assert handover_steps.main(['finish-update']) == 0
+    assert entry.main(['finish-update']) == 0
     assert capsys.readouterr().out == ''
 
 
@@ -87,6 +87,6 @@ def test_finishing_an_update_with_nothing_interrupted_is_quiet(monkeypatch, caps
 def test_finishing_an_update_reports_how_it_ended(monkeypatch, capsys, status, code):
     outcome = SimpleNamespace(status=status, detail='the recorded outcome')
     monkeypatch.setattr(update_transaction, 'recover_pending', lambda: outcome)
-    assert handover_steps.main(['finish-update']) == code
+    assert entry.main(['finish-update']) == code
     captured = capsys.readouterr()
     assert 'the recorded outcome' in (captured.err if code else captured.out)

@@ -1,5 +1,8 @@
 """What a handover asks a runtime it built to do, before that runtime's commands take over.
 
+The handover runs these steps through the ``activate`` and ``finish-update`` entries of
+:mod:`daecore.entry`, in the runtime's own Python.
+
 ``activate [<tree> <hash>]`` selects this runtime on an install that has none selected. No
 daemon of this install is running and there is no predecessor to fall back to, so this needs
 no fence: it checks the runtime can serve the home, then points at it.
@@ -11,6 +14,7 @@ from __future__ import annotations
 
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -47,20 +51,13 @@ def finish_update() -> None:
     term.step('ok', 'Finished the interrupted update', detail=outcome.detail, stream=sys.stdout)
 
 
-def main(argv: list[str] | None = None) -> int:
-    from daecore.daemon import admission_barriers
-
-    admission_barriers.install()
+def run_step(step: Callable[[], None]) -> int:
+    """Run one step for its entry; a refusal is shown as one failed step and exits with status 1."""
     from daecore import term
 
-    step, *arguments = sys.argv[1:] if argv is None else argv
     try:
-        activate(*arguments) if step == 'activate' else finish_update()
+        step()
     except (OSError, RuntimeError, ValueError) as exc:
         term.step('fail', 'Could not finish the install', detail=str(exc), stream=sys.stderr)
         return 1
     return 0
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())

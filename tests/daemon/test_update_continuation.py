@@ -25,7 +25,7 @@ REQUEST_ID = '0123456789abcdef' * 2
 ])
 def test_update_child_refuses_missing_or_dead_parent(arguments, refusal):
     with pytest.raises(RuntimeError, match=refusal):
-        update_transaction.main(arguments)
+        update_transaction.run_candidate(arguments)
 
 
 @pytest.mark.parametrize('defer', [False, True], ids=['restart-service', 'defer-service'])
@@ -38,7 +38,7 @@ def test_update_child_accepts_live_parent_before_checking_request(tmp_path, defe
         'id': 'f' * 32, 'request_sha256': '0' * 64,
     }), encoding='utf-8')
     arguments = [
-        '-u', '-m', 'daecore.daemon.update_transaction',
+        '-u', '-m', 'daecore.entry', 'update',
         REQUEST_ID, str(os.getpid()), str(process_start_identity(os.getpid())),
         *(['--defer-service-start'] if defer else []),
     ]
