@@ -670,13 +670,13 @@ def test_relocate_restart_refuses_before_process_spawn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
 
     monkeypatch.setattr(subprocess, 'Popen', _popen_must_not_run)
 
     # A restart after a completed move targets the home the daemon now serves;
     # the relocation result reports the refused restart.
-    assert relocation.restart_daemon(tmp_path / 'system-home') is False
+    assert coordinator.restart_daemon(tmp_path / 'system-home') is False
 
 
 @pytest.mark.parametrize('operation', ['uninstall', 'purge'])

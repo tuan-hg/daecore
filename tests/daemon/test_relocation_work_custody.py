@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 import daecore.storage.database as database
-from daecore.daemon import relocation
+from daecore.daemon.relocation import coordinator
 from daecore.operation_files import WorkArea
 from daecore.storage.database import FsSafetyVerdict
 
@@ -36,12 +36,12 @@ def test_relocation_refuses_unfinished_or_unknown_work_without_changing_it(
             payload = group.payload
             payload.write_bytes(b'preserve')
     before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
-    plan = relocation.plan_relocate_home(source, target)
+    plan = coordinator.plan_relocate_home(source, target)
     assert not plan.allowed
     assert 'work' in plan.reason
     assert 'automatic cleanup' in plan.action_hint
-    result = relocation.move_home_payload(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.move_home_payload(
+        coordinator.plan_relocate_home(source, target),
     )
     assert not result.moved
     assert {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()} == before
@@ -54,10 +54,10 @@ def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
 ):
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
-    approved = relocation.plan_relocate_home(source, target)
+    approved = coordinator.plan_relocate_home(source, target)
     assert approved.allowed
 
-    real_plan = relocation.plan_relocate_home
+    real_plan = coordinator.plan_relocate_home
 
     def new_dependency(source, target):
         plan = real_plan(source, target)
@@ -65,8 +65,8 @@ def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
             group.payload.write_bytes(b'keep')
         return plan
 
-    monkeypatch.setattr(relocation, 'plan_relocate_home', new_dependency)
-    result = relocation.move_home_payload(approved)
+    monkeypatch.setattr(coordinator, 'plan_relocate_home', new_dependency)
+    result = coordinator.move_home_payload(approved)
     assert not result.moved
     assert 'work' in result.detail
     assert source.exists() and not target.exists()
@@ -80,8 +80,8 @@ def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe
     with area.allocate('snapshot', reason='completed export') as group:
         group.payload.write_bytes(b'disposable')
     assert WorkArea(source).publication_areas() == ()
-    result = relocation.move_home_payload(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.move_home_payload(
+        coordinator.plan_relocate_home(source, target),
     )
     assert result.moved, result.detail
     moved = WorkArea(target)

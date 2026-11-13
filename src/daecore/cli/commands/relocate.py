@@ -7,9 +7,9 @@ from pathlib import Path
 from daecore import exit_codes, term
 from daecore._exclusive_lock import lock_fault
 from daecore.cli import data
-from daecore.daemon import relocation
-from daecore.daemon.relocation import RelocatePlan, RelocateResult
-from daecore.daemon.relocation_state import normalize_relocation_path
+from daecore.daemon.relocation import coordinator
+from daecore.daemon.relocation.coordinator import RelocatePlan, RelocateResult
+from daecore.daemon.relocation.state import normalize_relocation_path
 from daecore.home_activation import ENV_VAR
 from daecore.paths import home as daecore_home
 
@@ -79,8 +79,8 @@ def cmd_relocate_home(args) -> int:
 
     def apply(plan: RelocatePlan) -> RelocateResult:
         if dry_run:
-            return relocation.move_home_payload(plan, dry_run=True)
-        return relocation.relocate_home(plan)
+            return coordinator.move_home_payload(plan, dry_run=True)
+        return coordinator.relocate_home(plan)
 
     def failure_result(exc: BaseException) -> RelocateResult:
         # A failure after cutover leaves the installation fenced; the result
@@ -92,11 +92,11 @@ def cmd_relocate_home(args) -> int:
             moved=False,
             dry_run=False,
             detail=str(exc),
-            recovery_required=relocation.maintenance_recovery_pending(),
+            recovery_required=coordinator.maintenance_recovery_pending(),
         )
 
     if as_json:
-        plan = relocation.plan_relocate_home(source, target)
+        plan = coordinator.plan_relocate_home(source, target)
         if not plan.can_attempt(dry_run=dry_run):
             data.emit_json(
                 RelocateResult(
@@ -127,7 +127,7 @@ def cmd_relocate_home(args) -> int:
         return exit_codes.OK if result.successful else exit_codes.FAILED
 
     with term.lifecycle(f"Moving storage to {target}", stream=sys.stdout) as flow:
-        plan = relocation.plan_relocate_home(source, target)
+        plan = coordinator.plan_relocate_home(source, target)
         _render_plan(plan, flow)
         if not plan.can_attempt(dry_run=dry_run):
             term.step(
@@ -185,7 +185,7 @@ def cmd_relocate_home(args) -> int:
             term.step(
                 "fail", "Relocation failed", detail=str(exc), stream=sys.stderr,
             )
-            pending = relocation.maintenance_recovery_pending()
+            pending = coordinator.maintenance_recovery_pending()
             term.fix_hint("daecore status", stream=sys.stderr)
             if pending:
                 # The next admitted operation first tries the journal-bound

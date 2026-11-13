@@ -7,17 +7,17 @@ from types import SimpleNamespace
 
 import pytest
 
-import daecore.daemon.relocation_state as relocation_state
+import daecore.daemon.relocation.state as relocation_state
 import daecore.home_activation as home_activation
 import daecore.storage.database as database
-from daecore.daemon.relocation import plan_relocate_home
+from daecore.daemon.relocation.coordinator import plan_relocate_home
 from daecore.home_activation import apply_activation, restore_activation
 
 pytestmark = pytest.mark.usefixtures("isolated_home_profiles")
 
 
 def test_relocate_home_refuses_virtualized_target(tmp_path):
-    from daecore.daemon.relocation import plan_relocate_home
+    from daecore.daemon.relocation.coordinator import plan_relocate_home
 
     current = tmp_path / "current"
     current.mkdir()
@@ -30,7 +30,7 @@ def test_relocate_home_refuses_virtualized_target(tmp_path):
 
 
 def test_relocate_plan_refuses_property_unsafe_target_with_rule(monkeypatch, tmp_path):
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
     from daecore.storage.database import FsSafetyVerdict
 
     current = tmp_path / "current"
@@ -48,7 +48,7 @@ def test_relocate_plan_refuses_property_unsafe_target_with_rule(monkeypatch, tmp
         ),
     )
 
-    plan = relocation.plan_relocate_home(current, target)
+    plan = coordinator.plan_relocate_home(current, target)
 
     assert plan.allowed is False
     assert "drive-remote" in plan.reason
@@ -56,7 +56,7 @@ def test_relocate_plan_refuses_property_unsafe_target_with_rule(monkeypatch, tmp
 
 
 def test_relocate_plan_refuses_indeterminate_target(monkeypatch, tmp_path):
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
     from daecore.storage.database import FsSafetyVerdict
 
     current = tmp_path / "current"
@@ -74,7 +74,7 @@ def test_relocate_plan_refuses_indeterminate_target(monkeypatch, tmp_path):
         ),
     )
 
-    plan = relocation.plan_relocate_home(current, target)
+    plan = coordinator.plan_relocate_home(current, target)
 
     assert plan.allowed is False
     assert "resolve-failed" in plan.reason
@@ -84,8 +84,8 @@ def test_relocate_plan_requires_original_recovery_for_a_sealed_residual(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
-    from daecore.daemon.relocation_state import (
+    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation.state import (
         publish_relocation_marker,
         relocation_staging_path,
     )
@@ -111,7 +111,7 @@ def test_relocate_plan_requires_original_recovery_for_a_sealed_residual(
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
     )
 
-    plan = relocation.plan_relocate_home(source, target)
+    plan = coordinator.plan_relocate_home(source, target)
 
     assert plan.allowed is False
     assert 'original maintenance recovery journal' in plan.reason
@@ -122,8 +122,8 @@ def test_relocate_rerun_refuses_when_promoted_target_is_the_only_live_copy(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
-    from daecore.daemon.relocation_state import (
+    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation.state import (
         payload_tree_sha256,
         publish_relocation_marker,
     )
@@ -149,9 +149,9 @@ def test_relocate_rerun_refuses_when_promoted_target_is_the_only_live_copy(
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
     )
 
-    plan = relocation.plan_relocate_home(source, target)
-    result = relocation.move_home_payload(
-        relocation.plan_relocate_home(source, target),
+    plan = coordinator.plan_relocate_home(source, target)
+    result = coordinator.move_home_payload(
+        coordinator.plan_relocate_home(source, target),
         before_move=lambda: None,
     )
 
@@ -162,7 +162,7 @@ def test_relocate_rerun_refuses_when_promoted_target_is_the_only_live_copy(
 
 
 def test_relocate_plan_refuses_overlapping_source_and_target(monkeypatch, tmp_path):
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
@@ -174,15 +174,15 @@ def test_relocate_plan_refuses_overlapping_source_and_target(monkeypatch, tmp_pa
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
     )
 
-    plan = relocation.plan_relocate_home(source, target)
+    plan = coordinator.plan_relocate_home(source, target)
 
     assert plan.allowed is False
     assert "overlap" in plan.reason
 
 
 def test_relocate_plan_refuses_an_inert_source_home(monkeypatch, tmp_path):
-    from daecore.daemon import relocation
-    from daecore.daemon.relocation_state import publish_relocation_marker
+    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation.state import publish_relocation_marker
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
@@ -204,7 +204,7 @@ def test_relocate_plan_refuses_an_inert_source_home(monkeypatch, tmp_path):
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
     )
 
-    plan = relocation.plan_relocate_home(source, target)
+    plan = coordinator.plan_relocate_home(source, target)
 
     assert plan.allowed is False
     assert "inert" in plan.reason
@@ -214,7 +214,7 @@ def test_relocate_plan_normalizes_relative_paths_before_sealing(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
     from daecore.storage.database import FsSafetyVerdict
 
     monkeypatch.chdir(tmp_path)
@@ -225,7 +225,7 @@ def test_relocate_plan_normalizes_relative_paths_before_sealing(
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
     )
 
-    plan = relocation.plan_relocate_home(Path("source"), Path("target"))
+    plan = coordinator.plan_relocate_home(Path("source"), Path("target"))
 
     assert plan.allowed is True
     assert plan.source == tmp_path / "source"
@@ -233,7 +233,7 @@ def test_relocate_plan_normalizes_relative_paths_before_sealing(
 
 
 def test_relocate_home_dry_run_still_plans(tmp_path):
-    from daecore.daemon.relocation import move_home_payload
+    from daecore.daemon.relocation.coordinator import move_home_payload
 
     current = tmp_path / "current"
     current.mkdir()
@@ -248,7 +248,7 @@ def test_relocate_home_dry_run_still_plans(tmp_path):
 
 def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
     """Payload movement retains bytes, inert backup, and exact receipt identity."""
-    from daecore.daemon.relocation import move_home_payload
+    from daecore.daemon.relocation.coordinator import move_home_payload
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -286,7 +286,7 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
     assert "DAECORE_HOME" in marker_data["instruction"]
     assert len(marker_data["receipt_hash"]) == 64
     assert not (target / "daecore.retired.json").exists()
-    from daecore.daemon.relocation_state import relocation_staging_path
+    from daecore.daemon.relocation.state import relocation_staging_path
 
     assert not relocation_staging_path(target).exists()
 
@@ -306,7 +306,7 @@ def test_relocation_keeps_both_physical_copies_independent(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -315,8 +315,8 @@ def test_relocation_keeps_both_physical_copies_independent(
     original_identity = (source / 'records.jsonl').stat().st_ino
     original_body = (source / 'records.jsonl').read_bytes()
 
-    result = relocation.move_home_payload(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.move_home_payload(
+        coordinator.plan_relocate_home(source, target),
     )
 
     assert result.moved is True
@@ -334,7 +334,7 @@ def test_relocation_uses_one_verified_staging_copy(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
 
     source = tmp_path / "source-home"
     source.mkdir()
@@ -348,12 +348,12 @@ def test_relocation_uses_one_verified_staging_copy(
 
     monkeypatch.setattr(relocation_state, "copy_relocation_payload", observe_copy)
 
-    result = relocation.move_home_payload(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.move_home_payload(
+        coordinator.plan_relocate_home(source, target),
     )
 
     assert result.moved is True
-    assert copied == [(source, relocation.relocation_staging_path(target))]
+    assert copied == [(source, coordinator.relocation_staging_path(target))]
     assert (target / "records.jsonl").is_file()
 
 
@@ -361,7 +361,7 @@ def test_relocation_uses_one_verified_staging_copy(
 def test_move_keeps_original_modes_and_creates_private_executable_copies(tmp_path, monkeypatch):
     import stat
 
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     runtime = source / 'runtime/bin'
@@ -369,7 +369,7 @@ def test_move_keeps_original_modes_and_creates_private_executable_copies(tmp_pat
     for name, mode in [('python', 0o755), ('settings', 0o644)]:
         (runtime / name).write_bytes(b'runtime payload')
         (runtime / name).chmod(mode)
-    result = relocation.move_home_payload(relocation.plan_relocate_home(source, target))
+    result = coordinator.move_home_payload(coordinator.plan_relocate_home(source, target))
     assert result.moved and result.backup is not None
     for root, modes in ((target, (0o700, 0o600)), (source, (0o755, 0o644))):
         for name, mode in zip(('python', 'settings'), modes, strict=True):
@@ -382,8 +382,8 @@ def test_new_maintenance_cannot_delete_a_forged_copying_marker(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
-    from daecore.daemon.relocation_state import publish_relocation_marker
+    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation.state import publish_relocation_marker
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
@@ -419,8 +419,8 @@ def test_new_maintenance_cannot_delete_a_forged_copying_marker(
         remove_after_cutover,
     )
 
-    result = relocation.move_home_payload(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.move_home_payload(
+        coordinator.plan_relocate_home(source, target),
         before_move=lambda: events.append("cutover"),
         journal_id="b" * 32,
     )
@@ -437,8 +437,8 @@ def test_relative_target_rerun_uses_the_normalized_plan_path(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
-    from daecore.daemon.relocation_state import (
+    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation.state import (
         relocation_staging_path,
     )
     from daecore.storage.database import FsSafetyVerdict
@@ -456,8 +456,8 @@ def test_relative_target_rerun_uses_the_normalized_plan_path(
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
     )
 
-    result = relocation.move_home_payload(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.move_home_payload(
+        coordinator.plan_relocate_home(source, target),
         before_move=lambda: None,
         journal_id="b" * 32,
     )
@@ -472,8 +472,8 @@ def test_staging_residual_rerun_removes_an_allowed_empty_target_shell(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
-    from daecore.daemon.relocation_state import (
+    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation.state import (
         relocation_staging_path,
     )
     from daecore.storage.database import FsSafetyVerdict
@@ -491,8 +491,8 @@ def test_staging_residual_rerun_removes_an_allowed_empty_target_shell(
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
     )
 
-    result = relocation.move_home_payload(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.move_home_payload(
+        coordinator.plan_relocate_home(source, target),
         before_move=lambda: None,
         journal_id="b" * 32,
     )
@@ -505,8 +505,8 @@ def test_empty_markerless_staging_rerun_completes_without_a_superseded_journal(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
-    from daecore.daemon.relocation_state import relocation_staging_path
+    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation.state import relocation_staging_path
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source"
@@ -520,8 +520,8 @@ def test_empty_markerless_staging_rerun_completes_without_a_superseded_journal(
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
     )
 
-    result = relocation.move_home_payload(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.move_home_payload(
+        coordinator.plan_relocate_home(source, target),
         before_move=lambda: None,
         journal_id="b" * 32,
     )
@@ -535,7 +535,7 @@ def test_recovery_residual_changed_after_classification_is_preserved(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon.relocation_state import (
+    from daecore.daemon.relocation.state import (
         RelocationStateError,
         publish_relocation_marker,
     )
@@ -585,9 +585,9 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
     from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+    from daecore.daemon.relocation import coordinator
     from daecore.relay_support import identity
     from daecore.storage.database import FsSafetyVerdict
 
@@ -603,7 +603,7 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
         lambda path: FsSafetyVerdict("safe", "ok", "local", path, False),
     )
     monkeypatch.setattr(
-        relocation,
+        coordinator,
         "restart_daemon",
         lambda _target: pytest.fail("an inactive daemon must not be started"),
     )
@@ -616,8 +616,8 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
         lambda plan: activated.append(plan.intended),
     )
 
-    result = relocation.relocate_home(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.relocate_home(
+        coordinator.plan_relocate_home(source, target),
     )
 
     assert result.moved is True
@@ -636,9 +636,9 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
     monkeypatch,
     tmp_path,
 ):
-    from daecore.daemon import relocation
     from daecore.daemon.maintenance.intent import read_maintenance_intent
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
+    from daecore.daemon.relocation import coordinator
     from daecore.home_activation import ActivationError
     from daecore.relay_support import identity
     from daecore.storage.database import FsSafetyVerdict
@@ -661,7 +661,7 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
     )
     original_body = (source / 'operator-note.txt').read_bytes()
 
-    result = relocation.relocate_home(relocation.plan_relocate_home(source, target))
+    result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
 
     assert result.moved is True
     assert result.activated is False
@@ -679,8 +679,8 @@ def test_fenced_relocation_does_not_activate_before_reopen_verifies(
     tmp_path,
 ):
     from daecore.daemon import fence as fence_module
-    from daecore.daemon import relocation
     from daecore.daemon.maintenance.records import MaintenancePhase
+    from daecore.daemon.relocation import coordinator
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "source-home"
@@ -739,7 +739,7 @@ def test_fenced_relocation_does_not_activate_before_reopen_verifies(
     )
 
     with pytest.raises(RuntimeError, match="verification failure"):
-        relocation.relocate_home(relocation.plan_relocate_home(source, target))
+        coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
 
     assert activations == []
 
@@ -747,10 +747,10 @@ def test_fenced_relocation_does_not_activate_before_reopen_verifies(
 def test_reopen_failure_restores_activation_and_keeps_recovery_closed(
     tmp_path, monkeypatch, isolated_home_profiles,
 ):
-    from daecore.daemon import relocation
     from daecore.daemon.fence import OfflineMaintenanceFence
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.daemon.maintenance.records import MaintenancePhase
+    from daecore.daemon.relocation import coordinator
     from daecore.relay_support import identity
 
     source = tmp_path / 'source-home'
@@ -774,7 +774,7 @@ def test_reopen_failure_restores_activation_and_keeps_recovery_closed(
 
     monkeypatch.setattr(OfflineMaintenanceFence, 'reopen', refuse_reopen)
     with pytest.raises(RuntimeError, match='reopen failed after activation'):
-        relocation.relocate_home(relocation.plan_relocate_home(source, target))
+        coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
 
     assert database.probe_path_safety(source).rule == 'retired-marker'
     assert (source / 'operator-note').read_bytes() == b'preserve'
@@ -801,8 +801,8 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
     tmp_path,
 ):
     from daecore.daemon import fence as fence_module
-    from daecore.daemon import relocation
     from daecore.daemon.maintenance.records import MaintenancePhase
+    from daecore.daemon.relocation import coordinator
     from daecore.operations.lease import acquire_operation_admission_lease
     from daecore.storage.database import FsSafetyVerdict
 
@@ -869,8 +869,8 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
         lambda plan: activated.append(plan.intended),
     )
 
-    result = relocation.relocate_home(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.relocate_home(
+        coordinator.plan_relocate_home(source, target),
     )
 
     assert result.target == normalized_target
@@ -882,7 +882,7 @@ def test_fenced_relocation_rebinds_runtime_to_the_normalized_target(
 
 
 def test_relocate_moves_source_from_unsafe_named_path(monkeypatch, tmp_path):
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
     from daecore.storage.database import FsSafetyVerdict
 
     source = tmp_path / "OneDrive" / "source-home"
@@ -897,8 +897,8 @@ def test_relocate_moves_source_from_unsafe_named_path(monkeypatch, tmp_path):
 
     monkeypatch.setattr(database, "probe_path_safety", safe_target)
 
-    result = relocation.move_home_payload(
-        relocation.plan_relocate_home(source, target),
+    result = coordinator.move_home_payload(
+        coordinator.plan_relocate_home(source, target),
     )
 
     assert result.moved is True
@@ -914,7 +914,7 @@ def test_relocate_home_moves_data_without_activating(tmp_path, monkeypatch):
     home reopens and verifies. A mover that also activated would repoint
     future processes at a home that had not yet proved itself readable.
     """
-    from daecore.daemon.relocation import move_home_payload
+    from daecore.daemon.relocation.coordinator import move_home_payload
 
     fake_home = tmp_path / "fake-user-home"
     fake_home.mkdir()
@@ -960,8 +960,8 @@ def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path)
     finished — proving the marker-before-copy ordering, not just the
     happy-path end state.
     """
-    from daecore.daemon import relocation
-    from daecore.daemon.relocation_state import normalize_relocation_path
+    from daecore.daemon.relocation import coordinator
+    from daecore.daemon.relocation.state import normalize_relocation_path
     from daecore.storage import database
 
     source = tmp_path / "source-home"
@@ -976,8 +976,8 @@ def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path)
     original_body = (source / 'records.jsonl').read_bytes()
 
     with pytest.raises(OSError, match="simulated crash"):
-        relocation.move_home_payload(
-            relocation.plan_relocate_home(source, target),
+        coordinator.move_home_payload(
+            coordinator.plan_relocate_home(source, target),
         )
 
     backup = source
@@ -1027,7 +1027,8 @@ def test_relocate_backup_with_corrupted_marker_refused_for_active_use(tmp_path):
 
 @pytest.mark.parametrize('ready', [False, True])
 def test_relocation_restart_uses_shared_spawn_and_readiness(monkeypatch, tmp_path, ready):
-    from daecore.daemon import relocation, spawning, trust
+    from daecore.daemon import spawning, trust
+    from daecore.daemon.relocation import coordinator
     from daecore.relay_support import identity
 
     target = tmp_path / 'home'
@@ -1037,7 +1038,7 @@ def test_relocation_restart_uses_shared_spawn_and_readiness(monkeypatch, tmp_pat
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a: False)
     launched = []
     monkeypatch.setattr(spawning, 'spawn_and_wait', lambda *args: launched.append(args) or ready)
-    assert relocation.restart_daemon(target) is ready
+    assert coordinator.restart_daemon(target) is ready
     assert len(launched) == 1
-    assert relocation.restart_daemon(tmp_path / 'another-home') is False
+    assert coordinator.restart_daemon(tmp_path / 'another-home') is False
     assert len(launched) == 1

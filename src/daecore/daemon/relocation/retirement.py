@@ -7,14 +7,14 @@ import os
 from pathlib import Path
 
 from daecore import file_probe, runtime_use
-from daecore.daemon.relocation_copy import (
+from daecore.daemon.relocation.copy import (
     protected_payload_sha256,
     read_relocation_record,
     record_relocation_retirement,
     relocation_record_path,
     relocation_work_home,
 )
-from daecore.daemon.relocation_state import RELOCATION_MARKER_NAME, relocation_paths_equal
+from daecore.daemon.relocation.state import RELOCATION_MARKER_NAME, relocation_paths_equal
 from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.private_files import create_private_directory
 
@@ -232,12 +232,12 @@ def _detach_copy(held, root, detached, value, record):
     if protected_payload_sha256(root, model_home_relative=value['model_home_relative']) != value['sha256']:
         raise WorkError('the retained copy changed; preserve it for review')
     if record['phase'] == 'activated':
-        from daecore.daemon.relocation_copy import read_source_backup
+        from daecore.daemon.relocation.copy import read_source_backup
 
         if read_source_backup(root, journal_id=record['journal_id']) is None:
             raise WorkError('the original relocation locator is unavailable')
     else:
-        from daecore.daemon.relocation_state import read_relocation_marker
+        from daecore.daemon.relocation.state import read_relocation_marker
 
         marker = read_relocation_marker(root)
         if marker is None or marker.journal_id != record['journal_id']:
@@ -347,7 +347,7 @@ def _retain_failed_retirement(record_path, exc):
 
 
 def _observation_copies(record):
-    from daecore.daemon.relocation_state import relocation_staging_path
+    from daecore.daemon.relocation.state import relocation_staging_path
     from daecore.paths import home
 
     if record['phase'] == 'rolled-back':

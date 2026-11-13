@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from daecore import file_probe, home_activation
-from daecore.daemon.relocation_copy import (
+from daecore.daemon.relocation.copy import (
     protected_payload_sha256,
     reactivate_source,
     read_source_backup,
@@ -19,7 +19,7 @@ from daecore.daemon.relocation_copy import (
     require_source_backup,
     target_is_redundant,
 )
-from daecore.daemon.relocation_state import (
+from daecore.daemon.relocation.state import (
     RELOCATION_MARKER_NAME,
     payload_tree_sha256,
     publish_relocation_marker,
@@ -86,7 +86,7 @@ class _HomeRelocationRecoveryAdapter:
 
     @staticmethod
     def release_verified_work(home: Path, completion):
-        from daecore.daemon.relocation_retirement import release_relocation_copy
+        from daecore.daemon.relocation.retirement import release_relocation_copy
 
         return release_relocation_copy(completion)
 

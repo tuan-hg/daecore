@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon.relocation import move_home_payload, plan_relocate_home
-from daecore.daemon.relocation_copy import read_source_backup, relocation_record_path
-from daecore.daemon.relocation_recovery import HOME_RELOCATION_RECOVERY_ADAPTER as ADAPTER
-from daecore.daemon.relocation_state import RELOCATION_MARKER_NAME, relocation_staging_path
+from daecore.daemon.relocation.coordinator import move_home_payload, plan_relocate_home
+from daecore.daemon.relocation.copy import read_source_backup, relocation_record_path
+from daecore.daemon.relocation.recovery import HOME_RELOCATION_RECOVERY_ADAPTER as ADAPTER
+from daecore.daemon.relocation.state import RELOCATION_MARKER_NAME, relocation_staging_path
 from daecore.home_activation import restore_activation
 from daecore.operations.recovery_contracts import OperationRecoveryError, OperationRecoveryRequest
 from daecore.storage.database import probe_path_safety
@@ -100,7 +100,7 @@ def test_rollback_reactivates_original_without_replacing_any_payload(interrupted
 
 
 def test_target_is_inert_before_source_reactivation(interrupted_move, relocate_authority, monkeypatch):
-    from daecore.daemon import relocation_recovery
+    from daecore.daemon.relocation import recovery as relocation_recovery
 
     config, source, target, request = interrupted_move
     real_reactivate = relocation_recovery.reactivate_source
@@ -184,7 +184,7 @@ def test_foreign_target_is_never_modified(interrupted_move, relocate_authority):
 
 
 def test_interrupted_copy_keeps_complete_source_and_partial_staging(tmp_path, monkeypatch, relocate_authority):
-    from daecore.daemon import relocation_state
+    from daecore.daemon.relocation import state as relocation_state
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
@@ -227,7 +227,7 @@ def test_recovery_diagnostics_can_change_without_modifying_data_authority(interr
 
 @pytest.mark.parametrize('damage', ['size', 'depth', 'integer', 'missing'])
 def test_unreadable_external_evidence_has_bounded_typed_refusal(interrupted_move, damage):
-    from daecore.daemon.relocation_state import RELOCATION_BACKUP_METADATA_MAX_BYTES
+    from daecore.daemon.relocation.state import RELOCATION_BACKUP_METADATA_MAX_BYTES
 
     config, source, target, request = interrupted_move
     payload = relocation_record_path(request.journal_id) / 'payload'

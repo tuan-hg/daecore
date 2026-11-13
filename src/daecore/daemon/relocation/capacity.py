@@ -23,8 +23,8 @@ def link_survives_relocation(path: Path, link: Path, *, source: Path, target: Pa
 
 
 def assess_relocation_capacity(source: Path, target: Path) -> CapacityAssessment:
-    from daecore.daemon.relocation_copy import relocation_work_home
-    from daecore.daemon.relocation_state import (
+    from daecore.daemon.relocation.copy import relocation_work_home
+    from daecore.daemon.relocation.state import (
         RELOCATION_BACKUP_METADATA_MAX_BYTES,
         RELOCATION_CONTROL_PATHS,
         RelocationStateError,

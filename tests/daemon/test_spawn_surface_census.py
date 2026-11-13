@@ -153,7 +153,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     }
     # Relocation restarts through the shared selected-runtime owner, which
     # refuses before it can start a daemon.
-    assert 'restart_current()' in _function_source('src/daecore/daemon/relocation.py', 'restart_daemon')
+    assert 'restart_current()' in _function_source('src/daecore/daemon/relocation/coordinator.py', 'restart_daemon')
     _assert_guard_precedes_action(
         'src/daecore/daemon/maintenance_client.py',
         'restart_daemon',

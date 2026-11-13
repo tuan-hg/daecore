@@ -71,7 +71,7 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
         payload = TransferOutcome(False, 'source' if route == 'memory send' else 'destination', message,
                                   refusal_code=code, receive_file=str(args.receive_file)).to_dict()
     elif route == 'relocate':
-        from daecore.daemon.relocation import RelocateResult
+        from daecore.daemon.relocation.coordinator import RelocateResult
         from daecore.paths import home
 
         payload = RelocateResult(home(), Path(args.to), moved=False, dry_run=args.dry_run, detail=message).to_dict()

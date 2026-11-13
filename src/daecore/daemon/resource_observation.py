@@ -137,7 +137,7 @@ def collect_artifacts(config, home: Path, *,
             yield from area.observe_artifacts(budget)
 
     def relocations():
-        from daecore.daemon.relocation_retirement import observe_relocation_artifacts
+        from daecore.daemon.relocation.retirement import observe_relocation_artifacts
 
         observations, roots = observe_relocation_artifacts(budget)
         measurement_roots.extend(roots)

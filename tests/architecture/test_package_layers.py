@@ -43,21 +43,21 @@ from tests.architecture import _import_graph
 LAYERS = {
     'daecore.daemon': {
         'state': (
-            'daecore.daemon._relocation_backup',
             'daecore.daemon._version_util',
             'daecore.daemon.drain',
             'daecore.daemon.identity',
             'daecore.daemon.pidfile',
             'daecore.daemon.ticket_auth',
             'daecore.daemon.tls',
-            'daecore.daemon.relocation_state',
+            'daecore.daemon.relocation._backup',
+            'daecore.daemon.relocation.state',
             'daecore.daemon.update_state',
             'daecore.daemon.sync_policy',
             'daecore.daemon.version_policy',
         ),
         'custody': (
-            'daecore.daemon.relocation_copy',
-            'daecore.daemon.relocation_capacity',
+            'daecore.daemon.relocation.capacity',
+            'daecore.daemon.relocation.copy',
             'daecore.daemon.maintenance',
             'daecore.daemon.runtime',
             'daecore.daemon.uninstall_transaction',
@@ -87,8 +87,8 @@ LAYERS = {
             'daecore.daemon.quiescence',
             'daecore.daemon.recovery',
             'daecore.daemon.refresh_recovery',
-            'daecore.daemon.relocation_recovery',
-            'daecore.daemon.relocation_retirement',
+            'daecore.daemon.relocation.recovery',
+            'daecore.daemon.relocation.retirement',
         ),
         'labeling': ('daecore.daemon.labeler',),
         'update_transaction': (
@@ -103,7 +103,8 @@ LAYERS = {
         ),
         'flows': (
             'daecore.daemon.activation', 'daecore.daemon.automatic_recovery',
-            'daecore.daemon.handover_steps', 'daecore.daemon.relocation', 'daecore.daemon.refresh',
+            'daecore.daemon.handover_steps', 'daecore.daemon.refresh',
+            'daecore.daemon.relocation', 'daecore.daemon.relocation.coordinator',
             'daecore.daemon.profile_setup',
             'daecore.daemon.classifier_setup',
         ),
@@ -251,17 +252,17 @@ def test_a_package_listed_as_one_layer_is_declared():
 
 
 def test_a_folder_listed_as_one_entry_is_found(monkeypatch):
-    monkeypatch.setitem(LAYERS['daecore.daemon'], 'flows', ('daecore.daemon.relocation',))
-    modules = {*_import_graph.import_graph().modules, 'daecore.daemon.relocation.copy'}
+    monkeypatch.setitem(LAYERS['daecore.daemon'], 'flows', ('daecore.daemon.example',))
+    modules = {*_import_graph.import_graph().modules, 'daecore.daemon.example.copy'}
 
-    assert _whole_packages(modules) - ONE_LAYER_PACKAGES == {'daecore.daemon.relocation'}
+    assert _whole_packages(modules) - ONE_LAYER_PACKAGES == {'daecore.daemon.example'}
 
 
 def test_a_folder_whose_files_are_each_listed_keeps_their_order(monkeypatch):
     layers = LAYERS['daecore.daemon']
-    monkeypatch.setitem(layers, 'custody', (*layers['custody'], 'daecore.daemon.relocation.copy'))
-    monkeypatch.setitem(layers, 'flows', ('daecore.daemon.relocation', 'daecore.daemon.relocation.recovery'))
-    copy, recovery = 'daecore.daemon.relocation.copy', 'daecore.daemon.relocation.recovery'
+    monkeypatch.setitem(layers, 'custody', (*layers['custody'], 'daecore.daemon.example.copy'))
+    monkeypatch.setitem(layers, 'flows', ('daecore.daemon.example', 'daecore.daemon.example.recovery'))
+    copy, recovery = 'daecore.daemon.example.copy', 'daecore.daemon.example.recovery'
     modules = {*_import_graph.import_graph().modules, copy, recovery}
 
     # Each file is placed by its own entry, so the folder is no one-layer package and its files stay ordered.
@@ -271,8 +272,8 @@ def test_a_folder_whose_files_are_each_listed_keeps_their_order(monkeypatch):
     ]
     assert _upward('daecore.daemon', {recovery: {copy: frozenset({'module'})}}) == []
     # A file of the folder that no entry of its own lists falls to the folder's entry again.
-    assert _whole_packages({*modules, 'daecore.daemon.relocation.state'}) - ONE_LAYER_PACKAGES == {
-        'daecore.daemon.relocation',
+    assert _whole_packages({*modules, 'daecore.daemon.example.state'}) - ONE_LAYER_PACKAGES == {
+        'daecore.daemon.example',
     }
 
 

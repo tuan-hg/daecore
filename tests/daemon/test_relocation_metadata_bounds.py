@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon.relocation_state import (
+from daecore.daemon.relocation.state import (
     RELOCATION_MARKER_NAME,
     RELOCATION_METADATA_MAX_BYTES,
     RelocationStateError,
@@ -16,7 +16,7 @@ from daecore.daemon.relocation_state import (
 
 def test_large_profile_backup_round_trips_with_private_custody(tmp_path, monkeypatch):
     from daecore import home_activation
-    from daecore.daemon.relocation_copy import (
+    from daecore.daemon.relocation.copy import (
         read_source_backup,
         relocation_record_path,
         reserve_source_backup,
@@ -48,7 +48,7 @@ def test_large_profile_backup_round_trips_with_private_custody(tmp_path, monkeyp
 
 
 def test_backup_writer_refuses_unrecoverable_metadata_before_publication(tmp_path, monkeypatch):
-    from daecore.daemon import relocation_copy
+    from daecore.daemon.relocation import copy as relocation_copy
     from daecore.private_files import create_private_directory
 
     backup = tmp_path / 'backup'
@@ -64,7 +64,7 @@ def test_backup_writer_refuses_unrecoverable_metadata_before_publication(tmp_pat
     'models/.model-cache.lock', 'runtime/daecore-test/package/__pycache__',
 ])
 def test_copied_metadata_cannot_claim_reserved_paths(tmp_path, monkeypatch, relative):
-    from daecore.daemon import relocation_copy
+    from daecore.daemon.relocation import copy as relocation_copy
     from daecore.tree_copy import CopiedPathChange
 
     source = tmp_path / 'source'
@@ -77,7 +77,7 @@ def test_copied_metadata_cannot_claim_reserved_paths(tmp_path, monkeypatch, rela
 
 
 def test_completed_record_remains_readable_without_source(tmp_path):
-    from daecore.daemon import relocation_copy
+    from daecore.daemon.relocation import copy as relocation_copy
     from daecore.tree_copy import CopiedPathChange
 
     source = tmp_path / 'source'

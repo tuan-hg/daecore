@@ -55,12 +55,12 @@ def test_a_lock_fault_goes_to_the_command_boundary_in_both_outputs(monkeypatch, 
 
     from daecore import approval
     from daecore._exclusive_lock import OperationAdmissionLockError, lock_fault
-    from daecore.daemon import relocation
     from daecore.daemon.fence import MaintenanceFenceError
+    from daecore.daemon.relocation import coordinator
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
-    plan = relocation.RelocatePlan(source=source, target=target, allowed=True,
+    plan = coordinator.RelocatePlan(source=source, target=target, allowed=True,
                                    reason='local filesystem accepted', action_hint=None)
     fault = OperationAdmissionLockError.from_fault('operation admission lock', OSError(errno.EACCES, 'denied'))
 
@@ -68,8 +68,8 @@ def test_a_lock_fault_goes_to_the_command_boundary_in_both_outputs(monkeypatch, 
         raise MaintenanceFenceError(f'offline maintenance entry failed: {fault}') from fault
 
     monkeypatch.setenv('DAECORE_HOME', str(source))
-    monkeypatch.setattr(relocation, 'plan_relocate_home', lambda *_a: plan)
-    monkeypatch.setattr(relocation, 'relocate_home', denied)
+    monkeypatch.setattr(coordinator, 'plan_relocate_home', lambda *_a: plan)
+    monkeypatch.setattr(coordinator, 'relocate_home', denied)
     monkeypatch.setattr(approval, 'approve_binary',
                         lambda **_k: approval.ApprovalDecision(approval.ApprovalStatus.APPROVED))
     # Rerunning cannot cure it, so neither output reports it as an ordinary relocation failure.
@@ -102,11 +102,11 @@ def test_disallowed_relocation_never_enters_apply_stage(
     tmp_path,
     capsys,
 ):
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
 
     source = tmp_path / "source"
     target = tmp_path / "target"
-    refusal = relocation.RelocatePlan(
+    refusal = coordinator.RelocatePlan(
         source=source,
         target=target,
         allowed=False,
@@ -114,12 +114,12 @@ def test_disallowed_relocation_never_enters_apply_stage(
         action_hint="choose a local target",
     )
     monkeypatch.setattr(
-        relocation,
+        coordinator,
         "plan_relocate_home",
         lambda _source, _target: refusal,
     )
     monkeypatch.setattr(
-        relocation,
+        coordinator,
         "move_home_payload",
         lambda *_args, **_kwargs: pytest.fail("apply must not run"),
     )
@@ -144,21 +144,21 @@ def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
     tmp_path,
     capsys,
 ):
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
 
     source = tmp_path / "source"
     target = tmp_path / "target"
     source.mkdir()
-    plan = relocation.RelocatePlan(
+    plan = coordinator.RelocatePlan(
         source=source,
         target=target,
         allowed=True,
         reason="local filesystem accepted",
         action_hint=None,
     )
-    monkeypatch.setattr(relocation, "plan_relocate_home", lambda *_a: plan)
+    monkeypatch.setattr(coordinator, "plan_relocate_home", lambda *_a: plan)
     monkeypatch.setattr(
-        relocation,
+        coordinator,
         "relocate_home",
         lambda *_a, **_kw: pytest.fail('a preview must not enter the fenced workflow'),
     )
@@ -181,19 +181,19 @@ def test_relocate_live_move_renders_one_success_and_reports_activation(
     tmp_path,
     capsys,
 ):
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
 
     source = tmp_path / "source"
     target = tmp_path / "target"
     source.mkdir()
-    plan = relocation.RelocatePlan(
+    plan = coordinator.RelocatePlan(
         source=source,
         target=target,
         allowed=True,
         reason="local filesystem accepted",
         action_hint=None,
     )
-    result = relocation.RelocateResult(
+    result = coordinator.RelocateResult(
         source=source,
         target=target,
         moved=True,
@@ -201,9 +201,9 @@ def test_relocate_live_move_renders_one_success_and_reports_activation(
         detail=f"moved DAECORE_HOME to {target}",
         activated=True,
     )
-    monkeypatch.setattr(relocation, "plan_relocate_home", lambda *_a: plan)
+    monkeypatch.setattr(coordinator, "plan_relocate_home", lambda *_a: plan)
     monkeypatch.setattr(
-        relocation,
+        coordinator,
         "relocate_home",
         lambda *_a, **_kw: result,
     )

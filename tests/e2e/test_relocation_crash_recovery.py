@@ -15,7 +15,7 @@ _DRIVER = textwrap.dedent('''
     from types import SimpleNamespace
 
     from daecore import home_activation
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
     from daecore.daemon.fence import OfflineMaintenanceFence
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
@@ -27,7 +27,7 @@ _DRIVER = textwrap.dedent('''
     profiles = source.parent / 'profiles'
     action = sys.argv[2]
     if action == 'lose-evidence':
-        from daecore.daemon.relocation_copy import relocation_record_path
+        from daecore.daemon.relocation.copy import relocation_record_path
 
         locator = json.loads((source / 'daecore.retired.json').read_bytes())
         (relocation_record_path(locator['journal_id']) / 'payload').unlink()
@@ -39,7 +39,7 @@ _DRIVER = textwrap.dedent('''
 
     if action == 'occupied-before-start':
         from daecore.daemon import fence as fence_module
-        approved = relocation.plan_relocate_home(source, target)
+        approved = coordinator.plan_relocate_home(source, target)
         assert approved.allowed
         target.mkdir()
         (target / 'foreign').write_bytes(b'keep foreign data')
@@ -48,13 +48,13 @@ _DRIVER = textwrap.dedent('''
             raise AssertionError('an occupied target entered maintenance')
 
         fence_module.enter_offline_maintenance = no_maintenance
-        refused = relocation.relocate_home(approved)
+        refused = coordinator.relocate_home(approved)
         print('RESULT ' + json.dumps({'moved': refused.moved, 'detail': refused.detail,
                                       'barrier': read_maintenance_manifest() is not None}))
         raise SystemExit(0)
     if action.startswith('refuse-'):
         from daecore.daemon import fence as fence_module
-        approved = relocation.plan_relocate_home(source, target)
+        approved = coordinator.plan_relocate_home(source, target)
         assert approved.allowed
         enter = fence_module.enter_offline_maintenance
 
@@ -78,7 +78,7 @@ _DRIVER = textwrap.dedent('''
                 return emit(kind, *args, **kwargs)
             fence_module.emit_maintenance_event = fail_fenced_event
         try:
-            relocation.relocate_home(approved)
+            coordinator.relocate_home(approved)
         except RuntimeError:
             if action in {'refuse-verification', 'refuse-entry'}:
                 os._exit(97)
@@ -101,8 +101,8 @@ _DRIVER = textwrap.dedent('''
         def crash_before_payload(*args, **kwargs):
             os._exit(97)
 
-        relocation.move_home_payload = crash_before_payload
-        relocation.relocate_home(relocation.plan_relocate_home(source, target))
+        coordinator.move_home_payload = crash_before_payload
+        coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
         raise AssertionError('move never reached its fenced payload stage')
     if action == 'move':
         def crash_after_activation(fence):
@@ -110,10 +110,10 @@ _DRIVER = textwrap.dedent('''
             os._exit(97)
 
         OfflineMaintenanceFence.reopen = crash_after_activation
-        relocation.relocate_home(relocation.plan_relocate_home(source, target))
+        coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
         raise AssertionError('move never reached activation')
     if action == 'restore-finalized':
-        from daecore.daemon.relocation_recovery import HOME_RELOCATION_RECOVERY_ADAPTER
+        from daecore.daemon.relocation.recovery import HOME_RELOCATION_RECOVERY_ADAPTER
         real_finalize = HOME_RELOCATION_RECOVERY_ADAPTER.finalize
 
         def finalize_then_crash(*args, **kwargs):

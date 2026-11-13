@@ -82,8 +82,8 @@ def incremental_cleanup_owners(home: Path, *, index_path: Path | None = None):
     retires it within minutes instead of leaving gigabytes for a day."""
     from daecore.admission.cache import AdmissionDecisionCache
     from daecore.daemon.maintenance.completion import collect_completed_operation_work
-    from daecore.daemon.relocation_copy import relocation_work_home
-    from daecore.daemon.relocation_retirement import collect_relocation_artifacts
+    from daecore.daemon.relocation.copy import relocation_work_home
+    from daecore.daemon.relocation.retirement import collect_relocation_artifacts
     from daecore.daemon.runtime_retirement import collect_runtime_artifacts
     from daecore.storage.index.shared_generations import collect_shared_storage
 

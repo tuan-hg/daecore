@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon.relocation_state import (
+from daecore.daemon.relocation.state import (
     RelocationStateError,
     classify_relocation_residual,
     payload_tree_sha256,

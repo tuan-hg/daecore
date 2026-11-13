@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from daecore.daemon.relocation_state import (
+from daecore.daemon.relocation.state import (
     RELOCATION_CONTROL_PATHS,
     normalize_relocation_path,
     relocation_paths_equal,
@@ -103,7 +103,7 @@ def _validate_phase(record):
 def _validate_retained_target(record):
     retained = record['retained_target']
     if retained is not None:
-        from daecore.daemon.relocation_state import relocation_staging_path
+        from daecore.daemon.relocation.state import relocation_staging_path
 
         if (not isinstance(retained, dict)
                 or set(retained) != {'path', 'identity', 'sha256', 'disposition'}

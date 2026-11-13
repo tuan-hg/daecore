@@ -108,8 +108,8 @@ def _index_observations(home, budget):
 
 
 def _relocation_observations(home, budget):
-    from daecore.daemon.relocation_copy import reserve_source_backup, seal_source_backup
-    from daecore.daemon.relocation_retirement import observe_relocation_artifacts
+    from daecore.daemon.relocation.copy import reserve_source_backup, seal_source_backup
+    from daecore.daemon.relocation.retirement import observe_relocation_artifacts
 
     source = home.parent / 'previous-home'
     source.mkdir()

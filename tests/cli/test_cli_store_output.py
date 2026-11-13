@@ -101,9 +101,9 @@ def _relocate_args(tmp_path, **overrides):
 
 def _patch_relocate_seams(monkeypatch, tmp_path, payload):
     """Pin the two routed seams the JSON path calls, and the resolved home."""
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
 
-    plan = relocation.RelocatePlan(
+    plan = coordinator.RelocatePlan(
         allowed=True,
         source=tmp_path / "source",
         target=tmp_path / "target",
@@ -120,8 +120,8 @@ def _patch_relocate_seams(monkeypatch, tmp_path, payload):
     monkeypatch.setattr(
         relocate_command, "daecore_home", lambda: tmp_path / "source"
     )
-    monkeypatch.setattr(relocation, "plan_relocate_home", lambda *_a, **_k: plan)
-    monkeypatch.setattr(relocation, "move_home_payload", lambda *_a, **_k: result)
+    monkeypatch.setattr(coordinator, "plan_relocate_home", lambda *_a, **_k: plan)
+    monkeypatch.setattr(coordinator, "move_home_payload", lambda *_a, **_k: result)
     return result
 
 
@@ -157,14 +157,14 @@ def test_relocate_json_refuses_a_live_move_without_an_approval(
     monkeypatch, tmp_path, capsys
 ):
     """--json cannot carry an approval, so a live move must refuse, not proceed."""
-    from daecore.daemon import relocation
+    from daecore.daemon.relocation import coordinator
 
     moved: list[bool] = []
     monkeypatch.setattr(
         relocate_command, "daecore_home", lambda: tmp_path / "source"
     )
     monkeypatch.setattr(
-        relocation,
+        coordinator,
         "relocate_home",
         lambda *_a, **_k: moved.append(True),
     )

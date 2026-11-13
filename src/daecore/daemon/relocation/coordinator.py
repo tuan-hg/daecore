@@ -14,8 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from daecore import exception_text, file_probe, home_activation
-from daecore.daemon import relocation_state
-from daecore.daemon.relocation_copy import (
+from daecore.daemon.relocation import state as relocation_state
+from daecore.daemon.relocation.copy import (
     apply_copy_changes,
     bind_copy_changes,
     bind_target_directory,
@@ -24,7 +24,7 @@ from daecore.daemon.relocation_copy import (
     reserve_source_backup,
     seal_source_backup,
 )
-from daecore.daemon.relocation_state import (
+from daecore.daemon.relocation.state import (
     RelocationResidual,
     RelocationStateError,
     classify_relocation_residual,
@@ -214,7 +214,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         from daecore.relay_support.startup_files import validate_external_control_dir
 
         validate_external_control_dir(lifecycle_state_dir(), (source, target))
-        from daecore.daemon.relocation_capacity import assess_relocation_capacity
+        from daecore.daemon.relocation.capacity import assess_relocation_capacity
 
         capacity = assess_relocation_capacity(source, target)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -634,7 +634,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
             activated = activation_plan is None
             if activation_plan is not None:
                 try:
-                    from daecore.daemon.relocation_copy import relocation_work_home
+                    from daecore.daemon.relocation.copy import relocation_work_home
                     from daecore.setup.relocation import publish_host_path_changes
 
                     publish_host_path_changes(result.plan.host_changes, owner_home=relocation_work_home())
@@ -681,7 +681,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 daemon_restarted=daemon_restarted,
                 activated=activated,
             )
-        from daecore.daemon.relocation_copy import read_relocation_record
+        from daecore.daemon.relocation.copy import read_relocation_record
 
         try:
             record = read_relocation_record(journal_id)

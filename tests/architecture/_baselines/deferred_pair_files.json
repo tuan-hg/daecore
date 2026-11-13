@@ -102,7 +102,7 @@
   "config/loader.py"
  ],
  "daemon->artifact_cleanup": [
-  "daemon/relocation.py",
+  "daemon/relocation/coordinator.py",
   "daemon/services.py",
   "daemon/update_transaction.py"
  ],
@@ -124,7 +124,6 @@
   "daemon/update_proof.py"
  ],
  "daemon->inference": [
-  "daemon/_relocation_backup.py",
   "daemon/activation.py",
   "daemon/automatic_recovery.py",
   "daemon/candidate_checks.py",
@@ -133,8 +132,9 @@
   "daemon/labeler.py",
   "daemon/process.py",
   "daemon/profile_setup.py",
-  "daemon/relocation.py",
-  "daemon/relocation_retirement.py",
+  "daemon/relocation/_backup.py",
+  "daemon/relocation/coordinator.py",
+  "daemon/relocation/retirement.py",
   "daemon/resource_observation.py",
   "daemon/runtime_change.py",
   "daemon/runtime_retirement.py",
@@ -153,10 +153,10 @@
  "daemon->setup": [
   "daemon/candidate_checks.py",
   "daemon/process.py",
-  "daemon/relocation.py",
-  "daemon/relocation_copy.py",
-  "daemon/relocation_recovery.py",
-  "daemon/relocation_retirement.py",
+  "daemon/relocation/coordinator.py",
+  "daemon/relocation/copy.py",
+  "daemon/relocation/recovery.py",
+  "daemon/relocation/retirement.py",
   "daemon/trust.py",
   "daemon/uninstall_transaction.py"
  ],

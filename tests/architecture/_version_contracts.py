@@ -457,7 +457,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         test_owner=None, rows={
             'src/daecore/backup/checkpoint/contracts.py:CHECKPOINT_SCHEMA_VERSION':
                 'backup.checkpoint',
-            'src/daecore/daemon/relocation_state.py:RELOCATION_STATE_SCHEMA_VERSION':
+            'src/daecore/daemon/relocation/state.py:RELOCATION_STATE_SCHEMA_VERSION':
                 'backup.relocation-state',
             'src/daecore/setup/uninstall.py:MANIFEST_SCHEMA': 'setup.uninstall-manifest',
         },
@@ -465,7 +465,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/daemon/test_relocation_recovery.py', rows={
-            'src/daecore/daemon/_relocation_backup.py:BACKUP_SCHEMA': 'backup.relocation-copy',
+            'src/daecore/daemon/relocation/_backup.py:BACKUP_SCHEMA': 'backup.relocation-copy',
         },
     ),
     **_group(
@@ -696,7 +696,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/backup/checkpoint/inspection.py:reader:version=1': 1,
         'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
         'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,
-        'src/daecore/daemon/relocation.py:writer:schema_version=1': 3,
+        'src/daecore/daemon/relocation/coordinator.py:writer:schema_version=1': 3,
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,
     }),

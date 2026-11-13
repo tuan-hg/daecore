@@ -10,8 +10,8 @@ from pathlib import Path
 
 from daecore import file_probe, home_activation
 from daecore._atomic_file import publication_area
-from daecore.daemon import _relocation_backup as backup
-from daecore.daemon.relocation_state import (
+from daecore.daemon.relocation import _backup as backup
+from daecore.daemon.relocation.state import (
     RELOCATION_BACKUP_METADATA_MAX_BYTES,
     RELOCATION_CONTROL_PATHS,
     RELOCATION_MARKER_NAME,

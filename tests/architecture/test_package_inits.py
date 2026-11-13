@@ -25,6 +25,7 @@ PURPOSE_ONLY = (
     'cli/commands/retrieval',
     'daemon',
     'daemon/maintenance',
+    'daemon/relocation',
     'documents',
     'doctor',
     'inference',

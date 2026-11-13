@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon import relocation, relocation_retirement
-from daecore.daemon.relocation_copy import read_relocation_record, relocation_work_home
+from daecore.daemon.relocation import coordinator
+from daecore.daemon.relocation import retirement as relocation_retirement
+from daecore.daemon.relocation.copy import read_relocation_record, relocation_work_home
 from daecore.home_activation import apply_activation, restore_activation
 from daecore.operation_files import WorkArea
 
@@ -81,7 +82,7 @@ def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source
 
     with monkeypatch.context() as held:
         held.setattr(Path, 'rename', busy)
-        result = relocation.relocate_home(relocation.plan_relocate_home(source, target))
+        result = coordinator.relocate_home(coordinator.plan_relocate_home(source, target))
     assert result.successful and result.cleanup == 'retained', result.detail
     records = [path for path in WorkArea(relocation_work_home()).root.iterdir()
                if path.name.startswith('relocation-') and not path.name.startswith('relocation-prune-')]
@@ -117,7 +118,7 @@ def test_divergent_original_is_visible_and_never_deleted(tmp_path, monkeypatch):
 
 def test_unrenderable_copy_metadata_keeps_its_verified_measurement_root(tmp_path, monkeypatch):
     from daecore.artifact_observation import ObservationBudget
-    from daecore.daemon.relocation_copy import relocation_record_path
+    from daecore.daemon.relocation.copy import relocation_record_path
 
     source, target, journal = _move(tmp_path, monkeypatch)
     area = WorkArea(relocation_work_home())
@@ -301,7 +302,7 @@ def test_a_second_move_does_not_strand_the_first_copy(tmp_path, monkeypatch):
 
     with monkeypatch.context() as fault:
         fault.setattr(Path, 'rename', busy)
-        result = relocation.relocate_home(relocation.plan_relocate_home(middle, final))
+        result = coordinator.relocate_home(coordinator.plan_relocate_home(middle, final))
     assert result.successful
     (final / 'accepted').write_bytes(b'accepted after both moves')
     outcomes = _collect()
@@ -387,7 +388,7 @@ def test_external_measurement_uses_only_recorded_locations(tmp_path, monkeypatch
 
 def test_external_observation_is_bounded_and_does_not_change_evidence(tmp_path, monkeypatch, isolated_home_profiles):
     from daecore.artifact_observation import ObservationBudget
-    from daecore.daemon.relocation_copy import relocation_record_path
+    from daecore.daemon.relocation.copy import relocation_record_path
 
     (isolated_home_profiles / '.bashrc').write_bytes(b'#' + b'x' * (1024 * 1024))
     source, _target, journal = _move(tmp_path, monkeypatch)
@@ -404,7 +405,7 @@ def test_external_observation_is_bounded_and_does_not_change_evidence(tmp_path, 
 
 def test_interrupted_staging_is_included_in_external_footprint(tmp_path, monkeypatch):
     from daecore.artifact_observation import ObservationBudget
-    from daecore.daemon import relocation_state
+    from daecore.daemon.relocation import state as relocation_state
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
@@ -417,7 +418,7 @@ def test_interrupted_staging_is_included_in_external_footprint(tmp_path, monkeyp
 
     monkeypatch.setattr(relocation_state, 'copy_relocation_payload', interrupted)
     with pytest.raises(OSError, match='interrupted copy'):
-        relocation.move_home_payload(relocation.plan_relocate_home(source, target))
+        coordinator.move_home_payload(coordinator.plan_relocate_home(source, target))
     observations, roots = relocation_retirement.observe_relocation_artifacts(ObservationBudget(seconds=10))
     staging = relocation_state.relocation_staging_path(target)
     assert {str(source), str(staging)} <= {item.path for item in observations if item.owner == 'relocation'}
@@ -457,7 +458,7 @@ def test_low_or_unknown_space_refuses_before_cutover(tmp_path, monkeypatch, avai
         return available
 
     monkeypatch.setattr(disk_capacity, 'free_bytes', free)
-    plan = relocation.plan_relocate_home(source, target)
+    plan = coordinator.plan_relocate_home(source, target)
     assert not plan.allowed and ('capacity' in plan.reason or 'additional bytes' in plan.reason)
     assert (source / 'accepted').read_bytes() == b'original'
     assert not target.exists() and not (source / 'daecore.retired.json').exists()
@@ -498,8 +499,8 @@ def test_relocation_capacity_cleanup_runs_only_on_approved_apply(tmp_path, monke
 
 def test_shared_volume_capacity_aggregates_exact_additional_demand(tmp_path, monkeypatch):
     from daecore import disk_capacity
-    from daecore.daemon.relocation_capacity import assess_relocation_capacity
-    from daecore.daemon.relocation_state import (
+    from daecore.daemon.relocation.capacity import assess_relocation_capacity
+    from daecore.daemon.relocation.state import (
         RELOCATION_BACKUP_METADATA_MAX_BYTES,
     )
 
@@ -520,7 +521,7 @@ def test_separate_metadata_volumes_must_fit_too(tmp_path, monkeypatch, short_vol
     import os
 
     from daecore import disk_capacity
-    from daecore.daemon.relocation_capacity import assess_relocation_capacity
+    from daecore.daemon.relocation.capacity import assess_relocation_capacity
 
     source, target = tmp_path / 'source-volume/source', tmp_path / 'target'
     source.mkdir(parents=True)
@@ -561,7 +562,7 @@ def test_copy_preflight_discloses_location_dependent_links(tmp_path, monkeypatch
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f'this host cannot create the required symbolic link: {exc}')
     monkeypatch.setenv('DAECORE_HOME', str(source))
-    plan = relocation.plan_relocate_home(source, target)
+    plan = coordinator.plan_relocate_home(source, target)
     assert plan.allowed is (kind in {'relative-internal', 'absolute-external'}), plan.reason
     if not plan.allowed:
         assert 'link depends on the original home location' in plan.reason
@@ -574,7 +575,7 @@ def test_copy_preflight_discloses_location_dependent_links(tmp_path, monkeypatch
     ('link', '../external', True),
 ])
 def test_link_mapping_requires_the_same_referent_after_relocation(tmp_path, relative, link, allowed):
-    from daecore.daemon.relocation_capacity import link_survives_relocation
+    from daecore.daemon.relocation.capacity import link_survives_relocation
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     assert link_survives_relocation(source / relative, Path(link), source=source, target=target) is allowed
@@ -583,7 +584,7 @@ def test_link_mapping_requires_the_same_referent_after_relocation(tmp_path, rela
 @pytest.mark.skipif(os.name != 'nt', reason='extended-length paths are a Windows spelling')
 @pytest.mark.parametrize('inside,allowed', [(True, False), (False, True)])
 def test_an_extended_length_link_is_judged_by_its_plain_location(tmp_path, inside, allowed):
-    from daecore.daemon.relocation_capacity import link_survives_relocation
+    from daecore.daemon.relocation.capacity import link_survives_relocation
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     referent = source / 'data' if inside else tmp_path / 'external'
