@@ -128,14 +128,16 @@ class _PlainLines:
     """A flow's work in progress on an interactive terminal without animation.
 
     Each step that runs past its own first second gets one line, the text its
-    live row would show; a step that ends sooner gets none, and a step is not
-    written twice in a row. Only the flow's own thread calls ``follow``.
+    live row shows at that moment; a step that ends sooner gets none, and a
+    step is not written twice in a row. Only the flow's own thread calls
+    ``follow``.
     """
 
     def __init__(self, stream) -> None:
         self._s = stream
         self._hold: Hold | None = None
         self._held: str | None = None
+        self._detail: str | None = None
         self._written: str | None = None
 
     def follow(self, state: tuple[str, str | None] | None) -> None:
@@ -143,15 +145,21 @@ class _PlainLines:
         label = state[0] if state is not None else None
         if self._hold is not None:
             if label == self._held:
+                # The same step, its time still running; its line shows the newest detail.
+                self._detail = state[1]
                 return
             if self._hold.cancel():
                 self._written = self._held
             self._hold = None
         if label is None or label == self._written:
             return
-        self._held = label
-        self._hold = Hold(self._s, plain_line(label, state[1], self._s), at=appear_at(time.monotonic()))
+        self._held, self._detail = label, state[1]
+        self._hold = Hold(self._s, self._line, at=appear_at(time.monotonic()))
         self._hold.start()
+
+    def _line(self) -> str:
+        # Runs on the hold's timer, which the next step cancels before ``_held`` changes.
+        return plain_line(self._held, self._detail, self._s)
 
 
 class LifecycleFlow:
@@ -288,9 +296,11 @@ class LifecycleFlow:
         return label, detail
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
+        if self._finished:
+            return
         if not self._live:
             if self._plain_tty:
-                self._plain.follow(self._work_state())
+                self._plain.follow(None if self._suspended else self._work_state())
             return
         if self._suspended:
             return
@@ -368,6 +378,9 @@ class LifecycleFlow:
             return
         self._stop_live_row()
         self._suspended = True
+        # A pending line would land inside the output or prompt that suspended
+        # the flow; the step gets a fresh second once the flow resumes.
+        self._plain.follow(None)
 
     def _resume_after_output(self) -> None:
         if not self._suspended:
@@ -628,12 +641,14 @@ class ChildFlow:
         return self._parent is not None and self._parent._update_progress(label, done, total, note)
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
+        if self._finished:
+            return
         state = self._display_state()
         if not self._live:
             # A child under a parent shows through it; on its own, a terminal
             # without animation, or whose renderer failed, gets a line per step.
             if self._tty and self._parent is None:
-                self._plain.follow(state)
+                self._plain.follow(None if self._suspended else state)
             return
         if self._suspended:
             return
@@ -687,6 +702,7 @@ class ChildFlow:
             return
         self._stop_live_row()
         self._suspended = True
+        self._plain.follow(None)
 
     def _resume_after_output(self) -> None:
         if not self._suspended:

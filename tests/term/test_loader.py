@@ -199,6 +199,56 @@ def test_a_colour_terminal_whose_screen_is_taken_prints_no_step_lines(monkeypatc
     assert 'Inner step' not in strip_ansi(stream.getvalue())
 
 
+@pytest.mark.parametrize('owner', ['flow', 'wait'])
+def test_without_animation_no_line_lands_inside_output_that_pauses_the_work(monkeypatch, owner):
+    """A child process's output, or a prompt waiting for an answer, stays intact."""
+    monkeypatch.setattr(loader, 'DELAY', _SOON)
+    stream = PlainTTY()
+    with (term.lifecycle('Updating Daecore', stream=stream) if owner == 'flow'
+          else term.waiting('Installing', stream=stream)) as row:
+        if owner == 'flow':
+            row.stage('apply', 'Installing')
+        with term.suspend_live_output(stream=stream):
+            stream.write('BEGIN\n')
+            time.sleep(4 * _SOON)
+            stream.write('END\n')
+        # Once the work resumes, the step gets a fresh second and its line.
+        _wait_for(lambda: 'Installing...' in stream.getvalue())
+        if owner == 'flow':
+            row.finish('complete')
+    lines = stream.getvalue().splitlines()
+    assert lines[lines.index('BEGIN'):lines.index('END') + 2] == ['BEGIN', 'END', '    Installing...']
+
+
+@pytest.mark.parametrize('stream_type', [PlainTTY, ColorTTY])
+def test_a_finished_flow_never_shows_its_steps_again(monkeypatch, stream_type):
+    """A wait whose work finished its own flow cannot bring that flow's rows back."""
+    monkeypatch.setattr(loader, 'DELAY', _SOON)
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    stream = stream_type()
+    child = term.child_flow(stream=stream)
+    child.stage('apply', 'Child step')
+    with term.waiting('Waiting', stream=stream) as wait:
+        child.finish('complete')
+        stream.write('RESULT\n')
+        wait.stage('apply', 'After finish')
+        time.sleep(4 * _SOON)
+    time.sleep(4 * _SOON)
+    assert strip_ansi(stream.getvalue()).split('RESULT\n')[-1] == ''
+    assert child._rich is None and not child._owns_live
+
+
+def test_without_animation_a_held_line_shows_its_steps_newest_detail(monkeypatch):
+    # The real second, so the new detail always arrives before the line is due.
+    monkeypatch.setattr(loader, 'DELAY', 1.0)
+    stream = PlainTTY()
+    with term.waiting('Downloading', stream=stream) as wait:
+        wait.stage('apply', 'Downloading', detail='the embedding model')
+        _wait_for(lambda: 'Downloading...' in stream.getvalue())
+    assert stream.getvalue() == '    Downloading... -- the embedding model\n'
+
+
 def test_a_wait_inside_a_flow_is_one_of_its_steps_and_ends_with_the_wait(clock):
     stream = ColorTTY()
     with term.lifecycle('Updating Daecore', stream=stream) as flow:
