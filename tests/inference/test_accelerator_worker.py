@@ -825,6 +825,38 @@ def test_worker_admission_prevents_native_execution_when_memory_drops(monkeypatc
     assert calls == ['ran'], 'malformed feeds cannot bypass admission'
 
 
+def test_worker_loads_cuda_libraries_before_it_builds_a_cuda_session(monkeypatch, tmp_path):
+    # Serving builds every CUDA session here, and nowhere else loads the NVIDIA
+    # libraries, so without this preload the session fails on a missing DLL.
+    from dataclasses import asdict
+
+    import onnxruntime as ort
+
+    from daecore.inference import providers
+    from daecore.inference.model.registry import RealizationGeometry
+
+    events = []
+    session = SimpleNamespace(
+        get_providers=lambda: ['CUDAExecutionProvider'], get_provider_options=lambda: {},
+        get_inputs=lambda: [], get_outputs=lambda: [], disable_fallback=lambda: None,
+    )
+    monkeypatch.setattr(ort, 'preload_dlls', lambda directory=None: events.append('preload'), raising=False)
+    monkeypatch.setattr(providers, '_cuda_dlls_preloaded', False)
+    monkeypatch.setattr(ort, 'InferenceSession', lambda *a, **kw: events.append('construct') or session)
+    monkeypatch.setattr('daecore.inference.memory_budget.device_memory', lambda *a, **kw: None)
+    geometry = RealizationGeometry(max_tokens=32, floor_rows=1, max_rows=4, bytes_per_row_token=1, reference_ms_per_row=1)
+    model = tmp_path / 'model.onnx'
+    model.touch()
+    worker._handle_worker_request({
+        'request_id': 1, 'operation': 'create_session',
+        'session_id': 's', 'model_path': str(model), 'providers': ['CUDAExecutionProvider'],
+        'options': {'disable_cpu_fallback': True, 'log_severity_level': 3, 'intra_op_threads': 1},
+        'geometry': asdict(geometry),
+    }, sessions={})
+
+    assert events == ['preload', 'construct']
+
+
 def _delayed_after_ready(connection, *, hold=None):
     connection.send({'kind': 'ready'})
     operations = []

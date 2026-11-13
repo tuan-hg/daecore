@@ -934,12 +934,6 @@ def _construct_registered(
                 f"version is {expected_version}. Upgrade and verify it with:\n\n"
                 f"  {repair}"
             )
-    if realization.required_provider == "CUDAExecutionProvider":
-        # One process-wide, lock-protected preload path owns CUDA DLL setup.
-        # Session construction below remains the authoritative failure surface.
-        from daecore.inference.providers import ensure_cuda_ready
-
-        ensure_cuda_ready(["CUDAExecutionProvider"])
     onnx_dir = _stage_rerank_bundle(spec, wait=wait)
     # Claim immediately after staging releases its lock. If collection wins
     # this race, the claim fails before session construction; if the claim

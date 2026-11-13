@@ -56,7 +56,7 @@ def fake_ort(monkeypatch, tmp_path, *, realized, events):
         'daecore.inference.providers.resident_session_options', session_options,
     )
     monkeypatch.setattr(
-        'daecore.inference.providers.ensure_cuda_ready', lambda chain: chain,
+        'daecore.inference.providers.ensure_cuda_ready', lambda chain: None,
     )
 
     class _Ort:

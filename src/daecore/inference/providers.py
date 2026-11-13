@@ -22,23 +22,27 @@ _cuda_dlls_preloaded = False
 _cuda_preload_lock = threading.Lock()
 
 
-def ensure_cuda_ready(providers: list[str]) -> list[str]:
-    """Register the NVIDIA pip wheels' DLL directories before CUDA session use.
+def ensure_cuda_ready(providers: list[str]) -> None:
+    """Load the NVIDIA pip wheels' libraries before this process builds a CUDA session.
 
     ``onnxruntime-gpu`` resolves cuBLAS/cuDNN from the ``nvidia-*`` pip
     packages only after ``onnxruntime.preload_dlls()`` adds their directories
     to the process DLL search path; without it, CUDA session creation fails
     on Windows with a missing ``cublasLt64_12.dll`` even though every wheel
-    is installed. Runs once per process; CPU runtimes do not expose
-    the hook and need no preload. Failures stay silent here — session
-    creation surfaces the real error to its caller.
+    is installed. Only a process about to build a native CUDA session calls
+    this: the accelerator worker and the placement probe's own process.
+    Choosing providers loads nothing, because a CUDA-led session always runs
+    in the worker, and the libraries cost each process that loads them about
+    half a gigabyte of committed memory. Runs once per process; CPU runtimes
+    do not expose the hook and need no preload. Failures stay silent here —
+    session creation surfaces the real error to its caller.
     """
     global _cuda_dlls_preloaded
     if 'CUDAExecutionProvider' not in providers or _cuda_dlls_preloaded:
-        return providers
+        return
     with _cuda_preload_lock:
         if _cuda_dlls_preloaded:
-            return providers
+            return
         try:
             import contextlib
             import sys
@@ -48,17 +52,16 @@ def ensure_cuda_ready(providers: list[str]) -> list[str]:
             preload = getattr(ort, 'preload_dlls', None)
             if callable(preload):
                 # preload_dlls prints discovery lines; stdout may be an MCP
-                # stdio channel, so route them to stderr.
+                # stdio channel or a probe's result, so route them to stderr.
                 with contextlib.redirect_stdout(sys.stderr):
                     preload(directory='')
         except Exception:  # noqa: BLE001 - session creation reports the error
-            return providers
+            return
         _cuda_dlls_preloaded = True
-    return providers
 
 
 def _role_chain(role: ModelRole) -> list[str]:
-    return ensure_cuda_ready(list(placement(role).provider_chain))
+    return list(placement(role).provider_chain)
 
 
 def embedder_providers() -> list[str]:

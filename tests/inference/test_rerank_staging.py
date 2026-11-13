@@ -6,9 +6,7 @@ no real network or model load happens. Fixture specs register digests
 computed from the fixture bytes (or deliberately wrong ones for the refusal
 tests).
 """
-import contextlib
 import dataclasses
-import io
 import os
 import sys
 from pathlib import Path
@@ -262,14 +260,12 @@ class MakeRerankerArchitectureAwareTests:
                 )
         staged.assert_not_called()
 
-    def test_registered_cuda_runtime_is_preloaded_before_staging(self):
-        events = []
+    def test_cuda_reranker_loads_no_cuda_libraries_in_the_caller(self):
+        # Its CUDA session runs in the accelerator worker, which loads the
+        # NVIDIA libraries itself just before building it.
+        staged = []
         runtime = mock.Mock()
         runtime.__version__ = ONNX_RUNTIME_VERSION
-        def _preload(**_kwargs):
-            print("preload diagnostic")
-            events.append("preload")
-        runtime.preload_dlls.side_effect = _preload
 
         class _Session:
             @staticmethod
@@ -280,13 +276,11 @@ class MakeRerankerArchitectureAwareTests:
             def __init__(self, **_kwargs):
                 self.session = _Session()
 
-        def _stage(_spec, **_kwargs):
-            events.append("stage")
+        def _stage(spec, **_kwargs):
+            staged.append(spec)
             return Path("C:/staged-reranker")
 
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
-             mock.patch.dict(sys.modules, {"onnxruntime": runtime}), \
+        with mock.patch.dict(sys.modules, {"onnxruntime": runtime}), \
              mock.patch("daecore.inference.providers._cuda_dlls_preloaded", False), \
              mock.patch.object(L, "LoraOnnxReranker", _FakeReranker), \
              mock.patch.object(L, "_stage_rerank_bundle", side_effect=_stage):
@@ -295,10 +289,8 @@ class MakeRerankerArchitectureAwareTests:
                 model_id="daecore/ettin-150m-memory-reranker-ft-v1",
             )
 
-        assert events[:2] == ["preload", "stage"]
-        runtime.preload_dlls.assert_called_once_with(directory="")
-        assert stdout.getvalue() == ""
-        assert "preload diagnostic" in stderr.getvalue()
+        assert len(staged) == 1
+        runtime.preload_dlls.assert_not_called()
 
     def test_registered_bundle_refuses_silent_provider_fallback(self):
         class _Session:

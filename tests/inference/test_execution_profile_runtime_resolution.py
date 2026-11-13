@@ -44,7 +44,10 @@ def test_explicit_cpu_profile_replaces_a_vulkan_runtime(tmp_path, monkeypatch):
     assert plan.provider_mode == 'cpu'
 
 
-def test_cuda_profile_placements_route_through_the_preload(monkeypatch):
+def test_cuda_profile_selectors_load_no_cuda_libraries(monkeypatch):
+    # A CUDA-led session runs in the accelerator worker, which loads the NVIDIA
+    # libraries itself; a process that only chooses providers, such as the
+    # daemon, would pay about half a gigabyte of committed memory for nothing.
     calls = []
     monkeypatch.setitem(
         sys.modules, "onnxruntime",
@@ -57,7 +60,7 @@ def test_cuda_profile_placements_route_through_the_preload(monkeypatch):
     for resolver in (providers.rerank_providers, providers.bulk_classifier_providers,
                      providers.embedder_providers, providers.query_path_providers):
         assert resolver() == ["CUDAExecutionProvider", "CPUExecutionProvider"]
-    assert len(calls) == 1
+    assert calls == []
 
 
 def test_selectors_serve_the_cpu_floor_without_a_profile_record():

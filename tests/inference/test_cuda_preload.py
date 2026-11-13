@@ -1,15 +1,11 @@
-"""CUDA provider selection must register the NVIDIA wheel DLLs first.
+"""Building a CUDA session must load the NVIDIA wheel libraries first.
 
 ``onnxruntime-gpu`` resolves cuBLAS/cuDNN from the ``nvidia-*`` pip packages
 only after ``onnxruntime.preload_dlls()`` adds their directories to the DLL
-search path. A CUDA-first provider list handed to a session without that
-preload fails on Windows with a missing ``cublasLt64_12.dll`` — the exact
-state where every wheel is installed and doctor's own verifier (which does
-preload) reports green while serving silently falls back to CPU.
-
-Killing mutation: drop the ``ensure_cuda_ready`` call from any CUDA-returning
-branch in ``providers.py`` — the corresponding selection test fails because
-``preload_dlls`` was never invoked.
+search path. A CUDA session built without that preload fails on Windows with a
+missing ``cublasLt64_12.dll``, even though every wheel is installed. The
+accelerator worker and the placement probe call this preload just before they
+build a session; choosing providers loads nothing.
 """
 
 from __future__ import annotations
@@ -22,6 +18,8 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.inference import providers
+
+CUDA_CHAIN = ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
 
 @pytest.fixture()
@@ -41,17 +39,11 @@ def preload_recorder(monkeypatch):
     return calls
 
 
-def test_cuda_selection_preloads_the_nvidia_dlls_once(preload_recorder):
-    first = providers.ensure_cuda_ready(
-        ["CUDAExecutionProvider", "CPUExecutionProvider"],
-    )
-    second = providers.ensure_cuda_ready(
-        ["CUDAExecutionProvider", "CPUExecutionProvider"],
-    )
+def test_the_cuda_preload_runs_once_per_process(preload_recorder):
+    providers.ensure_cuda_ready(CUDA_CHAIN)
+    providers.ensure_cuda_ready(CUDA_CHAIN)
 
-    assert first == ["CUDAExecutionProvider", "CPUExecutionProvider"]
-    assert second == first
-    assert len(preload_recorder) == 1, "preload must run once per process"
+    assert preload_recorder == [{"directory": ""}], "preload must run once per process"
 
 
 def test_failed_cuda_preload_is_retried(monkeypatch):
@@ -70,16 +62,15 @@ def test_failed_cuda_preload_is_retried(monkeypatch):
     )
     monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
 
-    selection = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-    providers.ensure_cuda_ready(selection)
-    providers.ensure_cuda_ready(selection)
+    providers.ensure_cuda_ready(CUDA_CHAIN)
+    providers.ensure_cuda_ready(CUDA_CHAIN)
 
     assert attempts == 2
-    providers.ensure_cuda_ready(selection)
+    providers.ensure_cuda_ready(CUDA_CHAIN)
     assert attempts == 2  # Success suppresses a third library preload.
 
 
-def test_concurrent_cuda_selection_preloads_once(monkeypatch):
+def test_concurrent_cuda_preloads_run_once(monkeypatch):
     entered = threading.Event()
     release = threading.Event()
     calls = 0
@@ -96,32 +87,43 @@ def test_concurrent_cuda_selection_preloads_once(monkeypatch):
         SimpleNamespace(preload_dlls=_preload),
     )
     monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
-    selection = ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(providers.ensure_cuda_ready, selection) for _ in range(4)]
+        futures = [pool.submit(providers.ensure_cuda_ready, CUDA_CHAIN) for _ in range(4)]
         assert entered.wait(timeout=2)
         release.set()
-        assert [future.result() for future in futures] == [selection] * 4
+        for future in futures:
+            future.result()
 
     assert calls == 1
 
 
-def test_non_cuda_selections_never_touch_the_preload_hook(preload_recorder):
-    assert providers.ensure_cuda_ready(["CPUExecutionProvider"]) == [
-        "CPUExecutionProvider",
-    ]
-    assert providers.ensure_cuda_ready(
-        ["WebGpuExecutionProvider", "CPUExecutionProvider"],
-    ) == ["WebGpuExecutionProvider", "CPUExecutionProvider"]
+def test_non_cuda_provider_lists_never_touch_the_preload_hook(preload_recorder):
+    providers.ensure_cuda_ready(["CPUExecutionProvider"])
+    providers.ensure_cuda_ready(["WebGpuExecutionProvider", "CPUExecutionProvider"])
+
     assert preload_recorder == []
 
 
 def test_a_runtime_without_the_hook_degrades_silently(monkeypatch):
-    # CPU and Vulkan wheels ship no preload_dlls; selection must not crash.
+    # CPU and Vulkan wheels ship no preload_dlls; a CUDA chain must not crash.
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace())
     monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
 
-    assert providers.ensure_cuda_ready(
-        ["CUDAExecutionProvider", "CPUExecutionProvider"],
-    ) == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    providers.ensure_cuda_ready(CUDA_CHAIN)
+
+
+def test_preload_discovery_lines_go_to_stderr_never_stdout(monkeypatch, capsys):
+    # Stdout can be an MCP stdio channel, or the probe's one-line JSON result.
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        SimpleNamespace(preload_dlls=lambda directory=None: print("preload diagnostic")),
+    )
+    monkeypatch.setattr(providers, "_cuda_dlls_preloaded", False)
+
+    providers.ensure_cuda_ready(CUDA_CHAIN)
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "preload diagnostic" in captured.err
