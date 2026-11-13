@@ -87,16 +87,7 @@ def cmd_correction_revert(args):
             if json_mode:
                 machine.emit_success({**result, **({'warnings': [warning]} if warning else {})})
             else:
-                restored = result.get('target_ids') or [result['target_id']]
-                term.step('info', 'Restored', detail=', '.join(restored), persistent=True, stream=sys.stdout)
-                if result.get('replacement_retired'):
-                    term.step('info', 'Prior superseded state restored', detail=result.get('winner_id'), persistent=True,
-                              stream=sys.stdout)
-                if result.get('removed_count'):
-                    term.step('info', 'Accidental replacement removed', persistent=True, stream=sys.stdout)
-                if warning:
-                    term.step('warn', 'The correction committed; store cleanup needs review', fix='daecore doctor',
-                              persistent=True, stream=sys.stdout)
+                _show_reverted(result, warning)
 
         def unavailable():
             if json_mode:
@@ -105,18 +96,36 @@ def cmd_correction_revert(args):
                 term.step('info', 'Correction reverted', detail='the state changed before its details could be shown',
                           persistent=True, stream=sys.stdout)
         emit_content(render, unavailable)
-        # The operator CLI has no daemon embedder, so it cannot re-embed the restored
-        # record inline the way the agent-facing MCP revert does. Lexical recall works
-        # immediately; dense/hybrid recall of the reverted record returns after a reindex.
-        term.step(
-            'info', 'Lexical recall restored',
-            detail='refresh restores semantic recall of the reverted record',
-            fix='daecore refresh', persistent=True, stream=sys.stderr if json_mode else sys.stdout,
-        )
-        if flow is not None:
-            flow.finish('complete', title='Correction reverted')
+        _finish_revert(flow, stream=sys.stderr if json_mode else sys.stdout)
     return exit_codes.OK
 
+
+def _show_reverted(result: dict, warning) -> None:
+    """Name the memories a revert restored."""
+    restored = result.get('target_ids') or [result['target_id']]
+    term.step('info', 'Restored', detail=', '.join(restored), persistent=True, stream=sys.stdout)
+    if result.get('replacement_retired'):
+        term.step('info', 'Prior superseded state restored', detail=result.get('winner_id'), persistent=True,
+                  stream=sys.stdout)
+    if result.get('removed_count'):
+        term.step('info', 'Accidental replacement removed', persistent=True, stream=sys.stdout)
+    if warning:
+        term.step('warn', 'The correction committed; store cleanup needs review', fix='daecore doctor',
+                  persistent=True, stream=sys.stdout)
+
+
+def _finish_revert(flow, *, stream) -> None:
+    """Say how recall returns, then close the flow when there is one."""
+    # The operator CLI has no daemon embedder, so it cannot re-embed the restored
+    # record inline the way the agent-facing MCP revert does. Lexical recall works
+    # immediately; dense/hybrid recall of the reverted record returns after a reindex.
+    term.step(
+        'info', 'Lexical recall restored',
+        detail='refresh restores semantic recall of the reverted record',
+        fix='daecore refresh', persistent=True, stream=stream,
+    )
+    if flow is not None:
+        flow.finish('complete', title='Correction reverted')
 
 
 
@@ -228,17 +237,6 @@ def cmd_memory_correct(args):
             show(message)
         return status
 
-    def review(observed, reused, text):
-        for current in observed:
-            term.step('info', 'Current' if current.record.is_current else 'Already retired',
-                      detail=f'{current.record.id}: {current.record.content}', persistent=True, stream=sys.stdout)
-        if text is not None:
-            term.step('info', 'Reuses' if reused is not None else 'New text',
-                      detail=f'{reused.record.id}: {text}' if reused is not None else text,
-                      persistent=True, stream=sys.stdout)
-        term.step('info', 'Reason', detail=args.reason, persistent=True, stream=sys.stdout)
-        return True
-
     try:
         operation, references, text = _correct_request(args)
     except ValueError as exc:
@@ -304,7 +302,8 @@ def cmd_memory_correct(args):
             else:
                 # What this command shows is the reviewed state: a change after the
                 # prompt refuses instead of applying to text nobody reviewed.
-                if not json_mode and not emit_content(lambda: review(observed, reused, text), lambda: False):
+                if not json_mode and not emit_content(lambda: _show_review(observed, reused, text, args.reason),
+                                                      lambda: False):
                     return refused('a memory changed before it could be shown; nothing was corrected',
                                    'content_unavailable', fix='run the command again to review the current text')
                 # A retired target leaves nothing to approve: the identical command's earlier
@@ -383,25 +382,7 @@ def cmd_memory_correct(args):
             if json_mode:
                 machine.emit_success({**result, 'replayed': replayed, **({'warnings': [warning]} if warning else {})})
                 return
-            if replayed:
-                term.step('info', 'Already applied',
-                          detail='the identical command ran within the hour; nothing changed now',
-                          persistent=True, stream=sys.stdout)
-                if result.get('result_availability') != 'unchanged':
-                    term.step('warn', 'These memories changed since', detail='the result below is as first applied',
-                              fix='daecore search to read their current state', persistent=True, stream=sys.stdout)
-            verdict = {'replaced': 'Replaced', 'retired': 'Retired', 'merged': 'Merged'}.get(result.get('outcome'),
-                                                                                          'Corrected')
-            term.step('info', verdict, detail=', '.join(result.get('retired', ())), persistent=True,
-                      stream=sys.stdout)
-            if result.get('id'):
-                term.step('info', 'Now current', detail=result['id'], persistent=True, stream=sys.stdout)
-            if result.get('notes_left'):
-                term.step('warn', 'Notes stay on the retired memory', detail=', '.join(result['notes_left']),
-                          fix='add what still holds to the new memory', persistent=True, stream=sys.stdout)
-            if result.get('correction_id'):
-                term.step('info', 'Undo', fix=f'daecore memory revert {result["correction_id"]}', persistent=True,
-                          stream=sys.stdout)
+            _show_corrected(result, replayed)
 
         def unavailable():
             if json_mode:
@@ -413,8 +394,49 @@ def cmd_memory_correct(args):
                           persistent=True, stream=sys.stdout)
         emit_content(render, unavailable)
         if not json_mode:
-            if warning:
-                term.step('warn', 'The correction committed; store cleanup needs review', fix='daecore doctor',
-                          persistent=True, stream=sys.stdout)
-            flow.finish('complete', title='Correction applied')
+            _finish_correction(warning, flow=flow)
     return exit_codes.OK
+
+
+def _show_review(observed, reused, text, reason) -> bool:
+    """Show what a correction will change before it is approved."""
+    for current in observed:
+        term.step('info', 'Current' if current.record.is_current else 'Already retired',
+                  detail=f'{current.record.id}: {current.record.content}', persistent=True, stream=sys.stdout)
+    if text is not None:
+        term.step('info', 'Reuses' if reused is not None else 'New text',
+                  detail=f'{reused.record.id}: {text}' if reused is not None else text,
+                  persistent=True, stream=sys.stdout)
+    term.step('info', 'Reason', detail=reason, persistent=True, stream=sys.stdout)
+    return True
+
+
+def _show_corrected(result: dict, replayed: bool) -> None:
+    """Show the memories a correction retired, and the one now current."""
+    if replayed:
+        term.step('info', 'Already applied',
+                  detail='the identical command ran within the hour; nothing changed now',
+                  persistent=True, stream=sys.stdout)
+        if result.get('result_availability') != 'unchanged':
+            term.step('warn', 'These memories changed since', detail='the result below is as first applied',
+                      fix='daecore search to read their current state', persistent=True, stream=sys.stdout)
+    verdict = {'replaced': 'Replaced', 'retired': 'Retired', 'merged': 'Merged'}.get(result.get('outcome'),
+                                                                                  'Corrected')
+    term.step('info', verdict, detail=', '.join(result.get('retired', ())), persistent=True,
+              stream=sys.stdout)
+    if result.get('id'):
+        term.step('info', 'Now current', detail=result['id'], persistent=True, stream=sys.stdout)
+    if result.get('notes_left'):
+        term.step('warn', 'Notes stay on the retired memory', detail=', '.join(result['notes_left']),
+                  fix='add what still holds to the new memory', persistent=True, stream=sys.stdout)
+    if result.get('correction_id'):
+        term.step('info', 'Undo', fix=f'daecore memory revert {result["correction_id"]}', persistent=True,
+                  stream=sys.stdout)
+
+
+def _finish_correction(warning, *, flow) -> None:
+    """Close the correction's flow, noting a store cleanup left to review."""
+    if warning:
+        term.step('warn', 'The correction committed; store cleanup needs review', fix='daecore doctor',
+                  persistent=True, stream=sys.stdout)
+    flow.finish('complete', title='Correction applied')

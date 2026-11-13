@@ -215,25 +215,7 @@ def cmd_send(args) -> int:
         return _usage(_INTERACTIVE_ONLY, as_json=as_json, role='source', receive_file=str(receive_file))
 
     def _approve(request: ReceiveRequest) -> bool:
-        term.step('info', 'Destination', detail=str(request.endpoint), persistent=True, stream=chrome)
-        term.step(
-            'info', 'Request expires',
-            detail=show_time(request.expires_at),
-            persistent=True, stream=chrome,
-        )
-        term.step(
-            'info', 'What moves',
-            detail=(
-                "Memory Daecore already owns keeps its identity and history. The old "
-                "device's Claude, Codex, and other native memory becomes ordinary "
-                'owned memory on the new machine, where it can be corrected and '
-                'permanently forgotten; it is no longer tied to a source. Documents '
-                'and other corpus files are not moved. Completed forget decisions '
-                'also move, so old copies cannot restore erased memories.'
-            ),
-            persistent=True, stream=chrome,
-        )
-        _fingerprint_lines('Recipient fingerprint', request.recipient_fingerprint, chrome)
+        _show_send_request(request, show_time=show_time, chrome=chrome)
         decision = approve_binary(
             prompt=(
                 'Does the destination terminal show exactly this recipient '
@@ -259,6 +241,29 @@ def cmd_send(args) -> int:
         return _finish(outcome, as_json=as_json, flow=flow)
 
 
+def _show_send_request(request: ReceiveRequest, *, show_time, chrome) -> None:
+    """Show the destination a send would go to, before it is approved."""
+    term.step('info', 'Destination', detail=str(request.endpoint), persistent=True, stream=chrome)
+    term.step(
+        'info', 'Request expires',
+        detail=show_time(request.expires_at),
+        persistent=True, stream=chrome,
+    )
+    term.step(
+        'info', 'What moves',
+        detail=(
+            "Memory Daecore already owns keeps its identity and history. The old "
+            "device's Claude, Codex, and other native memory becomes ordinary "
+            'owned memory on the new machine, where it can be corrected and '
+            'permanently forgotten; it is no longer tied to a source. Documents '
+            'and other corpus files are not moved. Completed forget decisions '
+            'also move, so old copies cannot restore erased memories.'
+        ),
+        persistent=True, stream=chrome,
+    )
+    _fingerprint_lines('Recipient fingerprint', request.recipient_fingerprint, chrome)
+
+
 # ---------------------------------------------------------------------------
 # memory receive RECEIVE_FILE --listen HOST[:PORT]
 # ---------------------------------------------------------------------------
@@ -282,61 +287,10 @@ def cmd_receive(args) -> int:
         return _usage(_INTERACTIVE_ONLY, as_json=as_json, role='destination', receive_file=str(receive_file))
 
     def _ready(request: ReceiveRequest, path: Path, resumed: bool) -> None:
-        term.step(
-            'info', 'Receive file' + (' (resumed)' if resumed else ''),
-            detail=str(path), persistent=True, stream=chrome,
-        )
-        term.step('info', 'Listening on', detail=str(request.endpoint), persistent=True, stream=chrome)
-        term.step(
-            'info', 'Expires',
-            detail=show_time(request.expires_at),
-            persistent=True, stream=chrome,
-        )
-        _fingerprint_lines('Recipient fingerprint', request.recipient_fingerprint, chrome)
-        term.step(
-            'info', 'Next',
-            detail=f'copy the receive file to the source and run `daecore memory send {path.name}` there',
-            persistent=True, stream=chrome,
-        )
+        _show_receive_ready(request, path, resumed, show_time=show_time, chrome=chrome)
 
     def _approve(presentation: TransferPresentation) -> bool:
-        counts = presentation.counts
-        converted = counts['records'] - counts['preserved_records']
-        term.step(
-            'info', 'Offered',
-            detail=(
-                f'{term.count(counts["records"], "memory", "memories")} '
-                f'({counts["preserved_records"]} the source already owned, keeping '
-                f'identity and history; {converted} newly converted from '
-                f'{term.count(counts["converted_native_records"], "native record")}; '
-                f'{term.count(counts["combined_native_duplicates"], "duplicate native record")} '
-                'folded onto another converted record or memory the source already '
-                'owned, adding only bounded provenance, notes, and wordings), '
-                f'{term.count(counts["events"], "event")}, '
-                f'{term.format_bytes(presentation.total_bytes)} in '
-                f'{term.count(presentation.chunk_count, "chunk")}'
-            ),
-            persistent=True, stream=chrome,
-        )
-        term.step(
-            'info', 'What arrives',
-            detail=(
-                "The old device's Claude, Codex, and other native memory becomes "
-                'ordinary owned memory here: annotatable, correctable, and permanently '
-                'forgettable, and no longer tied to any source. Documents and other '
-                'corpus files are not moved; add their workspaces separately. '
-                "This machine's own native sources stay independent."
-            ),
-            persistent=True, stream=chrome,
-        )
-        if counts['exclusion_markers']:
-            term.step(
-                'info', 'Forget decisions',
-                detail=('Completed forget decisions also arrive. Old copies stay excluded; deliberate new saves '
-                        'remain allowed. Once accepted, these decisions remain even if the transfer needs recovery.'),
-                persistent=True, stream=chrome,
-            )
-        _fingerprint_lines('Transfer fingerprint', presentation.transfer_fingerprint, chrome)
+        _show_offer(presentation, chrome=chrome)
         decision = approve_binary(
             prompt=(
                 'Does the source terminal show exactly this transfer fingerprint? '
@@ -365,6 +319,67 @@ def cmd_receive(args) -> int:
             show_time=show_time,
         )
         return _finish(outcome, as_json=as_json, flow=flow)
+
+
+def _show_receive_ready(request: ReceiveRequest, path: Path, resumed: bool, *, show_time, chrome) -> None:
+    """Show where this device listens, and what to run on the source."""
+    term.step(
+        'info', 'Receive file' + (' (resumed)' if resumed else ''),
+        detail=str(path), persistent=True, stream=chrome,
+    )
+    term.step('info', 'Listening on', detail=str(request.endpoint), persistent=True, stream=chrome)
+    term.step(
+        'info', 'Expires',
+        detail=show_time(request.expires_at),
+        persistent=True, stream=chrome,
+    )
+    _fingerprint_lines('Recipient fingerprint', request.recipient_fingerprint, chrome)
+    term.step(
+        'info', 'Next',
+        detail=f'copy the receive file to the source and run `daecore memory send {path.name}` there',
+        persistent=True, stream=chrome,
+    )
+
+
+def _show_offer(presentation: TransferPresentation, *, chrome) -> None:
+    """Show what the source offers, before it is accepted."""
+    counts = presentation.counts
+    converted = counts['records'] - counts['preserved_records']
+    term.step(
+        'info', 'Offered',
+        detail=(
+            f'{term.count(counts["records"], "memory", "memories")} '
+            f'({counts["preserved_records"]} the source already owned, keeping '
+            f'identity and history; {converted} newly converted from '
+            f'{term.count(counts["converted_native_records"], "native record")}; '
+            f'{term.count(counts["combined_native_duplicates"], "duplicate native record")} '
+            'folded onto another converted record or memory the source already '
+            'owned, adding only bounded provenance, notes, and wordings), '
+            f'{term.count(counts["events"], "event")}, '
+            f'{term.format_bytes(presentation.total_bytes)} in '
+            f'{term.count(presentation.chunk_count, "chunk")}'
+        ),
+        persistent=True, stream=chrome,
+    )
+    term.step(
+        'info', 'What arrives',
+        detail=(
+            "The old device's Claude, Codex, and other native memory becomes "
+            'ordinary owned memory here: annotatable, correctable, and permanently '
+            'forgettable, and no longer tied to any source. Documents and other '
+            'corpus files are not moved; add their workspaces separately. '
+            "This machine's own native sources stay independent."
+        ),
+        persistent=True, stream=chrome,
+    )
+    if counts['exclusion_markers']:
+        term.step(
+            'info', 'Forget decisions',
+            detail=('Completed forget decisions also arrive. Old copies stay excluded; deliberate new saves '
+                    'remain allowed. Once accepted, these decisions remain even if the transfer needs recovery.'),
+            persistent=True, stream=chrome,
+        )
+    _fingerprint_lines('Transfer fingerprint', presentation.transfer_fingerprint, chrome)
 
 
 __all__ = ['cmd_send', 'cmd_receive', 'parse_listen']

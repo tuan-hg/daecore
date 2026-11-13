@@ -95,8 +95,7 @@ def cmd_reclassify(args) -> int:
                     {'disposition': 'preview', 'labeled': 0, 'owed': _owed_payload(owed), 'dry_run': True},
                 )
             else:
-                term.summary(f'Owed labels: {_owed_text(owed, term)}', ok=None if owed.due else True,
-                             stream=sys.stdout)
+                _show_owed(owed)
             return exit_codes.OK
         # Labels live in the canonical store, so a first run provisions it.
         store = MemoryStore(config)
@@ -168,12 +167,28 @@ def cmd_reclassify(args) -> int:
                 'dry_run': False,
             },
         )
-    elif complete:
+    else:
+        _show_labeled(labeled, owed, complete=complete)
+    return exit_codes.OK if complete else exit_codes.PARTIAL
+
+
+def _show_owed(owed) -> None:
+    """Say what ``--dry-run`` found owed."""
+    from daecore import term
+
+    term.summary(f'Owed labels: {_owed_text(owed, term)}', ok=None if owed.due else True,
+                 stream=sys.stdout)
+
+
+def _show_labeled(labeled: int, owed, *, complete: bool) -> None:
+    """Say how many texts were labeled, and what is still owed."""
+    from daecore import term
+
+    if complete:
         term.summary(f"Labeled {term.count(labeled, 'text')}; nothing is owed", stream=sys.stdout)
     else:
         term.summary(f"Labeled {term.count(labeled, 'text')}; still owed: {_owed_text(owed, term)}",
                      ok=None, stream=sys.stdout)
-    return exit_codes.OK if complete else exit_codes.PARTIAL
 
 
 __all__ = ["cmd_reclassify"]

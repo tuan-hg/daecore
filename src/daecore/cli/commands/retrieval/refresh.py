@@ -492,37 +492,15 @@ class _RefreshExecution:
 
     def _final_receipt(self):
         if self.flow is not None:
-            self.flow.stage(
-                'verify',
-                'Verifying refresh receipt',
-                detail=f'indexed {term.count(self.chunk_count, "chunk")}',
+            report.verified_receipt(
+                self.flow,
+                chunk_count=self.chunk_count,
+                restart_failed=self.restart_failed,
+                memory_projection_degraded=self.memory_projection_degraded,
+                publication_incomplete=self.publication_incomplete,
+                unavailable_workspaces=self.result.get('unavailable_workspaces'),
+                finish=self.finish_flow,
             )
-            if self.finish_flow:
-                self.flow.finish(
-                    (
-                        'ready'
-                        if self.chunk_count > 0
-                        and not self.restart_failed
-                        and not self.memory_projection_degraded
-                        and not self.publication_incomplete
-                        and not self.result.get('unavailable_workspaces')
-                        else 'partial'
-                    ),
-                    detail=(
-                        f'indexed {term.count(self.chunk_count, "chunk")}'
-                        + ('; Daecore restart deferred' if self.restart_failed else '')
-                        + (
-                            '; memory left out of the index'
-                            if self.memory_projection_degraded
-                            else ''
-                        )
-                        + (
-                            '; publication did not complete'
-                            if self.publication_incomplete
-                            else ''
-                        )
-                    ),
-                )
         elif not self.connected:
             term.summary(
                 f"Indexed {term.count(self.chunk_count, 'chunk')}",

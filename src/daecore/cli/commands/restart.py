@@ -288,6 +288,11 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             return exit_codes.FAILED
         step.stop('ok')
 
+    return _report_verified(flow, was_running=was_running, lingering_pid=lingering_pid, finish=finish)
+
+
+def _report_verified(flow, *, was_running: bool, lingering_pid: int | None, finish: bool) -> int:
+    """Report the new Daecore as verified, and close the flow when this command owns it."""
     flow.stage(
         'verify',
         'Verifying Daecore health',

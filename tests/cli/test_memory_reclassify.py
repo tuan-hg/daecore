@@ -63,6 +63,8 @@ def test_dry_run_counts_what_is_owed_without_loading_the_classifier(config, monk
         'dry_run': True,
         'ok': True,
     }
+    assert _run(dry_run=True) == exit_codes.OK
+    assert 'Owed labels: 2 memories, 0 document passages (2 distinct texts)' in capsys.readouterr().out
     assert _labels(config, classifier.contract_digest) == {}
 
 

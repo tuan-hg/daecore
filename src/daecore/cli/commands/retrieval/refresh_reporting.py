@@ -340,6 +340,50 @@ def build_receipt(result: dict) -> int:
 
 
 
+def verified_receipt(
+    flow,
+    *,
+    chunk_count: int,
+    restart_failed: bool,
+    memory_projection_degraded: bool,
+    publication_incomplete,
+    unavailable_workspaces,
+    finish: bool,
+) -> None:
+    """Report the published index as verified, and close the flow when the command owns it."""
+    flow.stage(
+        'verify',
+        'Verifying refresh receipt',
+        detail=f'indexed {term.count(chunk_count, "chunk")}',
+    )
+    if finish:
+        flow.finish(
+            (
+                'ready'
+                if chunk_count > 0
+                and not restart_failed
+                and not memory_projection_degraded
+                and not publication_incomplete
+                and not unavailable_workspaces
+                else 'partial'
+            ),
+            detail=(
+                f'indexed {term.count(chunk_count, "chunk")}'
+                + ('; Daecore restart deferred' if restart_failed else '')
+                + (
+                    '; memory left out of the index'
+                    if memory_projection_degraded
+                    else ''
+                )
+                + (
+                    '; publication did not complete'
+                    if publication_incomplete
+                    else ''
+                )
+            ),
+        )
+
+
 def publication_outcome(complete, note):
     if not complete:
         term.step(

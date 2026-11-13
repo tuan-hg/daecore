@@ -204,47 +204,52 @@ def cmd_relocate_home(args) -> int:
             )
             return exit_codes.FAILED
 
-        succeeded = result.successful
+        return _finish(result, dry_run=dry_run, flow=flow)
+
+
+def _finish(result: RelocateResult, *, dry_run: bool, flow) -> int:
+    """Close the relocation's flow with where the home is now, and return the exit code."""
+    succeeded = result.successful
+    term.step(
+        "ok" if succeeded else "fail",
+        "Relocate",
+        detail=result.detail,
+        stream=sys.stdout,
+    )
+    term.step("info", ENV_VAR, detail=str(result.target), stream=sys.stdout)
+    if result.marker:
+        term.step("info", "Marker", detail=str(result.marker), stream=sys.stdout)
+    if result.moved and not result.activated:
         term.step(
-            "ok" if succeeded else "fail",
-            "Relocate",
-            detail=result.detail,
+            "warn",
+            "Activation incomplete",
+            detail=(
+                f"the home moved but {ENV_VAR} was not persisted; set it "
+                "for your user and reopen your shell"
+            ),
+            persistent=True,
+            stream=sys.stderr,
+        )
+    elif succeeded and not dry_run:
+        term.step(
+            "info",
+            "Next shell",
+            detail=(
+                "reopen your terminal before the next Daecore command so "
+                f"it reads {ENV_VAR}={result.target}"
+            ),
+            persistent=True,
             stream=sys.stdout,
         )
-        term.step("info", ENV_VAR, detail=str(result.target), stream=sys.stdout)
-        if result.marker:
-            term.step("info", "Marker", detail=str(result.marker), stream=sys.stdout)
-        if result.moved and not result.activated:
-            term.step(
-                "warn",
-                "Activation incomplete",
-                detail=(
-                    f"the home moved but {ENV_VAR} was not persisted; set it "
-                    "for your user and reopen your shell"
-                ),
-                persistent=True,
-                stream=sys.stderr,
-            )
-        elif succeeded and not dry_run:
-            term.step(
-                "info",
-                "Next shell",
-                detail=(
-                    "reopen your terminal before the next Daecore command so "
-                    f"it reads {ENV_VAR}={result.target}"
-                ),
-                persistent=True,
-                stream=sys.stdout,
-            )
-        flow.stage(
-            "verify",
-            "Verifying relocated home",
-            detail=(
-                "dry-run remained write-free"
-                if dry_run
-                else f"moved={result.moved}; activated={result.activated}; "
-                f"daemon_restarted={result.daemon_restarted}"
-            ),
-        )
-        flow.finish("complete" if succeeded else "partial", detail=result.detail)
-        return exit_codes.OK if succeeded else exit_codes.FAILED
+    flow.stage(
+        "verify",
+        "Verifying relocated home",
+        detail=(
+            "dry-run remained write-free"
+            if dry_run
+            else f"moved={result.moved}; activated={result.activated}; "
+            f"daemon_restarted={result.daemon_restarted}"
+        ),
+    )
+    flow.finish("complete" if succeeded else "partial", detail=result.detail)
+    return exit_codes.OK if succeeded else exit_codes.FAILED

@@ -216,28 +216,33 @@ def cmd_backup(args) -> int:
                 'ok' if outcome.ok else 'fail',
                 detail='captured and scratch-verified' if outcome.ok else outcome.detail,
             )
-        if not outcome.ok:
-            term.step('fail', 'Backup failed', detail=outcome.detail, stream=sys.stderr)
-            term.fix_hint(outcome.recovery_command or 'daecore doctor', stream=sys.stderr)
-            flow.finish('failed', detail='no checkpoint was written')
-            return exit_codes.FAILED
+        return _finish_backup(outcome, flow=flow)
 
-        flow.stage('verify', 'Verifying checkpoint', detail=str(outcome.destination))
-        has_state = outcome.meta_included or outcome.project_count > 0
-        term.step('ok' if has_state else 'skip', 'Memory and settings',
-                  detail='included' if has_state else 'none to include', persistent=True, stream=sys.stdout)
-        term.step(
-            'info',
-            'Backup contents',
-            detail=(
-                f'{outcome.record_count:,} memory record{"" if outcome.record_count == 1 else "s"}; '
-                'rebuildable indexes excluded'
-            ),
-            persistent=True,
-            stream=sys.stdout,
-        )
-        flow.finish('complete', title='Backup saved', detail=str(outcome.destination))
-        return exit_codes.OK
+
+def _finish_backup(outcome: BackupOutcome, *, flow) -> int:
+    """Close the backup's flow with what was saved, or why nothing was, and return the exit code."""
+    if not outcome.ok:
+        term.step('fail', 'Backup failed', detail=outcome.detail, stream=sys.stderr)
+        term.fix_hint(outcome.recovery_command or 'daecore doctor', stream=sys.stderr)
+        flow.finish('failed', detail='no checkpoint was written')
+        return exit_codes.FAILED
+
+    flow.stage('verify', 'Verifying checkpoint', detail=str(outcome.destination))
+    has_state = outcome.meta_included or outcome.project_count > 0
+    term.step('ok' if has_state else 'skip', 'Memory and settings',
+              detail='included' if has_state else 'none to include', persistent=True, stream=sys.stdout)
+    term.step(
+        'info',
+        'Backup contents',
+        detail=(
+            f'{outcome.record_count:,} memory record{"" if outcome.record_count == 1 else "s"}; '
+            'rebuildable indexes excluded'
+        ),
+        persistent=True,
+        stream=sys.stdout,
+    )
+    flow.finish('complete', title='Backup saved', detail=str(outcome.destination))
+    return exit_codes.OK
 
 
 # --- restore -----------------------------------------------------------------

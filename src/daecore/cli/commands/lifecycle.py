@@ -321,7 +321,6 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
         term.step('fail', error, stream=sys.stderr)
         return exit_codes.FAILED
 
-    state_word = 'disabled' if disable else 'enabled'
     already = entry.disabled == disable
     if not already:
         entry = set_workspace_disabled(entry.workspace_id, disable)
@@ -329,10 +328,23 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
     label = display_label(entry, registry)
     token = selector_argument(entry, registry)
     warning, mirror_drifted = _sync_workspace_mirror(entry, disabled=disable)
+    _show_workspace_availability(disable=disable, already=already, label=label, root=entry.root_path,
+                                 token=token, warning=warning)
+    # The registry flip stands (it is authoritative), but a failed mirror
+    # write leaves the root's hooks and CLI fence on the stale state. That is
+    # detected drift, not an operator-approved partial plan, and scripts must
+    # see the distinct non-zero exit.
+    return exit_codes.DRIFT if mirror_drifted else exit_codes.OK
+
+
+def _show_workspace_availability(*, disable: bool, already: bool, label: str, root, token: str,
+                                 warning: str | None) -> None:
+    """Say the workspace's new state, and what it means for recall and sync."""
+    state_word = 'disabled' if disable else 'enabled'
     term.step(
         'ok',
         f'workspace {state_word}' + (' (already)' if already else ''),
-        detail=f'{label} ({Path(entry.root_path)})',
+        detail=f'{label} ({Path(root)})',
         stream=sys.stdout,
     )
     if warning:
@@ -351,11 +363,6 @@ def _cmd_workspace_availability(args, *, disable: bool) -> int:
             '`daecore refresh` in the workspace to restore its rows',
             stream=sys.stdout,
         )
-    # The registry flip stands (it is authoritative), but a failed mirror
-    # write leaves the root's hooks and CLI fence on the stale state. That is
-    # detected drift, not an operator-approved partial plan, and scripts must
-    # see the distinct non-zero exit.
-    return exit_codes.DRIFT if mirror_drifted else exit_codes.OK
 
 
 def cmd_disable(args):
