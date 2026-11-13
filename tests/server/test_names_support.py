@@ -425,6 +425,31 @@ def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting
         assert (refused['error']['code'], refused.get('references')) == ('code_references_not_flagged', ['OldInstaller']), refused
 
 
+def test_a_withdrawn_acknowledgment_counts_its_name_only_if_flagged_again(served):
+    """Withdrawing returns a name to its state now, which need not be flagged: here the only
+    workspace that ever held the name is disabled, so no workspace tracks it any more."""
+    from daecore.paths import home
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller`.')
+    flag(served)
+    assert _acknowledge(tools, record, store, ['OldInstaller'])['still_flagged'] == 0
+    second = Path.home() / 'second-workspace'
+    second.mkdir()
+    with (home() / 'daecore.toml').open('a', encoding='utf-8') as authority:
+        authority.write('[[workspace."ws-second".sources]]\nname = "notes"\npath = "notes.md"\n')
+    register_workspace(WorkspaceEntry(workspace_id='ws-second', display_name='second', root_path=str(second)))
+    observe(served)
+    save_registry(Registry(tuple(replace(entry, disabled=True) if entry.workspace_id == 'ws-test' else entry
+                                 for entry in load_registry().workspaces)))
+
+    reply = _acknowledge(tools, record, store, ['OldInstaller'], operation='withdraw')
+
+    assert (reply['outcome'], reply['still_flagged']) == ('withdrawn', 0), reply
+    assert rendered(tools['health']())['code_references']['flagged_memories'] == 0
+
+
 def test_acknowledgment_changes_always_run_so_a_repeat_follows_the_latest_change(served):
     tools, _, store = served
     record = remember(served, 'The installer uses `OldInstaller`.')

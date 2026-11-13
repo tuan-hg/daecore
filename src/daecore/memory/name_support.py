@@ -217,8 +217,11 @@ class NameSupportRead:
                 for key, scan in self.scans.items())
         return self._settled
 
-    def assess(self, record, *, exhaustive: bool = False) -> NamesAssessment:
+    def assess(self, record, *, exhaustive: bool = False, without_reviews: frozenset = frozenset()) -> NamesAssessment:
         """Each name's state against the current scans of every workspace.
+
+        ``without_reviews`` names target keys whose acknowledgments are set
+        aside, as withdrawing them would leave the state.
 
         Present: some workspace's current scan holds it. Acknowledged, and in
         no count: a reader acknowledged its disappearance and nothing has seen
@@ -260,7 +263,7 @@ class NameSupportRead:
             name = MissingName(target.reference.value, target.reference.kinds,
                                tuple(MissingWorkspace(self.labels[row.workspace_id], row) for row in held),
                                max(sightings) if sightings else None)
-            review = self.reviews.get((record.id, basis.identity, target.key))
+            review = None if target.key in without_reviews else self.reviews.get((record.id, basis.identity, target.key))
             if review is not None and review.last_seen == latest_sighting(name):
                 # The acknowledged disappearance, unchanged: nothing has seen the name
                 # since, however long ago and whatever a workspace added or unchecked says.

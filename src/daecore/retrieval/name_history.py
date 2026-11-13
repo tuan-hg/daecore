@@ -286,6 +286,13 @@ def change_name_reviews(
         events = view.events[record.id]
         basis = assertion_basis(record, events)
         keys = {target.reference.value: target.key for target in current_targets(record, events)}
+        if withdraw:
+            # A withdrawn acknowledgment returns its name to its state now, which need not be flagged:
+            # a name no enabled workspace ever held, for one, is not tracked at all.
+            withdrawn_keys = frozenset(keys[name] for name in requested if name in acknowledged)
+            still_flagged = {name.name for name in view.assess(record, without_reviews=withdrawn_keys).gone}
+        else:
+            still_flagged = set(flagged) - set(requested)
     if withdraw:
         entries, withdrawn = {}, [keys[name] for name in requested if name in acknowledged]
     else:
@@ -296,7 +303,6 @@ def change_name_reviews(
         withdrawn = []
     store.database.change_name_reviews(record_id, memory_revision=memory_revision, assertion_id=basis.identity,
                                       entries=entries, withdraw=withdrawn)
-    still_flagged = set(flagged) | set(requested) if withdraw else set(flagged) - set(requested)
     return {'names': requested, 'still_flagged': sorted(still_flagged)}
 
 
