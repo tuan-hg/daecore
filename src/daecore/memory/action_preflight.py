@@ -327,7 +327,7 @@ def prepare_memory_action(
     assert target_ids is not None and targets is not None
 
     if intent is MemoryActionIntent.ANNOTATE:
-        from daecore.memory.correction import is_annotate_denied
+        from daecore.memory.records.origin_rights import is_annotate_denied
 
         target = targets[0]
         if is_annotate_denied(target):
@@ -359,7 +359,7 @@ def prepare_memory_action(
             target_memory_ids=target_ids,
         )
 
-    from daecore.memory.correction import is_source_anchored
+    from daecore.memory.records.origin_rights import is_source_anchored
 
     normalized_reason, reason_refusal = _normalized_reason(
         intent, correction_reason

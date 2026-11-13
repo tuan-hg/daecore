@@ -1,14 +1,18 @@
-"""Atomic correction, merge and selective accident undo for owned memories.
+"""Atomic correction, merge and readoption of owned memories.
 
 A correction retains its retired targets and records one decision occurrence.
 The replacement can be new, already current, or deliberately reopened from a
 prior retired period. Effective retirement ownership stays separate from that
 history, so returning to the same content ID does not create a pointer cycle.
+Readoption makes retained retired wording current again as a new decision,
+once its whole replacement path has retired.
 
-Undo restores only the selected operation's effects, with complete dependency
-proof before removing a newly created replacement or restoring an older one's
-prior superseded state. Source-owned records
-must instead be repaired at their source.
+This module is the correction subsystem's public face: other packages also
+import undo, the correction errors and the first-recorded dates a correction
+carries from here, while their owners stay private to the memory package.
+Which citations a replacement carries over is decided in
+:mod:`daecore.memory.correction_citations`. Source-owned records must instead
+be repaired at their source.
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from daecore.evidence_identity import EvidenceKind, mint
 from daecore.memory.citation_resolution import cite_record
+from daecore.memory.correction_citations import CarriedCitations, carried_citations
 from daecore.memory.correction_dates import _first_recorded_dates, first_recorded_at
 from daecore.memory.correction_dependencies import (
     canonical_dependencies,
@@ -35,30 +40,18 @@ from daecore.memory.correction_errors import (
     CurrentReplacementRequiredError,
     PendingCorrectionCollisionError,
 )
-from daecore.memory.correction_state import (
-    resolve_successor,
-    review_retirement,
-)
-from daecore.memory.correction_undo import (
-    revert_correction as revert_correction,
-)
+from daecore.memory.correction_state import resolve_successor, review_retirement
+from daecore.memory.correction_undo import revert_correction
 from daecore.memory.records.annotations import active_annotations
 from daecore.memory.records.authorship import (
-    AUTHORS_KEY,
     UNATTRIBUTED,
     MemoryAuthor,
     append_author,
-    author_chain,
     build_author_entry,
     reaffirm_provenance,
 )
 from daecore.memory.records.citation_changes import apply_citation_delta
-from daecore.memory.records.citations import (
-    CITATIONS_PER_RECORD_MAX,
-    cites_document,
-    rebind_citation_entry,
-    refuse_held_retired_targets,
-)
+from daecore.memory.records.citations import refuse_held_retired_targets
 from daecore.memory.records.contracts import (
     SAC_CORRECTION_PROVENANCE_KEY,
     SAC_FIRST_RECORDED_KEY,
@@ -77,7 +70,7 @@ from daecore.memory.records.correction_occurrences import (
     winner_snapshot,
 )
 from daecore.memory.records.lifecycle import materialize_lifecycle
-from daecore.memory.records.origin_rights import correction_rights
+from daecore.memory.records.origin_rights import is_source_anchored
 from daecore.memory.records.remember import (
     ReadoptionIntent,
     RememberDisposition,
@@ -106,154 +99,6 @@ def _required_reason(reason: str) -> str:
         return normalize_correction_reason(reason)
     except ValueError as exc:
         raise CorrectionError(str(exc)) from exc
-
-
-def _cite_winner(
-    winner: MemoryRecord | None,
-    citations: tuple[Any, ...],
-    *,
-    store: Any,
-    corpus_resolver: Any | None,
-    correction_id: str,
-    author: MemoryAuthor,
-    now: datetime,
-    retired: frozenset[str],
-) -> list[MemoryEvent]:
-    """Attach the body citations the caller names to its winner, in its commit.
-
-    Each resolves against the cited text now. A reused winner receives them
-    inside the correction transaction only, so a refused or failed correction
-    leaves its existing citations untouched. ``retired`` names the records
-    this correction retires: targets resolve against committed rows, which
-    still show them current, so they are refused here. A carrying correction
-    inherits its targets' citations instead (:func:`_carry_to_winner`).
-    """
-    if citations and winner is None:
-        raise CorrectionError('the record to cite from is no longer in the store; refusing the correction')
-    return cite_record(
-        winner, citations, operation='correction', author=author, store=store, corpus_resolver=corpus_resolver,
-        now=now, correction_id=correction_id, retired=retired,
-    )
-
-
-def _memory_citation_status(entry: dict[str, Any], get_record: Callable[[str], Any]) -> str:
-    """A cited owned memory's status for the revision the citation bound."""
-    cited = get_record(entry['target_id'])
-    binding = entry['target_binding']
-    if cited is None or not cited.is_current or str(cited.incarnation_id) != binding['incarnation_id']:
-        return 'stale'
-    return 'current' if binding['content_revision'] == str(cited.correction_revision_identity) else 'modified'
-
-
-def _next_citation_batch(
-    pending: list[int], candidates: list[tuple[dict[str, Any], dict[str, Any]]], room: int,
-) -> tuple[list[int], list[int]]:
-    """The candidates to judge now and those that wait: what fits, one per edge."""
-    batch, edges, deferred = [], set(), []
-    for index in pending:
-        edge = candidates[index][1]['edge_id']
-        if len(batch) < room and edge not in edges:
-            batch.append(index)
-            edges.add(edge)
-        else:
-            deferred.append(index)
-    return batch, deferred
-
-
-def _unstale_citations(
-    batch: list[int],
-    candidates: list[tuple[dict[str, Any], dict[str, Any]]],
-    *,
-    get_record: Callable[[str], Any],
-    judge_documents: Callable[[list[dict[str, Any]]], list[str | None]],
-) -> list[int]:
-    """The batch's citations that are not stale."""
-    documents = [candidates[index][0] for index in batch if cites_document(candidates[index][0])]
-    statuses = judge_documents(documents) if documents else []
-    judged = dict(zip((entry['edge_id'] for entry in documents), statuses, strict=True))
-
-    def status(entry: dict[str, Any]) -> str | None:
-        return judged[entry['edge_id']] if cites_document(entry) else _memory_citation_status(entry, get_record)
-
-    return [index for index in batch if status(candidates[index][0]) != 'stale']
-
-
-def _carry_to_winner(
-    winner: MemoryRecord,
-    targets: list[MemoryRecord],
-    *,
-    get_record: Callable[[str], Any],
-    judge_documents: Callable[[list[dict[str, Any]]], list[str | None]],
-    correction_id: str,
-    author: MemoryAuthor,
-    now: datetime,
-    retired: frozenset[str],
-) -> tuple[list[MemoryEvent], list[str], list[str]]:
-    """Give the winner its targets' body citations when the agent names none.
-
-    The fresh targets are read under the commit lock, and each citation keeps
-    the binding it was made with, so one whose target has changed since still
-    reads ``modified``. A stale one, one citing a record this correction
-    retires or the winner itself, and any past the winner's remaining room
-    are dropped. One that would become an edge the winner already holds, such
-    as another occurrence of a section it cites, adds nothing and never
-    replaces the winner's own binding. Citations of the same words from two
-    targets share one edge, which the first one kept takes: a stale one never
-    shuts out a still-current one that follows it.
-    ``judge_documents`` judges document citations in batches no larger than
-    the room left. A stale one frees its slot for the next batch, so a merge
-    whose targets carry many stale document citations can judge each of them
-    under the lock, at most 32 per target. A failed judgement refuses the
-    whole correction rather than dropping evidence. Returns the citation
-    events and the carried and dropped target ids, each once and in the
-    targets' order.
-    """
-    # The edge the winner would hold decides a duplicate, its own edges first;
-    # a target's citation takes its edge only once it is kept.
-    held = {entry['edge_id'] for entry in winner.citations}
-    candidates = [(entry, rebound) for target in targets for entry in target.citations
-                  if (rebound := rebind_citation_entry(entry, source_record=winner))['edge_id'] not in held]
-    room = CITATIONS_PER_RECORD_MAX - len(winner.citations)
-    pending = [index for index, (entry, _rebound) in enumerate(candidates)
-               if entry['target_id'] not in retired and entry['target_id'] != winner.id]
-    kept: dict[int, dict[str, Any]] = {}
-    while pending and len(kept) < room:
-        # Judge only what can still fit, one citation per edge; a stale citation frees
-        # its slot, and the next citation of the same words, for the next batch.
-        batch, pending = _next_citation_batch(pending, candidates, room - len(kept))
-        for index in _unstale_citations(batch, candidates, get_record=get_record, judge_documents=judge_documents):
-            kept[index] = candidates[index][1]
-            held.add(kept[index]['edge_id'])
-        pending = [index for index in pending if candidates[index][1]['edge_id'] not in held]
-    # Candidate order is target order; a citation kept in a later batch keeps its place.
-    entries = [kept[index] for index in sorted(kept)]
-    # A citation whose edge another target's kept citation took was carried, not dropped.
-    dropped = list(dict.fromkeys(entry['target_id'] for index, (entry, rebound) in enumerate(candidates)
-                                 if index not in kept and rebound['edge_id'] not in held))
-    if not entries:
-        return [], [], dropped
-    event = apply_citation_delta(
-        winner, operation='correction', added=entries, author=author, now=now, correction_id=correction_id,
-    )
-    return [event], list(dict.fromkeys(entry['target_id'] for entry in entries)), dropped
-
-
-def is_source_anchored(record: MemoryRecord) -> bool:
-    """Return whether external source authority denies supersede/merge."""
-
-    supersede, _merge, _annotate = correction_rights(
-        origin=record.origin.value,
-    )
-    return not supersede
-
-
-def is_annotate_denied(record: MemoryRecord) -> bool:
-    """Return whether origin authority denies an additive annotation."""
-
-    _supersede, _merge, annotate = correction_rights(
-        origin=record.origin.value,
-    )
-    return not annotate
 
 
 def new_correction_id() -> str:
@@ -340,36 +185,52 @@ def commit_under_lock(
             events, result, changed = mutate(get_record, at)
         except CorrectionHistoryError as exc:
             raise CorrectionDependencyError(str(exc)) from exc
-        from daecore.memory.records.revisions import require_exact_revisions
-
-        expected = (require_exact_revisions(reviewed_ids, expected_revisions)
-                    if reviewed_ids is not None else None)
+        expected = _reviewed_revisions(reviewed_ids, expected_revisions)
         # A no-op still checks the reviewed preimage in the mutation transaction.
         if not events and not changed and expected is None:
             return result
-        # Date propagation can report an already changed participant again.
-        changed = list({id(record): record for record in changed}.values())
-        if events or changed:
-            # A note change records no event; it happens at the write's own time.
-            written = min(event.created_at for event in events) if events else at
-            store._database.require_write_time((record.id for record in changed), written)
-        from daecore.memory.records.validation import validate_record
-
-        for record in changed:
-            validate_record(record)
-        participants = set(result.get('target_ids', ()))
-        participants.update(result[key] for key in ('target_id', 'winner_id') if result.get(key))
+        changed = _checked_changes(store, events, changed, at)
         if proof_deadline is not None:
             require_proof_budget(proof_deadline)
-        revisions = store._database.commit_correction(
+        result['memory_revisions'] = store._database.commit_correction(
             changed,
             events,
             enqueue_projection=enqueue_projection,
             expected_revisions=expected,
-            revision_ids=tuple(sorted(participants)),
+            revision_ids=_participant_ids(result),
         )
-        result['memory_revisions'] = revisions
     return result
+
+
+def _reviewed_revisions(reviewed_ids: tuple[str, ...] | None,
+                        expected_revisions: dict[str, str] | None) -> dict[str, str] | None:
+    """The reviewed revisions the commit must still find, or None when the write reviewed nothing."""
+    from daecore.memory.records.revisions import require_exact_revisions
+
+    return require_exact_revisions(reviewed_ids, expected_revisions) if reviewed_ids is not None else None
+
+
+def _checked_changes(store: Any, events: list[MemoryEvent], changed: list[MemoryRecord],
+                     at: datetime) -> list[MemoryRecord]:
+    """The changed records, each once, after the write-time and record checks."""
+    from daecore.memory.records.validation import validate_record
+
+    # Date propagation can report an already changed participant again.
+    changed = list({id(record): record for record in changed}.values())
+    if events or changed:
+        # A note change records no event; it happens at the write's own time.
+        written = min(event.created_at for event in events) if events else at
+        store._database.require_write_time((record.id for record in changed), written)
+    for record in changed:
+        validate_record(record)
+    return changed
+
+
+def _participant_ids(result: dict[str, Any]) -> tuple[str, ...]:
+    """The records a write's result names, whose revisions the commit returns."""
+    participants = set(result.get('target_ids', ()))
+    participants.update(result[key] for key in ('target_id', 'winner_id') if result.get(key))
+    return tuple(sorted(participants))
 
 
 # --------------------------------------------------------------------------
@@ -395,23 +256,34 @@ def _require_correction_winner(
     if not fresh.is_owned:
         raise CorrectionTargetChangedError('replacement memory must be owned')
     if fresh.pending_winner_for is not None:
-        if not activate or fresh.pending_winner_for not in target_ids:
-            raise PendingCorrectionCollisionError(
-                f'replacement memory {fresh.id} is pending for another correction; '
-                'finish that correction or choose different content'
-            )
+        _require_pending_for_this_correction(fresh, target_ids=target_ids, activate=activate)
     elif not fresh.is_current:
-        resolution = resolve_successor(fresh, get_record)
-        if resolution.state not in {'current', 'retired'}:
-            raise CorrectionTargetChangedError(
-                f'{fresh.id} cannot be reopened because its replacement path is {resolution.state}; inspect its history'
-            )
-        if resolution.state == 'current' and resolution.last_available.id not in target_ids:
-            raise CurrentReplacementRequiredError(
-                f'Reopening {fresh.id} requires correcting its current replacement '
-                f'{resolution.last_available.id}; make that memory a target of this correction.'
-            )
+        _require_reopenable(fresh, target_ids=target_ids, get_record=get_record)
     return fresh
+
+
+def _require_pending_for_this_correction(fresh: MemoryRecord, *, target_ids: set[str], activate: bool) -> None:
+    """A hidden replacement may open only for the correction that minted it."""
+    if not activate or fresh.pending_winner_for not in target_ids:
+        raise PendingCorrectionCollisionError(
+            f'replacement memory {fresh.id} is pending for another correction; '
+            'finish that correction or choose different content'
+        )
+
+
+def _require_reopenable(fresh: MemoryRecord, *, target_ids: set[str],
+                        get_record: Callable[[str], MemoryRecord | None]) -> None:
+    """A retired replacement reopens only along a readable path whose current end this correction retires."""
+    resolution = resolve_successor(fresh, get_record)
+    if resolution.state not in {'current', 'retired'}:
+        raise CorrectionTargetChangedError(
+            f'{fresh.id} cannot be reopened because its replacement path is {resolution.state}; inspect its history'
+        )
+    if resolution.state == 'current' and resolution.last_available.id not in target_ids:
+        raise CurrentReplacementRequiredError(
+            f'Reopening {fresh.id} requires correcting its current replacement '
+            f'{resolution.last_available.id}; make that memory a target of this correction.'
+        )
 
 
 @dataclass
@@ -441,6 +313,10 @@ class _CorrectionWrite:
     @property
     def verb(self):
         return 'merge' if self.merge else 'supersede'
+
+    @property
+    def mode(self) -> str:
+        return 'merge' if self.merge else 'replace' if self.winner_id is not None else 'retire'
 
     @property
     def winner_id(self) -> str | None:
@@ -496,56 +372,94 @@ class _CorrectionWrite:
             ))
         return _CorrectionParticipants(resolved, fresh_winner, snapshots, disposition, before, incoming_before)
 
-    def _prepare_winner(self, change, now):
+    def _prepare_winner(self, change, now) -> list[MemoryEvent]:
+        """Close the targets and ready the winner to take over; returns the winner's reaffirmation events."""
         # Clear a reopened ancestor's old effective edge in the same write that
         # closes the explicit targets. Historical occurrences retain that edge.
         if change.disposition is WinnerDisposition.REOPENED_RETIRED:
             change.winner.invalid_at = change.winner.superseded_by = change.winner.closed_by = None
             change.winner.succession = None
         apply_supersession_fields(change.targets, change.winner, now=now, closed_by=self.correction_id)
-        assertion_events: list[MemoryEvent] = []
-        if change.winner is not None:
-            wmeta = dict(change.winner.metadata or {})
-            if self.replacement.activate and not change.winner.is_current and change.winner.pending_winner_for in self.targets:
-                # A pending winner opens only in the same commit that closes all
-                # targets. An already-current reused winner is never birth-marked.
-                change.winner.invalid_at = None
-                change.winner.superseded_by = None
-                change.winner.succession = None
-                change.winner.closed_by = None
-                change.winner.pending_winner_for = None
-                change.winner.updated_at = now
-            if change.disposition is WinnerDisposition.CREATED:
-                # A retry can activate its earlier pending mint without creating
-                # a row. It still owns that winner, so its inverse must retire it.
-                if self.merge:
-                    wmeta[SAC_MERGE_MARKER] = list(self.targets)
-                    ancestry = {'target_ids': list(self.targets)}
-                else:
-                    wmeta[SAC_REPLACEMENT_MARKER] = self.targets[0]
-                    ancestry = {'target_id': self.targets[0]}
-                wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
-                    **ancestry, 'reason': self.request.reason, 'correction_id': self.correction_id, 'at': format_time(now),
-                }
-            wmeta[SAC_FIRST_RECORDED_KEY] = {
-                **_first_recorded_dates(wmeta),
-                self.correction_id: format_time(min(first_recorded_at(target) for target in change.targets)),
+        if change.winner is None:
+            return []
+        self._open_pending_winner(change.winner, now)
+        self._mark_winner(change, now)
+        return self._reaffirmed(change, now)
+
+    def _open_pending_winner(self, winner: MemoryRecord, now) -> None:
+        # A pending winner opens only in the same commit that closes all
+        # targets. An already-current reused winner is never birth-marked.
+        if self.replacement.activate and not winner.is_current and winner.pending_winner_for in self.targets:
+            winner.invalid_at = None
+            winner.superseded_by = None
+            winner.succession = None
+            winner.closed_by = None
+            winner.pending_winner_for = None
+            winner.updated_at = now
+
+    def _mark_winner(self, change, now) -> None:
+        """Record on the winner the correction that created it, and when its targets were first recorded."""
+        wmeta = dict(change.winner.metadata or {})
+        if change.disposition is WinnerDisposition.CREATED:
+            # A retry can activate its earlier pending mint without creating
+            # a row. It still owns that winner, so its inverse must retire it.
+            if self.merge:
+                wmeta[SAC_MERGE_MARKER] = list(self.targets)
+                ancestry = {'target_ids': list(self.targets)}
+            else:
+                wmeta[SAC_REPLACEMENT_MARKER] = self.targets[0]
+                ancestry = {'target_id': self.targets[0]}
+            wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
+                **ancestry, 'reason': self.request.reason, 'correction_id': self.correction_id, 'at': format_time(now),
             }
-            change.winner.metadata = wmeta
+        wmeta[SAC_FIRST_RECORDED_KEY] = {
+            **_first_recorded_dates(wmeta),
+            self.correction_id: format_time(min(first_recorded_at(target) for target in change.targets)),
+        }
+        change.winner.metadata = wmeta
 
-            if change.disposition in {WinnerDisposition.REUSED_CURRENT, WinnerDisposition.REOPENED_RETIRED}:
-                provenance = self.request.author.assertion
-                reaffirm_provenance(change.winner, evidence=None, created_at=now, **provenance)
-                assertion = MemoryEvent(
-                    record_id=change.winner.id, event_type=MemoryEventType.REAFFIRMED, created_at=now,
-                    reason='correction deliberately adopted retained memory',
-                    metadata={'correction_id': self.correction_id, **self.request.author.attribution, 'assertion': provenance},
-                )
-                assertion_events.append(assertion)
-                materialize_lifecycle(change.winner, events=[*self.store.subject_events_for_record(change.winner.id), assertion],
-                                      now=now)
+    def _reaffirmed(self, change, now) -> list[MemoryEvent]:
+        """An existing winner the correction adopts is asserted again, as a new decision."""
+        if change.disposition not in {WinnerDisposition.REUSED_CURRENT, WinnerDisposition.REOPENED_RETIRED}:
+            return []
+        provenance = self.request.author.assertion
+        reaffirm_provenance(change.winner, evidence=None, created_at=now, **provenance)
+        assertion = MemoryEvent(
+            record_id=change.winner.id, event_type=MemoryEventType.REAFFIRMED, created_at=now,
+            reason='correction deliberately adopted retained memory',
+            metadata={'correction_id': self.correction_id, **self.request.author.attribution, 'assertion': provenance},
+        )
+        materialize_lifecycle(change.winner, events=[*self.store.subject_events_for_record(change.winner.id), assertion],
+                              now=now)
+        return [assertion]
 
-        return assertion_events
+    def _cited(self, winner: MemoryRecord | None, now) -> list[MemoryEvent]:
+        """Attach the body citations the request names to its winner, in this commit.
+
+        Each resolves against the cited text now. A reused winner receives them
+        inside the correction transaction only, so a refused or failed correction
+        leaves its existing citations untouched. The records this correction
+        retires resolve against committed rows, which still show them current,
+        so they are refused here.
+        """
+        if self.request.citations and winner is None:
+            raise CorrectionError('the record to cite from is no longer in the store; refusing the correction')
+        return cite_record(
+            winner, self.request.citations, operation='correction', author=self.request.author, store=self.store,
+            corpus_resolver=self.corpus_resolver, now=now, correction_id=self.correction_id,
+            retired=frozenset(self.targets),
+        )
+
+    def _carried(self, change, get_record, now) -> tuple[list[MemoryEvent], CarriedCitations]:
+        """Give the winner its targets' citations that still hold, when the request names none."""
+        carried = carried_citations(change.winner, change.targets, retired=frozenset(self.targets),
+                                    get_record=get_record, judge_documents=self.request.judge_documents)
+        if not carried.entries:
+            return [], carried
+        return [apply_citation_delta(
+            change.winner, operation='correction', added=carried.entries, author=self.request.author, now=now,
+            correction_id=self.correction_id,
+        )], carried
 
     def _events(self, change, assertion_events, citation_events, now):
         target_event_ids = {target.id: memory_event_id() for target in change.targets}
@@ -576,7 +490,7 @@ class _CorrectionWrite:
                 reason=self.request.reason,
                 metadata={
                     'correction_id': self.correction_id,
-                    'mode': 'merge' if self.merge else 'replace' if self.winner_id is not None else 'retire',
+                    'mode': self.mode,
                     'target_id': target.id,
                     'winner_id': self.winner_id,
                     'winner_incarnation_id': change.winner.incarnation_id if change.winner is not None else None,
@@ -596,30 +510,21 @@ class _CorrectionWrite:
         assertion_events = self._prepare_winner(change, now)
         carried = None
         if self.request.carry_citations and change.winner is not None:
-            citation_events, *carried = _carry_to_winner(
-                change.winner, change.targets, get_record=get_record, judge_documents=self.request.judge_documents,
-                correction_id=self.correction_id, author=self.request.author, now=now,
-                retired=frozenset(self.targets),
-            )
+            citation_events, carried = self._carried(change, get_record, now)
         else:
-            citation_events = _cite_winner(
-                change.winner, self.request.citations, store=self.store, corpus_resolver=self.corpus_resolver,
-                correction_id=self.correction_id, author=self.request.author, now=now,
-                retired=frozenset(self.targets),
-            )
+            citation_events = self._cited(change.winner, now)
         events = self._events(change, assertion_events, citation_events, now)
         result = {
             'correction_id': self.correction_id,
             **({'target_ids': list(self.targets)} if self.merge else {'target_id': self.targets[0]}),
             'winner_id': self.winner_id,
-            'mode': 'merge' if self.merge else 'replace' if self.winner_id is not None else 'retire',
+            'mode': self.mode,
             'notes_left': _notes_left(change.targets),
         }
         if carried is not None:
-            result['citations_carried'], result['citations_dropped'] = carried
+            result['citations_carried'], result['citations_dropped'] = carried.carried, carried.dropped
         changed = [*change.targets, change.winner] if change.winner is not None else change.targets
         return events, result, changed
-
 
 
 def _apply_correction(
@@ -766,7 +671,8 @@ def supersede_record(
     The request's citations are :class:`~daecore.memory.records.citations.CitationInput`
     tuples resolved under the commit lock, so an unusable one refuses the whole
     correction with nothing written. With ``carry_citations`` the winner
-    inherits the target's citations (:func:`_carry_to_winner`).
+    inherits the target's citations
+    (:func:`~daecore.memory.correction_citations.carried_citations`).
 
     Refuses missing/already-superseded targets and source-anchored classes.
     Emits one rich ``SUPERSEDED`` event carrying ``correction_id`` and the revert
@@ -827,11 +733,6 @@ def merge_records(
     return _apply_correction(store, targets, replace(request, reason=reason), merge=True, replacement=replacement)
 
 
-# --------------------------------------------------------------------------
-# Revert (reversibility primitive)
-# --------------------------------------------------------------------------
-
-
 def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
     """Correction provenance for recall surfacing on a WINNER: which memory/memories
     this record corrected and why. Denormalized at supersede/merge
@@ -863,20 +764,16 @@ def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
 
 
 __all__ = [
-    'AUTHORS_KEY',
     'CorrectionDependencyError',
     'CorrectionError',
     'CorrectionTargetChangedError',
+    'CurrentReplacementRequiredError',
     'SAC_MERGE_MARKER',
     'SAC_REPLACEMENT_MARKER',
-    'append_author',
     'apply_supersession_fields',
-    'author_chain',
-    'build_author_entry',
     'commit_under_lock',
     'correction_summary',
-    'is_annotate_denied',
-    'is_source_anchored',
+    'first_recorded_at',
     'merge_records',
     'new_correction_id',
     'readopt_record',

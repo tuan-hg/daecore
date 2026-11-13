@@ -15,8 +15,8 @@ from typing import Any, Literal
 
 from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
 from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
-from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.correction_dependencies import CorrectionIsolationError
+from daecore.memory.correction_errors import CorrectionTargetChangedError
 from daecore.memory.records.authorship import UNATTRIBUTED, MemoryAuthor
 from daecore.memory.records.revisions import MemoryRevisionError
 from daecore.time_utils import utc_now
@@ -156,8 +156,8 @@ def check_correction(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.correction import is_source_anchored
     from daecore.memory.records.contracts import memory_id
+    from daecore.memory.records.origin_rights import is_source_anchored
 
     merge = operation == 'merge'
     require_shape(operation, len(references), new_content)
@@ -287,8 +287,12 @@ def _prepare_replacement(store, content, prospective_winner, targets, *, author:
     remember first would change its provenance and lifecycle before the snapshot.
     The invocation's absence precondition still refuses a concurrent exact insert.
     """
-    from daecore.memory.correction import build_author_entry
-    from daecore.memory.records.authorship import AUTHORS_CAP, AUTHORS_KEY, author_chain
+    from daecore.memory.records.authorship import (
+        AUTHORS_CAP,
+        AUTHORS_KEY,
+        author_chain,
+        build_author_entry,
+    )
     from daecore.memory.records.remember import RememberDisposition
 
     if prospective_winner is not None:
@@ -346,7 +350,8 @@ def apply_correction(
     failures propagate to the invocation that owns the transaction, which rolls
     back any replacement already minted.
     """
-    from daecore.memory.correction import CorrectionError, merge_records, supersede_record
+    from daecore.memory.correction import merge_records, supersede_record
+    from daecore.memory.correction_errors import CorrectionError
     from daecore.memory.records.citations import CitationError
 
     checked = check_correction(store, operation, references, new_content=new_content, reason=request.reason,

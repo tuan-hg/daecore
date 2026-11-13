@@ -132,6 +132,18 @@ def correction_rights(*, origin: str) -> tuple[bool, bool, bool]:
     return False, False, False
 
 
+def is_source_anchored(record) -> bool:
+    """Whether the record's source owns it, so no correction may replace or retire it."""
+    supersede, _merge, _annotate = correction_rights(origin=record.origin.value)
+    return not supersede
+
+
+def is_annotate_denied(record) -> bool:
+    """Whether the record's origin refuses even an additive note."""
+    _supersede, _merge, annotate = correction_rights(origin=record.origin.value)
+    return not annotate
+
+
 __all__ = [
     "CONTENT_HASH_KEY",
     "HEADER_LENGTH_KEY",
@@ -143,6 +155,8 @@ __all__ = [
     "authored_origin",
     "correction_rights",
     "frame_length",
+    "is_annotate_denied",
+    "is_source_anchored",
     "memory_date",
     "mirrored_file",
     "mirrored_header_length",

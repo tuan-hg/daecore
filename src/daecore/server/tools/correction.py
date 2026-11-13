@@ -451,7 +451,7 @@ def _note_handle_problem(operation, note_id, note_revision, *, reviewing) -> str
 
 def _note_target_refusal(packet, target, memory_id: str):
     """Why this memory takes no note, once its identity is settled."""
-    from daecore.memory.correction import is_annotate_denied
+    from daecore.memory.records.origin_rights import is_annotate_denied
 
     if target is None:
         return _failed(packet, 'not_found', f"memory record {memory_id!r} not found.")

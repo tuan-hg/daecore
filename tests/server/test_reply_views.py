@@ -9,12 +9,15 @@ import pytest
 
 from daecore.classifier.inputs import input_digest
 from daecore.memory import evidence_inspection
-from daecore.memory.correction import SAC_FIRST_RECORDED_KEY
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
 from daecore.memory.records.annotations import build_note_entry
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citations import CitationTarget, build_citation_entry
-from daecore.memory.records.contracts import ANNOTATIONS_KEY, MemoryEventType
+from daecore.memory.records.contracts import (
+    ANNOTATIONS_KEY,
+    SAC_FIRST_RECORDED_KEY,
+    MemoryEventType,
+)
 from daecore.memory.records.schema import MemoryEvent
 from daecore.server.packets import (
     browse_packet,
