@@ -1,0 +1,34 @@
+Receiving on 0.0.0.0:7431
+  · Receive file — receive.json
+  · Listening on — 192.168.1.20:7431
+  · Expires — 24 Oct 15:00
+  · Recipient fingerprint
+    5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f 7a8b 5e6f
+    7a8b
+  · Next
+    copy the receive file to the source and run
+    daecore memory send receive.json there
+  · Offered
+    1,204 memories (1180 the source already owned, keeping identity and
+    history; 24 newly converted from 30 native records; 6 duplicate native
+    records folded onto another converted record or memory the source already
+    owned, adding only bounded provenance, notes, and wordings), 3,410 events,
+    46 MiB in 24 chunks
+  · What arrives
+    The old device's Claude, Codex, and other native memory becomes ordinary
+    owned memory here: annotatable, correctable, and permanently forgettable,
+    and no longer tied to any source. Documents and other corpus files are not
+    moved; add their workspaces separately. This machine's own native sources
+    stay independent.
+  · Forget decisions
+    Completed forget decisions also arrive. Old copies stay excluded;
+    deliberate new saves remain allowed. Once accepted, these decisions remain
+    even if the transfer needs recovery.
+  · Transfer fingerprint
+    9c0d 1e2f 9c0d 1e2f 9c0d 1e2f 9c0d 1e2f 9c0d 1e2f 9c0d 1e2f 9c0d 1e2f 9c0d
+    1e2f
+  · received — the complete payload is staged and validated
+  · consumed — the private request key and staging are gone
+
+✓ Memories received · <t>
+  1,204 memory records

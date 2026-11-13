@@ -251,6 +251,10 @@ def preview():
         flow.finish('complete', title='Preview only', detail='nothing removed')
 
 
+def _memory_id(number: int) -> str:
+    return f'mem_{number}{"0a1b2c3d" * 8}'[:68]
+
+
 def forget():
     """Scheduling permanent erasure: the impact being approved, the approval, then the receipt."""
     from datetime import UTC, datetime
@@ -258,7 +262,7 @@ def forget():
     from daecore.cli.commands.forget import _emit_schedule_receipt, _render_impact
     from daecore.time_utils import calendar
 
-    ids = tuple(f'mem_{index}{"0a1b2c3d" * 8}'[:68] for index in range(3))
+    ids = tuple(_memory_id(index) for index in range(3))
     plan = SimpleNamespace(record_count=3, scope={'kind': 'record', 'reference': ids[0]}, direct_match_count=1,
                            historical_count=2, shared_origin_count=0, record_ids=ids, quarantined_count=0,
                            unattributable_held_count=0)
@@ -273,15 +277,12 @@ def forget():
 
 
 def sync():
-    """A catch-up with a source it could not fully read and one not yet connected, then a saved memory."""
+    """A catch-up with a source it could not fully read and one not yet connected."""
     from unittest import mock
 
     from daecore.cli.commands import sync as sync_command
-    from daecore.cli.commands.memory.remember import _render_success
     from daecore.cli.commands.sync import _emit_result
-    from daecore.memory.records.remember import RememberDisposition
     from daecore.sync.result import LaneResult, SyncResult
-    from daecore.workspace import registry as workspace_registry
 
     lanes = [LaneResult(lane_id='ws-0a1b2c3d', family='corpus', source_ref='atlas@0a1b2c3d', ok=True,
                         detail='current'),
@@ -303,6 +304,16 @@ def sync():
         _emit_result(SyncResult(mode='manual', ok=False, exit_code=4, lanes=lanes,
                                 summary='1 source could not be fully synced'),
                      json_mode=False, flow=flow)
+
+
+def remember():
+    """`daecore remember` saving a new memory from the command line."""
+    from unittest import mock
+
+    from daecore.cli.commands.memory.remember import _render_success
+    from daecore.memory.records.remember import RememberDisposition
+    from daecore.workspace import registry as workspace_registry
+
     saved = SimpleNamespace(
         disposition=RememberDisposition.CREATED, similar_memory_id=None, warnings=(),
         as_payload=lambda: {'memory_id': f'mem_{"0a1b2c3d" * 8}', 'workspace_id': 'ws-0a1b2c3d',
@@ -574,11 +585,304 @@ def version_notice():
             notice.show(argparse.Namespace(cmd='status'))
 
 
+def correct():
+    """`daecore memory correct --replace`: the review, then the correction and how to undo it."""
+    from daecore.cli.commands.memory.verbs import _finish_correction, _show_corrected, _show_review
+
+    current = SimpleNamespace(record=SimpleNamespace(id=_memory_id(1), is_current=True,
+                                                     content='The nightly sync runs at 2 a.m.'))
+    with term.lifecycle('Replacing a memory', stream=sys.stdout) as flow:
+        _show_review([current], None, 'The nightly sync runs at 3 a.m.', 'the schedule moved')
+        _show_corrected({'outcome': 'replaced', 'retired': [_memory_id(1)], 'id': _memory_id(2),
+                         'correction_id': 'corr_0a1b2c3d4e5f'}, replayed=False)
+        _finish_correction(None, flow=flow)
+
+
+def revert():
+    """`daecore memory revert`: the restored memory, with the replacement the correction made removed."""
+    from daecore.cli.commands.memory.verbs import _finish_revert, _show_reverted
+
+    with term.lifecycle('Reverting correction corr_0a1b2c3d4e5f', stream=sys.stdout) as flow:
+        _show_reverted({'target_ids': [_memory_id(1)], 'removed_count': 1}, None)
+        _finish_revert(flow, stream=sys.stdout)
+
+
+def backup():
+    """`daecore memory backup`: a checked snapshot of memory and settings."""
+    from daecore.cli.commands.memory.backup import BackupOutcome, _finish_backup
+
+    destination = Path(r'D:\backups\daecore')
+    with term.lifecycle(f'Backing up to {destination}', stream=sys.stdout) as flow:
+        flow.stage('resolved', 'Resolving backup destination', detail=str(destination))
+        flow.stage('apply', 'Checkpointing canonical state',
+                   detail='encrypted canonical stores + key envelopes; derived index excluded')
+        with term.task('Creating canonical snapshot', stream=sys.stdout) as task:
+            task.stop('ok', detail='captured and scratch-verified')
+        _finish_backup(BackupOutcome(ok=True, destination=destination, detail='', project_count=1,
+                                     record_count=1204, meta_included=True), flow=flow)
+
+
+def _receive_request():
+    """A receive request as both devices show it: where to connect, and until when."""
+    from datetime import UTC, datetime
+
+    return SimpleNamespace(endpoint='192.168.1.20:7431', recipient_fingerprint='5e6f7a8b' * 8,
+                           expires_at=datetime(2026, 10, 24, 15, tzinfo=UTC))
+
+
+def send():
+    """`daecore memory send`: the destination to compare, the transfer, then what arrived."""
+    from daecore.cli.commands.memory.transfer import _finish, _progress, _show_send_request
+    from daecore.transfer.contracts import TransferOutcome
+
+    request = _receive_request()
+    with term.lifecycle('Sending to the device invited by receive.json', stream=sys.stdout) as flow:
+        flow.stage('resolved', 'Validating the receive request', detail='receive.json')
+        _show_send_request(request, show_time=term.format_when, chrome=sys.stdout)
+        report = _progress(False)
+        report('validated', f'receive request 0a1b2c3d4e5f6a7b for {request.endpoint}')
+        report('connected', 'destination proved the request key; resuming at chunk 0')
+        report('transfer_fingerprint', '9c0d1e2f' * 8)
+        report('streaming', '24 of 24 chunks acknowledged')
+        report('complete', 'waiting for the destination to publish and verify')
+        _finish(TransferOutcome(ok=True, role='source', detail='published and verified',
+                                counts={'records': 1204}), as_json=False, flow=flow)
+
+
+def receive():
+    """`daecore memory receive`: where it listens, what the source offers, then what arrived."""
+    from daecore.cli.commands.memory.transfer import (
+        _finish,
+        _progress,
+        _show_offer,
+        _show_receive_ready,
+    )
+    from daecore.transfer.contracts import TransferOutcome
+
+    counts = {'records': 1204, 'preserved_records': 1180, 'converted_native_records': 30,
+              'combined_native_duplicates': 6, 'events': 3410, 'exclusion_markers': 2}
+    with term.lifecycle('Receiving on 0.0.0.0:7431', stream=sys.stdout) as flow:
+        flow.stage('resolved', 'Checking this installation is empty', detail='receive.json')
+        _show_receive_ready(_receive_request(), Path('receive.json'), False, show_time=term.format_when,
+                            chrome=sys.stdout)
+        report = _progress(False)
+        report('connected', 'a sender proved it holds this receive request')
+        _show_offer(SimpleNamespace(counts=counts, total_bytes=48_200_000, chunk_count=24,
+                                    transfer_fingerprint='9c0d1e2f' * 8), chrome=sys.stdout)
+        report('streaming', '24 of 24 chunks staged')
+        report('received', 'the complete payload is staged and validated')
+        report('consumed', 'the private request key and staging are gone')
+        _finish(TransferOutcome(ok=True, role='destination', detail='published and verified',
+                                counts={'records': 1204}, offered_counts=counts), as_json=False, flow=flow)
+
+
+def reclassify():
+    """`daecore memory reclassify`: what --dry-run finds owed, then a run that labels it all."""
+    from daecore.cli.commands.memory.reclassify import _show_labeled, _show_owed
+
+    _show_owed(SimpleNamespace(memories=42, passages=1310, inputs=1290, retrying=0, due=1352))
+    with term.Progress('Labeling memories and documents', 1352, stream=sys.stdout) as bar:
+        bar.update(1352)
+    _show_labeled(1290, SimpleNamespace(memories=0, passages=0, inputs=0, retrying=0, due=0), complete=True)
+
+
+def rebuild_word_index():
+    """`daecore memory rebuild-word-index`: a check that matches, one that finds drift, then the rebuild."""
+    from daecore.cli.commands.memory.word_index import _finish
+
+    drift = {'entry_faults': 3, 'text_error': None, 'rebuilt': False}
+    for title, found in (('Checking the word index', {**drift, 'entry_faults': 0}),
+                         ('Checking the word index', drift),
+                         ('Rebuilding the word index', {**drift, 'rebuilt': True})):
+        with term.lifecycle(title, stream=sys.stdout) as flow:
+            _finish(found, flow=flow)
+
+
+def refresh():
+    """`daecore refresh --all`: the index rebuilt and published, then Daecore restarted to serve it."""
+    from daecore.cli.commands.restart import _report_verified
+    from daecore.cli.commands.retrieval import refresh_reporting, refresh_targets
+
+    with term.lifecycle(refresh_targets.title(SimpleNamespace(rebuild_global=True, cold=False)),
+                        stream=sys.stdout) as flow:
+        flow.stage('resolved', 'Resolving refresh request', detail='all registered workspaces')
+        flow.stage('apply', 'Building and publishing index generation', detail='all workspaces')
+        refresh_reporting.build_receipt({'chunk_count': 986, 'mode': 'full', 'cached': 940, 'embedded': 46,
+                                         'metrics': {'vectors_reused_serving': 940}})
+        flow.stage('apply', 'Restarting Daecore', detail='published generation serves immediately')
+        child = term.child_flow(stream=sys.stdout)
+        _restart_rows(child, running=True)
+        _report_verified(child, was_running=True, lingering_pid=None, finish=False)
+        refresh_reporting.verified_receipt(flow, chunk_count=986, restart_failed=False,
+                                           memory_projection_degraded=False, publication_incomplete=None,
+                                           unavailable_workspaces=None, finish=True)
+
+
+def _restart_rows(flow, *, running: bool) -> None:
+    """The rows `daecore restart` shows while it works, typed here because they wrap that work."""
+    endpoint = '127.0.0.1:7424'
+    flow.stage('resolved', 'Resolved the Daecore endpoint', detail=endpoint)
+    flow.stage('preflight', 'Verifying Daecore ownership', detail='before termination')
+    if running:
+        flow.stage('apply', 'Draining and stopping Daecore', detail=endpoint)
+        with term.task('Draining and stopping Daecore', stream=sys.stdout) as step:
+            step.stop('ok')
+    flow.stage('apply', 'Starting Daecore', detail=endpoint)
+    with term.task('Starting Daecore', stream=sys.stdout) as step:
+        step.stop('ok')
+
+
+def restart():
+    """`daecore restart` replacing a running Daecore."""
+    from daecore.cli.commands.restart import _report_verified
+
+    with term.lifecycle(None, stream=sys.stdout) as flow:
+        _restart_rows(flow, running=True)
+        _report_verified(flow, was_running=True, lingering_pid=None, finish=True)
+
+
+def _disabled_state(status: str):
+    from daecore.enablement import SentinelResult
+
+    return [SentinelResult('user', Path(r'C:\Users\person\.daecore\disabled'), status)]
+
+
+def enable():
+    """`daecore enable` starting Daecore again, then `daecore enable atlas` for one workspace."""
+    from daecore.cli.commands.lifecycle import (
+        _run_lifecycle_transition,
+        _show_workspace_availability,
+    )
+    from daecore.cli.commands.restart import _report_verified
+    from daecore.daemon.disable import DaemonControlResult
+
+    def started():
+        with term.child_flow(stream=sys.stdout) as flow:
+            _restart_rows(flow, running=False)
+            _report_verified(flow, was_running=False, lingering_pid=None, finish=False)
+        return DaemonControlResult('started', 'Daecore is running and verified')
+
+    _run_lifecycle_transition(action='enable', sentinel_stage='Removing disabled state',
+                              daemon_stage='Restarting Daecore', daemon_stage_detail='waiting for verified health',
+                              transition=lambda: _disabled_state('removed'), daemon_control=started)
+    _show_workspace_availability(disable=False, already=False, label='atlas', root=r'C:\Users\person\atlas',
+                                 token='atlas', warning=None)
+
+
+def disable():
+    """`daecore disable` stopping Daecore, then `daecore disable atlas` for one workspace."""
+    from daecore.cli.commands.lifecycle import (
+        _run_lifecycle_transition,
+        _show_workspace_availability,
+    )
+    from daecore.daemon.disable import DaemonControlResult
+
+    _run_lifecycle_transition(action='disable', sentinel_stage='Creating disabled state',
+                              daemon_stage='Stopping Daecore', daemon_stage_detail='waiting for shutdown',
+                              transition=lambda: _disabled_state('created'),
+                              daemon_control=lambda: DaemonControlResult('stopped', '127.0.0.1:7424 is down'))
+    _show_workspace_availability(disable=True, already=False, label='atlas', root=r'C:\Users\person\atlas',
+                                 token='atlas', warning=None)
+
+
+def relocate():
+    """`daecore relocate --to D:\\daecore --yes`: the plan, then the moved and activated home."""
+    from daecore.cli.commands.relocate import _finish, _render_plan
+    from daecore.daemon.relocation.coordinator import RelocatePlan, RelocateResult
+    from daecore.disk_capacity import CapacityAssessment, VolumeCapacity
+
+    source, target = Path(r'C:\Users\person\.daecore'), Path(r'D:\daecore')
+    plan = RelocatePlan(source=source, target=target, allowed=True, reason='target is local-only and available',
+                        action_hint='daecore status', activation=SimpleNamespace(predecessor=None, intended=str(target)),
+                        capacity=CapacityAssessment(volumes=(VolumeCapacity(Path('D:\\'), 2_400_000_000,
+                                                                            182_000_000_000),)))
+    with term.lifecycle(f'Moving storage to {target}', stream=sys.stdout) as flow:
+        _render_plan(plan, flow)
+        flow.stage('apply', 'Applying relocation plan', detail='fencing, backing up, moving, verifying, activating')
+        with term.task('Moving DAECORE_HOME', stream=sys.stdout) as task:
+            task.stop('ok', detail=str(target))
+        _finish(RelocateResult(source=source, target=target, moved=True, dry_run=False, activated=True,
+                               daemon_restarted=True, plan=plan,
+                               detail=f'copied, verified and activated {target}; previous copy removed'),
+                dry_run=False, flow=flow)
+
+
+def uninstall():
+    """`daecore uninstall`, which keeps memory. Its notices are typed here from the removal step's wording."""
+    from daecore.cli.commands.setup import _render_uninstall_notice
+    from daecore.setup.uninstall_types import UninstallNotice
+
+    home = r'C:\Users\person\.daecore'
+    notices = [('ok', 'Stop Daecore', 'Daecore stopped'),
+               ('ok', 'Host wiring', '4 artifacts unwired'),
+               ('ok', 'System removed', '9 paths — runtime, index, model caches, config/registry, backups'),
+               ('ok', 'Memory bundle', rf'preserved — 1,204 records at {home}\projects'),
+               ('ok', 'Keychain', 'preserved — bundle stays decryptable'),
+               ('ok', 'Uninstall result', 'uninstalled')]
+    with term.lifecycle(f'Removing Daecore · memory stays in {home}', stream=sys.stdout) as flow:
+        flow.stage('resolved', 'Resolved uninstall plan', detail='4 host items; standard uninstall')
+        flow.stage('preflight', 'Reviewing safety and blast radius', detail='passed; no mutation performed')
+        flow.stage('approval', 'Confirming destructive intent', detail='interactive confirmation')
+        flow.approval_granted(detail='interactive approval granted')
+        flow.stage('apply', 'Entering uninstall exclusion',
+                   detail='Daecore and host hooks stay stopped while files are removed')
+        for level, label, detail in notices:
+            _render_uninstall_notice(UninstallNotice(level, label, detail))
+        _render_uninstall_notice(UninstallNotice(
+            'info', 'Next step', 'Memory bundle preserved — `daecore setup` will adopt it. Other workspaces were '
+            'de-registered from the global registry. Run `pipx uninstall daecore` to remove the launcher '
+            'environment.', persistent=True))
+        flow.stage('verify', 'Verifying destructive final state', detail='exit=0')
+        flow.finish('complete', detail='uninstalled')
+
+
 def help_all():
     """`daecore --help --all`: plain help plus the advanced commands and options."""
     parser = build_parser()
     parser.help_all = True
     parser.print_help()
+
+
+def help_pages():
+    """Each command's `--help` page, for every command some help lists; the root page has its own
+    screens. A page that `--all` or an installed classifier changes follows in that form too."""
+    import io
+
+    from daecore.cli.parser.visibility import (
+        _GROUP_VISIBILITY,
+        VisibilityClass,
+        listed_with_all_help,
+    )
+
+    def pages(parser, path=()):
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for name, page in action.choices.items():
+                    command = (*path, name)
+                    if (_GROUP_VISIBILITY[path][name] is VisibilityClass.OPERATOR
+                            or listed_with_all_help(' '.join(command))):
+                        yield command, page
+                    yield from pages(page, command)
+
+    def rendered(page, show_all, stream=None):
+        page.help_all = show_all
+        page.print_help(file=stream)
+
+    plain = dict(pages(build_parser(classifier_installed=False)))
+    classified = dict(pages(build_parser(classifier_installed=True)))
+    for command, page in plain.items():
+        seen = set()
+        for installed in (False, True):
+            for show_all in (False, True):
+                source = classified[command] if installed else page
+                text = io.StringIO()
+                rendered(source, show_all, text)
+                if text.getvalue() in seen:
+                    continue
+                seen.add(text.getvalue())
+                term.header(f'daecore {" ".join(command)} --help' + (' --all' if show_all else '')
+                            + (' · with the classifier installed' if installed else ''))
+                rendered(source, show_all)
 
 
 SCREENS = {'front': render_front_door,
@@ -591,7 +895,12 @@ SCREENS = {'front': render_front_door,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup,
            'first-run': first_run, 'install-ends': install_ends, 'not-set-up': not_set_up,
-           'version-notice': version_notice}
+           'version-notice': version_notice,
+           # One screen for each command the screens above leave out.
+           'remember': remember, 'correct': correct, 'revert': revert, 'backup': backup, 'send': send,
+           'receive': receive, 'reclassify': reclassify, 'rebuild-word-index': rebuild_word_index,
+           'refresh': refresh, 'restart': restart, 'enable': enable, 'disable': disable,
+           'relocate': relocate, 'uninstall': uninstall, 'help-pages': help_pages}
 # Timed demonstrations: never part of 'all' or the snapshot set.
 DEMOS = {'live': live}
 

@@ -1,0 +1,6 @@
+Backing up to D:\backups\daecore
+  Memory and settings — included
+  · Backup contents — 1,204 memory records; rebuildable indexes excluded
+
+✓ Backup saved · <t>
+  D:\backups\daecore

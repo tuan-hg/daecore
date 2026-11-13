@@ -1,0 +1,13 @@
+Checking the word index
+
+The word index matches the stored memories · <t>
+Checking the word index
+  ▲ The word index differs from the stored memories
+    3 memories missing from or left over in the index
+    fix: daecore memory rebuild-word-index
+
+Rebuild needed · <t>
+Rebuilding the word index
+
+Word index rebuilt from the stored memories · <t>
+  It had 3 memories missing from or left over in the index

@@ -1,0 +1,4 @@
+Refreshing every workspace
+
+✓ Ready · <t>
+  Indexed 986 chunks

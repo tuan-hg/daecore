@@ -1,0 +1,3 @@
+✓ Ready · <t>
+  Daecore restarted and verified; connected agents reconnect on their next
+  tool call

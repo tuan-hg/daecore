@@ -5,8 +5,3 @@ Syncing sources
     fix: daecore sync connect codex
 
 ▲ 1 source could not be fully synced · <t>
-Saving a memory
-  · Workspace — atlas
-
-✓ New memory saved · <t>
-  mem_0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d

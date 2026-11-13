@@ -1,0 +1,4 @@
+✓ Ready · <t> — enabled; Daecore is running and verified
+  workspace enabled — atlas (C:\Users\person\atlas)
+
+✓ With automatic sync on, Daecore catches up this workspace's file changes while it runs or at its next start; otherwise run `daecore sync`. If a full refresh ran while it was disabled, run `daecore refresh` in the workspace to restore its rows · <t>

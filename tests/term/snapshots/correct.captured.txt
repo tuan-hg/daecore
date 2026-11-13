@@ -1,0 +1,10 @@
+Replacing a memory
+  · Current — mem_10a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3: The nightly sync runs at 2 a.m.
+  · New text — The nightly sync runs at 3 a.m.
+  · Reason — the schedule moved
+  · Replaced — mem_10a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
+  · Now current — mem_20a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
+  · Undo
+    fix: daecore memory revert corr_0a1b2c3d4e5f
+
+✓ Correction applied · <t>

@@ -1,0 +1,9 @@
+Removing Daecore · memory stays in C:\Users\person\.daecore
+  · Confirming destructive intent — interactive approval granted
+  · Next step
+    Memory bundle preserved — daecore setup will adopt it. Other workspaces
+    were de-registered from the global registry. Run pipx uninstall daecore
+    to remove the launcher environment.
+
+✓ Complete · <t>
+  Uninstalled

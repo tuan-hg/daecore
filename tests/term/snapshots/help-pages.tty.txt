@@ -1,0 +1,801 @@
+daecore sync --help
+daecore sync
+Catch up sources or control automatic syncing
+
+Usage
+  daecore sync [connect|disconnect] [SOURCE] [options]
+
+Arguments
+  [connect|disconnect]  Connect or disconnect an agent memory source
+  [SOURCE]              Source reference exactly as daecore sources -v shows
+                        it
+
+Options
+  -h, --help  Show help
+  --auto      Catch up every source, then enable automatic synchronization
+  --off       Turn off automatic source synchronization; Daecore keeps running
+  --dry-run   Preview the connect or disconnect plan without making changes
+  --yes       Approve the resolved changes without prompting
+  --json      Emit a JSON result
+
+Examples
+  daecore sync
+  daecore sync --auto
+  daecore sync connect SOURCE --dry-run
+
+Exit codes: 0 complete; 1 failed; 2 invalid usage; 4 partly complete;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore refresh --help
+daecore refresh
+Rebuild the index from workspace files
+
+Usage
+  daecore refresh [options]
+
+Options
+  -h, --help  Show help
+  --cold      Rebuild everything from scratch without reusing earlier work;
+              requires --all
+  --all       Refresh every registered workspace, not only the current one
+
+Notes
+  Builds a new index and switches to it in one step. Without --all it refreshes
+  the current workspace, unless a settings change needs every index rebuilt;
+  then it rebuilds them all. Unchanged work is reused, and an interrupted
+  refresh resumes on its own.
+
+Examples
+  daecore refresh
+  daecore refresh --all
+
+Exit codes: 0 success; 1 failed; 2 invalid usage; 3 the new index is incomplete;
+4 some workspaces were unavailable;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore add --help
+daecore add
+Add a workspace's files to Daecore
+
+Usage
+  daecore add [PATH] [options]
+
+Arguments
+  [PATH]  Workspace root to register (default: the current directory)
+
+Options
+  -h, --help            Show help
+  --reattach WORKSPACE  Move an existing workspace to this path, preserving its
+                        identity and source references
+  --dry-run             Preview registration and file decisions without making
+                        changes
+  --yes                 Approve the resolved changes without prompting
+  --json                Emit a JSON result; applying changes requires --yes
+
+Examples
+  daecore add .
+  daecore add ../notes --dry-run
+  daecore add ../notes --yes
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+4 workspace added but indexing incomplete;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore remove --help
+daecore remove
+Remove a workspace's files from Daecore; keep saved memories
+
+Usage
+  daecore remove WORKSPACE [options]
+
+Arguments
+  WORKSPACE  Exact workspace name
+
+Options
+  -h, --help  Show help
+  --cancel    Cancel a pending removal before it commits
+  --dry-run   Preview indexed file removal without making changes
+  --yes       Approve the resolved changes without prompting
+  --json      Emit a JSON result
+
+Notes
+  Removes the workspace's indexed files from Daecore and stops syncing it. Saved
+  memories keep their source details, and the files on disk are untouched.
+
+Examples
+  daecore remove Atlas --dry-run
+  daecore remove Atlas
+  daecore remove Atlas --cancel
+
+Exit codes: 0 success; 1 failed; 2 invalid usage; 4 removal pending;
+it finishes later;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore setup --help
+daecore setup
+Prepare Daecore and connect your AI agents
+
+Usage
+  daecore setup
+
+daecore uninstall --help
+daecore uninstall
+Remove this Daecore installation while preserving memory
+
+Usage
+  daecore uninstall [options]
+
+Options
+  -h, --help             Show help
+  --purge                Remove everything, memory included: the store, index,
+                         configuration and the rest of ~/.daecore/.
+                         Interactive use asks you to type PURGE; unattended use
+                         needs --yes --confirm-purge PURGE
+  --confirm-purge PURGE  Typed purge intent for unattended use; valid only with
+                         --yes and the exact value PURGE
+  --dry-run              Preview what would be removed without making changes
+  --yes                  Approve the resolved changes without prompting; purge
+                         also needs --confirm-purge PURGE
+
+Examples
+  daecore uninstall --dry-run
+  daecore uninstall
+  daecore uninstall --purge --dry-run
+
+Exit codes: 0 success; 1 failed; 2 invalid usage; 130 cancelled
+
+daecore relocate --help
+daecore relocate
+Move the active Daecore home to a local-only path
+
+Usage
+  daecore relocate --to PATH [options]
+
+Options
+  -h, --help  Show help
+  --to PATH   New Daecore home path
+  --dry-run   Preview the move without making changes
+  --yes       Approve the resolved changes without prompting
+  --json      Emit a JSON result; moving also requires --yes
+
+Notes
+  For a home Daecore refuses to use, such as a folder a cloud service syncs;
+  that refusal prints this command.
+
+Examples
+  daecore relocate --to D:/daecore-home --dry-run
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore disable --help
+daecore disable
+Disable Daecore entirely, or disable one workspace
+
+Usage
+  daecore disable [WORKSPACE] [options]
+
+Arguments
+  [WORKSPACE]  Registered workspace (name or NAME@SUFFIX) to disable; omit to
+               disable the whole installation
+
+Options
+  -h, --help  Show help
+
+Notes
+  Without a workspace, Daecore turns off: your agents' requests are refused and
+  Daecore stops. With a workspace (its name, or NAME@SUFFIX when names collide),
+  only that workspace turns off: recall, indexing and watching skip it until it
+  is enabled again.
+
+Examples
+  daecore disable
+  daecore disable Atlas
+
+Exit codes: 0 success; 1 failed; 2 invalid usage; 3 needs attention;
+130 cancelled
+
+daecore update --help
+daecore update
+Update Daecore, or repair the current version
+
+Usage
+  daecore update [options]
+
+Options
+  -h, --help               Show help
+  --source PATH            Install from a local source tree instead of the
+                           published package
+  --models                 Only repair the installed version's models: download
+                           missing or damaged files and test each model. With
+                           GPU acceleration a running Daecore stops for the
+                           repair and then starts again. Not allowed with
+                           --source
+  --classifier CLASSIFIER  Install or remove optional classifier labels and
+                           tools; requires --models
+                           Choices: install, remove
+  --yes                    Approve classifier removal without prompting
+
+Notes
+  Installs the newest stable release, or a local source tree with --source,
+  beside the current version. It then refreshes agent connections, finishes any
+  index rebuild it needs, verifies the result and restarts Daecore. It reuses
+  earlier work and never starts a from-scratch rebuild on its own. With --models
+  it only repairs the installed version's models.
+
+Examples
+  daecore update
+  daecore update --models
+
+Exit codes: 0 success; 1 failed; 2 invalid usage; 4 partly complete;
+130 cancelled
+
+daecore restart --help
+daecore restart
+Restart Daecore so settings read at start take effect
+
+Usage
+  daecore restart [options]
+
+Options
+  -h, --help  Show help
+
+Notes
+  Connected agents stay attached. It starts Daecore if it is stopped; if Daecore
+  is disabled, run the daecore enable command it reports first.
+
+Examples
+  daecore restart
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore enable --help
+daecore enable
+Re-enable Daecore entirely, or enable one workspace
+
+Usage
+  daecore enable [WORKSPACE] [options]
+
+Arguments
+  [WORKSPACE]  Registered workspace (name or NAME@SUFFIX) to enable; omit to
+               enable the whole installation
+
+Options
+  -h, --help  Show help
+
+Notes
+  Without a workspace, Daecore turns back on, then restarts and is verified even
+  if it was already on. With a workspace (its name, or NAME@SUFFIX when names
+  collide), only that workspace turns back on. With automatic sync on, Daecore
+  catches up its file changes while it runs or at its next start; otherwise run
+  daecore sync.
+
+Examples
+  daecore enable
+  daecore enable Atlas
+
+Exit codes: 0 success; 1 failed; 2 invalid usage; 3 needs attention;
+130 cancelled
+
+daecore status --help
+daecore status
+Show installation and workspace status; -v for details
+
+Usage
+  daecore status [options]
+
+Options
+  -h, --help     Show help
+  --watch        Watch until Ctrl-C; stopping this view leaves ongoing work
+                 running
+  -v, --verbose  Also show models, memory and disk use, tool use and retained
+                 files
+  --json         Emit a JSON result; --watch emits one object per changed state
+
+Examples
+  daecore status
+  daecore status -v
+  daecore status --watch
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+4 some parts could not be read; 130 cancelled
+
+daecore sources --help
+daecore sources
+Show connected sources and which files each workspace includes
+
+Usage
+  daecore sources [options]
+
+Options
+  -h, --help                 Show help
+  -w, --workspace WORKSPACE  Workspace name or NAME@SUFFIX (default: all
+                             workspaces)
+  --path PATH                Explain why the last scan included or skipped one
+                             file; relative to the current folder, or to the
+                             workspace root with -w
+  --all                      List every file the last scan saw and whether it is
+                             included; requires -w WORKSPACE
+  -v, --verbose              Also show folders and the reason behind each file's
+                             decision
+  --json                     Emit a JSON result
+
+Examples
+  daecore sources
+  daecore sources -w Atlas --all
+  daecore sources --path notes/plan.md -v
+
+Exit codes: 0 nothing needs attention; 1 failed; 2 invalid usage;
+3 a source needs attention; 4 the report is incomplete; 130 cancelled
+
+daecore doctor --help
+daecore doctor
+Check that every part of Daecore works
+
+Usage
+  daecore doctor [options]
+
+Options
+  -h, --help     Show help
+  -v, --verbose  Show every check and when it ran
+  --json         Emit a JSON result
+
+Notes
+  Checks settings, models, storage, search, agent apps and backups.
+
+Examples
+  daecore doctor
+  daecore doctor -v
+  daecore doctor --json
+
+Exit codes: 0 checks completed without failure; 1 failed or incomplete;
+2 invalid usage; 130 cancelled
+
+daecore search --help
+daecore search
+Search your agents' memory and workspace files
+
+Usage
+  daecore search [QUERY] [options]
+
+Arguments
+  [QUERY]  Natural-language search query
+
+Options
+  -h, --help                 Show help
+  --inspect REF              Inspect one exact mem_, imp_ or corp_ result, or a
+                             doc_ file or heading
+  -w, --workspace WORKSPACE  Workspace name or NAME@SUFFIX; repeat to include
+                             more workspaces
+  --all                      Search files from every enabled workspace
+  --type TYPE                Show only saved memories (memory) or only workspace
+                             files (corpus)
+                             Choices: memory, corpus
+  --include-bodies           With --inspect, include the wording of every other
+                             memory in its correction history
+  --cursor CURSOR            With --inspect, show the next page of a result's
+                             history
+  -v, --verbose              Also show which workspaces were searched and how
+                             results were ranked
+  --json                     Emit a JSON result
+
+Notes
+  Results come in the order your agents' recall uses. --inspect shows one result
+  in full.
+
+Examples
+  daecore search "why was this approach chosen?"
+  daecore search "release checks" -w Atlas
+  daecore search --inspect MEM_ID
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore search --help · with the classifier installed
+daecore search
+Search your agents' memory and workspace files
+
+Usage
+  daecore search [QUERY] [options]
+
+Arguments
+  [QUERY]  Natural-language search query
+
+Options
+  -h, --help                 Show help
+  --inspect REF              Inspect one exact mem_, imp_ or corp_ result, or a
+                             doc_ file or heading
+  --focus FOCUS              Highlight a role without changing result order
+                             Choices: general, decision, constraint, mechanism,
+                             procedure, trap
+  -w, --workspace WORKSPACE  Workspace name or NAME@SUFFIX; repeat to include
+                             more workspaces
+  --all                      Search files from every enabled workspace
+  --type TYPE                Show only saved memories (memory) or only workspace
+                             files (corpus)
+                             Choices: memory, corpus
+  --include-bodies           With --inspect, include the wording of every other
+                             memory in its correction history
+  --cursor CURSOR            With --inspect, show the next page of a result's
+                             history
+  -v, --verbose              Also show which workspaces were searched and how
+                             results were ranked
+  --json                     Emit a JSON result
+
+Notes
+  Results come in the order your agents' recall uses. --inspect shows one result
+  in full.
+
+Examples
+  daecore search "why was this approach chosen?"
+  daecore search "release checks" -w Atlas
+  daecore search --inspect MEM_ID
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore remember --help
+daecore remember
+Keep information available across future sessions
+
+Usage
+  daecore remember [TEXT] [options]
+
+Arguments
+  [TEXT]  Text to keep; omit it to read standard input
+
+Options
+  -h, --help  Show help
+  --json      Emit a JSON result
+
+Examples
+  daecore remember "Verify the changed behavior before committing"
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore forget --help
+daecore forget
+Permanently erase memory Daecore owns, after a 24-hour undo window
+
+Usage
+  daecore forget [MEM_REF|status|undo] [REQUEST] [options]
+
+Arguments
+  [MEM_REF|status|undo]  A mem_ reference to erase (exact or abbreviated), or
+                         status / undo
+  [REQUEST]              Request ID: optional for status, required for undo
+
+Options
+  -h, --help                 Show help
+  -w, --workspace WORKSPACE  Erase every memory saved from this workspace (name,
+                             NAME@SUFFIX, or its origin ID after removal)
+  --all                      Erase all memory Daecore owns
+  --filter JSON|@FILE        Select memories with a JSON filter, such as
+                             {"created_by":{"client":"cursor"}}; current
+                             versions only unless the filter sets "state"
+  --dry-run                  Preview the exact impact without scheduling erasure
+  --yes                      Approve the resolved changes without prompting; the
+                             24-hour wait still applies
+  --json                     Emit a JSON result; scheduling also requires --yes
+
+Notes
+  Choose one memory by its mem_ reference, a workspace, a filter or --all.
+  Earlier versions of a corrected memory go with it; newer replacements stay
+  unless selected.
+  Each request waits 24 hours and can be undone until it runs; after that,
+  nothing in Daecore can bring the memory back.
+  Imported memories and workspace files belong to their sources and cannot be
+  erased here. To fix a memory, run daecore memory correct instead. Copies
+  outside Daecore are not affected.
+
+Examples
+  daecore forget MEM_ID --dry-run
+  daecore forget -w Atlas --dry-run
+  daecore forget undo REQUEST
+
+Exit codes: 0 scheduled, undone or reported; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore memory --help
+daecore memory
+Back up, transfer and correct saved memories
+
+  health   Show which memories need attention and how memory is made up
+  backup   Back up saved memories and their history
+  send     Send this installation's memory to a waiting destination
+  receive  Receive memory from another installation into this empty one
+  correct  Replace, retire or merge memories after reviewing them
+  revert   Undo a correction and restore the earlier memory
+
+daecore memory <subcommand> --help for details
+
+daecore memory --help --all
+daecore memory
+Back up, transfer and correct saved memories
+
+  health   Show which memories need attention and how memory is made up
+  backup   Back up saved memories and their history
+  send     Send this installation's memory to a waiting destination
+  receive  Receive memory from another installation into this empty one
+  correct  Replace, retire or merge memories after reviewing them
+  revert   Undo a correction and restore the earlier memory
+
+Advanced
+  restore             Recover from a verified backup; replaces current memory
+                      state
+  reclassify          Label memories and documents that are not labeled yet
+  rebuild-word-index  Rebuild the word index that exact-word search reads
+
+daecore memory <subcommand> --help for details
+
+daecore memory --help · with the classifier installed
+daecore memory
+Back up, transfer and correct saved memories
+
+  health      Show which memories need attention and how memory is made up
+  backup      Back up saved memories and their history
+  send        Send this installation's memory to a waiting destination
+  receive     Receive memory from another installation into this empty one
+  reclassify  Label memories and documents that are not labeled yet
+  correct     Replace, retire or merge memories after reviewing them
+  revert      Undo a correction and restore the earlier memory
+
+daecore memory <subcommand> --help for details
+
+daecore memory --help --all · with the classifier installed
+daecore memory
+Back up, transfer and correct saved memories
+
+  health      Show which memories need attention and how memory is made up
+  backup      Back up saved memories and their history
+  send        Send this installation's memory to a waiting destination
+  receive     Receive memory from another installation into this empty one
+  reclassify  Label memories and documents that are not labeled yet
+  correct     Replace, retire or merge memories after reviewing them
+  revert      Undo a correction and restore the earlier memory
+
+Advanced
+  restore             Recover from a verified backup; replaces current memory
+                      state
+  rebuild-word-index  Rebuild the word index that exact-word search reads
+
+daecore memory <subcommand> --help for details
+
+daecore memory health --help
+daecore memory health
+Show which memories need attention and how memory is made up
+
+Usage
+  daecore memory health [options]
+
+Options
+  -h, --help     Show help
+  -v, --verbose  List every memory with citations to recheck
+  --json         Emit a JSON result
+
+Examples
+  daecore memory health
+  daecore memory health -v
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+4 some sections could not be read;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore memory backup --help
+daecore memory backup
+Back up saved memories and their history
+
+Usage
+  daecore memory backup PATH [options]
+
+Arguments
+  PATH  Directory to write the backup to
+
+Options
+  -h, --help  Show help
+  --json      Emit a JSON result
+
+Examples
+  daecore memory backup D:/daecore-backups
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore memory restore --help
+daecore memory restore
+Recover from a verified backup; replaces current memory state
+
+Usage
+  daecore memory restore [PATH] [options]
+
+Arguments
+  [PATH]  Backup folder, or the name of a checkpoint Daecore keeps; omit to
+          choose one
+
+Options
+  -h, --help  Show help
+  --dry-run   Verify the backup and preview replacement without restoring
+  --yes       Approve the resolved changes without prompting
+  --json      Emit a JSON result; restoring also requires --yes
+
+Notes
+  For recovery from damage, such as a failed integrity check. It verifies the
+  backup and previews what it replaces, then asks before restoring.
+
+Examples
+  daecore memory restore --dry-run
+  daecore memory restore D:/daecore-backups --dry-run
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore memory send --help
+daecore memory send
+Send this installation's memory to a waiting destination
+
+Usage
+  daecore memory send RECEIVE_FILE [options]
+
+Arguments
+  RECEIVE_FILE  Connection invitation from the destination; contains no memories
+
+Options
+  -h, --help  Show help
+  --json      Emit a JSON result
+
+Notes
+  Run daecore memory receive on the destination first. It writes RECEIVE_FILE,
+  a connection invitation that holds no memories; copy that file here.
+
+Examples
+  daecore memory send invitation.json
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore memory receive --help
+daecore memory receive
+Receive memory from another installation into this empty one
+
+Usage
+  daecore memory receive RECEIVE_FILE --listen HOST[:PORT] [options]
+
+Arguments
+  RECEIVE_FILE  Create a connection invitation here; contains no memories
+
+Options
+  -h, --help            Show help
+  --listen HOST[:PORT]  Address of this machine that the source can reach; the
+                        port is chosen by the system when omitted
+  --json                Emit a JSON result
+
+Notes
+  Writes RECEIVE_FILE, a connection invitation that holds no memories, then
+  waits. Copy the file to the source and run daecore memory send there.
+
+Examples
+  daecore memory receive invitation.json --listen 192.168.1.20
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore memory reclassify --help
+daecore memory reclassify
+Label memories and documents that are not labeled yet
+
+Usage
+  daecore memory reclassify [options]
+
+Options
+  -h, --help  Show help
+  --dry-run   Report what is not labeled yet without labeling anything
+  --json      Emit a JSON result
+
+Notes
+  Daecore does the same work in the background; while it is labeling, this
+  command shows its progress instead. It needs the optional classifier, which
+  daecore update --models --classifier install adds.
+
+Examples
+  daecore memory reclassify --dry-run
+  daecore memory reclassify
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+4 some texts are still not labeled;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore memory rebuild-word-index --help
+daecore memory rebuild-word-index
+Rebuild the word index that exact-word search reads
+
+Usage
+  daecore memory rebuild-word-index [options]
+
+Options
+  -h, --help  Show help
+  --check     Report whether the index matches, including its words, without
+              rebuilding it
+
+Notes
+  Compares the index with the stored memories and rebuilds it from them if they
+  differ. The index holds no text of its own, so no memory changes.
+  daecore doctor names this command when the two disagree.
+
+Examples
+  daecore memory rebuild-word-index --check
+  daecore memory rebuild-word-index
+
+Exit codes: 0 success; 1 failed; 2 invalid usage; 3 --check found a difference;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore memory correct --help
+daecore memory correct
+Replace, retire or merge memories after reviewing them
+
+Usage
+  daecore memory correct ID [ID ...] --reason REASON [options]
+
+Arguments
+  ID [ID ...]  The memory to correct, or for --merge each one to merge
+
+Options
+  -h, --help       Show help
+  --replace TEXT   Replace the memory with this text
+  --retire         Retire the memory from recall without a replacement
+  --merge TEXT     Merge the memories into one memory with this text
+  --reason REASON  Why, in at most 256 characters
+  --yes            Apply the correction without prompting
+  --json           Emit a JSON result; requires --yes
+
+Notes
+  It shows the current text first and asks before applying. The earlier memories
+  stay retained, and daecore memory revert undoes a correction.
+
+Examples
+  daecore memory correct MEM_ID --replace "The service listens on port 3002"
+  --reason "The port changed"
+  daecore memory correct MEM_ID --retire --reason "No longer true"
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
+
+daecore memory revert --help
+daecore memory revert
+Undo a correction and restore the earlier memory
+
+Usage
+  daecore memory revert CORRECTION_ID [options]
+
+Arguments
+  CORRECTION_ID  The correction ID to revert
+
+Options
+  -h, --help  Show help
+  --json      Emit a JSON result
+
+Examples
+  daecore memory revert CORRECTION_ID
+
+Exit codes: 0 success; 1 failed; 2 invalid usage;
+5 Daecore or this workspace is disabled, or its on/off state could not be read;
+130 cancelled
