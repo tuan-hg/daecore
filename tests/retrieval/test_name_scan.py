@@ -89,6 +89,17 @@ def test_tokens_come_only_from_eligible_code_and_config(workspace, monkeypatch):
     assert not NameMatcher(extract_names('`name` `Worker` --old')).in_file('large.py', ('old_name', 'worker.run', '--old-flag'))
 
 
+def test_a_name_written_after_a_string_escape_is_found():
+    from daecore.name_presence import code_tokens
+
+    slash = chr(92)  # one backslash, as code writes it before n, t or r
+    tokens = set(code_tokens(f'log("usage:{slash}nMemoryStore reads{slash}tread_rows")'.encode()))
+    tokens |= set(code_tokens(f'HELP = "options:{slash}r{slash}n--json"'.encode()))
+    assert {'MemoryStore', 'read_rows', '--json'} <= tokens
+    # The joined spellings stay as well, so nothing that matched before is lost.
+    assert {'nMemoryStore', 'tread_rows'} <= tokens
+
+
 def test_warm_scan_verifies_bytes_and_reuses_only_unchanged_tokenization(workspace, monkeypatch):
     root, _ = workspace
     write(root, 'first.py')

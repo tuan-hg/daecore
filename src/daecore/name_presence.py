@@ -27,6 +27,8 @@ CODE_FILENAMES = frozenset({'Makefile', 'makefile', 'Dockerfile', 'Containerfile
                            'Rakefile', 'Gemfile', 'Procfile', 'Vagrantfile', 'Jenkinsfile'})
 _WORD = re.compile(r'\w+(?:\.\w+)*')
 _FLAG = re.compile(LONG_FLAG_PATTERN)
+# A string escape such as \n or \t ends the word before a name, though its letter is a word character.
+_ESCAPE = re.compile(r'\\[abfnrtv]')
 _BOM_ENCODINGS = ((BOM_UTF32_BE, 'utf-32'), (BOM_UTF32_LE, 'utf-32'),
                   (BOM_UTF16_BE, 'utf-16'), (BOM_UTF16_LE, 'utf-16'))
 _TEXT_CONTROLS = frozenset({9, 10, 12, 13})
@@ -52,7 +54,12 @@ def code_tokens(data: bytes) -> tuple[str, ...] | None:
         return None
     if any(ord(character) < 32 and ord(character) not in _TEXT_CONTROLS for character in text):
         return None
-    return tuple(sorted(set(_WORD.findall(text)) | set(_FLAG.findall(text))))
+    tokens = set(_WORD.findall(text)) | set(_FLAG.findall(text))
+    # The words an escape joins are kept too, so a name that matched before still does.
+    unescaped = _ESCAPE.sub(' ', text)
+    if unescaped != text:
+        tokens |= set(_WORD.findall(unescaped)) | set(_FLAG.findall(unescaped))
+    return tuple(sorted(tokens))
 
 
 def matching_policy_digest() -> str:
@@ -60,7 +67,7 @@ def matching_policy_digest() -> str:
     material = (sorted(CODE_SUFFIXES), sorted(CODE_FILENAMES), sorted(PARSER_DOCUMENT_SUFFIXES), MAX_CODE_BYTES,
                 tuple((bom.hex(), encoding) for bom, encoding in _BOM_ENCODINGS), 'utf-8-sig',
                 sorted(_TEXT_CONTROLS), '.env.', '.sql',
-                _WORD.pattern, _FLAG.pattern)
+                _WORD.pattern, _FLAG.pattern, _ESCAPE.pattern)
     return hashlib.sha256(json.dumps(material, separators=(',', ':')).encode()).hexdigest()
 
 
