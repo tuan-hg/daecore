@@ -339,6 +339,16 @@ def test_conflicting_model_evidence_is_visible_and_retains_both_values(tools):
     assert 'caller-model' in json.dumps(inspected) and 'host_reported' in json.dumps(inspected)
 
 
+@pytest.mark.parametrize('declared', ['GPT 6 Astra', 'gpt_6.astra', 'gpt-6-astra'])
+def test_one_model_in_another_spelling_is_no_conflict(tools, declared):
+    kwargs = {'content': f'A contribution whose caller spells the model as {declared}.', 'model': declared}
+    packet = _packet(tools['remember'].fn(**kwargs, ctx=_host_ctx()))
+    assert packet['ok']
+    assert 'authoring_model_conflict' not in {n['code'] for n in packet.get('notices', ())}
+    event = _events(serving_context().memory_store(), packet['id'], 'created')[-1]
+    assert event.metadata['model_attribution']['declared_model'] == declared
+
+
 def _malformed(change):
     meta = _codex_meta()
     change(meta)

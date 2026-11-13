@@ -25,7 +25,7 @@ import uuid as _uuid_mod
 
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 
-from daecore.memory.records.authoring import model_name, validate_host_report
+from daecore.memory.records.authoring import model_key, model_name, validate_host_report
 from daecore.relay_support.protocol import CWD_META_KEY, EPISODE_META_KEY
 
 CONNECTION_STATE_KEY = 'daecore_episode'
@@ -185,7 +185,8 @@ def resolve_model_attribution(model: object, ctx) -> tuple[str | None, dict, lis
     else:
         if report is not None:
             attribution = {'source': 'host_reported', 'declared_model': declared, 'host_report': report}
-            if declared is not None and declared != report['model']:
+            # One model in two spellings is no conflict: compare as filters and groups do.
+            if declared is not None and model_key(declared) != model_key(report['model']):
                 notices.append('authoring_model_conflict')
             return report['model'], attribution, notices
     if declared is None:
