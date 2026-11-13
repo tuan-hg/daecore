@@ -19,6 +19,8 @@ LinkOwner = Literal['body', 'note', 'document']
 
 LINK_KINDS = get_args(LinkKind)
 DEFAULT_LINK_KINDS = LINK_KINDS[:4]
+# The kinds a written link has: one a text spells out, as against a citation or a replacement.
+WRITTEN_KINDS: tuple[LinkKind, ...] = ('points_to', 'mentions')
 LINK_DIRECTIONS = get_args(LinkDirection)
 CITATION_STATUSES = get_args(CitationStatus)
 LINK_RESOLUTIONS = get_args(LinkResolution)

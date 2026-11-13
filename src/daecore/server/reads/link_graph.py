@@ -14,7 +14,7 @@ from typing import Any
 
 from daecore.documents.locators import passage_span
 from daecore.documents.resolution import LinkSource
-from daecore.link_contract import LinkSide, owner_fields
+from daecore.link_contract import WRITTEN_KINDS, LinkSide, owner_fields
 from daecore.memory.citation_lookup import incoming_citations
 from daecore.memory.citation_upkeep import read_citation, support_state
 from daecore.memory.index_projection import link_revisions, memory_link_page
@@ -415,20 +415,20 @@ class _Edge:
 _EDGES = {
     'memory': {edge.name: edge for edge in (
         _Edge('cites_out', ('cites',), 'out', IndexGraph._cites_out),
-        _Edge('links_out', ('points_to', 'mentions'), 'out', IndexGraph._memory_links),
-        _Edge('passage_links_out', ('points_to', 'mentions'), 'out', IndexGraph._passage_links,
+        _Edge('links_out', WRITTEN_KINDS, 'out', IndexGraph._memory_links),
+        _Edge('passage_links_out', WRITTEN_KINDS, 'out', IndexGraph._passage_links,
               lambda item: item.startswith('imp_')),
         _Edge('replaced_out', ('replaces',), 'out', IndexGraph._replaced_out),
         _Edge('cites_in', ('cites',), 'in', IndexGraph._memory_cites_in),
-        _Edge('links_in', ('points_to', 'mentions'), 'in', IndexGraph._memory_links_in),
+        _Edge('links_in', WRITTEN_KINDS, 'in', IndexGraph._memory_links_in),
         _Edge('replaced_in', ('replaces',), 'in', IndexGraph._replaced_in),
     )},
     'document': {edge.name: edge for edge in (
-        _Edge('links_out', ('points_to', 'mentions'), 'out', IndexGraph._document_links),
+        _Edge('links_out', WRITTEN_KINDS, 'out', IndexGraph._document_links),
         _Edge('structure', ('contains', 'next'), None, IndexGraph._structure),
         _Edge('contains', ('contains',), 'out', IndexGraph._contains, lambda item: not item.startswith('corp_')),
         _Edge('cites_in', ('cites',), 'in', IndexGraph._document_cites_in),
-        _Edge('links_in', ('points_to', 'mentions'), 'in', IndexGraph._document_links_in),
+        _Edge('links_in', WRITTEN_KINDS, 'in', IndexGraph._document_links_in),
     )},
 }
 

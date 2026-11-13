@@ -25,8 +25,13 @@ from dataclasses import dataclass
 from itertools import batched
 from typing import Any
 
-from daecore.link_contract import CITATION_STATUSES, LINK_RESOLUTIONS, LinkOwner, public_owner
-from daecore.memory.filter_request import WRITTEN_KINDS
+from daecore.link_contract import (
+    CITATION_STATUSES,
+    LINK_RESOLUTIONS,
+    WRITTEN_KINDS,
+    LinkOwner,
+    public_owner,
+)
 from daecore.memory.filtering import requires_a_link
 from daecore.storage.index.memory_links import current_link_owner_sql, incoming_memory_mentions_sql
 
