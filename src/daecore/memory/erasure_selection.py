@@ -11,15 +11,15 @@ from typing import Any
 from daecore.classifier.labels import LABEL_FILTER_KEYS
 from daecore.memory.canonical.erasure_ledger import ErasureTarget
 from daecore.memory.canonical.query_projection import succession_join_sql
-from daecore.memory.filtering import (
+from daecore.memory.filter_request import resolve_origin_workspace
+from daecore.memory.filter_sql import (
     EVENT_ACTIONS,
     EVENT_TYPE_ACTION,
-    FIELDS,
     NOTE_ACTION,
     memory_filter_sql,
-    resolve_origin_workspace,
     retained_origin_exists,
 )
+from daecore.memory.filtering import FIELDS
 from daecore.memory.records.schema import workspace_origins
 from daecore.read_vocabulary import INAPPLICABLE
 from daecore.time_utils import sortable_time
@@ -206,7 +206,7 @@ def _resolve_workspace(connection, token):
 
 
 def _compile(connection, raw):
-    from daecore.memory.filtering import compile_filters
+    from daecore.memory.filter_request import compile_filters
 
     if not isinstance(raw, dict) or not raw:
         raise ForgetError('filter must be a non-empty JSON object; use --all for all retained memory')

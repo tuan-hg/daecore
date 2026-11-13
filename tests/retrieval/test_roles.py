@@ -55,7 +55,7 @@ def test_inspection_reads_only_payload_scores_without_mutation(field):
 def test_browse_public_read_carries_stored_roles_in_both_lanes(native_text_searcher, tmp_path, lane, monkeypatch):
     from daecore.classifier.inputs import input_digest
     from daecore.memory.canonical.database import CanonicalDatabase
-    from daecore.memory.filtering import compile_filters
+    from daecore.memory.filter_request import compile_filters
     from daecore.server.scoping import CorpusWorkspaceSelection
     from tests._helpers.labels import CONTRACT, label, put_label
     from tests._helpers.records import commit_test_records, make_record

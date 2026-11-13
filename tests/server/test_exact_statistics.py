@@ -5,7 +5,7 @@ from contextlib import contextmanager, nullcontext
 
 import pytest
 
-from daecore.memory.filtering import compile_filters
+from daecore.memory.filter_request import compile_filters
 from daecore.memory.records.contracts import correction_revision_identity
 from daecore.request_deadline import RequestDeadline, bind_deadline, read_budget
 from daecore.server.reads.exact import Request, fetch_stats, read_exact_page

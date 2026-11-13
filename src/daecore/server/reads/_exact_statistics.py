@@ -19,17 +19,14 @@ from daecore.classifier.labels import (
     strong_facet_sql,
     strong_facets,
 )
-from daecore.memory.filtering import (
+from daecore.memory.filter_sql import (
     EVENT_TYPE_ACTION,
     NOTE_ACTION,
-    Filters,
     contribution_sql,
     note_field,
     note_rows,
-    plain_filter,
-    requires_labels,
-    within,
 )
+from daecore.memory.filtering import Filters, plain_filter, requires_labels, within
 from daecore.memory.records.schema import workspace_origins
 from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, bucket
 from daecore.request_deadline import ReadBudgetExceeded, check_read_budget, current_read_budget

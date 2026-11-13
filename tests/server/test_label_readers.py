@@ -10,7 +10,9 @@ import pytest
 from daecore.classifier.inputs import input_digest
 from daecore.classifier.labels import attach_label, classification_state, evidence_roles
 from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
-from daecore.memory.filtering import FilterError, compile_filters, label_filter_sql
+from daecore.memory.filter_request import compile_filters
+from daecore.memory.filter_sql import label_filter_sql
+from daecore.memory.filtering import FilterError
 from daecore.retrieval.context_composer import compose_context_bundle
 from daecore.server.reads.exact import (
     PageLimits,

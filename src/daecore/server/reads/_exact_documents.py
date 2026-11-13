@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from daecore.memory.filtering import Filters, range_sql, within
+from daecore.memory.filter_sql import range_sql
+from daecore.memory.filtering import Filters, within
 from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, LINK_GROUPS, bucket
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.browse_links import LinkedDocument

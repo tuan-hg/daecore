@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.erasure_selection import ForgetError, decode_filter
-from daecore.memory.filtering import compile_filters
+from daecore.memory.filter_request import compile_filters
 from daecore.memory.forget import (
     execute_due_forgets,
     find_request,

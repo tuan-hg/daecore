@@ -9,7 +9,7 @@ from daecore.classifier.inputs import input_digest
 from daecore.classifier.labels import strong_facets
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.memory.canonical.database import CanonicalDatabase
-from daecore.memory.filtering import compile_filters
+from daecore.memory.filter_request import compile_filters
 from daecore.server.reads.exact import Request, fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.labels import CONTRACT

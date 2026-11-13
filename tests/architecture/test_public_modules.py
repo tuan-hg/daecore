@@ -230,6 +230,8 @@ PUBLIC_MODULES = {
         'daecore.memory.erasure_selection',
         'daecore.memory.evidence_inspection',
         'daecore.memory.exclusion_recovery',
+        'daecore.memory.filter_request',
+        'daecore.memory.filter_sql',
         'daecore.memory.filtering',
         'daecore.memory.name_state',
         'daecore.memory.name_files',

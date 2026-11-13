@@ -7,7 +7,8 @@ from contextlib import closing
 import pytest
 
 from daecore.documents.identity import document_id
-from daecore.memory.filtering import FilterError, compile_filters
+from daecore.memory.filter_request import compile_filters
+from daecore.memory.filtering import FilterError
 from daecore.storage.index import connections
 from tests._helpers.evidence_ids import shown
 from tests._helpers.replies import rendered

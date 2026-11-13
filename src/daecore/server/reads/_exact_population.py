@@ -12,16 +12,15 @@ from daecore.memory.canonical.query_projection import (
     records_phrase_query,
     records_word_query,
 )
-from daecore.memory.filtering import (
-    Filters,
+from daecore.memory.filter_sql import (
     label_filter_sql,
     memory_size_sql,
     range_sql,
     read_memory_size,
     retired_how_sql,
     stored_frame,
-    within,
 )
+from daecore.memory.filtering import Filters, within
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY, recorded_time
 from daecore.read_vocabulary import INAPPLICABLE
 from daecore.server.reads.dating import (
@@ -193,7 +192,7 @@ def corpus_relation(contract: str | None, *, membership: bytes | None = None) ->
 
 def _memory_predicate(filters: Filters, *, consent: dict, now_text: str, database: str = 'main',
                       contract: str | None = None, link_read=None) -> tuple[str, list[Any]]:
-    from daecore.memory.filtering import memory_filter_sql
+    from daecore.memory.filter_sql import memory_filter_sql
     from daecore.memory.policy import canonical_selection_sql
 
     eligibility, eligible_params = canonical_selection_sql(consent, database=database)

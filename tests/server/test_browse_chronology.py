@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.database import CanonicalDatabase
-from daecore.memory.filtering import FilterError, compile_filters
+from daecore.memory.filter_request import compile_filters
+from daecore.memory.filtering import FilterError
 from daecore.server.reads.exact import PageLimits
 from daecore.server.reads.pagination import PageError
 from daecore.server.scoping import CorpusWorkspaceSelection

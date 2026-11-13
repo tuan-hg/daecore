@@ -7,9 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore import file_probe, read_posture
-from daecore.memory.filtering import (
-    Filters,
-)
+from daecore.memory.filtering import Filters
 from daecore.request_deadline import current_deadline
 from daecore.server.reads.pagination import (
     PageError,

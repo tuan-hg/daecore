@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.filtering import FilterError, compile_filters
+from daecore.memory.filter_request import compile_filters
+from daecore.memory.filtering import FilterError
 from daecore.memory.records.contracts import ANNOTATIONS_KEY, MemoryEventType
 from daecore.server.reads.browse import browse_projection
 from daecore.server.reads.exact import (

@@ -202,7 +202,7 @@ def test_registered_corpus_origin_does_not_scan_retained_memory_origins(populati
 
     # Recovery admission may read memory even for corpus-only tools. The
     # origin resolver must still use the known registry entry directly.
-    monkeypatch.setattr('daecore.memory.filtering.retained_origin_exists', unavailable)
+    monkeypatch.setattr('daecore.memory.filter_sql.retained_origin_exists', unavailable)
     packet = _call(population.tools[name],
                    query={'where': {'id_prefix': ['corp_'], 'origin_workspace': entry.display_name}}, workspaces='all')
     assert packet['ok'], packet

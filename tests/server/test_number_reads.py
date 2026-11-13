@@ -11,7 +11,8 @@ from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
 from daecore.memory.correction import supersede_record
 from daecore.memory.correction_request import CorrectionRequest, Replacement
-from daecore.memory.filtering import FilterError, compile_filters
+from daecore.memory.filter_request import compile_filters
+from daecore.memory.filtering import FilterError
 from daecore.server.reads.exact import (
     compile_request,
     continuation_for,

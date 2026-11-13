@@ -62,7 +62,8 @@ def _read_context(workspaces, ctx):
         return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
 
     def resolve_workspace(name: str) -> str:
-        from daecore.memory.filtering import resolve_origin_workspace, retained_origin_exists
+        from daecore.memory.filter_request import resolve_origin_workspace
+        from daecore.memory.filter_sql import retained_origin_exists
         from daecore.workspace.scope import (
             AmbiguousWorkspaceError,
             WorkspaceSuffixCollision,

@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from daecore.memory.filtering import compile_filters
+from daecore.memory.filter_request import compile_filters
 from daecore.server.reads.exact import Request, fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
 from tests._helpers.chunks import make_chunk, project_chunks

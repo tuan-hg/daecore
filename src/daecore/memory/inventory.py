@@ -29,7 +29,7 @@ def counts(connection, *, consent, now) -> dict:
     """
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.canonical.query_projection import padded_time_sql
-    from daecore.memory.filtering import note_field, note_rows
+    from daecore.memory.filter_sql import note_field, note_rows
 
     rows = connection.execute(
         f"""SELECT r.origin, r.origin_subtype, q.source_consent_key, q.source_id,

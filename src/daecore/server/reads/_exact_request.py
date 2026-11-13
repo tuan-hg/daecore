@@ -8,13 +8,8 @@ from typing import Any
 
 from daecore import read_vocabulary as vocabulary
 from daecore.classifier import agent_contract as classifier
-from daecore.memory.filtering import (
-    Filters,
-    at_read_day,
-    compile_filters,
-    compile_link_split,
-    requires_a_link,
-)
+from daecore.memory.filter_request import compile_filters, compile_link_split
+from daecore.memory.filtering import Filters, at_read_day, requires_a_link
 from daecore.server.reads.pagination import PageError
 from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
 

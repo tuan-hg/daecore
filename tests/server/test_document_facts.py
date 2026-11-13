@@ -8,7 +8,8 @@ import pytest
 
 from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
-from daecore.memory.filtering import FilterError, compile_filters
+from daecore.memory.filter_request import compile_filters
+from daecore.memory.filtering import FilterError
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.chunks import make_chunk, project_chunks
