@@ -445,11 +445,19 @@ def test_sync_names_the_wait_without_failing_the_lane(tmp_path, monkeypatch):
     lane, = catchup._catch_up_native()
 
     assert lane.ok and lane.detail == 'current' and lane.repair is None
-    warning, = lane.warnings
-    assert warning.startswith(f'folder missing: {old}; its memory leaves after ')
-    # A person reads the day and time; `sources --json` keeps the exact moment.
-    leaves = warning.rpartition('leaves after ')[2]
+    from daecore.sync.result import SyncResult
+
+    leaving_note = native_folders.leaving_note
+    assert lane.warnings == ()
+    (path, at), = lane.leaving
+    assert path == str(old)
+    # A screen shows the day and time as people read dates; --json keeps the exact moment.
+    shown = leaving_note(path, at)
+    assert shown.startswith(f'folder missing: {old}; its memory leaves after ')
+    leaves = shown.rpartition('leaves after ')[2]
     assert leaves[:1].isdigit() and leaves.split()[1].isalpha() and 'T' not in leaves
+    exact, = SyncResult(mode='manual', ok=True, exit_code=0, summary='', lanes=[lane]).payload()['lanes'][0]['warnings']
+    assert exact == leaving_note(path, at, exact=True) and 'T' in exact.rpartition('leaves after ')[2]
 
 
 def test_sync_disconnects_a_source_whose_last_folder_left(tmp_path, monkeypatch):

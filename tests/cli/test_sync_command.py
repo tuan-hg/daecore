@@ -964,3 +964,22 @@ def test_json_policy_restart_keeps_human_progress_off_stdout(capsys):
     assert rc == exit_codes.OK
     assert captured.out == ''
     assert 'human restart progress' in captured.err
+
+
+def test_a_sync_that_prints_no_source_row_never_reads_the_source_list(tmp_path, monkeypatch, capsys):
+    # Naming a lane reads the source list, so only a lane that prints may cost that wait.
+    from daecore.sync.result import LaneResult
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    current = [LaneResult(lane_id='ws-a', family='corpus', source_ref='atlas@0a1b2c3d', ok=True, detail='current')]
+    with (
+        patch('daecore.sync.catchup.catch_up_all', return_value=current),
+        patch('daecore.sync.snapshot.load_source_snapshot') as read_sources,
+    ):
+        rc = cmd_sync(_args())
+
+    assert rc == exit_codes.OK
+    assert not read_sources.called
+    assert 'Sources are current' in capsys.readouterr().out

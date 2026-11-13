@@ -183,12 +183,14 @@ def waiting_folders(paths: Iterable[str]) -> dict[str, float]:
     return {path: start + MISSING_GRACE_SECONDS for path, start in since.items() if start}
 
 
-def leaving_note(path: object, leaves_at: float) -> str:
-    """The one sentence every surface shows for a folder counting down; the exact
-    time stays in `sources --json`."""
+def leaving_note(path: object, leaves_at: float, *, exact: bool = False) -> str:
+    """The one sentence every surface shows for a folder counting down: with the time as people
+    read dates on a screen, or ``exact`` for --json."""
     from daecore import term
+    from daecore.time_utils import calendar, shown_epoch
 
-    return f'folder missing: {path}; its memory leaves after {term.format_when(leaves_at)}'
+    when = shown_epoch(leaves_at, calendar()) if exact else term.format_when(leaves_at)
+    return f'folder missing: {path}; its memory leaves after {when}'
 
 
 __all__ = [

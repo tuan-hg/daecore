@@ -106,9 +106,19 @@ def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
                 **payload,
             )
         return result.exit_code
+    from daecore.memory.native_folders import leaving_note
+
     shown = set()
     dot = term.glyph('·', sys.stdout)
-    rows = _source_rows() if any(lane.source_ref for lane in result.lanes) else []
+    rows: list[dict] | None = None
+
+    def label(lane: LaneResult) -> str:
+        # The source list names lanes that print a row; it is read once, and only then.
+        nonlocal rows
+        if rows is None and lane.source_ref is not None:
+            with term.loading('Reading sources', flow=flow) if flow is not None else nullcontext():
+                rows = _source_rows()
+        return _lane_label(lane, rows or [], dot)
 
     def fix(command: str) -> None:
         # Several lanes often share one repair; it is shown once.
@@ -117,17 +127,16 @@ def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
             term.fix_hint(command, stream=sys.stdout)
 
     for lane in result.lanes:
-        label = _lane_label(lane, rows, dot)
-        for warning in lane.warnings:
-            term.step('warn', label, detail=warning, stream=sys.stdout)
+        for warning in (*lane.warnings, *(leaving_note(path, at) for path, at in lane.leaving)):
+            term.step('warn', label(lane), detail=warning, stream=sys.stdout)
         if lane.ok:
             if lane.next_action:
-                term.step('info', label, detail=lane.detail, persistent=True, stream=sys.stdout)
+                term.step('info', label(lane), detail=lane.detail, persistent=True, stream=sys.stdout)
                 fix(lane.next_action)
             continue
         term.step(
             'fail' if result.exit_code == exit_codes.FAILED else 'warn',
-            label,
+            label(lane),
             detail=lane.detail,
             stream=sys.stdout,
         )

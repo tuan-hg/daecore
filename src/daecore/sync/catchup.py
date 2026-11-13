@@ -144,7 +144,6 @@ def _finished_disconnections() -> list[LaneResult]:
 
 def _catch_up_native() -> list[LaneResult]:
     from daecore.config import load_config
-    from daecore.memory.native_folders import leaving_note
     from daecore.memory.native_import import import_native_memory_sources
     from daecore.sync.consent import retire_gone_sources
     from daecore.sync.full_scan import FullScan
@@ -226,9 +225,9 @@ def _catch_up_native() -> list[LaneResult]:
             # nor a folder that is gone.
             warnings=(
                 *(f'skipped {item}' for item in getattr(report, 'skipped', ()) or ()),
-                *(leaving_note(path, leaves_at) for path, leaves_at in report.waiting_folders.items()),
                 *(f'folder gone: {path}; its memory has left' for path in report.left_folders),
                 *((disconnected,) if report.gone_sources else ()),
             ),
+            leaving=tuple((str(path), leaves_at) for path, leaves_at in report.waiting_folders.items()),
         ))
     return lanes

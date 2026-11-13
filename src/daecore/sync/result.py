@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from daecore.memory.native_folders import leaving_note
+
 
 @dataclass(frozen=True)
 class LaneResult:
@@ -17,6 +19,9 @@ class LaneResult:
     applicable: bool = True
     # Items left out without failing the lane, each named for the operator.
     warnings: tuple[str, ...] = ()
+    # Folders counting down to leaving, as (path, epoch leaves_at): --json words them with the
+    # exact time and a screen as people read dates, after the other warnings.
+    leaving: tuple[tuple[str, float], ...] = ()
 
 
 @dataclass
@@ -67,7 +72,7 @@ class SyncResult:
                     'repair': lane.repair,
                     'next_action': lane.next_action,
                     'applicable': lane.applicable,
-                    'warnings': list(lane.warnings),
+                    'warnings': [*lane.warnings, *(leaving_note(path, at, exact=True) for path, at in lane.leaving)],
                 }
                 for lane in self.lanes
             ],
