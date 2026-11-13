@@ -109,7 +109,7 @@ LAYERS = {
             'daecore.daemon.update_transaction',
         ),
         'flows': (
-            'daecore.daemon.activation', 'daecore.daemon.admission_barriers', 'daecore.daemon.automatic_recovery',
+            'daecore.daemon.activation', 'daecore.daemon.operation_hooks', 'daecore.daemon.automatic_recovery',
             'daecore.daemon.handover_steps', 'daecore.daemon.refresh',
             'daecore.daemon.relocation', 'daecore.daemon.relocation.coordinator',
             'daecore.daemon.profile_setup',

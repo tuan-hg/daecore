@@ -1,11 +1,5 @@
 {
- "agent_use->assurance": [
-  "agent_use/capabilities.py"
- ],
  "agent_use->assurance_runtime": [
-  "agent_use/capabilities.py"
- ],
- "agent_use->operations": [
   "agent_use/capabilities.py"
  ],
  "artifact_cleanup->admission": [
@@ -15,15 +9,6 @@
   "artifact_cleanup.py"
  ],
  "artifact_cleanup->daemon": [
-  "artifact_cleanup.py"
- ],
- "artifact_cleanup->inference": [
-  "artifact_cleanup.py"
- ],
- "artifact_cleanup->operations": [
-  "artifact_cleanup.py"
- ],
- "artifact_cleanup->storage": [
   "artifact_cleanup.py"
  ],
  "artifact_cleanup->transfer": [
@@ -42,16 +27,7 @@
   "assurance_runtime/provider_set.py",
   "assurance_runtime/repair.py"
  ],
- "assurance_runtime->inference": [
-  "assurance_runtime/builtin.py",
-  "assurance_runtime/census.py",
-  "assurance_runtime/provider_set.py"
- ],
  "assurance_runtime->memory": [
-  "assurance_runtime/builtin.py",
-  "assurance_runtime/provider_set.py"
- ],
- "assurance_runtime->observability": [
   "assurance_runtime/builtin.py",
   "assurance_runtime/provider_set.py"
  ],
@@ -59,17 +35,8 @@
   "assurance_runtime/builtin.py",
   "assurance_runtime/provider_set.py"
  ],
- "assurance_runtime->security": [
-  "assurance_runtime/authority.py"
- ],
  "assurance_runtime->setup": [
   "assurance_runtime/builtin.py",
-  "assurance_runtime/provider_set.py"
- ],
- "assurance_runtime->storage": [
-  "assurance_runtime/authority.py",
-  "assurance_runtime/builtin.py",
-  "assurance_runtime/census.py",
   "assurance_runtime/provider_set.py"
  ],
  "assurance_runtime->workspace": [
@@ -88,15 +55,6 @@
  "classifier->inference": [
   "classifier/labels.py"
  ],
- "classifier->operations": [
-  "classifier/installation.py"
- ],
- "config->inference": [
-  "config/schema.py"
- ],
- "config->storage": [
-  "config/application.py"
- ],
  "config->workspace": [
   "config/application.py",
   "config/loader.py"
@@ -109,6 +67,7 @@
   "daemon/runtime_change.py"
  ],
  "daemon->backup": [
+  "daemon/operation_hooks.py",
   "daemon/update_transaction.py"
  ],
  "daemon->config": [
@@ -121,42 +80,8 @@
   "daemon/trust.py",
   "daemon/update_transaction.py"
  ],
- "daemon->enablement": [
-  "daemon/classifier_setup.py",
-  "daemon/maintenance/intent.py",
-  "daemon/profile_setup.py",
-  "daemon/quiescence.py",
-  "daemon/spawn_guard.py",
-  "daemon/update_proof.py"
- ],
- "daemon->inference": [
-  "daemon/activation.py",
-  "daemon/automatic_recovery.py",
-  "daemon/candidate_checks.py",
-  "daemon/classifier_setup.py",
-  "daemon/embedding_transition.py",
-  "daemon/labeler.py",
-  "daemon/profile_setup.py",
-  "daemon/relocation/_backup.py",
-  "daemon/relocation/coordinator.py",
-  "daemon/relocation/retirement.py",
-  "daemon/runtime_change.py",
-  "daemon/runtime_retirement.py",
-  "daemon/status.py",
-  "daemon/update_transaction.py"
- ],
  "daemon->reconcile": [
   "daemon/drift_state.py",
-  "daemon/update_transaction.py"
- ],
- "daemon->security": [
-  "daemon/candidate_checks.py",
-  "daemon/maintenance/identity.py",
-  "daemon/relocation/copy.py",
-  "daemon/relocation/retirement.py",
-  "daemon/uninstall_transaction.py",
-  "daemon/update_journal.py",
-  "daemon/update_protocol.py",
   "daemon/update_transaction.py"
  ],
  "daemon->setup": [
@@ -168,60 +93,19 @@
   "daemon/trust.py",
   "daemon/uninstall_transaction.py"
  ],
- "doctor->storage": [
-  "doctor/identity.py"
- ],
- "enablement->operations": [
-  "enablement.py"
+ "daemon->transfer": [
+  "daemon/operation_hooks.py"
  ],
  "memory->daemon": [
   "memory/canonical/record_holds.py",
   "memory/forget.py",
   "memory/projection_outbox.py"
  ],
- "memory->inference": [
-  "memory/canonical/retry_outcomes.py",
-  "memory/index_projection.py",
-  "memory/projection_outbox.py"
- ],
- "memory->security": [
-  "memory/assurance_provider.py",
-  "memory/canonical/_erasure_proofs.py",
-  "memory/canonical/erasure_ledger.py",
-  "memory/projection_outbox.py",
-  "memory/store.py"
- ],
- "observability->operations": [
-  "observability/event_log.py",
-  "observability/query_log.py",
-  "observability/usage.py"
- ],
  "observability->security": [
   "observability/telemetry_seal.py"
  ],
- "operations->backup": [
-  "operations/recovery.py"
- ],
- "operations->daemon": [
-  "operations/recovery.py"
- ],
- "operations->observability": [
-  "operations/trace.py"
- ],
- "operations->transfer": [
-  "operations/recovery.py"
- ],
  "reconcile->config": [
   "reconcile.py"
- ],
- "reconcile->inference": [
-  "reconcile.py"
- ],
- "reconcile->storage": [
-  "reconcile.py"
- ],
- "retrieval->security": [
-  "retrieval/assurance_provider.py"
  ],
  "retrieval->workspace": [
   "retrieval/build/discovery.py",
@@ -236,28 +120,12 @@
   "retrieval/workspace_resolution.py",
   "retrieval/workspace_withdrawal.py"
  ],
- "security->operations": [
-  "security/key_material/__init__.py"
- ],
  "security->storage": [
   "security/key_material/__init__.py"
  ],
  "server->admission": [
   "server/watch_routing.py",
   "server/watcher.py"
- ],
- "server->assurance": [
-  "server/content_access.py",
-  "server/tools/admin.py"
- ],
- "server->security": [
-  "server/application.py",
-  "server/boot.py",
-  "server/config_observer.py",
-  "server/content_access.py",
-  "server/health.py",
-  "server/lifecycle.py",
-  "server/tools/admin.py"
  ],
  "server->setup": [
   "server/health.py"
@@ -268,9 +136,6 @@
  "setup->assurance_runtime": [
   "setup/_application.py",
   "setup/bootstrap/doctor.py"
- ],
- "setup->classifier": [
-  "setup/render.py"
  ],
  "setup->daemon": [
   "setup/_application.py",
@@ -289,21 +154,8 @@
  "setup->doctor": [
   "setup/bootstrap/doctor.py"
  ],
- "setup->inference": [
-  "setup/bootstrap/_acceleration.py",
-  "setup/bootstrap/planning.py",
-  "setup/bootstrap/readiness.py",
-  "setup/bootstrap/wizard.py",
-  "setup/cli.py"
- ],
  "setup->reconcile": [
   "setup/bootstrap/readiness.py"
- ],
- "setup->security": [
-  "setup/_uninstall_removal.py",
-  "setup/bootstrap/apply.py",
-  "setup/uninstall.py",
-  "setup/uninstall_execution.py"
  ],
  "setup->sync": [
   "setup/bootstrap/native_memory.py"
@@ -327,9 +179,6 @@
  "sync->config": [
   "sync/catchup.py",
   "sync/consent.py"
- ],
- "sync->operations": [
-  "sync/discovery.py"
  ],
  "sync->retrieval": [
   "sync/catchup.py"
@@ -356,22 +205,6 @@
   "transfer/publication.py",
   "transfer/request.py"
  ],
- "transfer->security": [
-  "transfer/_verify.py",
-  "transfer/cleanup.py",
-  "transfer/publication.py",
-  "transfer/receiver.py",
-  "transfer/recovery.py",
-  "transfer/sender.py"
- ],
- "transfer->storage": [
-  "transfer/_verify.py",
-  "transfer/publication.py",
-  "transfer/receiver.py",
-  "transfer/recovery.py",
-  "transfer/request.py",
-  "transfer/snapshot.py"
- ],
  "transfer->workspace": [
   "transfer/publication.py",
   "transfer/publish.py"
@@ -379,11 +212,6 @@
  "workspace->config": [
   "workspace/config_transaction.py",
   "workspace/intake.py"
- ],
- "workspace->operations": [
-  "workspace/config_transaction.py",
-  "workspace/reattach.py",
-  "workspace/registry.py"
  ],
  "workspace->retrieval": [
   "workspace/intake.py"

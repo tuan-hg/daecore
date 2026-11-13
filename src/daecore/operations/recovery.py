@@ -1,8 +1,13 @@
-"""Typed delegation to operation-owned maintenance recovery adapters."""
+"""Typed delegation to operation-owned maintenance recovery adapters.
+
+The operations that own a recovery journal live in packages above this one, so this module names none of them.
+Each process installs a way to find their adapters once at startup (``install_adapters``). A process that
+installed none can recover nothing: every lookup here refuses.
+"""
 
 from __future__ import annotations
 
-import importlib
+from collections.abc import Callable
 from typing import Any
 
 from daecore.operations.context import OperationContext
@@ -12,57 +17,42 @@ from daecore.operations.recovery_contracts import (
     OperationRecoveryPlan,
     OperationRecoveryRequest,
     OperationRecoveryVerification,
+    operation_evidence_sha256,
 )
 
-# The mapping selects domain-owned adapters without importing their heavy modules
-# until an interrupted operation actually needs recovery. Snapshot-owning
-# operations bind a bespoke rollback adapter.
-# Home relocation freezes identity under a synthetic config. Its external
-# operation record locates the unchanged source before recovery adjudicates.
-_ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
-    (
-        'daecore.internal.runtime.update',
-        'runtime-update-v1',
-    ): ('daecore.daemon.update_transaction', 'UPDATE_RECOVERY_ADAPTER'),
-    (
-        "daecore.cli.store.restore",
-        "store-restore-v1",
-    ): ("daecore.backup.core", "STORE_RESTORE_RECOVERY_ADAPTER"),
-    (
-        "daecore.cli.store.relocate.apply",
-        "home-relocation-v2",
-    ): ("daecore.daemon.relocation.recovery", "HOME_RELOCATION_RECOVERY_ADAPTER"),
-    (
-        "daecore.internal.continuity.transfer.publication",
-        "continuity-transfer-publication-v1",
-    ): ("daecore.transfer.recovery", "TRANSFER_PUBLICATION_RECOVERY_ADAPTER"),
-    # An interrupted resource-escalated refresh attests the current durable
-    # index as its one proven continuation (the build kernel retains a
-    # resumable candidate and never tears the serving pointer). Refresh writes
-    # no generated-memory transaction, so its own thin attest-current adapter
-    # owns this kind.
-    (
-        "daecore.cli.refresh.offline",
-        "resource-escalated-refresh-v1",
-    ): ("daecore.daemon.refresh_recovery", "RESOURCE_ESCALATED_REFRESH_RECOVERY_ADAPTER"),
-}
+#: Loads one owner's adapter. The owner's module is imported only when an interrupted operation needs recovery.
+AdapterLoader = Callable[[], Any]
+#: The loader for an operation type and journal kind, or None when this runtime has no owner for them.
+AdapterFinder = Callable[[str, str], AdapterLoader | None]
+
+_find_adapter: AdapterFinder | None = None
+
+
+def install_adapters(find: AdapterFinder) -> None:
+    """Install this process's way to find recovery adapters; every process entry does so once at startup."""
+    global _find_adapter
+    _find_adapter = find
+
+
+def _loader(operation_type: str, journal_kind: str) -> AdapterLoader | None:
+    if _find_adapter is None:
+        raise OperationRecoveryError('this process installed no operation recovery adapters')
+    return _find_adapter(operation_type, journal_kind)
 
 
 def _adapter_for(request: OperationRecoveryRequest) -> OperationRecoveryAdapter:
-    spec = _ADAPTER_SPECS.get((request.operation_type, request.journal_kind))
-    if spec is None:
+    load = _loader(request.operation_type, request.journal_kind)
+    if load is None:
         raise OperationRecoveryError(
             "the installed runtime has no recovery adapter for "
             f"{request.operation_type} ({request.journal_kind})"
         )
-    module_name, attribute = spec
     try:
-        adapter = getattr(importlib.import_module(module_name), attribute)
+        return load()
     except (AttributeError, ImportError) as exc:
         raise OperationRecoveryError(
             "the operation recovery adapter cannot be loaded"
         ) from exc
-    return adapter
 
 
 def operation_recovery_config(
@@ -72,12 +62,11 @@ def operation_recovery_config(
     journal_id: str,
 ) -> Any | None:
     """Ask the owning recovery adapter for its identity config, when special."""
-    spec = _ADAPTER_SPECS.get((operation_type, journal_kind))
-    if spec is None:
+    load = _loader(operation_type, journal_kind)
+    if load is None:
         return None
-    module_name, attribute = spec
     try:
-        adapter = getattr(importlib.import_module(module_name), attribute)
+        adapter = load()
     except (AttributeError, ImportError) as exc:
         raise OperationRecoveryError(
             "the operation recovery adapter cannot be loaded"
@@ -115,7 +104,7 @@ def operation_requires_journal_recovery(
     owners. Relocation also changes external home settings; those must converge
     through its journal after cutover, even when the home bytes already match.
     """
-    if (request.operation_type, request.journal_kind) not in _ADAPTER_SPECS:
+    if _loader(request.operation_type, request.journal_kind) is None:
         # An unknown owner may have changed authority outside the common
         # store/index identity. Equality is not evidence that its work is safe
         # to abandon; only an understood journal may authorize reopening.
@@ -130,20 +119,18 @@ def operation_requires_journal_recovery(
 
 def recovery_work_releaser(operation_type: str, journal_kind: str):
     """Resolve a registered owner's cleanup without inventing recovery authority."""
-    spec = _ADAPTER_SPECS.get((operation_type, journal_kind))
-    if spec is None:
+    load = _loader(operation_type, journal_kind)
+    if load is None:
         return None
-    adapter = getattr(importlib.import_module(spec[0]), spec[1])
-    return getattr(adapter, 'release_verified_work', None)
+    return getattr(load(), 'release_verified_work', None)
 
 
 def recovery_work_home(operation_type: str, journal_kind: str, home):
     """Let a movable-home owner keep completion proof outside that home."""
-    spec = _ADAPTER_SPECS.get((operation_type, journal_kind))
-    if spec is None:
+    load = _loader(operation_type, journal_kind)
+    if load is None:
         return home
-    adapter = getattr(importlib.import_module(spec[0]), spec[1])
-    owner = getattr(adapter, 'completion_work_home', None)
+    owner = getattr(load(), 'completion_work_home', None)
     return owner() if owner is not None else home
 
 
@@ -201,8 +188,6 @@ def verify_operation_recovery(
             raise OperationRecoveryError(
                 "preselected recovery lost its expected identity"
             )
-        from daecore.daemon.maintenance.verification import operation_evidence_sha256
-
         return OperationRecoveryVerification(
             plan.expected_identity_sha256,
             operation_evidence_sha256(plan.verification_evidence()),
@@ -224,6 +209,7 @@ __all__ = [
     "apply_operation_recovery",
     "finalize_operation_recovery",
     "inspect_operation_recovery",
+    "install_adapters",
     "operation_recovery_config",
     "operation_requires_journal_recovery",
     "recovery_work_releaser",

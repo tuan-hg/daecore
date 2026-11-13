@@ -125,9 +125,9 @@ def main() -> int:
     from daecore.relay_support.environment import capture_handoffs
 
     capture_handoffs()
-    from daecore.daemon import admission_barriers
+    from daecore.daemon import operation_hooks
 
-    admission_barriers.install()
+    operation_hooks.install()
     try:
         payload = json.load(sys.stdin)
         result = verify(Path(payload['home']), payload['expected'])

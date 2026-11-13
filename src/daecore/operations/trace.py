@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from typing import Any
 
@@ -13,6 +14,16 @@ from daecore.operations.errors import OperationRefusal
 # output, including one from internal work the command starts. The daemon's own
 # command is the exception: its stderr is the daemon log.
 _COMMAND_REPORTS = contextvars.ContextVar('daecore_command_reports', default=False)
+
+# The event log lives above this package. Each process installs its writer once at startup; without one an
+# event is dropped, as it is when the log cannot be written.
+_event_log: Callable[..., None] | None = None
+
+
+def install_event_log(append: Callable[..., None]) -> None:
+    """Install this process's event log writer, called as ``append(kind, level, **fields)``."""
+    global _event_log
+    _event_log = append
 
 
 @contextmanager
@@ -58,8 +69,8 @@ def emit_operation_event(
     }
     safe_fields = {key: value for key, value in fields.items() if key in allowed}
     try:
-        from daecore.observability.event_log import append_daemon_event
-
+        if _event_log is None:
+            return
         if kind == 'operation.started' and context.initiator is Initiator.CLI:
             import os
 
@@ -69,7 +80,7 @@ def emit_operation_event(
             safe_fields['owner_start_identity'] = process_start_identity(os.getpid())
 
         with _held_notes(context.initiator):
-            append_daemon_event(
+            _event_log(
                 kind,
                 level,
                 lock_timeout_seconds=_log_lock_timeout(context.initiator),
@@ -99,12 +110,12 @@ def emit_operation_refusal(
     if refusal.blocked_by:
         fields["blocked_by"] = refusal.blocked_by
     try:
-        from daecore.observability.event_log import append_daemon_event
-
+        if _event_log is None:
+            return
         with _held_notes(initiator):
-            append_daemon_event("operation.refused", "warn", lock_timeout_seconds=_log_lock_timeout(initiator), **fields)
+            _event_log("operation.refused", "warn", lock_timeout_seconds=_log_lock_timeout(initiator), **fields)
     except Exception:  # noqa: BLE001 - observability must not change admission
         pass
 
 
-__all__ = ["command_reports", "emit_operation_event", "emit_operation_refusal"]
+__all__ = ["command_reports", "emit_operation_event", "emit_operation_refusal", "install_event_log"]

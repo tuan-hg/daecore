@@ -14,14 +14,12 @@ import json
 from typing import Any
 
 from daecore.daemon.maintenance.identity import capture_installation_identity
-from daecore.daemon.maintenance.verification import (
-    installation_identity_sha256,
-    operation_evidence_sha256,
-)
+from daecore.daemon.maintenance.verification import installation_identity_sha256
 from daecore.operations.recovery_contracts import (
     OperationRecoveryError,
     OperationRecoveryPlan,
     OperationRecoveryVerification,
+    operation_evidence_sha256,
 )
 from daecore.workspace.registry import load_registry
 

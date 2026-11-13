@@ -560,9 +560,9 @@ def _roll_back_before_mutation(config, journal: update_journal.Journal, fence) -
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.daemon.maintenance.verification import (
         installation_identity_sha256,
-        operation_evidence_sha256,
         verify_reopen_state,
     )
+    from daecore.operations.recovery_contracts import operation_evidence_sha256
 
     verify_reopen_state(
         config,
@@ -670,11 +670,11 @@ class _UpdateRecoveryAdapter:
     @staticmethod
     def verify(config, plan):
         from daecore.daemon.maintenance.identity import capture_installation_identity
-        from daecore.daemon.maintenance.verification import (
-            installation_identity_sha256,
+        from daecore.daemon.maintenance.verification import installation_identity_sha256
+        from daecore.operations.recovery_contracts import (
+            OperationRecoveryVerification,
             operation_evidence_sha256,
         )
-        from daecore.operations.recovery_contracts import OperationRecoveryVerification
 
         journal = update_journal.Journal.open(*update_journal.read_request(plan.request.journal_id, executing=True))
         if journal.forward:

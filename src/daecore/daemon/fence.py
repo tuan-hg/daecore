@@ -36,7 +36,6 @@ from daecore.daemon.maintenance.records import (
 from daecore.daemon.maintenance.verification import (
     MaintenanceVerification,
     installation_identity_sha256,
-    operation_evidence_sha256,
     verify_reopen_state,
 )
 from daecore.daemon.maintenance_client import (
@@ -62,6 +61,7 @@ from daecore.operation_files import WorkArea
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Posture
 from daecore.operations.recovery import recovery_work_releaser
+from daecore.operations.recovery_contracts import operation_evidence_sha256
 
 if TYPE_CHECKING:
     from daecore.memory.canonical.store_schema import StoreRead

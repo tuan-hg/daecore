@@ -226,9 +226,9 @@ def _route_and_run() -> None:
     if _render_uninstall_spawn_refusal() is not None:
         sys.exit(2)
     # The relay hand-off above runs no Daecore work; from here this process admits operations.
-    from daecore.daemon import admission_barriers
+    from daecore.daemon import operation_hooks
 
-    admission_barriers.install()
+    operation_hooks.install()
     from daecore.daemon.automatic_recovery import (
         attempt_automatic_maintenance_recovery,
     )

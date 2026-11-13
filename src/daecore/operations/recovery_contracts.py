@@ -3,15 +3,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from daecore.digests import is_sha256
 from daecore.operations.context import OperationContext
+from daecore.relay_support.protocol import canonical_json_bytes
 
 
 class OperationRecoveryError(RuntimeError):
     """Operation-owned evidence cannot prove or apply one safe disposition."""
+
+
+def operation_evidence_sha256(fields: Mapping[str, Any]) -> str:
+    """Hash a domain-owned verification receipt for manifest binding."""
+    return hashlib.sha256(canonical_json_bytes(dict(fields))).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -209,4 +216,5 @@ __all__ = [
     "OperationRecoveryPlan",
     "OperationRecoveryRequest",
     "OperationRecoveryVerification",
+    "operation_evidence_sha256",
 ]

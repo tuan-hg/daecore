@@ -121,9 +121,9 @@ def completion_disposition(state: ReceiveRequestState, completion) -> str:
     from daecore.daemon.maintenance.records import MaintenancePhase, RecoveryDisposition
     from daecore.daemon.maintenance.verification import (
         installation_identity_sha256,
-        operation_evidence_sha256,
         verification_digest,
     )
+    from daecore.operations.recovery_contracts import operation_evidence_sha256
 
     _require_transfer_completion(completion)
     operation_id, journal_id = state.published_operation()

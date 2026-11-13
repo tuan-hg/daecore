@@ -221,9 +221,9 @@ def main():
     from daecore.relay_support.environment import capture_handoffs
 
     capture_handoffs()
-    from daecore.daemon import admission_barriers
+    from daecore.daemon import operation_hooks
 
-    admission_barriers.install()
+    operation_hooks.install()
     from daecore import exit_codes
     from daecore.cli.dispatch import _dispatch
     argv = sys.argv[1:]

@@ -623,7 +623,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 "superseded_relocation_journal_id": result.superseded_journal_id,
                 "activation_target": str(target),
             }
-            from daecore.daemon.maintenance.verification import operation_evidence_sha256
+            from daecore.operations.recovery_contracts import operation_evidence_sha256
 
             # Verify the destination before publishing external activation.
             # Host configuration may change after this proof; data may not.

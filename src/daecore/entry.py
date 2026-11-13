@@ -13,7 +13,7 @@ module carries out an entry is free to change.
 
 A caller asks an older runtime only for an entry that every supported older runtime has: an entry ships in one
 release, and a later release may start calling it in a runtime it restores or recovers. Every entry installs the
-daemon's admission barrier reader before it runs, as every Daecore process does.
+daemon side's operation hooks before it runs, as every Daecore process does.
 """
 from __future__ import annotations
 
@@ -128,9 +128,9 @@ def _start(entry: _Entry, arguments: list[str]) -> int:
         from daecore.relay_support.environment import capture_handoffs
 
         capture_handoffs()
-    from daecore.daemon import admission_barriers
+    from daecore.daemon import operation_hooks
 
-    admission_barriers.install()
+    operation_hooks.install()
     return entry.run(arguments)
 
 

@@ -42,16 +42,13 @@ _DYNAMIC_IMPORT_CALLS = frozenset({'import_module', '__import__'})
 # (module, enclosing qualified name), with the route that supplies their
 # targets. ``None`` marks a site that only locates the package itself.
 DYNAMIC_IMPORT_SITES: dict[tuple[str, str], str | None] = {
-    ('daecore.operations.recovery', '_adapter_for'): 'recovery_adapters',
-    ('daecore.operations.recovery', 'operation_recovery_config'): 'recovery_adapters',
-    ('daecore.operations.recovery', 'recovery_work_releaser'): 'recovery_adapters',
-    ('daecore.operations.recovery', 'recovery_work_home'): 'recovery_adapters',
+    ('daecore.daemon.operation_hooks', '_load_adapter'): 'recovery_adapters',
     ('daecore.cli.handlers', 'LazyHandler.__call__'): 'cli_lazy_handlers',
     ('daecore.setup.render', 'source_tree_project_location'): None,
 }
 
-_RECOVERY_MODULE = 'daecore.operations.recovery'
-_RECOVERY_SPECS = '_ADAPTER_SPECS'
+_RECOVERY_MODULE = 'daecore.daemon.operation_hooks'
+_RECOVERY_SPECS = '_RECOVERY_ADAPTERS'
 _LAZY_HANDLER_OWNER = 'daecore.cli.handlers'
 _LAZY_HANDLER_CLASS = 'LazyHandler'
 _LAZY_HANDLER_PACKAGE = 'daecore.cli'

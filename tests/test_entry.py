@@ -39,10 +39,10 @@ def test_the_status_snapshot_entry_prints_the_daemon_status_with_sorted_keys(cap
 
 
 def test_an_entry_runs_after_the_barrier_reader_is_installed(monkeypatch, capsys):
-    from daecore.daemon import admission_barriers, status
+    from daecore.daemon import operation_hooks, status
 
     calls = []
-    monkeypatch.setattr(admission_barriers, 'install', lambda: calls.append('install'))
+    monkeypatch.setattr(operation_hooks, 'install', lambda: calls.append('install'))
     monkeypatch.setattr(status, 'build_snapshot', lambda: calls.append('entry') or {})
 
     assert entry.main(['status-snapshot']) == 0

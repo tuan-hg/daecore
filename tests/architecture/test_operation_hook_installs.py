@@ -1,11 +1,12 @@
-"""Every process that can admit operations installs the daemon's barrier reader when it starts.
+"""Every process that can admit operations installs the daemon side's operation hooks when it starts.
 
-Admission refuses work that must respect maintenance in a process that installed no reader
-(``daecore.operations.barriers``), so an entry that forgets the installation fails closed: its operations
-are refused. This guard finds every way the source starts a Python process, a module run as ``__main__``,
-a ``-c`` script, a command built by ``daecore.subprocesses`` and a ``multiprocessing`` spawn, and requires
-each to be listed here, either with the function that installs the reader or with why that process never
-admits an operation. A new way to start a process fails until someone decides which.
+The hooks (``daecore.daemon.operation_hooks``) carry the barrier reader, the recovery adapters and the event
+log. An entry that forgets the installation fails closed: admission refuses its work that must respect
+maintenance, recovery refuses, and its operation events are dropped. This guard finds every way the source
+starts a Python process, a module run as ``__main__``, a ``-c`` script, a command built by
+``daecore.subprocesses`` and a ``multiprocessing`` spawn, and requires each to be listed here, either with the
+function that installs the hooks or with why that process never admits an operation. A new way to start a
+process fails until someone decides which.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from tests.architecture import _census
 
 @dataclass(frozen=True)
 class Installs:
-    """The process installs the reader in this function before it admits anything."""
+    """The process installs the hooks in this function before it admits anything."""
 
     path: str
     function: str
@@ -29,7 +30,7 @@ _MCP = Installs('src/daecore/scripts/mcp_launcher.py', '_route_and_run')
 
 # Files run as __main__ (by -m, runpy or a host running the file).
 MAIN_BLOCKS = {
-    'src/daecore/__main__.py': 'hands off to the selected runtime, whose command line installs the reader',
+    'src/daecore/__main__.py': 'hands off to the selected runtime, whose command line installs the hooks',
     'src/daecore/_handover.py': "runs on the launcher's own Python, which holds no Daecore runtime",
     'src/daecore/cli/__main__.py': _CLI,
     'src/daecore/document_extraction/worker.py': 'decodes one document in a bounded child and returns its text',
@@ -144,53 +145,64 @@ def _census_of_starts() -> dict[str, set[str]]:
 
 
 def _installs(entry: Installs) -> bool:
-    """Whether the function imports the daemon's reader and calls its install."""
+    """Whether the function's own body imports the daemon side's operation hooks and then calls their install,
+    before anything returns. A call in a branch, in a nested function or after a return can be skipped."""
     tree = ast.parse((_census.REPO / entry.path).read_bytes())
     function = next((node for node in ast.walk(tree)
                      if isinstance(node, ast.FunctionDef) and node.name == entry.function), None)
     if function is None:
         return False
-    imported = any(
-        isinstance(node, ast.ImportFrom) and node.module == 'daecore.daemon'
-        and any(alias.name == 'admission_barriers' and alias.asname is None for alias in node.names)
-        for node in ast.walk(function)
-    )
-    called = any(
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'install'
-        and isinstance(node.func.value, ast.Name) and node.func.value.id == 'admission_barriers'
-        for node in ast.walk(function)
-    )
-    return imported and called
+    imported = False
+    for statement in function.body:
+        if isinstance(statement, ast.Return):
+            return False
+        if (isinstance(statement, ast.ImportFrom) and statement.module == 'daecore.daemon'
+                and any(alias.name == 'operation_hooks' and alias.asname is None for alias in statement.names)):
+            imported = True
+        elif imported and _is_install_call(statement):
+            return True
+    return False
+
+
+def _is_install_call(statement: ast.stmt) -> bool:
+    call = statement.value if isinstance(statement, ast.Expr) else None
+    return (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == 'install'
+            and isinstance(call.func.value, ast.Name) and call.func.value.id == 'operation_hooks')
 
 
 def test_every_way_to_start_a_process_is_listed():
     found = _census_of_starts()
     for kind, listed in (('main', MAIN_BLOCKS), ('code', CODE_SCRIPTS), ('spawn', SPAWNS), ('built', BUILT_SCRIPTS)):
         assert sorted(found[kind] - set(listed)) == [], (
-            f'a new {kind} process start: list it with the function that installs the admission barrier '
-            'reader, or with why it never admits an operation'
+            f'a new {kind} process start: list it with the function that installs the operation hooks, '
+            'or with why it never admits an operation'
         )
         assert sorted(set(listed) - found[kind]) == [], f'listed {kind} process starts that no longer exist'
     assert sorted(found['modules'] - set(MAIN_BLOCKS)) == [], 'a module command names a module MAIN_BLOCKS omits'
 
 
-def test_each_listed_process_installs_the_reader_or_says_why_not():
+def test_each_listed_process_installs_the_hooks_or_says_why_not():
     entries = [item for entry in (*MAIN_BLOCKS.values(), *CODE_SCRIPTS.values(), *SPAWNS.values(),
                                   *BUILT_SCRIPTS.values())
                for item in (entry if isinstance(entry, tuple) else (entry,))]
     missing = sorted({f'{entry.path}::{entry.function}' for entry in entries
                       if isinstance(entry, Installs) and not _installs(entry)})
-    assert missing == [], f'these entries no longer install the admission barrier reader: {missing}'
+    assert missing == [], f'these entries no longer install the operation hooks: {missing}'
     assert all(isinstance(entry, Installs) or entry.strip() for entry in entries)
 
 
 def test_a_function_without_the_installation_is_found(tmp_path, monkeypatch):
     source = tmp_path / 'src' / 'daecore' / 'example.py'
     source.parent.mkdir(parents=True)
-    source.write_text('def main():\n    from daecore.daemon import admission_barriers\n', encoding='utf-8')
+    source.write_text('def main():\n    from daecore.daemon import operation_hooks\n', encoding='utf-8')
     monkeypatch.setattr(_census, 'REPO', tmp_path)
 
     assert not _installs(Installs('src/daecore/example.py', 'main'))
-    source.write_text('def main():\n    from daecore.daemon import admission_barriers\n\n'
-                      '    admission_barriers.install()\n', encoding='utf-8')
+    imported = 'def main():\n    from daecore.daemon import operation_hooks\n'
+    for skipped in ('    if False:\n        operation_hooks.install()\n',
+                    '    return\n    operation_hooks.install()\n',
+                    '    def later():\n        operation_hooks.install()\n'):
+        source.write_text(imported + skipped, encoding='utf-8')
+        assert not _installs(Installs('src/daecore/example.py', 'main')), skipped
+    source.write_text(imported + '    operation_hooks.install()\n', encoding='utf-8')
     assert _installs(Installs('src/daecore/example.py', 'main'))

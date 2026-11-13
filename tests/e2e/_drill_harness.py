@@ -78,8 +78,8 @@ def run_driver(
 ) -> subprocess.CompletedProcess:
     """Run one driver action in a child, optionally armed to die.
 
-    The child is a process entry, so it installs the admission barrier reader first, as every Daecore
-    process does when it starts.
+    The child is a process entry, so it installs the operation hooks first, as every Daecore process
+    does when it starts.
     """
     return subprocess.run(
         [sys.executable, '-c', PROCESS_START + driver, str(home), *argv],

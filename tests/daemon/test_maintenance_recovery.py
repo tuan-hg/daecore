@@ -343,7 +343,7 @@ def test_operator_recovery_selects_exact_frozen_identity_and_reopens(
     assert restarted == ([True] if restart else [])
 
 
-def test_unknown_journal_cannot_reopen_from_a_matching_common_identity(isolated_control, monkeypatch):
+def test_unknown_journal_cannot_reopen_from_a_matching_common_identity(isolated_control, monkeypatch, request):
     from daecore.operations import recovery
 
     intent, manifest = crashed_fence()
@@ -351,7 +351,10 @@ def test_unknown_journal_cannot_reopen_from_a_matching_common_identity(isolated_
     fake_current_identity(monkeypatch, installation_identity('a'))
     # This runtime has no owner for the persisted operation journal. The common
     # identity cannot account for effects such as an erasure-authority change.
-    monkeypatch.delitem(recovery._ADAPTER_SPECS, (RESTORE_OPERATION, 'store-restore-v1'))
+    from daecore.daemon import operation_hooks
+
+    recovery.install_adapters(lambda _operation_type, _journal_kind: None)
+    request.addfinalizer(operation_hooks.install)
     with pytest.raises(MaintenanceRecoveryAdjudicationError, match='no recovery adapter'):
         recover_offline_maintenance(SimpleNamespace(), apply=True)
     assert read_maintenance_intent() == intent
@@ -513,8 +516,10 @@ def test_operator_recovery_applies_domain_journal_before_reopening(
             "apply"
         ),
     )
-    from daecore.daemon.maintenance.verification import operation_evidence_sha256
-    from daecore.operations.recovery_contracts import OperationRecoveryVerification
+    from daecore.operations.recovery_contracts import (
+        OperationRecoveryVerification,
+        operation_evidence_sha256,
+    )
 
     expected_verification = operation_evidence_sha256(
         plan.verification_evidence()

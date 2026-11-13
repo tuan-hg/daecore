@@ -60,7 +60,7 @@ def _require_barriers(operation_type: str, *, initiator: Initiator) -> Installat
             operation_type,
             initiator=initiator,
             reason="this process did not install the maintenance and uninstall checks that admission reads",
-            recovery_action="install the daemon's barrier reader when this process starts",
+            recovery_action="install the daemon side's operation hooks when this process starts",
         )
     return reader
 

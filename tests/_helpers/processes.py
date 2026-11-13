@@ -11,9 +11,9 @@ from pathlib import Path
 import psutil
 import pytest
 
-# A test's child that runs Daecore work is a process entry: it installs the admission barrier reader
+# A test's child that runs Daecore work is a process entry: it installs the daemon side's operation hooks
 # first, as every Daecore process does when it starts.
-PROCESS_START = 'from daecore.daemon import admission_barriers\nadmission_barriers.install()\n'
+PROCESS_START = 'from daecore.daemon import operation_hooks\noperation_hooks.install()\n'
 
 
 def correct_wall_clock(root: Path, monkeypatch, *pids: int) -> None:

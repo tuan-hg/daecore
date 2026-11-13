@@ -346,9 +346,9 @@ def main(argv: list[str] | None = None) -> int:
     from daecore.relay_support.environment import capture_handoffs
 
     capture_handoffs()
-    from daecore.daemon import admission_barriers
+    from daecore.daemon import operation_hooks
 
-    admission_barriers.install()
+    operation_hooks.install()
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--request', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)

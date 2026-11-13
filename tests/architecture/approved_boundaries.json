@@ -18,9 +18,7 @@
       "reason": "These existing calls run after import and participate in package-level cycles.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
-        "assurance",
-        "assurance_runtime",
-        "operations"
+        "assurance_runtime"
       ]
     },
     "assurance_runtime": {
@@ -31,13 +29,9 @@
         "backup",
         "config",
         "daemon",
-        "inference",
         "memory",
-        "observability",
         "retrieval",
-        "security",
         "setup",
-        "storage",
         "workspace"
       ]
     },
@@ -56,41 +50,21 @@
       "reason": "These existing calls run after import and participate in package-level cycles.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
-        "inference",
-        "storage",
         "workspace"
       ]
     },
     "daemon": {
       "owner": "daemon lifecycle, maintenance, relocation and update flows",
-      "reason": "Lifecycle, maintenance, relocation and update steps call these packages when they run; each call closes a package loop, so it stays inside a function.",
+      "reason": "Lifecycle, maintenance, relocation and update steps call these packages when they run, and the recovery table installed for operations names the backup and transfer adapters by module path; each call closes a package loop, so it stays inside a function.",
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces.",
       "targets": [
         "artifact_cleanup",
         "assurance_runtime",
         "backup",
         "config",
-        "enablement",
-        "inference",
         "reconcile",
-        "security",
-        "setup"
-      ]
-    },
-    "doctor": {
-      "owner": "doctor module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
-      "targets": [
-        "storage"
-      ]
-    },
-    "enablement": {
-      "owner": "enable and disable admission",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
-      "targets": [
-        "operations"
+        "setup",
+        "transfer"
       ]
     },
     "memory": {
@@ -98,29 +72,15 @@
       "reason": "These existing calls run after import and participate in package-level cycles.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
-        "daemon",
-        "inference",
-        "security"
+        "daemon"
       ]
     },
     "observability": {
       "owner": "observability module interfaces",
-      "reason": "Late transport telemetry uses operation-owned write admission so it cannot change a live Doctor subject. Security calls resolve log encryption.",
+      "reason": "Security calls resolve log encryption.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
-        "operations",
         "security"
-      ]
-    },
-    "operations": {
-      "owner": "operations module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
-      "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
-      "targets": [
-        "backup",
-        "daemon",
-        "observability",
-        "transfer"
       ]
     },
     "reconcile": {
@@ -128,9 +88,7 @@
       "reason": "These existing calls run after import and participate in package-level cycles.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
-        "config",
-        "inference",
-        "storage"
+        "config"
       ]
     },
     "retrieval": {
@@ -138,7 +96,6 @@
       "reason": "These existing calls run after import and participate in package-level cycles.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
-        "security",
         "workspace"
       ]
     },
@@ -147,7 +104,6 @@
       "reason": "These existing calls run after import and participate in package-level cycles.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
-        "operations",
         "storage"
       ]
     },
@@ -157,12 +113,9 @@
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
         "assurance_runtime",
-        "classifier",
         "daemon",
         "doctor",
-        "inference",
         "reconcile",
-        "security",
         "sync",
         "workspace"
       ]
@@ -181,7 +134,6 @@
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces.",
       "targets": [
         "config",
-        "operations",
         "retrieval",
         "server"
       ]
@@ -195,8 +147,6 @@
         "config",
         "daemon",
         "retrieval",
-        "security",
-        "storage",
         "workspace"
       ]
     },
@@ -206,7 +156,6 @@
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces.",
       "targets": [
         "config",
-        "operations",
         "retrieval"
       ]
     },
@@ -215,9 +164,6 @@
         "admission",
         "backup",
         "daemon",
-        "inference",
-        "operations",
-        "storage",
         "transfer"
       ],
       "owner": "artifact collection assembly",
@@ -227,8 +173,6 @@
     "server": {
       "targets": [
         "admission",
-        "assurance",
-        "security",
         "setup",
         "sync"
       ],
@@ -238,11 +182,10 @@
     },
     "classifier": {
       "owner": "optional classifier capability",
-      "reason": "What a label means reads the pinned model at call time in one module, and the managed choice's publishers require operation authority at call time.",
+      "reason": "What a label means reads the pinned model at call time in one module.",
       "remove_when": "Remove a target when the capability no longer reads the model pin or publishes the choice.",
       "targets": [
-        "inference",
-        "operations"
+        "inference"
       ]
     }
   },

@@ -14,11 +14,12 @@ from daecore.daemon.maintenance.records import (
     MaintenancePhase,
     RecoveryDisposition,
 )
-from daecore.daemon.maintenance.verification import (
-    installation_identity_sha256,
+from daecore.daemon.maintenance.verification import installation_identity_sha256
+from daecore.operations.recovery_contracts import (
+    OperationRecoveryPlan,
+    OperationRecoveryRequest,
     operation_evidence_sha256,
 )
-from daecore.operations.recovery_contracts import OperationRecoveryPlan, OperationRecoveryRequest
 
 
 class MaintenanceRecoveryAdjudicationError(RuntimeError):

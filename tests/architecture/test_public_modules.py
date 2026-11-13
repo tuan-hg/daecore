@@ -75,7 +75,7 @@ PUBLIC_MODULES = {
     'daecore.daemon': frozenset({
         'daecore.daemon',
         'daecore.daemon.activation',
-        'daecore.daemon.admission_barriers',
+        'daecore.daemon.operation_hooks',
         'daecore.daemon.attachments',
         'daecore.daemon.automatic_recovery',
         'daecore.daemon.drain',

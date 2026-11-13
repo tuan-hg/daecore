@@ -19,10 +19,7 @@ from daecore.daemon.maintenance.records import (
     MaintenancePhase,
     RecoveryDisposition,
 )
-from daecore.daemon.maintenance.verification import (
-    installation_identity_sha256,
-    operation_evidence_sha256,
-)
+from daecore.daemon.maintenance.verification import installation_identity_sha256
 from daecore.operations.contract import Posture
 from daecore.operations.recovery import (
     inspect_operation_recovery,
@@ -31,6 +28,7 @@ from daecore.operations.recovery import (
 from daecore.operations.recovery_contracts import (
     OperationRecoveryError,
     OperationRecoveryPlan,
+    operation_evidence_sha256,
 )
 from daecore.operations.registry import descriptor_for
 

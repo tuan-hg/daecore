@@ -341,11 +341,11 @@ class _TransferPublicationRecoveryAdapter:
     def verify(config, plan):
         """Re-observe the installation after a roll-forward keeps the published store."""
         from daecore.daemon.maintenance.identity import capture_installation_identity
-        from daecore.daemon.maintenance.verification import (
-            installation_identity_sha256,
+        from daecore.daemon.maintenance.verification import installation_identity_sha256
+        from daecore.operations.recovery_contracts import (
+            OperationRecoveryVerification,
             operation_evidence_sha256,
         )
-        from daecore.operations.recovery_contracts import OperationRecoveryVerification
         from daecore.transfer.completion import recovery_publication_evidence
 
         identity_sha256 = installation_identity_sha256(capture_installation_identity(config))
