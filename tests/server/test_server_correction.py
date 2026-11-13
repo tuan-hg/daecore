@@ -399,7 +399,7 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         assert 'projection_wakeup_deferred' in result
         assert not self._fresh_store().get(rec.id).is_current
 
-    def test_replace_commits_prepared_normalized_values(self):
+    def test_replace_keeps_new_text_exactly_as_remember_does(self):
         store = self._fresh_store()
         rec = store.remember('Web portal is on port 3001.').record
 
@@ -419,7 +419,8 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
             if (item.metadata or {}).get('target_id') == rec.id
             and (item.metadata or {}).get('correction_id')
         )
-        assert winner.content == 'The web portal runs on port 3000.'
+        # The reason is trimmed; the new text, like a saved memory's, is kept exactly.
+        assert winner.content == '  The web portal runs on port 3000.  '
         assert event.reason == 'corrected from deployment evidence'
         assert not {'evidence_refs', 'reason_citations'} & event.metadata.keys()
 

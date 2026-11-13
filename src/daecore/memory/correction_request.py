@@ -124,10 +124,10 @@ def require_shape(operation, target_count: int, new_content) -> None:
 
 
 def replacement_content(new_content: str) -> str:
-    """The body a correction's new text becomes: trimmed and validated, as the correction applies it."""
+    """The body a correction's new text becomes: validated and kept exactly as given, as remember keeps it."""
     from daecore.memory.records.schema import validate_memory_content
 
-    return validate_memory_content(new_content.strip())
+    return validate_memory_content(new_content)
 
 
 @dataclass(frozen=True)

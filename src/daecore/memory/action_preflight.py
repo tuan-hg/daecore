@@ -389,7 +389,8 @@ def prepare_memory_action(
                 "action_preflight.invalid_content",
                 f"{intent.value} replacement content must be non-empty when provided.",
             )
-        normalized_content = content.strip()
+        # New text is kept exactly as given, as remember keeps it.
+        normalized_content = content
     if intent is MemoryActionIntent.MERGE:
         if normalized_content is None:
             return _refuse(

@@ -212,16 +212,20 @@ def test_an_identity_refusal_naming_stored_ids_is_withheld_after_erasure(store, 
     assert not any(match in out for match in matches)
 
 
-def test_padded_text_reuses_the_existing_memory_it_names(store, capsys):
-    """The review finds an existing memory by the trimmed text the correction applies."""
+def test_new_text_is_kept_exactly_as_written(store, capsys):
+    """New text is saved as given, as remember saves it: padding makes it other wording."""
+    from daecore.memory.records.contracts import memory_id
+
     target = store.remember('The cache holds 256 entries.').record
     existing = store.remember('The cache holds 512 entries.').record
+    padded = '  The cache holds 512 entries.' + chr(10)
 
-    code, out = _run(capsys, _args(target.id, replace='  The cache holds 512 entries.\n'))
+    code, out = _run(capsys, _args(target.id, replace=padded))
 
     payload = json.loads(out)
-    assert code == exit_codes.OK and (payload['outcome'], payload['id']) == ('replaced', existing.id)
-    assert not store.get(target.id).is_current and store.get(existing.id).is_current
+    assert code == exit_codes.OK and payload['outcome'] == 'replaced'
+    assert store.get(target.id).superseded_by == memory_id(padded) != existing.id
+    assert store.get(memory_id(padded)).content == padded and store.get(existing.id).is_current
 
 
 def test_text_erased_after_it_was_read_is_never_shown(store, capsys, monkeypatch):
