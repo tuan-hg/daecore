@@ -25,8 +25,9 @@ at docs/architecture/README.md accurate. This table owns the detailed import
 rules. It is also checked in the reverse
 direction — an ``ALLOWED`` entry with no live edge must be removed, so the
 contract can never drift into aspiration. Function-local imports stay outside
-this table; ``tests/architecture/test_import_edges.py`` ratchets the ones whose
-reverse is a module-level edge.
+this table; where one closes a loop between packages,
+``tests/architecture/test_import_loops.py`` holds the pair to an approved list and
+``tests/architecture/test_import_edges.py`` holds it to the files that carry it.
 """
 from __future__ import annotations
 
@@ -40,8 +41,7 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "daecore"
 
 # Root modules that import no daecore code beyond LEAF_IMPORTABLE_LEAVES at
 # module level and no package at call time; leaves stay out of the edge table.
-# The census owns the set so this guard and the function-local edge ratchet
-# describe one layering.
+# The census owns the set.
 ROOT_LEAVES = _census.ROOT_LEAVES
 
 # Leaves other leaves may import at module level. The only foundation edges
@@ -249,8 +249,7 @@ def _daecore_imports(path: Path) -> set[str]:
     """Absolute ``daecore.*`` targets of every module-level import, relative
     spellings resolved against the importing module's package. The census
     owns the walk (compound module-level blocks included, function and class
-    bodies excluded) so this guard and the function-local edge ratchet count
-    one module-level order."""
+    bodies excluded)."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: set[str] = set()
     for node in _census.iter_module_level_statements(tree.body):
@@ -341,9 +340,9 @@ def _is_module(name: str) -> bool:
 def test_root_leaves_reach_no_package_at_call_time():
     """A leaf's call-time imports may reach other leaves, never a package.
 
-    The census leaves leaf sources out of the call-time edge ratchet, so a
+    The deferred-pair guards record only imports that close a loop, so a
     package import hidden in a leaf's function body, or a string route in a
-    leaf, would go unchecked. Typing-only imports count, as they do at module
+    leaf, could go unchecked. Typing-only imports count, as they do at module
     level. A module that needs a package is not a leaf, and the packages that
     import it belong in ``ALLOWED``. Names the root package exports (only the
     version) count as the root, which imports leaves alone.

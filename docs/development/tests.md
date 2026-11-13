@@ -79,9 +79,10 @@ Two ratchets sit beside it under `tests/architecture/` with baselines in
   module loading and computed patch targets are outside its static view.
   A smaller census reports less observed coupling; it does not prove preserved fault detection:
   replacement tests must still protect every retired test's distinct oracle.
-- `test_import_edges.py` records every function-local package import that
-  closes a path of module-level imports, the cycles the layering guard cannot see. New
-  pairs and new files fail; the baseline shrinks as modules are deepened.
+- `test_import_edges.py` records every package pair joined only by imports
+  inside functions that close a loop between packages, the cycles the layering
+  guard cannot see, with the files that carry each pair. New pairs and new files
+  fail; the baseline shrinks as modules are deepened.
 
 These are drift guards, not coverage quotas. They prevent known forms of
 accidental bloat while leaving reviewers free to keep every test that proves a

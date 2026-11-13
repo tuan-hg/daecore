@@ -605,7 +605,7 @@ def version_identity_literals() -> dict[str, tuple[str, ...]]:
 
 
 # ---------------------------------------------------------------------------
-# Package-level import edges, module-level and function-local
+# Root leaves and the module-level statement walk
 # ---------------------------------------------------------------------------
 
 # Root modules that import no package: at module level only the leaves the
@@ -676,8 +676,7 @@ def iter_module_level_statements(body):
     """Statements governed by module-level package layering: the module body and every
     block nested in it through ``if``/``try``/``with``/``for``/``while``/
     ``match`` and class bodies (``TYPE_CHECKING`` and guarded imports included),
-    never a function or method body. Both the layering guard and the function-local
-    edge ratchet walk with this, so one definition of "module level" holds."""
+    never a function or method body. The layering guard walks with this."""
     for stmt in body:
         yield stmt
         if not isinstance(stmt, _COMPOUND_BLOCKS):
@@ -690,91 +689,9 @@ def iter_module_level_statements(body):
             yield from iter_module_level_statements(case.body)
 
 
-def source_package_of(path: Path) -> str:
-    rel = path.relative_to(SRC)
-    return rel.parts[0] if len(rel.parts) > 1 else rel.stem
-
-
 def target_package_of(target: str) -> str:
     parts = target.split('.')
     return parts[1] if len(parts) > 1 else '(root)'
-
-
-def _is_leaf_package(package: str) -> bool:
-    return package in ROOT_LEAVES
-
-
-def package_import_edges() -> tuple[
-    dict[tuple[str, str], set[str]], dict[tuple[str, str], set[str]],
-]:
-    """``(module-level, function-local)`` package edges with their source files.
-
-    A function-local edge is any import nested inside a function or method
-    body; module-level edges include class bodies and ``if``/``try`` guarded imports, the
-    ``TYPE_CHECKING`` blocks among them, exactly as the layering guard counts
-    them, so the two guards describe one module-level order. The registered
-    string routes (``_import_graph``) count too: registry routes load their
-    target at call time, and a literal import counts where its call sits.
-    """
-    from tests.architecture import _import_graph  # builds on this module
-
-    module_level: dict[tuple[str, str], set[str]] = {}
-    function_local: dict[tuple[str, str], set[str]] = {}
-
-    def add(bucket, path: Path, target: str) -> None:
-        src_pkg = source_package_of(path)
-        dst_pkg = target_package_of(target)
-        if dst_pkg == src_pkg or _is_leaf_package(dst_pkg) or dst_pkg == '(root)':
-            return
-        bucket.setdefault((src_pkg, dst_pkg), set()).add(path.relative_to(SRC).as_posix())
-
-    for path in source_python_files():
-        if _is_leaf_package(source_package_of(path)):
-            continue
-        tree = ast.parse(path.read_text(encoding='utf-8', errors='replace'))
-        top_level = set(iter_module_level_statements(tree.body))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Import | ast.ImportFrom):
-                continue
-            bucket = module_level if node in top_level else function_local
-            for target in resolve_import_target(path, node):
-                add(bucket, path, target)
-    for _route, path, target, deferred in _import_graph.string_route_edges():
-        if not _is_leaf_package(source_package_of(path)):
-            add(function_local if deferred else module_level, path, target)
-    return module_level, function_local
-
-
-def _reachable(graph: dict[str, set[str]], start: str) -> set[str]:
-    seen: set[str] = set()
-    frontier = [start]
-    while frontier:
-        node = frontier.pop()
-        for child in graph.get(node, ()):
-            if child not in seen:
-                seen.add(child)
-                frontier.append(child)
-    return seen
-
-
-def reverse_function_local_edges() -> dict[str, list[str]]:
-    """Function-local package edges that run against the module-level order.
-
-    A pair that exists only inside function bodies, ``A -> B``, while ``A`` is
-    reachable from ``B`` through module-level edges closes a cycle the
-    module-level layering guard cannot see. Pairs that also exist at module
-    level are that guard's concern, not this one's. Keyed ``"A->B"`` with the
-    source files that carry the hidden direction.
-    """
-    module_level, function_local = package_import_edges()
-    graph: dict[str, set[str]] = {}
-    for src, dst in module_level:
-        graph.setdefault(src, set()).add(dst)
-    return {
-        f'{src}->{dst}': sorted(files)
-        for (src, dst), files in sorted(function_local.items())
-        if (src, dst) not in module_level and src in _reachable(graph, dst)
-    }
 
 
 # ---------------------------------------------------------------------------

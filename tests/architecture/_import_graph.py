@@ -497,7 +497,7 @@ def _file_routes(
 def string_route_edges() -> list[tuple[str, Path, str, bool]]:
     """``(route, source file, target module, deferred)`` for every string route.
 
-    The package-level census adds these to its module-level or function-local edges.
+    The layering guard reads these for the routes that start in a root leaf.
     """
     found = []
     for path in _census.source_python_files():
@@ -598,24 +598,35 @@ def _layering_unit(module: str) -> str:
     return parts[1] if len(parts) > 1 else '(root)'
 
 
-def deferred_package_loop_pairs(graph: ImportGraph | None = None) -> list[str]:
-    """``"a->b"`` package pairs joined only by deferred imports that close a package loop.
+def unit_of_file(relative: str) -> str:
+    """The layering unit of a source file named relative to the package root."""
+    parts = Path(relative).parts
+    if len(parts) > 1:
+        return parts[0]
+    return '(root)' if parts[0] == '__init__.py' else Path(parts[0]).stem
+
+
+def deferred_package_loop_files(graph: ImportGraph | None = None) -> dict[str, list[str]]:
+    """``{"a->b": [files]}``: package pairs joined only by deferred imports that close a package loop.
 
     The package graph has one node per top-level package or root module and
     an edge wherever a module of one imports a module of the other, at any
     time. A pair counts when no import behind it runs at module level and its
     two ends share a loop of that graph: the lazy import closes a loop that
-    the module-level guards never see.
+    the module-level guards never see. Each pair lists the source files that
+    carry it, relative to the package root.
     """
     graph = graph or import_graph()
-    pairs: dict[tuple[str, str], set[str]] = {}
+    kinds_of: dict[tuple[str, str], set[str]] = {}
+    carriers: dict[tuple[str, str], set[str]] = {}
     for source, targets in graph.edges.items():
         for target, kinds in targets.items():
             ends = (_layering_unit(source), _layering_unit(target))
             if ends[0] != ends[1]:
-                pairs.setdefault(ends, set()).update(kinds)
+                kinds_of.setdefault(ends, set()).update(kinds)
+                carriers.setdefault(ends, set()).add(graph.modules[source].relative_to(_census.SRC).as_posix())
     successors: dict[str, set[str]] = {}
-    for start, end in pairs:
+    for start, end in kinds_of:
         successors.setdefault(start, set()).add(end)
         successors.setdefault(end, set())
     loop_of = {
@@ -623,11 +634,16 @@ def deferred_package_loop_pairs(graph: ImportGraph | None = None) -> list[str]:
         for index, component in enumerate(_census.strongly_connected_components(successors))
         for unit in component
     }
-    return sorted(
-        f'{start}->{end}'
-        for (start, end), kinds in pairs.items()
+    return {
+        f'{start}->{end}': sorted(carriers[(start, end)])
+        for (start, end), kinds in sorted(kinds_of.items())
         if 'module' not in kinds and start in loop_of and loop_of[start] == loop_of.get(end)
-    )
+    }
+
+
+def deferred_package_loop_pairs(graph: ImportGraph | None = None) -> list[str]:
+    """The ``"a->b"`` pairs :func:`deferred_package_loop_files` records, without their files."""
+    return sorted(deferred_package_loop_files(graph))
 
 
 def module_level_loops_across_packages(graph: ImportGraph | None = None) -> list[list[str]]:

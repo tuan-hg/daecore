@@ -7,6 +7,7 @@ import pytest
 
 from tests.architecture import (
     _census,
+    _import_graph,
     _renames,
     test_hygiene_ratchets,
     test_import_edges,
@@ -87,7 +88,7 @@ def test_private_reach_names_follow_their_module_or_an_explicit_name_move(tmp_pa
     }
 
 
-def test_a_moved_source_file_carries_its_reverse_edge_to_its_new_package(tmp_path, monkeypatch):
+def test_a_moved_source_file_carries_its_deferred_pair_to_its_new_package(tmp_path, monkeypatch):
     path = _baseline(tmp_path, monkeypatch, test_import_edges, {
         'setup->cli': ['setup/cli.py', 'setup/other.py'],
         'operations->backup': ['operations/recovery.py'],
@@ -102,12 +103,12 @@ def test_a_moved_source_file_carries_its_reverse_edge_to_its_new_package(tmp_pat
         'setup->cli': ['setup/other.py'],
         'workspace->cli': ['workspace/cli_bridge.py'],
     }
-    monkeypatch.setattr(_census, 'reverse_function_local_edges', lambda: moved)
+    monkeypatch.setattr(_import_graph, 'deferred_package_loop_files', lambda: moved)
 
     assert test_import_edges.write_baseline(renames) == 0
     assert _read(path) == moved
 
-    monkeypatch.setattr(_census, 'reverse_function_local_edges', lambda: {
+    monkeypatch.setattr(_import_graph, 'deferred_package_loop_files', lambda: {
         **moved, 'workspace->cli': ['workspace/cli_bridge.py', 'workspace/cli_more.py'],
     })
     split = _map(tmp_path, files={

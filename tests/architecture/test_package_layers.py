@@ -171,18 +171,43 @@ LAYERS = {
 }
 
 
+# Packages one entry above stands for: the entry places files beneath it, so
+# they share its layer and the imports between them are not ordered here; only
+# the loop guard binds them. That suits a package that is one layer. A folder
+# whose files span layers lists each file, with the folder itself at its
+# highest layer, or an upward import inside it passes.
+ONE_LAYER_PACKAGES = frozenset({
+    'daecore.daemon.maintenance',
+    'daecore.daemon.runtime',
+    'daecore.inference.model',
+    'daecore.inference.profile',
+    'daecore.inference.roles',
+    'daecore.inference.sessions',
+    'daecore.storage.database',
+    'daecore.storage.index',
+    'daecore.storage.janitor',
+})
+
+
 def _within(package: str, module: str) -> bool:
     return module == package or module.startswith(package + '.')
+
+
+def _placement(package: str, module: str) -> tuple[int, str] | None:
+    """The layer a module of ``package`` sits in, lowest first, and the listed entry that puts it there."""
+    for rank, prefixes in enumerate(LAYERS[package].values()):
+        holders = [prefix for prefix in prefixes if _within(prefix, module)]
+        if holders:
+            return rank, max(holders, key=len)
+    return None
 
 
 def _rank(package: str, module: str) -> int | None:
     """The layer a module of ``package`` sits in, lowest first, or None when no layer holds it."""
     if module == package:
         return -1
-    for rank, prefixes in enumerate(LAYERS[package].values()):
-        if any(_within(prefix, module) for prefix in prefixes):
-            return rank
-    return None
+    placed = _placement(package, module)
+    return placed[0] if placed is not None else None
 
 
 def _upward(package: str, edges) -> list[str]:
@@ -205,6 +230,50 @@ def test_every_module_has_a_layer(package):
     assert sorted(module for module in modules if _rank(package, module) is None) == []
     listed = {prefix for prefixes in LAYERS[package].values() for prefix in prefixes}
     assert sorted(listed - modules) == [], 'a listed module no longer exists; remove it'
+
+
+def _whole_packages(modules) -> set[str]:
+    """The listed entries that place a module beneath them: one entry standing for several files."""
+    whole = set()
+    for package in LAYERS:
+        for module in modules:
+            placed = _placement(package, module) if _within(package, module) and module != package else None
+            if placed is not None and placed[1] != module:
+                whole.add(placed[1])
+    return whole
+
+
+def test_a_package_listed_as_one_layer_is_declared():
+    assert _whole_packages(_import_graph.import_graph().modules) == ONE_LAYER_PACKAGES, (
+        'an entry that places files beneath it leaves the imports between them unordered; declare the '
+        'package in ONE_LAYER_PACKAGES if it is one layer, or list each of its files'
+    )
+
+
+def test_a_folder_listed_as_one_entry_is_found(monkeypatch):
+    monkeypatch.setitem(LAYERS['daecore.daemon'], 'flows', ('daecore.daemon.relocation',))
+    modules = {*_import_graph.import_graph().modules, 'daecore.daemon.relocation.copy'}
+
+    assert _whole_packages(modules) - ONE_LAYER_PACKAGES == {'daecore.daemon.relocation'}
+
+
+def test_a_folder_whose_files_are_each_listed_keeps_their_order(monkeypatch):
+    layers = LAYERS['daecore.daemon']
+    monkeypatch.setitem(layers, 'custody', (*layers['custody'], 'daecore.daemon.relocation.copy'))
+    monkeypatch.setitem(layers, 'flows', ('daecore.daemon.relocation', 'daecore.daemon.relocation.recovery'))
+    copy, recovery = 'daecore.daemon.relocation.copy', 'daecore.daemon.relocation.recovery'
+    modules = {*_import_graph.import_graph().modules, copy, recovery}
+
+    # Each file is placed by its own entry, so the folder is no one-layer package and its files stay ordered.
+    assert _whole_packages(modules) - ONE_LAYER_PACKAGES == set()
+    assert _upward('daecore.daemon', {copy: {recovery: frozenset({'deferred'})}}) == [
+        f'{copy} imports {recovery} (deferred), above its layer',
+    ]
+    assert _upward('daecore.daemon', {recovery: {copy: frozenset({'module'})}}) == []
+    # A file of the folder that no entry of its own lists falls to the folder's entry again.
+    assert _whole_packages({*modules, 'daecore.daemon.relocation.state'}) - ONE_LAYER_PACKAGES == {
+        'daecore.daemon.relocation',
+    }
 
 
 @pytest.mark.parametrize('package', sorted(LAYERS))

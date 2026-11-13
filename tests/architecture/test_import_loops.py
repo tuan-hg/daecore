@@ -72,27 +72,35 @@ def test_every_registered_string_route_is_found():
     assert not empty, f'string routes the census no longer finds: {empty}'
 
 
-def test_memory_implementation_never_imports_the_cli_adapter_layer():
-    violations: list[str] = []
-    memory_root = _census.SRC / 'memory'
-    for path in memory_root.rglob('*.py'):
+def _names_the_cli(target: str) -> bool:
+    return target == 'daecore.cli' or target.startswith('daecore.cli.')
+
+
+def _cli_imports(package: str) -> list[str]:
+    """Every place the files of ``package`` import the CLI: at module level, inside a function,
+    for typing only, in any spelling, or through a string route."""
+    root = _census.SRC / package
+    found = []
+    for path in sorted(root.rglob('*.py')):
         tree = ast.parse(path.read_text(encoding='utf-8'))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                target = node.module or ''
-                if target == 'daecore.cli' or target.startswith('daecore.cli.'):
-                    violations.append(f'{path.relative_to(_census.REPO)}:{node.lineno}')
-            elif isinstance(node, ast.Import):
-                if any(
-                    alias.name == 'daecore.cli'
-                    or alias.name.startswith('daecore.cli.')
-                    for alias in node.names
-                ):
-                    violations.append(f'{path.relative_to(_census.REPO)}:{node.lineno}')
-    assert not violations, (
-        'CLI modules may adapt memory, but memory must not import them: '
-        f'{violations}'
+        found += [
+            f'{path.relative_to(_census.SRC).as_posix()}:{node.lineno}'
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            and any(_names_the_cli(target) for target in _census.resolve_import_target(path, node))
+        ]
+    found += sorted(
+        f'{path.relative_to(_census.SRC).as_posix()}: string route to {target}'
+        for _route, path, target, _deferred in _import_graph.string_route_edges()
+        if root in path.parents and _names_the_cli(target)
     )
+    return found
+
+
+@pytest.mark.parametrize('package', ['daemon', 'memory'])
+def test_a_package_the_cli_adapts_never_imports_it(package):
+    violations = _cli_imports(package)
+    assert not violations, f'CLI modules may adapt {package}, but {package} must not import them: {violations}'
 
 
 def _tree(tmp_path, monkeypatch, files: dict[str, str]):
@@ -354,6 +362,7 @@ def test_deferred_pairs_are_recorded_only_where_they_close_a_package_loop(tmp_pa
         '__init__.py': '',
         'store/__init__.py': '',
         'store/core.py': 'def later():\n    from daecore.cli import commands\n',
+        'store/side.py': 'def later():\n    from ..cli import commands\n',
         'cli/__init__.py': '',
         'cli/commands.py': 'from daecore.store import core\n',
         'report/__init__.py': '',
@@ -367,6 +376,60 @@ def test_deferred_pairs_are_recorded_only_where_they_close_a_package_loop(tmp_pa
     assert _import_graph.deferred_package_loop_pairs(graph) == [
         'cli->term', 'store->cli', 'term->cli',
     ]
+    # Each pair names the files that carry it: a relative import counts, and a
+    # root module is its own unit.
+    assert _import_graph.deferred_package_loop_files(graph) == {
+        'cli->term': ['cli/output.py'],
+        'store->cli': ['store/core.py', 'store/side.py'],
+        'term->cli': ['term.py'],
+    }
+
+
+@pytest.mark.parametrize('body', [
+    'class Owner:\n    from daecore.cli import commands\n',
+    'try:\n    pass\nexcept* Exception:\n    from daecore.cli import commands\n',
+])
+def test_import_time_blocks_cannot_hide_a_module_level_edge(tmp_path, monkeypatch, body):
+    graph = _tree(tmp_path, monkeypatch, {
+        '__init__.py': '',
+        'store/__init__.py': '',
+        'store/core.py': body,
+        'cli/__init__.py': '',
+        'cli/commands.py': 'from daecore.store import core\n',
+    })
+
+    # A class body and an exception handler run at import, so the loop is a
+    # module-level one and no deferred pair records it.
+    assert _import_graph.deferred_package_loop_files(graph) == {}
+    assert _import_graph.module_level_loops_across_packages(graph) == [
+        ['daecore.cli.commands', 'daecore.store.core'],
+    ]
+
+
+@pytest.mark.parametrize('body', [
+    'from daecore.cli import data\n',
+    'def later():\n    from ..cli import data\n',
+    'def later():\n    from typing import TYPE_CHECKING\n    if TYPE_CHECKING:\n        import daecore.cli.data\n',
+    'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from daecore import cli\n',
+    'class Owner:\n    from .. import cli\n',
+])
+def test_any_import_of_the_cli_is_found(tmp_path, monkeypatch, body):
+    _tree(tmp_path, monkeypatch, {
+        '__init__.py': '', 'daemon/__init__.py': '', 'daemon/status.py': body, 'daemon/quiet.py': 'import json\n',
+        'cli/__init__.py': '', 'cli/data.py': '',
+    })
+
+    (found,) = _cli_imports('daemon')
+    assert found.startswith('daemon/status.py:')
+
+
+@pytest.mark.parametrize(('relative', 'unit'), [
+    ('daemon/maintenance/status.py', 'daemon'),
+    ('artifact_cleanup.py', 'artifact_cleanup'),
+    ('__init__.py', '(root)'),
+])
+def test_a_file_belongs_to_its_top_level_package_or_is_its_own_unit(relative, unit):
+    assert _import_graph.unit_of_file(relative) == unit
 
 
 def test_a_module_level_loop_across_packages_is_found(tmp_path, monkeypatch):
