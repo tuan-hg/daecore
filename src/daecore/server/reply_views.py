@@ -152,8 +152,8 @@ def _events(section: dict, *, citations: list[dict]) -> dict:
 
 
 def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtras, calendar) -> dict:
+    """A memory's default view, its fields added in the order a reader meets them, then the sections asked for."""
     record = payload['record']
-    owned = record['id'].startswith('mem_')
     view = {**_non_null(record, ('id', 'memory_revision', 'content', 'created_at')),
             'recorded_at': record['recorded_at'], 'time_basis': record['time_basis'],
             **origin_detail(extras.origin_workspaces, record['id'], full='provenance' in include),
@@ -170,42 +170,68 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     for key in ('first_recorded_at', 'updated_at'):
         if record.get(key) is not None and not _same_second(record[key], record.get('created_at'), calendar):
             view[key] = record[key]
-    if owned:
+    view.update(_authorship(payload, record, extras))
+    view.update(_memory_state(record))
+    view.update(_citations_and_bodies(payload, record, include))
+    active = (payload.get('annotations') or {}).get('active', [])
+    if active:
+        view['notes'] = [_note(note) for note in active]
+    sections, availability = _memory_sections(payload, record, extras)
+    select_details(MEMORY_DETAIL, view, sections, include, availability=availability)
+    if payload.get('continuation'):
+        view['continuation'] = payload['continuation']
+    return view
+
+
+def _authorship(payload: dict, record: dict, extras: InspectionExtras) -> dict:
+    """Who wrote an owned memory and where it stands in its lifecycle; for imported memory, the tool it came from."""
+    shown = {}
+    if record['id'].startswith('mem_'):
         creator = _known_creator({'client': extras.creator_client, 'model': extras.creator_model})
         if creator:
-            view['created_by'] = creator
+            shown['created_by'] = creator
         lifecycle = payload.get('lifecycle') or {}
         if 'effective_tier' in lifecycle:
-            view['tier'] = lifecycle['effective_tier']
+            shown['tier'] = lifecycle['effective_tier']
         if 'attention' in lifecycle:
-            view['lifecycle'] = lifecycle['attention']
+            shown['lifecycle'] = lifecycle['attention']
     else:
         provider = (record.get('metadata') or {}).get('_daecore_source_kind')
         if isinstance(provider, str) and provider:
-            view['source_provider'] = provider
-        if extras.workspace is not None:
-            view['workspace'] = extras.workspace
+            shown['source_provider'] = provider
+    return shown
+
+
+def _memory_state(record: dict) -> dict:
+    """An unfinished classification, a memory that is no longer current, and the memories it links to."""
+    shown = {}
     if record.get('classification') not in (None, 'complete'):
-        view['classification'] = record['classification']
+        shown['classification'] = record['classification']
     if record.get('current') is False:
-        view['current'] = False
-        view.update(_non_null(record, ('invalid_at',)))
+        shown['current'] = False
+        shown.update(_non_null(record, ('invalid_at',)))
     if record.get('linked_memory_ids'):
-        view['linked_memory_ids'] = record['linked_memory_ids']
+        shown['linked_memory_ids'] = record['linked_memory_ids']
+    return shown
+
+
+def _citations_and_bodies(payload: dict, record: dict, include: frozenset[str]) -> dict:
+    """The memory's citations and their revision token, and the revisions and dates of the bodies shown."""
+    shown = {}
     citations = record.get('citations', [])
     if citations:
-        view['citations'] = [_citation(entry) for entry in citations]
-    view.update(_non_null(record, ('citations_revision',)))
-    if 'bodies' in include and payload.get('memory_revisions'):
-        view['memory_revisions'] = {key: value for key, value in payload['memory_revisions'].items()
-                                    if key in payload.get('expanded_bodies', {})}
-    if 'bodies' in include and payload.get('body_dates'):
-        view['body_dates'] = {key: value for key, value in payload['body_dates'].items()
-                              if key in payload.get('expanded_bodies', {})}
-    annotations = payload.get('annotations') or {}
-    active = annotations.get('active', [])
-    if active:
-        view['notes'] = [_note(note) for note in active]
+        shown['citations'] = [_citation(entry) for entry in citations]
+    shown.update(_non_null(record, ('citations_revision',)))
+    expanded = payload.get('expanded_bodies', {})
+    for key in ('memory_revisions', 'body_dates'):
+        if 'bodies' in include and payload.get(key):
+            shown[key] = {memory_id: value for memory_id, value in payload[key].items() if memory_id in expanded}
+    return shown
+
+
+def _memory_sections(payload: dict, record: dict, extras: InspectionExtras) -> tuple[dict, dict]:
+    """The detail sections a memory can show, and which of them hold anything."""
+    citations = record.get('citations', [])
     lineage = deepcopy(payload.get('lineage') or {})
     provenance = {'workspace': extras.workspace} if 'workspace_id' in record else {}
     provenance.update({key: record[key] for key in ('origin', 'origin_subtype', 'continuity') if key in record})
@@ -224,16 +250,14 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
         'bodies': payload.get('expanded_bodies'), 'provenance': provenance,
         'code_references': payload.get('code_references'),
     }
-    select_details(MEMORY_DETAIL, view, sections, include, availability={
+    availability = {
         'events': bool(events and events.get('rows')),
         'delivered_queries': bool((payload.get('delivered_queries') or {}).get('rows')),
         'bodies': bool(payload.get('other_wording')),
         'lineage': bool(payload.get('read_facts', {}).get('correction') or lineage),
         'code_references': bool((payload.get('code_references') or {}).get('total')),
-    })
-    if payload.get('continuation'):
-        view['continuation'] = payload['continuation']
-    return view
+    }
+    return sections, availability
 
 
 def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtras) -> dict:

@@ -352,6 +352,41 @@ def test_unknown_and_retired_memory_facts_survive():
     assert 'created_by' not in result
 
 
+def test_many_origin_workspaces_show_four_until_provenance_is_requested():
+    packet = memory_packet()
+    origins = ('alpha', 'beta', 'gamma', 'delta', 'epsilon')
+    hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras(origin_workspaces=origins))
+    assert hidden['origin_workspaces'] == ['alpha', 'beta', 'gamma', 'delta']
+    assert hidden['origin_workspaces_total'] == 5
+    assert hidden['origin_details'] == {'tool': 'inspect', 'id': packet['inspection']['record']['id'],
+                                        'include': ['provenance']}
+    shown = inspection_view(packet, include=frozenset({'provenance'}), extras=InspectionExtras(origin_workspaces=origins))
+    assert shown['origin_workspaces'] == list(origins)
+    assert not {'origin_workspaces_total', 'origin_details'} & shown.keys()
+
+
+def test_a_readopted_memory_shows_its_adoption():
+    packet = memory_packet()
+    adoption = {'event_id': evt_ref('adopted'), 'memory_id': packet['inspection']['record']['id'],
+                'at': _AT.isoformat(), 'reason': 'Still holds'}
+    packet['inspection']['adoption'] = adoption
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+    assert result['adoption'] == {**adoption, 'at': '2026-01-02T00:00:00Z'}
+
+
+@pytest.mark.parametrize('total', [0, 1])
+def test_code_references_are_offered_only_when_a_name_has_gone_missing(total):
+    packet = memory_packet()
+    missing = {'reference': 'old_function', 'kinds': ['function'], 'workspaces': [{
+        'workspace': 'alpha', 'missing_since': '2026-01-01T00:00:00Z', 'missing_basis': 'scan',
+        'first_seen': '2025-12-01T00:00:00Z', 'first_seen_basis': 'scan', 'last_seen': '2025-12-31T00:00:00Z',
+        'checked_at': '2026-01-02T00:00:00Z'}]}
+    packet['inspection']['code_references'] = {'items': [missing] if total else [], 'total': total}
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+    assert ('code_references' in result['more']) is bool(total)
+    assert 'code_references' not in result
+
+
 @pytest.mark.parametrize('surviving', [[], [mem_ref('kept')]], ids=['all-forgotten', 'one-forgotten'])
 @pytest.mark.parametrize('count,shown', [(2, 2), (True, None), ('1', None)], ids=['count', 'bool', 'text'])
 def test_a_correction_whose_replaced_memories_were_forgotten_says_so(surviving, count, shown):
