@@ -56,13 +56,7 @@ def _attribution(raw: Any, name: str, rows: tuple[vocabulary.Field, ...],
     unknown = set(raw) - {row.name for row in rows}
     if unknown:
         raise FilterError('invalid_filter', f'{name} carries unknown field(s): ' + ', '.join(sorted(map(str, unknown))))
-    out: dict[str, Any] = {}
-    for row in rows:
-        if row.name not in raw or row.shape == 'day':
-            continue
-        if row.requires is not None and row.requires not in raw:
-            raise FilterError('invalid_filter', f'{name}.{row.name} needs {name}.{row.requires}')
-        out[row.name] = _attribution_part(row, raw[row.name], f'{name}.{row.name}')
+    out = {row.name: _attribution_part(row, raw, name) for row in rows if row.name in raw and row.shape != 'day'}
     bounds = tuple(row.name for row in rows if row.shape == 'day')
     days = _days(raw, bounds, lambda key: f'{name}.{key}') if bounds else {}
     selection = calendar.select(*(days.get(bound) for bound in bounds)) if days else None
@@ -71,8 +65,11 @@ def _attribution(raw: Any, name: str, rows: tuple[vocabulary.Field, ...],
     return out, selection
 
 
-def _attribution_part(row: vocabulary.Field, value: Any, label: str) -> Any:
+def _attribution_part(row: vocabulary.Field, raw: Mapping[str, Any], name: str) -> Any:
     """One part of an author or contribution condition: a name, a flag or a choice."""
+    label, value = f'{name}.{row.name}', raw[row.name]
+    if row.requires is not None and row.requires not in raw:
+        raise FilterError('invalid_filter', f'{label} needs {name}.{row.requires}')
     if row.shape == 'name':
         # A null name selects unknown attribution.
         return None if value is None else _text(value, label)
@@ -86,9 +83,8 @@ def _number(row: vocabulary.Field, value: Any) -> tuple[int | None, int | None]:
     if isinstance(value, str) and value in row.values:
         first, end = vocabulary.BUCKETS[row.name][value]
         return first, None if end is None else end - 1
-    bounds = {key: bound for key, bound in value.items() if bound is not None} if isinstance(value, dict) else None
-    if (not bounds or set(bounds) - {'min', 'max'}
-            or any(type(bound) is not int or bound < 0 for bound in bounds.values())):
+    bounds = _range_bounds(value)
+    if bounds is None:
         raise FilterError('invalid_filter', f'{row.name} must be '
                           + ('one of ' + ', '.join(row.values) + ', or ' if row.values else '')
                           + 'an object with min, max or both, each a whole number of 0 or more')
@@ -96,6 +92,18 @@ def _number(row: vocabulary.Field, value: Any) -> tuple[int | None, int | None]:
     if low is not None and high is not None and low > high:
         raise FilterError('invalid_filter', f'{row.name}.min must not be above {row.name}.max')
     return low, high
+
+
+def _range_bounds(value: Any) -> dict[str, int] | None:
+    """The min and max a range gives, a null bound left out; None when it is no range of whole numbers of 0 or more."""
+    if not isinstance(value, dict):
+        return None
+    bounds = {key: bound for key, bound in value.items() if bound is not None}
+    if not bounds or set(bounds) - {'min', 'max'}:
+        return None
+    if any(type(bound) is not int or bound < 0 for bound in bounds.values()):
+        return None
+    return bounds
 
 
 def _choice(row: vocabulary.Field, value: Any, label: str | None = None) -> str:
@@ -332,7 +340,9 @@ def _link_condition(raw: Any) -> tuple[Mapping[str, Any], dict[str, Any]]:
         if raw.get(row.name) is not None:
             given[row.name], public[row.name] = _plain(row, raw[row.name])
     writes = [name for name in _WRITES if name in given]
-    _refuse_link_keys_that_disagree(given, writes)
+    for broken, refusal in _LINK_RULES:
+        if broken(given, given.get('kind', 'any')):
+            raise ValueError(refusal.format(written=writes[0] if writes else ''))
     compiled: dict[str, Any] = {'kinds': _kinds_read(given), 'direction': 'out' if writes else given.get('direction', 'both')}
     compiled.update({name: given[name] for name in (*_WRITES, 'owner', 'items', 'occurrences') if name in given})
     if given.get('absent'):
@@ -340,25 +350,24 @@ def _link_condition(raw: Any) -> tuple[Mapping[str, Any], dict[str, Any]]:
     return MappingProxyType(compiled), public
 
 
-def _refuse_link_keys_that_disagree(given: Mapping[str, Any], writes: list[str]) -> None:
-    """The rules that span the keys of one link condition, in the order a refusal names them."""
-    kind = given.get('kind', 'any')
-    status, resolution = given.get('status'), given.get('resolution')
-    if status is not None and resolution is not None:
-        raise ValueError('a citation has a status and a written link a resolution; name one of them')
-    if 'owner' in given and kind == 'replaces':
-        raise ValueError('a replaces link is written nowhere, so it has no owner; owner describes cites, '
-                         'points_to and mentions')
-    if status is not None and kind not in ('cites', 'any'):
-        raise ValueError('status describes a citation: use kind cites')
-    if resolution is not None and kind not in (*WRITTEN_KINDS, 'any'):
-        raise ValueError('resolution describes a written link: use kind points_to or mentions')
-    if 'target_in' in given and not given['target_in'].startswith(vocabulary.DOCUMENT):
-        raise ValueError('target_in names a document by its doc_ id')
-    if writes and given.get('direction', 'out') != 'out':
-        raise ValueError(f'{writes[0]} describes links the record itself writes: use direction out or leave it out')
-    if given.get('absent') and set(given) - {'kind', 'direction', 'absent'}:
-        raise ValueError('absent takes only kind and direction')
+# The rules that span the keys of one link condition, in the order a refusal names them: whether the keys
+# given, with the kind they name, break the rule, and what the refusal then says.
+_LINK_RULES: tuple[tuple[Callable[[Mapping[str, Any], str], bool], str], ...] = (
+    (lambda given, kind: 'status' in given and 'resolution' in given,
+     'a citation has a status and a written link a resolution; name one of them'),
+    (lambda given, kind: 'owner' in given and kind == 'replaces',
+     'a replaces link is written nowhere, so it has no owner; owner describes cites, points_to and mentions'),
+    (lambda given, kind: 'status' in given and kind not in ('cites', 'any'),
+     'status describes a citation: use kind cites'),
+    (lambda given, kind: 'resolution' in given and kind not in (*WRITTEN_KINDS, 'any'),
+     'resolution describes a written link: use kind points_to or mentions'),
+    (lambda given, kind: 'target_in' in given and not given['target_in'].startswith(vocabulary.DOCUMENT),
+     'target_in names a document by its doc_ id'),
+    (lambda given, kind: any(name in given for name in _WRITES) and given.get('direction', 'out') != 'out',
+     '{written} describes links the record itself writes: use direction out or leave it out'),
+    (lambda given, kind: bool(given.get('absent')) and bool(set(given) - {'kind', 'direction', 'absent'}),
+     'absent takes only kind and direction'),
+)
 
 
 def _kinds_read(given: Mapping[str, Any]) -> tuple[str, ...]:
