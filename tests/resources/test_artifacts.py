@@ -13,7 +13,7 @@ import pytest
 
 from daecore.artifact_observation import ArtifactObservation, ObservationBudget
 from daecore.backup.checkpoint.inventory import observe_managed
-from daecore.daemon.resource_observation import collect_artifacts, refresh_resources
+from daecore.daemon_process.resource_observation import collect_artifacts, refresh_resources
 from daecore.resources import FILENAME, read_resources
 from daecore.resources.artifacts import render_retained, validate_observation
 from tests._helpers.checkpoints import write_empty_managed_checkpoint
@@ -48,7 +48,7 @@ def test_a_database_read_that_ran_late_asks_for_a_quick_retry(tmp_path, monkeypa
     _home, config = _environment(tmp_path, monkeypatch)
     late = ObservationBudget()
     late.read_ran_late = True
-    monkeypatch.setattr('daecore.daemon.database_observation.database_budget', lambda: late)
+    monkeypatch.setattr('daecore.daemon_process.database_observation.database_budget', lambda: late)
 
     assert _publish(config, monkeypatch) is True
 
@@ -61,7 +61,7 @@ def test_a_database_read_that_ran_late_asks_for_a_quick_retry(tmp_path, monkeypa
 def test_only_a_census_its_time_limit_cut_short_asks_for_a_quick_retry(tmp_path, monkeypatch, budget, cut_short):
     """A busy daemon clears within seconds; an entry limit would only repeat."""
     home, config = _environment(tmp_path, monkeypatch)
-    monkeypatch.setattr('daecore.daemon.resource_observation.ObservationBudget', lambda: ObservationBudget(**budget))
+    monkeypatch.setattr('daecore.daemon_process.resource_observation.ObservationBudget', lambda: ObservationBudget(**budget))
 
     assert _publish(config, monkeypatch) is cut_short
     assert read_resources(home)['artifacts']['state'] == ('available' if not budget else 'partial')
@@ -69,7 +69,7 @@ def test_only_a_census_its_time_limit_cut_short_asks_for_a_quick_retry(tmp_path,
 
 def test_a_slow_artifact_collection_leaves_database_observation_its_own_time(tmp_path, monkeypatch):
     """The database census budget starts with that census, not with the whole pass."""
-    from daecore.daemon import resource_observation
+    from daecore.daemon_process import resource_observation
 
     home, config = _environment(tmp_path, monkeypatch)
     now = [time.monotonic()]
@@ -177,7 +177,7 @@ def test_cache_validation_rejects_old_and_incoherent_evidence_without_refresh(tm
     _publish(config, monkeypatch)
     original = json.loads((home / FILENAME).read_bytes())
     assert original['artifacts']['items']
-    monkeypatch.setattr('daecore.daemon.resource_observation.refresh_resources', lambda *_: pytest.fail('foreground refresh'))
+    monkeypatch.setattr('daecore.daemon_process.resource_observation.refresh_resources', lambda *_: pytest.fail('foreground refresh'))
     for fault in ('old-schema', 'relative-path', 'boolean-size', 'impossible-allocation'):
         value = json.loads(json.dumps(original))
         item = value['artifacts']['items'][0]

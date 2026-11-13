@@ -12,7 +12,7 @@ import pytest
 
 import daecore
 import daecore.cli.commands.serve as serve_command
-import daecore.daemon.serve as daemon_serve
+import daecore.daemon_process.serve as daemon_serve
 from daecore import exit_codes
 from daecore.daemon import (
     identity,

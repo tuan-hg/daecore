@@ -11,7 +11,7 @@ import pytest
 from daecore import resources
 from daecore.backup.checkpoint.inventory import observe_managed
 from daecore.config import UpdatesConfig
-from daecore.daemon import resource_observation
+from daecore.daemon_process import resource_observation
 from daecore.storage.index.pointer import index_file_family
 from tests._helpers.scheduler import recorded_task
 
@@ -206,7 +206,7 @@ def test_resource_refresh_normalizes_external_index_paths(tmp_path, monkeypatch,
 def test_resource_work_starts_off_the_readiness_thread_and_retries_failure(tmp_path, monkeypatch):
     import threading
 
-    from daecore.daemon.services import start_scheduler
+    from daecore.daemon_process.services import start_scheduler
     from daecore.operations.context import current_operation_context
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
 
@@ -250,7 +250,7 @@ def test_scheduler_retries_failed_state_publication_without_restart(tmp_path, mo
 
     from daecore import _atomic_file
     from daecore.daemon.scheduler import default_state_path
-    from daecore.daemon.services import start_scheduler
+    from daecore.daemon_process.services import start_scheduler
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')

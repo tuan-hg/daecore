@@ -142,20 +142,28 @@ ALLOWED: dict[str, set[str]] = {
         "package_install",  # Runtime custody resolves portable executable layouts through the installer owner.
         "runtime_enrollment",  # A managed runtime's process-use record has one owner the installer shares.
         "classifier",  # One managed choice owns install/remove and worker fencing.
-        "(root)",  # Serving publishes the package's public version metadata.
+        "(root)",  # The update proof names the package version and source it checks.
         "_atomic_file",
         "assurance",
-        "config",  # Serving resolves the installation authority before boot.
         "home_activation",  # Relocation binds persistent settings to its fence.
         "memory",  # The classifier transition executes memory's owed-transition plan.
         "observability",
         "operations",
         "retrieval",
-        "security",  # Serving verifies the master key before opening stores.
-        "storage",  # Serving and relocation verify filesystem safety.
+        "storage",  # Relocation verifies filesystem safety.
         "subprocesses",
         "operation_files",
         "workspace",  # Offline refresh recovery completes publication for the registry.
+    },
+    # The running daemon: startup resolves the installation authority, verifies
+    # the master key and the home's filesystem, and publishes the version it runs.
+    "daemon_process": {
+        "(root)",  # Startup and shutdown record the package version.
+        "config",
+        "daemon",  # Startup and shutdown identify the runtime that serves.
+        "retrieval",  # Name observation follows the name history's epoch.
+        "security",
+        "storage",
     },
     # Doctor owns the backup-backed proof session. Feature-specific probes
     # are function-scoped so importing Doctor stays neutral.

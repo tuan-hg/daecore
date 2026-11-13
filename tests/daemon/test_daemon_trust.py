@@ -281,7 +281,7 @@ class EndpointTests:
             "daecore.security.key_material.bootstrap_master",
             lambda **_k: SimpleNamespace(key=b"k" * 32),
         )
-        monkeypatch.setattr("daecore.daemon.process.validate_master", lambda *_a: None)
+        monkeypatch.setattr("daecore.daemon_process.start.validate_master", lambda *_a: None)
         monkeypatch.setattr("daecore.config.write_runtime_config_stamp", lambda _doc: True)
         monkeypatch.setattr("daecore.security.posture.publication_readers", lambda **_k: ())
         monkeypatch.setattr("daecore.setup.assurance_provider.managed_host_sandboxes", lambda: ())

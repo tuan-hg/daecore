@@ -616,7 +616,7 @@ def test_cmd_serve_refuses_maintenance_before_singleton_or_bind(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     import daecore.cli.commands.serve as serve_command
-    import daecore.daemon.serve as daemon_serve
+    import daecore.daemon_process.serve as daemon_serve
     from daecore import exit_codes
     from daecore.daemon import automatic_recovery as automatic
 
@@ -672,7 +672,7 @@ def test_cmd_serve_preserves_the_automatic_recovery_failure(
     isolated_control, tmp_path, monkeypatch, capsys,
 ):
     import daecore.cli.commands.serve as serve_command
-    import daecore.daemon.serve as daemon_serve
+    import daecore.daemon_process.serve as daemon_serve
     from daecore import exit_codes
     from daecore.daemon import automatic_recovery as automatic
     from daecore.daemon.maintenance.intent import begin_maintenance_intent
@@ -726,7 +726,7 @@ def test_cmd_serve_returns_uninstalled_tombstone_without_singleton_or_bind(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     import daecore.cli.commands.serve as serve_command
-    import daecore.daemon.serve as daemon_serve
+    import daecore.daemon_process.serve as daemon_serve
     from daecore import exit_codes
     from daecore.daemon.uninstall_transaction import (
         begin_uninstall_transaction,
@@ -787,7 +787,7 @@ def test_cmd_serve_accepts_only_the_matching_approved_install_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import daecore.cli.commands.serve as serve_command
-    import daecore.daemon.serve as daemon_serve
+    import daecore.daemon_process.serve as daemon_serve
     from daecore import exit_codes
     from daecore.daemon.uninstall_transaction import (
         INSTALL_TRANSACTION_ENV_VAR,

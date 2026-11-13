@@ -4,8 +4,8 @@ from __future__ import annotations
 import os
 import sys
 
-from daecore.daemon import serve
 from daecore.daemon.pidfile import running_record, write_pidfile
+from daecore.daemon_process import serve
 from tests._helpers.daemon_tls import fixture_certificate
 
 

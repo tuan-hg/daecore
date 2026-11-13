@@ -113,13 +113,13 @@ def start_scheduler(
     # Register after the synchronous startup pass: resource walks belong on
     # this existing worker, never on the daemon's readiness path.
     from daecore.backup.checkpoint.inventory import observe_managed
-    from daecore.daemon.resource_observation import resource_observation_task
+    from daecore.daemon_process.resource_observation import resource_observation_task
     from daecore.resources import REFRESH_SECONDS
 
     scheduler.register('resource_observation', REFRESH_SECONDS,
                        _admitted_task('daemon-scheduler', resource_observation_task(config, checkpoint_observer=observe_managed)))
 
-    from daecore.daemon.name_observation import (
+    from daecore.daemon_process.name_observation import (
         NAME_SCAN_INTERVAL,
         NAME_SCAN_STARTUP_DELAY,
         name_observation_task,
@@ -230,14 +230,14 @@ def start_drift_monitor(
     started — drift visibility is a core lifecycle guarantee, so it must not
     sit behind ``start_scheduler``'s enablement gate. Each pass is pure
     reads plus one diagnostic event; the thread dies with the process
-    (see `daecore.daemon.convergence`).
+    (see `daecore.daemon_process.convergence`).
     """
     import logging as _logging
     import threading as _threading
     import time as _time
 
-    from daecore.daemon.convergence import run_convergence_pass
     from daecore.daemon.quiescence import background_mutation_unit
+    from daecore.daemon_process.convergence import run_convergence_pass
 
     _log = _logging.getLogger(__name__)
 

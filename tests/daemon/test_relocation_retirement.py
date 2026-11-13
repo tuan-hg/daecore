@@ -328,7 +328,7 @@ def test_existing_short_scheduler_pass_retries_completed_relocation(tmp_path, mo
     from types import SimpleNamespace
 
     from daecore.config import UpdatesConfig
-    from daecore.daemon.services import start_scheduler
+    from daecore.daemon_process.services import start_scheduler
 
     source, target, _journal = _move(tmp_path, monkeypatch)
     (target / 'disabled').unlink()

@@ -379,7 +379,7 @@ class FollowUpTests:
 
 
 def test_a_time_limited_census_is_retried_soon_at_most_three_times_in_a_row(monkeypatch):
-    from daecore.daemon import resource_observation
+    from daecore.daemon_process import resource_observation
 
     cut_short = iter([True, True, True, True, False, True])
     monkeypatch.setattr(resource_observation, 'refresh_resources', lambda *_a, **_k: next(cut_short))
@@ -390,8 +390,8 @@ def test_a_time_limited_census_is_retried_soon_at_most_three_times_in_a_row(monk
 
 
 def test_the_scheduler_loop_wakes_for_a_census_follow_up(monkeypatch, tmp_path):
-    import daecore.daemon.services as daemon_services
-    from daecore.daemon import resource_observation
+    import daecore.daemon_process.services as daemon_services
+    from daecore.daemon_process import resource_observation
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
@@ -420,7 +420,7 @@ class DaemonCommandSchedulerWiringTests:
     def test_idle_scheduler_poll_does_not_enter_operation_scope(
         self, monkeypatch, tmp_path,
     ):
-        from daecore.daemon.services import _replay_scheduler_if_due
+        from daecore.daemon_process.services import _replay_scheduler_if_due
 
         scheduler = Scheduler(tmp_path / 'state.json')
         scheduler.register('task', 3600.0, lambda: None)
@@ -442,7 +442,7 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '1')
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
-        import daecore.daemon.services as daemon_services
+        import daecore.daemon_process.services as daemon_services
 
         monkeypatch.setattr('daecore.daemon.release_notices.start_release_notice_refresh',
                             lambda: pytest.fail('disabled checks must not start a probe'))
@@ -460,7 +460,7 @@ class DaemonCommandSchedulerWiringTests:
     ):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
-        import daecore.daemon.services as daemon_services
+        import daecore.daemon_process.services as daemon_services
 
         @contextmanager
         def refused(_name):
@@ -482,7 +482,7 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.setenv('DAECORE_UPDATE_CHECK', '0')
         monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
 
-        import daecore.daemon.services as daemon_services
+        import daecore.daemon_process.services as daemon_services
 
         cfg = SimpleNamespace(updates=UpdatesConfig(check=True))
         calls = []
@@ -517,7 +517,7 @@ class DaemonCommandSchedulerWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
 
-        import daecore.daemon.services as daemon_services
+        import daecore.daemon_process.services as daemon_services
         import daecore.storage.janitor as janitor
         from daecore.operations.context import current_operation_context
         from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
@@ -544,12 +544,12 @@ class DaemonCommandSchedulerWiringTests:
 
 
 def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
-    import daecore.daemon.services as daemon_services
+    import daecore.daemon_process.services as daemon_services
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
     monkeypatch.setattr('daecore.daemon.release_notices.start_release_notice_refresh', lambda: None)
-    monkeypatch.setattr('daecore.daemon.resource_observation.refresh_resources', lambda _, **_kwargs: None)
+    monkeypatch.setattr('daecore.daemon_process.resource_observation.refresh_resources', lambda _, **_kwargs: None)
     create_thread = threading.Thread
     threads = []
 
@@ -576,7 +576,7 @@ def test_quick_maintenance_runs_real_database_owners_when_daily_cleanup_is_not_d
         AdmissionCachedDecision,
         AdmissionDecisionCache,
     )
-    from daecore.daemon.services import start_scheduler
+    from daecore.daemon_process.services import start_scheduler
     from daecore.security.key_material import derive_index_key, resolve_master
     from daecore.sqlite_space import database_family_paths
     from daecore.storage.index import chunk_projection, connections

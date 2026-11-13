@@ -95,13 +95,13 @@ class TestFinalDetach:
 
 class TestStopped:
     def test_stop_record_carries_reason_detached_duration_and_identity(self, emitted, monkeypatch):
-        from daecore.daemon import process
+        from daecore.daemon_process import stop as daemon_stop
 
         monkeypatch.setattr(
             'daecore.daemon.attachments.get_registry',
             lambda: types.SimpleNamespace(detached_duration_sec=lambda: 31.25),
         )
-        process._record_daemon_stopped('final-detach', started_mono=time.monotonic() - 2.0)
+        daemon_stop._record_daemon_stopped('final-detach', started_mono=time.monotonic() - 2.0)
 
         (kind, level, fields), = emitted
         assert kind == 'lifecycle.stopped' and level == 'info'
@@ -113,14 +113,14 @@ class TestStopped:
         assert isinstance(fields['pid'], int)
 
     def test_stop_record_survives_a_missing_registry_and_start_time(self, emitted, monkeypatch):
-        from daecore.daemon import process
+        from daecore.daemon_process import stop as daemon_stop
 
         def no_registry():
             raise RuntimeError('no registry installed')
 
         monkeypatch.setattr('daecore.daemon.attachments.get_registry', no_registry)
 
-        process._record_daemon_stopped('user disable sentinel')
+        daemon_stop._record_daemon_stopped('user disable sentinel')
 
         (kind, _level, fields), = emitted
         assert kind == 'lifecycle.stopped'

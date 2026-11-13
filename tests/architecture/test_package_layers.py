@@ -32,6 +32,11 @@ the maintenance drivers above it (the fence, recovery, quiescence, and the
 home-relocation and offline-refresh recovery adapters); background labeling; the update transaction; the flows that start it, activation and automatic recovery;
 and the retrieval client, which demand-starts the daemon. The daemon's services
 take the top layer together, since no layered module imports them.
+
+Daemon process: the diagnostic notes; the observations the background
+services run, then the services; stopping the process, the watcher beside it
+and startup, each above the last; and on top the serve command, which decides
+whether this process may start.
 """
 from __future__ import annotations
 
@@ -113,16 +118,23 @@ LAYERS = {
             'daecore.daemon.assurance',
             'daecore.daemon.assurance_provider',
             'daecore.daemon.attachments',
-            'daecore.daemon.convergence',
             'daecore.daemon.drift_state',
-            'daecore.daemon.database_observation',
             'daecore.daemon.scheduler',
-            'daecore.daemon.resource_observation',
-            'daecore.daemon.name_observation',
-            'daecore.daemon.process',
-            'daecore.daemon.serve',
-            'daecore.daemon.services',
         ),
+    },
+    'daecore.daemon_process': {
+        'notes': ('daecore.daemon_process.notes',),
+        'observations': (
+            'daecore.daemon_process.convergence',
+            'daecore.daemon_process.database_observation',
+            'daecore.daemon_process.name_observation',
+            'daecore.daemon_process.resource_observation',
+        ),
+        'services': ('daecore.daemon_process.services',),
+        'stop': ('daecore.daemon_process.stop',),
+        'watch': ('daecore.daemon_process.watch',),
+        'start': ('daecore.daemon_process.start',),
+        'serve': ('daecore.daemon_process.serve',),
     },
     'daecore.inference': {
         'hardware': (

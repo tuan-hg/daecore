@@ -62,17 +62,18 @@
       ]
     },
     "daemon": {
-      "owner": "daemon process and background service assembly",
-      "reason": "Serving owns startup and the HTTP runtime; scheduled services compose assurance, cleanup and resource observations after import.",
+      "owner": "daemon lifecycle, maintenance, relocation and update flows",
+      "reason": "Lifecycle, maintenance, relocation and update steps call these packages when they run; each call closes a package loop, so it stays inside a function.",
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces.",
       "targets": [
         "artifact_cleanup",
         "assurance_runtime",
         "backup",
+        "config",
         "enablement",
         "inference",
         "reconcile",
-        "server",
+        "security",
         "setup"
       ]
     },
@@ -232,7 +233,7 @@
         "sync"
       ],
       "owner": "HTTP runtime and feature composition",
-      "reason": "Moving process assembly into daemon closes package paths through the existing server feature calls; those calls still belong to request, boot and source-sync owners.",
+      "reason": "Source sync's catch-up imports the server, so these existing server feature calls close package paths; those calls still belong to request, boot and source-sync owners.",
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces."
     },
     "classifier": {

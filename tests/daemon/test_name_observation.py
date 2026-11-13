@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.config import SourceConfig, UpdatesConfig, load_authority, resolve_workspace_policy
-from daecore.daemon import name_observation
+from daecore.daemon_process import name_observation
 from daecore.memory.name_state import (
     ABSENCE_SECONDS,
     assertion_basis,
@@ -214,7 +214,7 @@ def test_real_inventory_records_absence_and_clears_it_when_a_file_returns(instal
 
 
 def test_long_name_scan_runs_after_startup_on_the_worker(monkeypatch, tmp_path):
-    from daecore.daemon import resource_observation, services
+    from daecore.daemon_process import resource_observation, services
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')

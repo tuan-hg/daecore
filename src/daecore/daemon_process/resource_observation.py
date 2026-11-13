@@ -68,7 +68,7 @@ def refresh_resources(config, *, checkpoint_observer) -> bool:
     if seed is not None:
         roots.append(('Launcher', seed))
     from daecore._atomic_file import atomic_write_bytes
-    from daecore.daemon.database_observation import database_budget, observe_databases
+    from daecore.daemon_process.database_observation import database_budget, observe_databases
     from daecore.resources import DISK_CENSUS_SECONDS, FILENAME, encode_resources, measure_resources
     from daecore.storage.index.pointer import index_file_family
 

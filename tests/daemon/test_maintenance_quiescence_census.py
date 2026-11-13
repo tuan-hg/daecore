@@ -13,14 +13,17 @@ from tests.architecture import _census
 ROOT = Path(__file__).resolve().parents[2]
 
 _MUTATION_UNITS = {
-    # A directory key spans every module in the package: the loops live in
-    # services.py, but the name-set contract must also catch a stray
-    # registration added in a sibling module.
+    # A directory key spans every module in the package, so the name-set
+    # contract also catches a stray registration added in a sibling module.
+    # The daemon process's service loops live in its services.py; the
+    # background labeler belongs to the daemon package.
     "src/daecore/daemon": {
+        "facet-labeler",
+    },
+    "src/daecore/daemon_process": {
         "daemon-scheduler",
         "package-convergence",
         "assurance-monitor",
-        "facet-labeler",
     },
     "src/daecore/server/index_rebuilds.py": {
         "automatic-index-build",

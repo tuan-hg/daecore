@@ -23,7 +23,7 @@ def test_serve_rejects_an_invalid_environment_port_before_startup(monkeypatch, p
 
     monkeypatch.setenv('DAECORE_DAEMON_PORT', port)
     monkeypatch.setattr(
-        'daecore.daemon.serve.run_daemon',
+        'daecore.daemon_process.serve.run_daemon',
         lambda **_k: pytest.fail('invalid port must stop before startup'),
     )
 

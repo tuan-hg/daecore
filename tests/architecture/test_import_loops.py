@@ -97,7 +97,7 @@ def _cli_imports(package: str) -> list[str]:
     return found
 
 
-@pytest.mark.parametrize('package', ['daemon', 'memory'])
+@pytest.mark.parametrize('package', ['daemon', 'daemon_process', 'memory'])
 def test_a_package_the_cli_adapts_never_imports_it(package):
     violations = _cli_imports(package)
     assert not violations, f'CLI modules may adapt {package}, but {package} must not import them: {violations}'

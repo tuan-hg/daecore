@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from daecore.config import load_config, load_daemon_config
-from daecore.daemon.process import effective_config_identity
+from daecore.daemon_process.watch import effective_config_identity
 from daecore.paths import home
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 

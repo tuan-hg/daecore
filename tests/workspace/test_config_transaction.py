@@ -525,7 +525,7 @@ def test_current_journal_schema_rejects_unknown_outer_fields():
 
 def test_daemon_boot_refuses_a_corrupt_transaction(monkeypatch):
     from daecore import exit_codes
-    from daecore.daemon.serve import _serve_with_lifecycle_lease
+    from daecore.daemon_process.serve import _serve_with_lifecycle_lease
 
     monkeypatch.setattr(
         txn,

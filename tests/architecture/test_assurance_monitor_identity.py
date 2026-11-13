@@ -9,7 +9,7 @@ def test_assurance_monitor_name_has_one_source_authority() -> None:
         Path(__file__).resolve().parents[2]
         / "src"
         / "daecore"
-        / "daemon"
+        / "daemon_process"
         / "services.py"
     )
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))

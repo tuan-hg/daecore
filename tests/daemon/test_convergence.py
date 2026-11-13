@@ -14,12 +14,12 @@ import json
 
 import pytest
 
-from daecore.daemon import convergence as cv
 from daecore.daemon.drift_state import (
     DriftSnapshot,
     drift_state_path,
     write_snapshot,
 )
+from daecore.daemon_process import convergence as cv
 from daecore.reconcile import RECONCILE_RULES, ReconcileRule
 
 pytestmark = pytest.mark.usefixtures("control_plane_authority")

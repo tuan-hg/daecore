@@ -55,26 +55,8 @@
  "daecore.cli.parser.suggest": [
   "_SuggestiveParser"
  ],
- "daecore.daemon.process": [
-  "_daemon_listener_owned",
-  "_drain_and_exit",
-  "_ensure_daemon_store_filesystems",
-  "_launch_noncritical_daemon_services",
-  "_record_daemon_stopped",
-  "_shutdown_daemon_if_lifecycle_fenced",
-  "_start_heartbeat",
-  "_start_noncritical_daemon_services"
- ],
  "daecore.daemon.refresh_recovery": [
   "_verified_served_generation"
- ],
- "daecore.daemon.serve": [
-  "_check_singleton",
-  "_serve_with_lifecycle_lease"
- ],
- "daecore.daemon.services": [
-  "_ManagedCheckpointSchedule",
-  "_replay_scheduler_if_due"
  ],
  "daecore.daemon.spawn_guard": [
   "_wait_for_successor_bind"
@@ -87,6 +69,23 @@
   "_execute",
   "_rollback",
   "_verify_candidate"
+ ],
+ "daecore.daemon_process.serve": [
+  "_check_singleton",
+  "_serve_with_lifecycle_lease"
+ ],
+ "daecore.daemon_process.services": [
+  "_ManagedCheckpointSchedule",
+  "_replay_scheduler_if_due"
+ ],
+ "daecore.daemon_process.start": [
+  "_daemon_listener_owned",
+  "_ensure_daemon_store_filesystems",
+  "_launch_noncritical_daemon_services",
+  "_start_noncritical_daemon_services"
+ ],
+ "daecore.daemon_process.stop": [
+  "_record_daemon_stopped"
  ],
  "daecore.inference.device_memory": [
   "_cudart_reading",

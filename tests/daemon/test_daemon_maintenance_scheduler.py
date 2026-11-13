@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 from types import SimpleNamespace
 
-import daecore.daemon.services as daemon_services
+import daecore.daemon_process.services as daemon_services
 from daecore.config import UpdatesConfig
 from tests._helpers.scheduler import recorded_task
 

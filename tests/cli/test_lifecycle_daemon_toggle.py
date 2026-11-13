@@ -12,7 +12,7 @@ import pytest
 
 import daecore.cli.commands.lifecycle as lifecycle_commands
 import daecore.daemon.disable as daemon_control
-import daecore.daemon.process as daemon_process
+import daecore.daemon_process.stop as daemon_stop
 from daecore import exit_codes
 from daecore.relay_support import processes
 from daecore.relay_support.protocol import PIDFILE_SCHEMA
@@ -752,7 +752,7 @@ def test_running_daemon_observes_user_disable_and_exits_after_drain(
         raise RuntimeError("test exit")
 
     with pytest.raises(RuntimeError, match="test exit"):
-        daemon_process._shutdown_daemon_if_lifecycle_fenced(
+        daemon_stop.shutdown_daemon_if_lifecycle_fenced(
             pidfile,
             exit_process=_exit,
         )
@@ -773,7 +773,7 @@ def test_lifecycle_shutdown_removes_pidfile_and_exits_with_a_full_stderr_pipe(tm
     exits = []
     with ThreadPoolExecutor(max_workers=1) as worker:
         with full_stderr_pipe(monkeypatch):
-            future = worker.submit(daemon_process._shutdown_daemon_if_lifecycle_fenced, pidfile,
+            future = worker.submit(daemon_stop.shutdown_daemon_if_lifecycle_fenced, pidfile,
                                    exit_process=exits.append)
             assert future.result(timeout=1) is True
             assert not pidfile.exists()
@@ -809,7 +809,7 @@ def test_unreadable_lifecycle_note_does_not_interrupt_the_next_tick(
                 'missing': None,
             }[stderr_state])
         for _ in range(5):
-            assert daemon_process._shutdown_daemon_if_lifecycle_fenced(
+            assert daemon_stop.shutdown_daemon_if_lifecycle_fenced(
                 tmp_path / 'daemon.pid',
                 exit_process=lambda _code: pytest.fail('an unreadable sentinel cannot exit'),
             ) is False

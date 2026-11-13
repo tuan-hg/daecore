@@ -29,7 +29,7 @@ def test_startup_reports_both_metadata_recoveries(monkeypatch, capsys):
                         lambda: types.SimpleNamespace(status='completed', detail='intake restored'))
     monkeypatch.setattr('daecore.workspace.reattach.recover_reattach',
                         lambda: types.SimpleNamespace(status='pending', detail='corpus catch-up needed'))
-    monkeypatch.setattr('daecore.daemon.serve._check_singleton', lambda *_args: 0)
+    monkeypatch.setattr('daecore.daemon_process.serve._check_singleton', lambda *_args: 0)
     assert cmd_serve(types.SimpleNamespace(host='127.0.0.1', port=0, pidfile=None)) == 0
     output = capsys.readouterr().err
     assert 'configuration transaction recovery: completed' in output
@@ -88,9 +88,10 @@ class ServeKeyMaterialTests:
         capsys,
     ) -> None:
         import daecore.config as configuration
-        import daecore.daemon.process as daemon_process
-        import daecore.daemon.serve as daemon_serve
-        import daecore.daemon.services as daemon_services
+        import daecore.daemon_process.serve as daemon_serve
+        import daecore.daemon_process.services as daemon_services
+        import daecore.daemon_process.start as daemon_start
+        import daecore.daemon_process.watch as daemon_watch
         import daecore.security.key_material as key_material
         from daecore.relay_support import spawn_tracking
         from daecore.relay_support.environment import handoff_value
@@ -172,14 +173,14 @@ class ServeKeyMaterialTests:
                 'daecore.config.write_runtime_config_stamp',
                 return_value=True,
             ) as stamp, mock.patch.object(
-                daemon_process, '_ensure_daemon_store_filesystems', return_value=None,
+                daemon_start, '_ensure_daemon_store_filesystems', return_value=None,
             ), mock.patch.object(
                 key_material, 'bootstrap_master', side_effect=missing,
             ), mock.patch(
                 'daecore.daemon_lock.acquire_exclusive',
                 side_effect=lambda _path: nullcontext(),
             ), mock.patch.object(
-                daemon_process, '_start_heartbeat', return_value=None,
+                daemon_watch, 'start_heartbeat', return_value=None,
             ), mock.patch.object(
                 daemon_services, 'start_scheduler',
             ) as scheduler, mock.patch.object(
@@ -189,7 +190,7 @@ class ServeKeyMaterialTests:
             ) as convergence, mock.patch(
                 'threading.Thread', side_effect=make_thread,
             ), mock.patch(
-                'daecore.daemon.process._daemon_listener_owned',
+                'daecore.daemon_process.start._daemon_listener_owned',
                 return_value=True,
             ), mock.patch(
                 'daecore.server.transport.run_http', side_effect=run_service,

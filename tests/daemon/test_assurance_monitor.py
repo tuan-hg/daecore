@@ -14,7 +14,8 @@ import pytest
 def test_a_page_breach_closes_only_once_no_update_can_roll_back(
     tmp_path, monkeypatch, updating, intact, expected, checked,
 ) -> None:
-    from daecore.daemon import services, update_ownership
+    from daecore.daemon import update_ownership
+    from daecore.daemon_process import services
     from daecore.storage import integrity
 
     calls = []
@@ -26,13 +27,13 @@ def test_a_page_breach_closes_only_once_no_update_can_roll_back(
 
 
 def test_assurance_monitor_default_poll_avoids_one_hertz_idle_work() -> None:
-    from daecore.daemon.services import ASSURANCE_MONITOR_POLL_SECONDS
+    from daecore.daemon_process.services import ASSURANCE_MONITOR_POLL_SECONDS
 
     assert ASSURANCE_MONITOR_POLL_SECONDS == 5.0
 
 
 def test_managed_checkpoint_schedule_rate_limits_and_backs_off() -> None:
-    from daecore.daemon.services import _ManagedCheckpointSchedule
+    from daecore.daemon_process.services import _ManagedCheckpointSchedule
 
     schedule = _ManagedCheckpointSchedule(
         normal_interval=60.0,
@@ -78,7 +79,9 @@ def test_managed_checkpoint_schedule_rate_limits_and_backs_off() -> None:
 
 @pytest.mark.parametrize('failure', ['catalog', 'thread'])
 def test_monitor_startup_failure_closes_its_real_store(tmp_path, monkeypatch, failure):
-    from daecore.daemon.services import start_assurance_monitor as _start_assurance_monitor_loop
+    from daecore.daemon_process.services import (
+        start_assurance_monitor as _start_assurance_monitor_loop,
+    )
     from daecore.storage import meta_store
 
     opened = []
@@ -113,7 +116,9 @@ def test_monitor_startup_failure_closes_its_real_store(tmp_path, monkeypatch, fa
 
 
 def test_monitor_loop_without_master_key_is_inert(tmp_path) -> None:
-    from daecore.daemon.services import start_assurance_monitor as _start_assurance_monitor_loop
+    from daecore.daemon_process.services import (
+        start_assurance_monitor as _start_assurance_monitor_loop,
+    )
 
     assert _start_assurance_monitor_loop(home=tmp_path, master_key=None) is None
     assert not any(tmp_path.iterdir())
@@ -126,7 +131,9 @@ def test_monitor_loop_creates_first_managed_checkpoint_for_governed_state(
 ) -> None:
     from daecore.assurance.events import AssuranceEventType
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.daemon.services import start_assurance_monitor as _start_assurance_monitor_loop
+    from daecore.daemon_process.services import (
+        start_assurance_monitor as _start_assurance_monitor_loop,
+    )
     from daecore.storage import meta_store
     from daecore.storage.meta_store import open_meta_store
 

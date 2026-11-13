@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 import daecore.cli.commands.serve as serve_command
-import daecore.daemon.serve as daemon_serve
+import daecore.daemon_process.serve as daemon_serve
 from daecore import exit_codes, lifecycle_gate
 from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
 from daecore.relay_support import environment, identity, spawn_tracking

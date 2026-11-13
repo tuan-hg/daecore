@@ -125,7 +125,7 @@ def _relocation_observations(home, budget):
 
 def _database_observations(home):
     from daecore.admission.cache import AdmissionCachedDecision, AdmissionDecisionCache
-    from daecore.daemon.database_observation import observe_databases
+    from daecore.daemon_process.database_observation import observe_databases
     from daecore.resources import measure_resources
     from daecore.resources.artifacts import build_observation
 

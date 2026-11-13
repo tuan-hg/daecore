@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from daecore.config import SourceConfig, load_authority, resolve_workspace_policy
-from daecore.daemon.name_observation import observe_names
+from daecore.daemon_process.name_observation import observe_names
 from daecore.memory import name_state
 from daecore.memory.name_state import ABSENCE_SECONDS
 from daecore.memory.store import MemoryStore
@@ -178,7 +178,7 @@ def test_a_round_that_must_run_again_still_says_which_workspaces_it_could_not_ju
         prepared_workspace, canonical_store_authority, monkeypatch):
     import json
 
-    from daecore.daemon import name_observation
+    from daecore.daemon_process import name_observation
     from daecore.retrieval import name_history
 
     config, home, entry = prepared_workspace
@@ -210,7 +210,7 @@ def test_one_workspace_failing_for_an_hour_keeps_every_flag(prepared_workspace, 
     import json
 
     from daecore import filesystem_walk
-    from daecore.daemon import name_observation
+    from daecore.daemon_process import name_observation
 
     config, home, entry = prepared_workspace
     other = second_workspace(config, home, entry, tmp_path)

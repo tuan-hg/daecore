@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import process
+from daecore.daemon_process import start as daemon_start
 from daecore.server import boot as server_boot
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.boot import isolated_content_plane
@@ -112,9 +112,9 @@ def test_post_bind_service_construction_never_blocks_the_listener(monkeypatch):
         release.wait(timeout=30.0)
         finished.set()
 
-    monkeypatch.setattr(process, '_start_noncritical_daemon_services', _blocked_services)
+    monkeypatch.setattr(daemon_start, '_start_noncritical_daemon_services', _blocked_services)
 
-    thread = process._launch_noncritical_daemon_services(
+    thread = daemon_start._launch_noncritical_daemon_services(
         config=object(), master_key=b'key', stop_event=stop,
     )
 
@@ -135,7 +135,7 @@ def test_post_bind_service_failures_do_not_skip_independent_services(
 ):
     import sys
 
-    import daecore.daemon.services as daemon_services
+    import daecore.daemon_process.services as daemon_services
 
     calls = []
 
@@ -159,7 +159,7 @@ def test_post_bind_service_failures_do_not_skip_independent_services(
                 'broken-pipe': BrokenStream(BrokenPipeError('broken stderr')),
                 'missing': None,
             }[stderr_state])
-        process._start_noncritical_daemon_services(
+        daemon_start._start_noncritical_daemon_services(
             config=SimpleNamespace(), master_key=b'key',
             stop_event=threading.Event(),
         )

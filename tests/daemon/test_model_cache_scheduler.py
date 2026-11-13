@@ -13,7 +13,7 @@ from tests._helpers.scheduler import recorded_task
 
 
 def _run(monkeypatch, tmp_path):
-    from daecore.daemon.services import start_scheduler
+    from daecore.daemon_process.services import start_scheduler
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)

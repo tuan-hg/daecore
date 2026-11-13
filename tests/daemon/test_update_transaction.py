@@ -1590,7 +1590,8 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     monkeypatch.syspath_prepend(str(site))
     # Nor does Daecore code the check never runs: the terminal, the daemon,
     # operation control and the health checks.
-    edit('term/', 'daemon/', 'operations/', 'assurance/', 'doctor/', 'inference/assurance', 'time_utils.py')
+    edit('term/', 'daemon/', 'daemon_process/', 'operations/', 'assurance/', 'doctor/', 'inference/assurance',
+         'time_utils.py')
     assert update()['model_fingerprint'] == changed_gpu['model_fingerprint']
     monkeypatch.setattr(Path, 'read_bytes', read_bytes)
     install('fastembed-probe', '1.0', 'dependency-probe>=1', 'optional-probe; extra == "x"')

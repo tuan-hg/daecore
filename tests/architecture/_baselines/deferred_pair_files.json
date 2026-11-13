@@ -103,21 +103,27 @@
  ],
  "daemon->artifact_cleanup": [
   "daemon/relocation/coordinator.py",
-  "daemon/services.py",
   "daemon/update_transaction.py"
  ],
  "daemon->assurance_runtime": [
-  "daemon/runtime_change.py",
-  "daemon/services.py"
+  "daemon/runtime_change.py"
  ],
  "daemon->backup": [
-  "daemon/services.py",
+  "daemon/update_transaction.py"
+ ],
+ "daemon->config": [
+  "daemon/assurance_provider.py",
+  "daemon/automatic_recovery.py",
+  "daemon/classifier_setup.py",
+  "daemon/embedding_transition.py",
+  "daemon/labeler.py",
+  "daemon/release_notices.py",
+  "daemon/trust.py",
   "daemon/update_transaction.py"
  ],
  "daemon->enablement": [
   "daemon/classifier_setup.py",
   "daemon/maintenance/intent.py",
-  "daemon/process.py",
   "daemon/profile_setup.py",
   "daemon/quiescence.py",
   "daemon/spawn_guard.py",
@@ -130,29 +136,31 @@
   "daemon/classifier_setup.py",
   "daemon/embedding_transition.py",
   "daemon/labeler.py",
-  "daemon/process.py",
   "daemon/profile_setup.py",
   "daemon/relocation/_backup.py",
   "daemon/relocation/coordinator.py",
   "daemon/relocation/retirement.py",
-  "daemon/resource_observation.py",
   "daemon/runtime_change.py",
   "daemon/runtime_retirement.py",
-  "daemon/serve.py",
   "daemon/status.py",
   "daemon/update_transaction.py"
  ],
  "daemon->reconcile": [
-  "daemon/convergence.py",
   "daemon/drift_state.py",
   "daemon/update_transaction.py"
  ],
- "daemon->server": [
-  "daemon/process.py"
+ "daemon->security": [
+  "daemon/candidate_checks.py",
+  "daemon/maintenance/identity.py",
+  "daemon/relocation/copy.py",
+  "daemon/relocation/retirement.py",
+  "daemon/uninstall_transaction.py",
+  "daemon/update_journal.py",
+  "daemon/update_protocol.py",
+  "daemon/update_transaction.py"
  ],
  "daemon->setup": [
   "daemon/candidate_checks.py",
-  "daemon/process.py",
   "daemon/relocation/coordinator.py",
   "daemon/relocation/copy.py",
   "daemon/relocation/recovery.py",

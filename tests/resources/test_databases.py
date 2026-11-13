@@ -10,8 +10,8 @@ from daecore import resources
 from daecore.admission.cache import AdmissionCachedDecision, AdmissionDecisionCache
 from daecore.artifact_observation import ArtifactObservation, ObservationBudget
 from daecore.backup.checkpoint.inventory import observe_managed
-from daecore.daemon.database_observation import observe_databases
-from daecore.daemon.resource_observation import collect_artifacts
+from daecore.daemon_process.database_observation import observe_databases
+from daecore.daemon_process.resource_observation import collect_artifacts
 from daecore.security.key_material import derive_index_key, derive_meta_key, resolve_master
 from daecore.storage.index import chunk_projection, connections
 from tests._helpers.checkpoints import seed_governed_state
@@ -116,7 +116,7 @@ def test_a_read_that_runs_out_of_its_own_time_asks_for_the_census_again(tmp_path
 
     late = ObservationBudget(seconds=5)
     with monkeypatch.context() as slow:
-        slow.setattr('daecore.daemon.database_observation.observe_pages', expired)
+        slow.setattr('daecore.daemon_process.database_observation.observe_pages', expired)
         assert observe_databases(config, home, _empty_observation(), budget=late)['state'] == 'partial'
     assert late.read_ran_late is True
     assert late.timed_out is False, 'one slow read must not stop the rest of the census'

@@ -160,7 +160,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         'daemon_spawn_refusal()',
         'spawn_and_wait(',
     )
-    serve_module = 'src/daecore/daemon/serve.py'
+    serve_module = 'src/daecore/daemon_process/serve.py'
     serve = _function_source(serve_module, 'run_daemon')
     # The outdated-runtime handoff spawns the promoted runtime's serve, so it
     # must sit AFTER the durable maintenance/disable refusals (an outdated
@@ -185,9 +185,9 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     assert 'LifecycleMode.STARTUP' in under_lease
     assert under_lease.count(probe) == 1
     assert under_lease.index('acquire_lifecycle_lease(') < under_lease.index(probe)
-    publication = _function_source('src/daecore/daemon/process.py', 'DaemonStartup.publish')
+    publication = _function_source('src/daecore/daemon_process/start.py', 'DaemonStartup.publish')
     assert publication.index('self._publish_pidfile()') < publication.index('self.startup_lease.release()')
-    publisher = _function_source('src/daecore/daemon/process.py', 'DaemonStartup._publish_pidfile')
+    publisher = _function_source('src/daecore/daemon_process/start.py', 'DaemonStartup._publish_pidfile')
     assert 'write_pidfile(self.pidfile, self.pidfile_data, readers=self.readers)' in publisher
 
     _assert_guard_precedes_action(

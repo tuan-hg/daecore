@@ -7,12 +7,12 @@ import time
 
 def test_heartbeat_advances(tmp_path):
     """Heartbeat must update last_seen file at least once within cadence window."""
-    from daecore.daemon.process import _start_heartbeat
+    from daecore.daemon_process.watch import start_heartbeat
 
     last_seen = tmp_path / "daemon.last_seen"
     stop = threading.Event()
 
-    _start_heartbeat(last_seen, cadence_sec=1, stop_event=stop)
+    start_heartbeat(last_seen, cadence_sec=1, stop_event=stop)
 
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
@@ -29,7 +29,7 @@ def test_heartbeat_advances(tmp_path):
 
     # Wait for a second write
     stop2 = threading.Event()
-    _start_heartbeat(last_seen, cadence_sec=1, stop_event=stop2)
+    start_heartbeat(last_seen, cadence_sec=1, stop_event=stop2)
     time.sleep(1.5)
     stop2.set()
 
@@ -39,14 +39,14 @@ def test_heartbeat_advances(tmp_path):
 
 def test_heartbeat_stale_at_startup(tmp_path):
     """Heartbeat must overwrite (not append to) a stale last_seen file."""
-    from daecore.daemon.process import _start_heartbeat
+    from daecore.daemon_process.watch import start_heartbeat
 
     last_seen = tmp_path / "daemon.last_seen"
     stale_ts = time.time() - 300  # 5 minutes ago
     last_seen.write_text(str(stale_ts), encoding="utf-8")
 
     stop = threading.Event()
-    _start_heartbeat(last_seen, cadence_sec=1, stop_event=stop)
+    start_heartbeat(last_seen, cadence_sec=1, stop_event=stop)
 
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:

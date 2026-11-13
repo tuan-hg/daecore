@@ -7,7 +7,6 @@ import threading
 
 import pytest
 
-from daecore.daemon import process
 from daecore.daemon.attachments import (
     ATTACHMENT_KINDS,
     FINAL_DETACH_GRACE_SEC,
@@ -18,6 +17,8 @@ from daecore.daemon.attachments import (
 )
 from daecore.daemon.drain import DrainState
 from daecore.daemon.pidfile import PIDFILE_SCHEMA, STATE_RUNNING, write_pidfile
+from daecore.daemon_process import notes as daemon_notes
+from daecore.daemon_process import stop as daemon_stop
 from tests._helpers.broken_stream import BrokenStream
 
 
@@ -428,7 +429,7 @@ def test_final_detach_publishes_draining_before_wait_and_exit(
                 'broken-pipe': BrokenStream(BrokenPipeError('broken stderr')),
                 'missing': None,
             }[stderr_state])
-        process._drain_and_exit(
+        daemon_stop.drain_and_exit(
             pidfile,
             reason='final-detach',
             exit_process=lambda code: events.append(f'exit-{code}'),
@@ -512,9 +513,9 @@ def test_final_detach_reopens_and_retries_when_durable_work_is_active(
         assert bounded is True
         events.append('waiting')
 
-    monkeypatch.setattr(process, 'stderr_note', note)
+    monkeypatch.setattr(daemon_notes, 'stderr_note', note)
 
-    completed = process._drain_and_exit(
+    completed = daemon_stop.drain_and_exit(
         pidfile, reason='final-detach',
         exit_process=lambda _code: events.append('exited'),
     )
@@ -558,7 +559,7 @@ def test_final_detach_reopens_instead_of_killing_a_forced_request(
         'daecore.server.watcher.WatcherService.close',
         lambda *_a, **_k: events.append('watchers-stopped'),
     )
-    completed = process._drain_and_exit(
+    completed = daemon_stop.drain_and_exit(
         pidfile, reason='final-detach',
         exit_process=lambda _code: events.append('exited'),
     )
@@ -609,7 +610,7 @@ def test_a_stop_request_completes_the_drain_its_caller_holds(monkeypatch, tmp_pa
     _write_owned_pidfile(pidfile)
     _held_drain(monkeypatch, events, final=DrainState.DRAINED)
 
-    process._drain_and_exit(
+    daemon_stop.drain_and_exit(
         pidfile, reason='stop request', adopt=True,
         exit_process=lambda code: events.append(f'exit-{code}'),
     )
@@ -627,7 +628,7 @@ def test_a_failed_stop_request_leaves_its_callers_drain_alone(monkeypatch, tmp_p
     _write_owned_pidfile(pidfile)
     _held_drain(monkeypatch, events, final=DrainState.FORCED)
 
-    completed = process._drain_and_exit(
+    completed = daemon_stop.drain_and_exit(
         pidfile, reason='stop request', adopt=True,
         exit_process=lambda code: events.append(f'exit-{code}'),
     )

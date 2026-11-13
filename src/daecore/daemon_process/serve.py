@@ -3,7 +3,7 @@
 A start is refused while an uninstall or maintenance owns the installation,
 while the user has disabled Daecore, when a newer runtime should serve
 instead, and when another daemon already serves this home. A process that may
-start is handed to `daecore.daemon.process`, which owns it until it exits.
+start is handed to `daecore.daemon_process.start`, which owns it until it exits.
 """
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ import sys
 from pathlib import Path
 
 from daecore import exit_codes, term
-from daecore.daemon.process import DaemonStartup, daemon_note, effective_config_identity
+from daecore.daemon_process.notes import daemon_note
+from daecore.daemon_process.start import DaemonStartup
+from daecore.daemon_process.watch import effective_config_identity
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import maintenance_refusal
 from daecore.relay_support.spawn_tracking import (

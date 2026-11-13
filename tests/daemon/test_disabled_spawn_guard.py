@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import daecore.cli.commands.serve as serve_command
-import daecore.daemon.serve as daemon_serve
+import daecore.daemon_process.serve as daemon_serve
 from daecore import exit_codes
 from daecore.daemon import spawn_guard
 from tests._helpers.workspace_marker import write_workspace_marker

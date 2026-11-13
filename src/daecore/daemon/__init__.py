@@ -1,1 +1,1 @@
-"""The daemon's process, runtime and maintenance lifecycle, and the services it runs."""
+"""The daemon's identity and control, runtime custody, maintenance, relocation, updates and background services."""

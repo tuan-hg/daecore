@@ -26,6 +26,7 @@ PURPOSE_ONLY = (
     'daemon',
     'daemon/maintenance',
     'daemon/relocation',
+    'daemon_process',
     'documents',
     'doctor',
     'inference',

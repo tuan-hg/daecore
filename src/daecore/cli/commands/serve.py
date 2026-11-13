@@ -5,7 +5,7 @@ import os
 
 
 def cmd_serve(args):
-    from daecore.daemon.serve import run_daemon
+    from daecore.daemon_process.serve import run_daemon
     from daecore.workspace.registry import (
         RegistryRenameRequiredError,
         require_current_registry_name,

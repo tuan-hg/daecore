@@ -3,7 +3,7 @@ import subprocess
 from contextlib import closing
 from dataclasses import replace
 
-from daecore.daemon import name_observation
+from daecore.daemon_process import name_observation
 from daecore.memory.name_state import ABSENCE_SECONDS
 from daecore.memory.store import MemoryStore
 from daecore.operations.contract import Initiator
