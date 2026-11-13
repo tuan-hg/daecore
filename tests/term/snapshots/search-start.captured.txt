@@ -1,0 +1,12 @@
+  1. mem_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    saved memory · estimated usefulness 92%
+    recorded 20 Oct 15:04
+    Verify the changed behavior before committing. Keep failure and recovery evidence together.
+
+  2. corp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    file passage · estimated usefulness 86%
+    dated 18 Oct in the document
+    docs/release.md · Verification
+    A passing check proves only the behavior it exercises.
+
+✓ 2 results · <t>

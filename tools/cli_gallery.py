@@ -10,6 +10,7 @@ temporary metadata through the production owners, never an installed home.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from contextlib import redirect_stderr
 from dataclasses import replace
@@ -24,10 +25,8 @@ from daecore.cli.help_screens import render_front_door  # noqa: E402
 from daecore.cli.parser.builder import build_parser  # noqa: E402
 
 
-def search():
-    from daecore.cli.commands.retrieval.search import _render_search
-
-    response = SimpleNamespace(
+def _search_response():
+    return SimpleNamespace(
         items=[{'reference': 'mem_' + 'a' * 64, 'rank': 1, 'kind': 'owned_memory',
                 'usefulness_probability': .92, 'recorded_at': '2026-10-20T15:04:00Z', 'time_basis': 'recorded',
                 'excerpt': 'Verify the changed behavior before committing. Keep failure and recovery evidence together.'},
@@ -37,7 +36,43 @@ def search():
                 'section_path': 'Verification', 'excerpt': 'A passing check proves only the behavior it exercises.'}],
         pending=[], selection={'status': 'confident'}, notices=[],
     )
-    _render_search(response, verbose=False)
+
+
+def search():
+    from daecore.cli.commands.retrieval.search import _render_search
+
+    _render_search(_search_response(), verbose=False)
+
+
+def search_start():
+    """A search that has to start Daecore first, as a terminal without animation shows it:
+    each step that ran past its first second leaves one line, then the results follow.
+    A pipe gets only the results; an animated terminal's loader leaves no row."""
+    from unittest import mock
+
+    from daecore.cli.commands.retrieval.search import _render_search
+    from daecore.term import loader
+
+    with mock.patch.dict(os.environ, {'NO_COLOR': '1'}):
+        # As in `daecore search`, finding Daecore stopped replaces the first step within its
+        # first second; the two steps after it are taken to have outlasted theirs.
+        with mock.patch.object(loader, 'DELAY', 1.0), term.waiting('Searching') as flow:
+            loader.DELAY = 0
+            flow.stage('apply', 'Starting Daecore')
+            flow.stage('apply', 'Searching')
+        _render_search(_search_response(), verbose=False)
+
+
+def cancelled():
+    """Ctrl-C: a titled command's verdict, then a command without a title, which ends in one line."""
+    try:
+        with term.lifecycle(r'Adding C:\Users\person\atlas', stream=sys.stdout) as flow:
+            flow.stage('apply', 'Indexing files')
+            raise KeyboardInterrupt
+    except KeyboardInterrupt:
+        pass
+    term.reset_interrupt_receipt()
+    term.cancelled('nothing was written', stream=sys.stdout)
 
 
 def sources():
@@ -458,6 +493,7 @@ def help_all():
 
 SCREENS = {'front': render_front_door,
            'help': lambda: build_parser().print_help(), 'help-all': help_all, 'search': search,
+           'search-start': search_start, 'cancelled': cancelled,
            'sources': sources, 'status': status, 'status-verbose': lambda: status(verbose=True),
            'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'memory-health': memory_health,
            'restore': restore,
