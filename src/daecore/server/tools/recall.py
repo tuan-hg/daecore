@@ -26,6 +26,7 @@ from daecore.server.packets import (
     recall_error_packet,
     recall_packet,
 )
+from daecore.server.reads import recall_log
 from daecore.server.reads.clamps import validate_query
 from daecore.server.rendering import reply_view
 from daecore.server.scoping import resolve_request_workspace
@@ -118,47 +119,6 @@ def _mark_support(bundle: dict, *, workspaces, cwd) -> list[dict]:
             # A passage's connections are its file's; the key says so.
             atom['presentation']['file_links' if evidence_kind(reference) == 'corpus' else 'links'] = held
     return []
-
-
-def _memory_query_log_row(
-    item: dict,
-    *,
-    pipeline: str | None,
-    degradation_reason: str | None,
-    shown: str,
-    drop_reason: str | None = None,
-) -> dict:
-    """Content-free query-log projection for one memory-channel disposition."""
-    row = {
-        'chunk_id': item.get('memory_id') or '',
-        'memory_id': item.get('memory_id') or '',
-        'source': 'generated_memory',
-        'source_path': 'generated_memory',
-        'section_path': None,
-        'score': item.get('score'),
-        'rank': item.get('rank') if shown == 'delivered' else None,
-        'ranking_pipeline': item.get('ranking_pipeline') or pipeline,
-        'score_kind': item.get('score_kind'),
-        'degradation_reason': degradation_reason,
-        'pending_projection': item.get('pending_projection'),
-        'shown': shown,
-    }
-    if drop_reason is not None:
-        row['drop_reason'] = drop_reason
-    return row
-
-
-def _corpus_query_log_row(
-    item: dict,
-    *,
-    shown: str,
-    drop_reason: str | None = None,
-) -> dict:
-    """A corpus occurrence has no canonical-memory ID in the query log."""
-    row = {**item, 'shown': shown, 'memory_id': None}
-    if drop_reason is not None:
-        row['drop_reason'] = drop_reason
-    return row
 
 
 @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
@@ -335,62 +295,8 @@ def recall(
 
     delivered = list(bundle['items'])
     hits = len(delivered)
-    from daecore.retrieval.presentation import evidence_reference
-
-    delivered_ids = {evidence_reference(item) for item in delivered}
-    log_results = []
-    for rank, item in enumerate(delivered, start=1):
-        row = (
-            _corpus_query_log_row(item, shown='delivered')
-            if item.get('channel') == 'corpus'
-            else _memory_query_log_row(
-                item,
-                pipeline=memory_context.get('ranking_pipeline'),
-                degradation_reason=memory_context.get('degradation_reason'),
-                shown='delivered',
-            )
-        )
-        # The returned position, restamped here rather than carried from the
-        # over-fetch pool: a rank the caller never saw is not a rank, and the
-        # same restamping is what keeps lifecycle credit honest.
-        row['rank'] = rank
-        log_results.append(row)
-    accounted = set(delivered_ids)
-    for channel, candidates in (('corpus', corpus_results), ('memory', memory_context.get('items') or [])):
-        for item in candidates:
-            identity = str(item.get('memory_id') or item.get('chunk_id') or '')
-            if not identity or identity in accounted:
-                continue
-            accounted.add(identity)
-            if channel == 'corpus':
-                row = _corpus_query_log_row(item, shown='computed_only', drop_reason='outside_returned_prefix')
-            else:
-                row = _memory_query_log_row(
-                    item, pipeline=memory_context.get('ranking_pipeline'),
-                    degradation_reason=memory_context.get('degradation_reason'),
-                    shown='computed_only', drop_reason='outside_returned_prefix',
-                )
-            row.pop('rank', None)
-            log_results.append(row)
-    for drop in memory_context.get('dropped') or []:
-        if not isinstance(drop, dict):
-            continue
-        identity = str(drop.get('memory_id') or '')
-        if not identity or identity in accounted:
-            continue
-        accounted.add(identity)
-        log_results.append(_memory_query_log_row(
-            drop,
-            pipeline=memory_context.get('ranking_pipeline'),
-            degradation_reason=memory_context.get('degradation_reason'),
-            shown='computed_only',
-            drop_reason=str(drop.get('drop_reason') or 'not_delivered'),
-        ))
-    corpus_channel_state = response_channels.get('corpus') or {}
+    log_results = recall_log.result_rows(delivered, corpus_results, memory_context)
     memory_channel_state = response_channels.get('memory') or {}
-    memory_delivered = sum(
-        1 for item in delivered if item.get('channel') == 'generated_memory'
-    )
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if get_context().config().query_log.enabled:
         query_log.append_recall(
@@ -405,41 +311,7 @@ def recall(
             focus_explicit=bool(focus_explicit),
             strict_role_inventory={role: len(ranks) for role, ranks in bundle['focus_map'].items() if role != 'corrected'},
             inspection_hint_reasons=(['correction_lineage'] if bundle['focus_map'].get('corrected') else []),
-            channel_status={
-                'corpus': {
-                    'attempted': bool(corpus_channel_state.get('attempted', True)),
-                    'delivered_rows': hits - memory_delivered,
-                    'computed_only_rows': sum(
-                        1 for row in log_results
-                        if row.get('shown') == 'computed_only'
-                        and not row.get('memory_id')
-                    ),
-                    'degraded': bool(corpus_channel_state.get('degraded')),
-                    **(
-                        {'degradation_reason': str(corpus_channel_state['reason'])}
-                        if corpus_channel_state.get('reason')
-                        else {}
-                    ),
-                },
-                'memory': {
-                    'attempted': bool(memory_channel_state.get('attempted', True)),
-                    'delivered_rows': memory_delivered,
-                    'computed_only_rows': sum(
-                        1 for row in log_results
-                        if row.get('shown') == 'computed_only' and row.get('memory_id')
-                    ),
-                    'degraded': bool(memory_channel_state.get('degraded')),
-                    **(
-                        {
-                            'degradation_reason': str(
-                                memory_channel_state.get('reason')
-                            )
-                        }
-                        if memory_channel_state.get('reason')
-                        else {}
-                    ),
-                },
-            },
+            channel_status=recall_log.channel_status(log_results, response_channels, delivered),
         )
     audit = {
         'records_read': hits,

@@ -1100,9 +1100,36 @@ def test_native_query_accounting_includes_every_computed_candidate(fused_recall,
     # Unconfirmed, the first ten of the reranked order arrive: memory note 0, the six
     # longer corpus passages, then three more memory notes.
     assert [row['rank'] for row in delivered] == list(range(1, UNCONFIRMED_RESULTS + 1))
+    # A row computed but left out of the reply was never shown at a position, so it has no rank.
+    assert all('rank' not in row for row in logged['results'] if row['shown'] == 'computed_only')
     assert logged['channel_status']['memory']['delivered_rows'] == 4
     assert logged['channel_status']['memory']['computed_only_rows'] == 2
     assert logged['channel_status']['corpus']['computed_only_rows'] == 0
+
+
+def test_native_query_accounting_logs_passages_left_out_of_the_reply(fused_recall, monkeypatch):
+    srv, reranker = fused_recall()
+    logged = {}
+    notes = {_memory_text(index): index for index in range(6)}
+
+    def scores(query, passages):
+        passages = list(passages)
+        reranker.calls.append(passages)
+        # Every memory note outranks every passage, so the two shortest passages fall outside the reply.
+        return [100.0 - notes[text] if text in notes else float(len(text)) for text in passages]
+
+    monkeypatch.setattr(reranker, 'rerank', scores)
+    monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **kwargs: logged.update(kwargs))
+    body = json.loads(_text(server_tools_recall.recall('memory and corpus evidence')))
+    assert len(body['items']) == UNCONFIRMED_RESULTS
+    left_out = [row for row in logged['results'] if row['shown'] == 'computed_only']
+    assert sorted(row['source_path'] for row in left_out) == ['docs/4.md', 'docs/5.md']
+    for row in left_out:
+        assert row['memory_id'] is None and 'rank' not in row
+        assert row['drop_reason'] == 'outside_returned_prefix'
+    status = logged['channel_status']
+    assert (status['corpus']['delivered_rows'], status['corpus']['computed_only_rows']) == (4, 2)
+    assert (status['memory']['delivered_rows'], status['memory']['computed_only_rows']) == (6, 0)
 
 
 def test_composer_budget_refusal_is_a_typed_service_failure(fused_recall, monkeypatch):
