@@ -42,7 +42,6 @@ def _options(**overrides) -> cli.CliOptions:
         refresh_templates=False,
         check=False,
         interactive=False,
-        allow_editable_runtime=True,
     )
     defaults.update(overrides)
     return cli.CliOptions(**defaults)
@@ -86,12 +85,11 @@ def test_parser_accepts_the_full_supported_flag_surface(tmp_path):
     args = cli.build_parser().parse_args([
         '--plan', str(tmp_path / 'plan.yaml'),
         '--yes', '--force', '--refresh-templates',
-        '--allow-editable-runtime',
     ])
 
     assert args.plan == tmp_path / 'plan.yaml'
     assert (args.yes, args.force, args.refresh_templates) == (True, True, True)
-    assert (args.check, args.allow_editable_runtime) == (False, True)
+    assert args.check is False
 
 
 @pytest.mark.parametrize('argv', [
@@ -267,16 +265,6 @@ def test_every_host_refuses_an_editable_runtime_without_opt_in(
 
     assert rc == 2
     assert 'editable/source Daecore runtime' in capsys.readouterr().err
-
-
-def test_allow_editable_runtime_opt_in_permits_the_write(wired, monkeypatch):
-    monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
-    monkeypatch.setattr('daecore.setup.render.runtime_project_location', lambda: ROOT)
-
-    rc = cli.run(cli.parse_args(['--host', 'codex', '--yes', '--allow-editable-runtime']))
-
-    assert rc == 0
-    assert wired.codex_config.is_file()
 
 
 def test_check_reports_drift_from_a_source_runtime_instead_of_refusing(

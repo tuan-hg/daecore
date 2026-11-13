@@ -27,7 +27,6 @@ def options(project):
         refresh_templates=False,
         host=("codex",),
         commands=unreachable_install_commands(),
-        allow_editable_runtime=True,
         confirm_detected=True,
     )
 

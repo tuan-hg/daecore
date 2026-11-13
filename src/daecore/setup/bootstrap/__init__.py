@@ -47,7 +47,6 @@ def run_from_args(args, *, commands: InstallCommands) -> int:
         refresh_templates=bool(args.refresh_templates),
         host=tuple(args.host or ()),
         commands=commands,
-        allow_editable_runtime=bool(args.allow_editable_runtime),
         force_virtualized_fs=bool(args.force_virtualized_fs),
         confirm_detected=bool(args.confirm_detected),
         plan_file=args.plan,

@@ -89,7 +89,6 @@ Prepare and verify Daecore for this user account, then connect your AI agents. U
 | `--force` | Replace Daecore-owned content shown in the plan, including customized sections |
 | `--refresh-templates` | Refresh stale Daecore-managed host templates and config blocks |
 | `--check` | Exit 0 if current, 1 if stale |
-| `--allow-editable-runtime` | Allow MCP host configs to use an editable source-checkout runtime; for Daecore development only |
 | `--yes` | Approve the resolved changes without prompting; does not select hosts |
 
 ```bash

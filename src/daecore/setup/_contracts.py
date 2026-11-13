@@ -25,7 +25,6 @@ class CliOptions:
     check: bool
     interactive: bool
     prompt_on_tty: bool = False
-    allow_editable_runtime: bool = False
     owned_only: bool = False
 
 

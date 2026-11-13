@@ -186,7 +186,7 @@ class _PlanResolution:
         # checkout must report drift, not refuse. Every writing path below still
         # passes through the guard.
         if not self.opts.check:
-            _validate_runtime_isolation(enabled, self.opts)
+            _validate_runtime_isolation(enabled)
         if self.flow is not None:
             self.flow.stage(
                 'preflight',
@@ -415,11 +415,9 @@ def _build_stable_relay_plan() -> StableRelayPlan:
 
 
 
-def _validate_runtime_isolation(enabled: dict[str, bool], opts: CliOptions) -> None:
-    """Refuse accidental global MCP wiring to an editable Daecore checkout."""
+def _validate_runtime_isolation(enabled: dict[str, bool]) -> None:
+    """Refuse wiring agent apps to a Daecore that runs from a source checkout."""
     if not any(enabled.get(host) for host in HOST_KEYS):
-        return
-    if opts.allow_editable_runtime:
         return
     source_backed = render.runtime_project_location()
     if source_backed is None:
@@ -428,9 +426,8 @@ def _validate_runtime_isolation(enabled: dict[str, bool], opts: CliOptions) -> N
         'refusing to write MCP host config from an editable/source Daecore runtime. '
         f'This interpreter imports live source from {source_backed}; wiring an '
         'agent host to it means normal tool calls change when this '
-        'source checkout is edited. Reinstall Daecore as a non-editable wheel/pipx '
-        'runtime, or pass --allow-editable-runtime only for deliberate Daecore '
-        'development.'
+        'source checkout is edited. Run setup through the installed `daecore` '
+        'command instead.'
     )
 
 

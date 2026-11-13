@@ -20,7 +20,6 @@ def intent(project, commands, **changes):
             refresh_templates=False,
             host=("codex",),
             commands=commands,
-            allow_editable_runtime=True,
         ),
         **changes,
     )

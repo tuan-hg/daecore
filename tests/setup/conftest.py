@@ -11,7 +11,14 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.setup import render as render_mod
+from tests._helpers.setup import allow_source_checkout_setup
 from tests.setup._rendering import interpreter_layout
+
+
+@pytest.fixture(autouse=True)
+def _setup_from_this_checkout(monkeypatch):
+    """Setup tests run setup from this checkout; the refusal's own tests point the check back at it."""
+    allow_source_checkout_setup(monkeypatch)
 
 
 @pytest.fixture
@@ -221,7 +228,6 @@ def apply_install_plan(install_project, request):
                 refresh_templates=False,
                 host=("codex",),
                 commands=commands,
-                allow_editable_runtime=True,
             ),
             **changes,
         )

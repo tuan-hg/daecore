@@ -142,7 +142,6 @@ def test_cli_reports_recovery_of_an_earlier_uncommitted_uninstall_before_new_ins
             refresh_templates=False,
             host=("codex",),
             commands=install_commands["commands"],
-            allow_editable_runtime=True,
         )
     )
     assert rc == 0

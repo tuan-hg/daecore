@@ -233,8 +233,6 @@ def _install_retry_command(opts: InstallOptions, *, complete: bool = False) -> s
     if opts.plan_file is None:
         for host in opts.host:
             argv.extend(['--host', host])
-    if opts.allow_editable_runtime:
-        argv.append('--allow-editable-runtime')
     if opts.force_virtualized_fs:
         argv.append('--force-virtualized-fs')
     if opts.confirm_detected:

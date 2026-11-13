@@ -6,7 +6,7 @@ def test_public_rename_has_no_parse_aliases():
     for argv in [('absorb',), ('unregister',), ('version',), ('help',), ('reports', '--help'),
                  ('reports', 'audit'), ('reports', 'telemetry'), ('memory', 'revert-correction'),
                  ('store', 'backup'), ('store', 'restore'), ('store', 'export'), ('store', 'import'),
-                 ('--traceback', 'search', 'needle')]:
+                 ('--traceback', 'search', 'needle'), ('setup', '--allow-editable-runtime')]:
         result = _run_cli(*argv)
         assert result.returncode == 2, (argv, result.stdout, result.stderr)
 

@@ -16,7 +16,13 @@ from daecore.setup import template_root
 from daecore.setup.render import build_render_params, render
 from tests.setup._rendering import interpreter_layout
 
-ROOT = Path(__file__).resolve().parents[2]
+
+@pytest.fixture
+def _setup_from_this_checkout():
+    """Rendering reads the real source-checkout detection; no test here wires an agent app."""
+
+
+ROOT =Path(__file__).resolve().parents[2]
 
 # Placeholders the merge engines stamp AFTER `render` runs: the planner
 # substitutes the host root, and each engine stamps its own marker hashes.

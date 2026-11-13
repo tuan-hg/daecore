@@ -48,7 +48,6 @@ class InstallOptions:
     refresh_templates: bool
     host: tuple[str, ...]
     commands: InstallCommands
-    allow_editable_runtime: bool = False
     force_virtualized_fs: bool = False
     confirm_detected: bool = False
     plan_file: Path | None = None

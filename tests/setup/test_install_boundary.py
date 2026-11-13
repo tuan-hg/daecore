@@ -24,7 +24,6 @@ def options(project: Path) -> InstallOptions:
         refresh_templates=False,
         host=("codex",),
         commands=unreachable_install_commands(),
-        allow_editable_runtime=True,
     )
 
 
@@ -187,14 +186,14 @@ def test_host_setup_is_independent_of_project_instructions(project, monkeypatch)
     instruction = project / "AGENTS.md"
     instruction.write_text("# Project instructions\nKeep this file unchanged.\n")
     monkeypatch.chdir(project)
-    assert run_host_setup(["--host", "codex", "--yes", "--allow-editable-runtime"]) == 0
-    assert run_host_setup(["--check", "--allow-editable-runtime"]) == 0
+    assert run_host_setup(["--host", "codex", "--yes"]) == 0
+    assert run_host_setup(["--check"]) == 0
     assert instruction.read_text() == "# Project instructions\nKeep this file unchanged.\n"
     assert (Path.home() / ".codex" / "AGENTS.md").is_file()
     another_project = project.parent / "another-project"
     another_project.mkdir()
     monkeypatch.chdir(another_project)
-    assert run_host_setup(["--check", "--allow-editable-runtime"]) == 0
+    assert run_host_setup(["--check"]) == 0
     assert list(another_project.iterdir()) == []
 
 

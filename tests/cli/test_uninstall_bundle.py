@@ -1591,13 +1591,15 @@ def _prepare_bundle_adoption(system_home, monkeypatch):
     from daecore import term
     from daecore.setup import bootstrap as install
     from daecore.setup.bootstrap.types import InstallOptions
+    from tests._helpers.setup import allow_source_checkout_setup
 
     monkeypatch.setenv('DAECORE_HOME', str(system_home))
+    allow_source_checkout_setup(monkeypatch)
     with term.lifecycle('install test', stream=io.StringIO()) as flow:
         plan = install.prepare_install(InstallOptions(
             skip=frozenset(install.STEP_NAMES), yes=True, refresh_templates=False,
              host=('codex',),
-            commands=unreachable_install_commands(), allow_editable_runtime=True,
+            commands=unreachable_install_commands(),
         ), flow=flow)
         try:
             return plan.orphan_manifest

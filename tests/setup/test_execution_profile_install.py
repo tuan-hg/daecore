@@ -35,7 +35,6 @@ def prepared(project, **changes):
             refresh_templates=False,
             host=("codex",),
             commands=unreachable_install_commands(),
-            allow_editable_runtime=True,
         ),
         **changes,
     )

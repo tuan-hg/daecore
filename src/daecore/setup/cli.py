@@ -80,14 +80,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     focused.add_argument('--check', action='store_true', help='Exit 0 if current, 1 if stale')
     p.add_argument(
-        '--allow-editable-runtime',
-        action='store_true',
-        help=(
-            'Allow MCP host configs to use an editable source-checkout runtime; '
-            'for Daecore development only'
-        ),
-    )
-    p.add_argument(
         '--yes',
         action='store_true',
         help='Approve the resolved changes without prompting; does not select hosts',
@@ -105,8 +97,7 @@ def parse_args(argv: list[str] | None = None):
     args.bootstrap = not any((args.accelerator, args.guide, args.check, args.refresh_templates))
     if not args.bootstrap and any((args.skip, args.confirm_detected, args.force_virtualized_fs)):
         parser.error('--skip, --confirm-detected and --force-virtualized-fs apply only to full setup')
-    if (args.accelerator or args.guide) and any((args.force, args.refresh_templates, args.check,
-                                                 args.allow_editable_runtime, args.yes)):
+    if (args.accelerator or args.guide) and any((args.force, args.refresh_templates, args.check, args.yes)):
         parser.error('--accelerator and --guide cannot be combined with host setup options')
     return args
 
@@ -154,7 +145,6 @@ def run(args) -> int:
         check=bool(args.check),
         interactive=interactive,
         prompt_on_tty=prompt_on_tty,
-        allow_editable_runtime=bool(args.allow_editable_runtime),
     )
 
     try:

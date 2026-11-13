@@ -115,7 +115,6 @@ def _resolve_setup_plan(opts: InstallOptions, *, select_hosts=None) -> tuple[Any
                 check=False,
                 interactive=opts.interactive_host_selection,
                 prompt_on_tty=False,
-                allow_editable_runtime=opts.allow_editable_runtime,
             ),
             connected=True,
             setup_config=setup_config,

@@ -64,12 +64,6 @@ class CliParserTests:
         args = build_parser().parse_args(["--skip", "models", "--skip", "refresh"])
         assert set(args.skip) == {"models", "refresh"}
 
-    def test_allow_editable_runtime_flag_is_exposed(self):
-        from daecore.setup.cli import build_parser
-
-        args = build_parser().parse_args(["--allow-editable-runtime"])
-        assert args.allow_editable_runtime is True
-
     def test_force_virtualized_fs_flag_is_exposed(self):
         from daecore.setup.cli import build_parser
 
@@ -175,7 +169,6 @@ class OrchestratorTests:
             refresh_templates=False,
             host=("detected",),
             commands=unreachable_install_commands(),
-            allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
         rc = install.run_install(opts)
@@ -223,7 +216,6 @@ class OrchestratorTests:
             refresh_templates=False,
             host=("codex",),
             commands=unreachable_install_commands(),
-            allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
 
@@ -260,7 +252,6 @@ class OrchestratorTests:
             refresh_templates=False,
             host=("detected",),
             commands=unreachable_install_commands(),
-            allow_editable_runtime=True,
             force_virtualized_fs=True,
             confirm_detected=True,
         )
@@ -315,7 +306,6 @@ class OrchestratorTests:
             refresh_templates=False,
             host=("detected",),
             commands=unreachable_install_commands(),
-            allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
 
@@ -366,7 +356,6 @@ class OrchestratorTests:
             refresh_templates=False,
             host=("detected",),
             commands=unreachable_install_commands(),
-            allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
 
@@ -414,7 +403,6 @@ class OrchestratorTests:
             refresh_templates=False,
             host=("claude",),
             commands=unreachable_install_commands(),
-            allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
 
@@ -451,7 +439,6 @@ class OrchestratorTests:
             refresh_templates=False,
             host=("detected",),
             commands=unreachable_install_commands(),
-            allow_editable_runtime=True,
             force_virtualized_fs=True,
         )
 
@@ -601,7 +588,6 @@ class FsVirtualizationInstallTests:
             refresh_templates=False,
             host=("detected",),
             commands=unreachable_install_commands(),
-            allow_editable_runtime=False,
             force_virtualized_fs=force,
         )
 
@@ -770,7 +756,7 @@ def test_interactive_install_closes_with_one_logo(monkeypatch, install_project):
     opts = install_types.InstallOptions(
         skip=frozenset({'models', 'setup', 'refresh', 'doctor'}),
         yes=True, refresh_templates=False,  host=(),
-        commands=unreachable_install_commands(), allow_editable_runtime=True,
+        commands=unreachable_install_commands(),
     )
     assert install.run_install(opts) == 0
     rendered = output.getvalue()

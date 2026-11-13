@@ -67,11 +67,10 @@ After correcting PATH, reopen your terminal and try `daecore doctor` normally.
 
 ### Setup refuses an editable runtime
 
-Host connections must not change whenever a source checkout is edited. Use a
-normal uv or pipx installation for everyday use. For deliberate Daecore development,
-`daecore setup --allow-editable-runtime` opts into editable host wiring.
-`daecore setup --check` remains available from a checkout because it only
-inspects managed files.
+Host connections must not change whenever a source checkout is edited, so
+setup refuses to connect agent apps to Daecore run from one. Run setup through
+the installed `daecore` command instead. `daecore setup --check` remains
+available from a checkout because it only inspects managed files.
 
 If pip reported "Defaulting to user installation", the package went into a
 per-user Python directory that cannot supply the managed runtime setup needs.

@@ -378,7 +378,7 @@ def test_back_rebuilds_the_actual_plan_before_the_only_apply(install_project, mo
         monkeypatch.setattr(bootstrap, 'apply_install', apply)
         options = InstallOptions(skip=frozenset({'models', 'refresh', 'doctor'}), yes=False,
                                  refresh_templates=False, host=(), interactive_host_selection=True,
-                                 allow_editable_runtime=True, commands=unreachable_install_commands())
+                                 commands=unreachable_install_commands())
         monkeypatch.setattr('daecore.setup.bootstrap.wizard.available', lambda _: True)
         monkeypatch.setattr('daecore.setup.bootstrap.wizard.InstallWizard', lambda: wizard)
         assert bootstrap.run_install(options) == 4
@@ -414,7 +414,7 @@ def test_a_preflight_refusal_replays_a_failed_verdict(install_project, monkeypat
     monkeypatch.setattr('daecore.setup.bootstrap.wizard.available', lambda _: True)
     monkeypatch.setattr('daecore.setup.bootstrap.wizard.InstallWizard', lambda: wizard)
     options = InstallOptions(skip=frozenset(), yes=False, refresh_templates=False, host=('codex',),
-                             allow_editable_runtime=True, commands=unreachable_install_commands())
+                             commands=unreachable_install_commands())
 
     assert bootstrap.run_install(options) == 1
     replay = wizard.stream.getvalue()
