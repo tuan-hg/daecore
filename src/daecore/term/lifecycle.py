@@ -34,8 +34,9 @@ from daecore.term.live_region import (
     _stop_renderer,
     _suspend_lifecycle_flow,
 )
-from daecore.term.loader import LABEL_COLUMN, appear_at, frame, lead, working
+from daecore.term.loader import LABEL_COLUMN, Hold, appear_at, frame, lead, working
 from daecore.term.rendering import (
+    _COMMAND_T0,
     _emit_text,
     _flush_terminal,
     _marked,
@@ -404,27 +405,14 @@ class LifecycleFlow:
             title = safe_text(title) if title is not None else None
             if status in {'complete', 'ready', 'memory-ready'}:
                 self.complete_stage()
-            verdict_text = title or _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
             elapsed = fmt_secs(max(0.0, time.monotonic() - self._t0))
             # The last active row is transient. In particular, an approval that
             # never advanced must not become a false granted-approval receipt.
             self._discard_active()
-            body = _timed(verdict_line(_VERDICT_OUTCOMES.get(status), verdict_text, self._s), elapsed, self._s)
-            width = _row_width(self._s)
-            headerless = self.title is None
-            if headerless and detail:
-                inline = _with_reason(body, detail, self._s)
-                # Captured output keeps the result one complete line, as on a wide terminal.
-                if not self._tty or _visible_len(inline) <= width:
-                    body, detail = inline, None
-            # Titles may be outcome-specific; wrap under the verdict, never drop words.
-            lines = [_wrap_row(body, width, hang='  ') if self._tty else body]
-            if not headerless:
+            lines = _verdict_lines(status, elapsed=elapsed, detail=detail, title=title,
+                                   beside=self.title is None, stream=self._s, tty=self._tty)
+            if self.title is not None:
                 lines.insert(0, '')
-            if detail:
-                room = max(8, width - 2) if self._tty else 0
-                lines.extend('  ' + _marked(chunk, ('dim',), self._s)
-                             for chunk in _wrap_copy(_sentence(detail), room))
             self._s.write('\n'.join(lines) + '\n')
             _flush_terminal(self._s)
         finally:
@@ -446,6 +434,46 @@ class LifecycleFlow:
             if exc_type is None:
                 raise
         return False
+
+
+def _verdict_lines(status: str, *, elapsed: str, detail: str | None, title: str | None, beside: bool,
+                   stream, tty: bool) -> list[str]:
+    """A closing verdict: its mark, words and time, with ``detail`` beneath it
+    as a sentence, or ``beside`` it while the line fits the terminal."""
+    verdict_text = title or _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
+    body = _timed(verdict_line(_VERDICT_OUTCOMES.get(status), verdict_text, stream), elapsed, stream)
+    width = _row_width(stream)
+    if beside and detail:
+        inline = _with_reason(body, detail, stream)
+        # Captured output keeps the result one complete line, as on a wide terminal.
+        if not tty or _visible_len(inline) <= width:
+            body, detail = inline, None
+    # Titles may be outcome-specific; wrap under the verdict, never drop words.
+    lines = [_wrap_row(body, width, hang='  ') if tty else body]
+    if detail:
+        room = max(8, width - 2) if tty else 0
+        lines.extend('  ' + _marked(chunk, ('dim',), stream) for chunk in _wrap_copy(_sentence(detail), room))
+    return lines
+
+
+def cancelled(note: str = '', *, stream=None) -> None:
+    """Close a command stopped outside a titled flow, by Ctrl-C or a declined plan.
+
+    One result line after a blank one, as restart's reads: ``‒ Cancelled``,
+    the command's time, and ``note``, what survived, beside it while it fits.
+    Output defaults to stderr, because stdout may be piped data.
+    """
+    s = stream if stream is not None else sys.stderr
+    started = _COMMAND_T0.get()
+    elapsed = fmt_secs(max(0.0, time.monotonic() - started)) if started is not None else ''
+    try:
+        tty = bool(s.isatty())
+    except Exception:  # noqa: BLE001 - unknown streams use captured form
+        tty = False
+    note = safe_text(note).strip()
+    lines = _verdict_lines('interrupted', elapsed=elapsed, detail=note or None, title=None, beside=True,
+                           stream=s, tty=tty)
+    _emit_text(s, '\n' + '\n'.join(lines) + '\n')
 
 
 def lifecycle(title: str, *, stream=None, started: float | None = None) -> LifecycleFlow:
@@ -481,6 +509,7 @@ class ChildFlow:
         self._finished = False
         self._current: tuple[str, str | None] | None = None
         self._activities: list[tuple[str, str | None]] = []
+        self._hold: Hold | None = None
         self.finished = False
         # A same-process child delegates to the already-active parent flow.
         # A connected subprocess has no such parent, so register this compact
@@ -501,13 +530,22 @@ class ChildFlow:
         if self._parent is not None:
             self._parent._show_transient(label, detail)
             return
-        self._current = (safe_text(label), safe_text(detail) if detail is not None else None)
+        current = (safe_text(label), safe_text(detail) if detail is not None else None)
+        if current == self._current:
+            return  # The row already says this; its time keeps running.
+        self._current = current
         self._set_live_state(reset_clock=True)
         if not self._live and self._tty:
-            # A renderer that cannot start or has failed still announces work
-            # through the ordinary terminal boundary, respecting other output.
-            text = _with_reason(working(safe_text(label)), safe_text(detail) if detail else None, self._s)
-            _emit_text(self._s, f'  {text}\n')
+            # A terminal without animation, or whose renderer failed, still
+            # announces the work once it passes the row's first second.
+            self._end_hold()
+            text = _with_reason(working(current[0]), current[1] or None, self._s)
+            self._hold = Hold(self._s, f'  {text}\n', at=self._appear_at())
+
+    def _end_hold(self) -> None:
+        if self._hold is not None:
+            self._hold.cancel()
+            self._hold = None
 
     def complete_stage(self, *, timed: bool = True) -> None:
         """The parent owns completed major stages, not composed child work."""
@@ -520,6 +558,7 @@ class ChildFlow:
             return
         self._finished = True
         self.finished = True
+        self._end_hold()
         if self._parent is None:
             try:
                 self._stop_live_row()
@@ -641,6 +680,21 @@ class ChildFlow:
 def child_flow(*, stream=None) -> ChildFlow:
     """Create a subordinate renderer for a composed command."""
     return ChildFlow(stream=stream)
+
+
+@contextmanager
+def waiting(label: str, *, stream=None):
+    """Show the shared loader beside ``label`` while the body runs, for a wait
+    whose result prints after it, such as a report.
+
+    It leaves no row, a failure or Ctrl-C included: the command reports the
+    outcome. The body can move the row on to its next step with ``stage``, as
+    a search that has to start Daecore first does. Inside another command's
+    flow it shows in that flow.
+    """
+    with ChildFlow(stream=stream) as flow:
+        flow.stage('apply', label)
+        yield flow
 
 
 @contextmanager

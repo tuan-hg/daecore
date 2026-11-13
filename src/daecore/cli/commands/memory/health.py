@@ -3,6 +3,7 @@ saved memory is made up. Read-only; agents make the repairs it points to."""
 from __future__ import annotations
 
 import sys
+from contextlib import nullcontext
 
 from daecore import exit_codes, term
 from daecore.cli import machine
@@ -35,7 +36,8 @@ def cmd_health(args) -> int:
         else:
             term.precondition(missing, 'setup', stream=sys.stdout)
         return exit_codes.FAILED
-    ok, report = machine.guard_json_call(build_memory_health, enabled=as_json)
+    with nullcontext() if as_json else term.waiting('Checking memory health'):
+        ok, report = machine.guard_json_call(build_memory_health, enabled=as_json)
     if not ok or report is None:
         return exit_codes.FAILED
     complete = report_complete(report)

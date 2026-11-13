@@ -80,7 +80,7 @@ def render_admission_refusal(args, refusal) -> int:
 def cmd_doctor(args, *, config_override=None) -> int:
     """Run all applicable checks and render their one completed result."""
     from daecore.doctor.contracts import ScanCompleteness
-    from daecore.doctor.render import TITLE, CheckProgress, render_human
+    from daecore.doctor.render import ANALYZING, TITLE, CheckProgress, render_human
     from daecore.doctor.session import run_doctor
     from daecore.status.snapshot import setup_absent
 
@@ -100,7 +100,8 @@ def cmd_doctor(args, *, config_override=None) -> int:
         started = time.monotonic()
         progress = None if machine else CheckProgress(sys.stdout)
         if progress is not None:
-            progress.phase('Preparing the checks')
+            # The loader carries the same label as the bar that replaces it.
+            progress.phase(ANALYZING)
         try:
             result = run_doctor(config_override=config_override, progress_factory=progress)
         except Exception as exc:  # noqa: BLE001 - one truthful CLI result boundary

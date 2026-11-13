@@ -409,32 +409,54 @@ def tally(areas: Iterable[AreaResult]) -> str:
     return ' · '.join(parts)
 
 
-class CheckProgress:
-    """Doctor's live row: the loader names what Doctor is doing throughout.
+ANALYZING = 'Analyzing'
 
-    The command shows the preparation before the first check; the runner then
-    names each check as it starts, with the size a check measured in bytes
-    reads, and the results are saved after the last. A check's time runs until
-    the next one starts, kept by health id for the area rows.
+
+class CheckProgress:
+    """Doctor's live row: ``Analyzing...``, then a bar of its checks.
+
+    The command shows the loader while the checks are prepared. The runner then
+    fills one bar, which shows only its percentage: each check is an equal
+    share, and a check that measures its own work fills its share as it goes.
+    The results are saved after the last check. A check's time runs until the
+    next one starts, kept by health id for the area rows.
     """
+
+    # Steps in each check's share of the bar, so a share fills smoothly.
+    _SHARE = 100
 
     def __init__(self, stream=None) -> None:
         self._stream = stream or sys.stdout
+        # Analyzing counts from here, through the loader and the bar after it.
+        self._began = time.monotonic()
         self.seconds: dict[str, float] = {}
         self._task = None
+        self._bar = None
+        self._checks = 0
+        self._ended = 0
         self._plan = None
         self._current: str | None = None
         self._started = 0.0
 
-    def __call__(self, _total: int) -> CheckProgress:
-        # The runner's progress factory: this one live row serves every check.
+    def __call__(self, checks: int) -> CheckProgress:
+        # The runner's progress factory, told how many checks will run.
+        self._checks = checks
         return self
 
     def __enter__(self) -> CheckProgress:
+        self.phase(None)
+        self._bar = term.Progress(ANALYZING, self._checks * self._SHARE, stream=self._stream,
+                                  counts=False, show_eta=False, started=self._began)
+        self._bar.__enter__()
+        # The bar takes the loader's place at once, at 0%, not at the first check's end.
+        self._bar.update(0)
         return self
 
     def __exit__(self, *_exc) -> None:
         self._end_check()
+        bar, self._bar = self._bar, None
+        # The command reports any failure itself, so the bar only clears.
+        bar.close()
         self.phase('Saving the results')
 
     def phase(self, label: str | None) -> None:
@@ -449,27 +471,20 @@ class CheckProgress:
     def begin(self, health, plan) -> None:
         self._end_check()
         self._current, self._plan, self._started = health.health_id, plan, time.monotonic()
-        self.phase(_action(plan.action))
-        if plan.work_unit == 'bytes':
-            self._task.set_note(term.format_bytes(plan.work_units))
 
     def set_note(self, note: str) -> None:
-        if self._current is not None:
-            self._task.set_note(_action(note))
+        """The bar shows how far Doctor is, not which check runs, so it shows no note."""
 
     def update(self, done: int) -> None:
-        if self._current is not None and self._plan.work_unit == 'bytes':
-            self._task.set_note(f'{term.format_bytes(done)} of {term.format_bytes(self._plan.work_units)}')
+        if self._current is not None:
+            self._bar.update(self._ended * self._SHARE + done * self._SHARE // self._plan.work_units)
 
     def _end_check(self) -> None:
         if self._current is not None:
             self.seconds[self._current] = time.monotonic() - self._started
             self._current = None
-
-
-def _action(text: str) -> str:
-    """A check's action as a live label: ``Checking X . . .`` reads ``Checking X``."""
-    return str(text or '').removesuffix('. . .').strip()
+            self._ended += 1
+            self._bar.update(self._ended * self._SHARE)
 
 
 def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=None,
@@ -528,5 +543,5 @@ def render_human(result: DoctorResult, *, flow, verbose: bool = False, stream=No
                 title=' · '.join(part for part in parts if part) or None)
 
 
-__all__ = ['TITLE', 'CheckProgress', 'check_lines', 'detail_for_counts', 'message_for_reason',
+__all__ = ['ANALYZING', 'TITLE', 'CheckProgress', 'check_lines', 'detail_for_counts', 'message_for_reason',
            'summary_status', 'tally', 'render_human']

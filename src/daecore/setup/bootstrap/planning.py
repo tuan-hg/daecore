@@ -211,10 +211,7 @@ def _approve_install_plan(plan: InstallPlan) -> tuple[bool, int]:
             detail=decision.detail,
             stream=sys.stderr,
         )
-    term.aborted(
-        'install aborted; no planned mutation was applied.',
-        stream=sys.stderr,
-    )
+    term.cancelled('nothing was changed', stream=sys.stderr)
     return False, 2 if decision.status == ApprovalStatus.REFUSED else 1
 
 

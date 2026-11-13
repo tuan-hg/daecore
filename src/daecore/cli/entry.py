@@ -214,8 +214,9 @@ def main():
     A raw traceback reaching an operator is a defect: unexpected exceptions
     render one crash frame (type + message + log pointer) with the full
     traceback available under ``--debug``; Ctrl-C
-    renders ``‒ aborted`` and exits 130. ``SystemExit`` passes through —
-    argparse usage errors (2) and verb return codes own their meaning.
+    renders ``‒ Cancelled`` with the command's time and exits 130.
+    ``SystemExit`` passes through — argparse usage errors (2) and verb return
+    codes own their meaning.
     """
     from daecore.relay_support.environment import capture_handoffs
 
@@ -234,29 +235,30 @@ def main():
     from daecore import term
 
     term.reset_interrupt_receipt()
-    try:
-        with term.command_timing():
+    # The handlers run inside the command's timing, so Cancelled reports its time.
+    with term.command_timing():
+        try:
             rc = _dispatch()
-    except KeyboardInterrupt as exc:
-        if not term.consume_interrupt_receipt():
-            # A bare Ctrl-C carries no message; a BuildCancelled (cooperative
-            # cancellation at a durable batch boundary) carries its state
-            # guarantee — "candidate remains resumable" — which the operator
-            # must see to know a rerun continues instead of restarting.
-            term.aborted(str(exc), stream=sys.stderr)
-        rc = exit_codes.INTERRUPTED
-    except SystemExit:
-        # BaseException, so `except Exception` below would miss it anyway;
-        # stated because passing usage codes through is the design, not luck.
-        raise
-    except Exception as exc:  # noqa: BLE001 — the boundary this exists to be
-        if not _render_designed_failure(exc, term, debug=debug):
-            from daecore.observability.crash_log import write_crash_log
+        except KeyboardInterrupt as exc:
+            if not term.consume_interrupt_receipt():
+                # A bare Ctrl-C carries no message; a BuildCancelled (cooperative
+                # cancellation at a durable batch boundary) carries its state
+                # guarantee — "candidate remains resumable" — which the operator
+                # must see to know a rerun continues instead of restarting.
+                term.cancelled(str(exc), stream=sys.stderr)
+            rc = exit_codes.INTERRUPTED
+        except SystemExit:
+            # BaseException, so `except Exception` below would miss it anyway;
+            # stated because passing usage codes through is the design, not luck.
+            raise
+        except Exception as exc:  # noqa: BLE001 — the boundary this exists to be
+            if not _render_designed_failure(exc, term, debug=debug):
+                from daecore.observability.crash_log import write_crash_log
 
-            term.crash_frame(exc, log_pointer=write_crash_log(exc, sys.argv[1:]), stream=sys.stderr)
-            if debug:
-                import traceback
-                traceback.print_exc()
-        rc = exit_codes.FAILED
+                term.crash_frame(exc, log_pointer=write_crash_log(exc, sys.argv[1:]), stream=sys.stderr)
+                if debug:
+                    import traceback
+                    traceback.print_exc()
+            rc = exit_codes.FAILED
     sys.exit(rc)
 

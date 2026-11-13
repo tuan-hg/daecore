@@ -46,15 +46,15 @@ class ErrorPrimitiveTests(unittest.TestCase):
         self.assertIn('fix: daecore refresh --all', lines[1])
         assert_clean(s.getvalue(), tier='piped')
 
-    def test_aborted_renders_dash_line_with_optional_note(self):
+    def test_cancelled_is_one_result_line_with_what_survived_beside_it(self):
         s = Plain()
-        term.aborted('partial index kept; re-run refresh', stream=s)
-        joined = ' '.join(shape(s.getvalue()))
-        self.assertIn('aborted', joined)
-        self.assertIn('partial index kept', joined)
+        term.cancelled('partial index kept; re-run refresh', stream=s)
+        # Captured ASCII output: the dash mark, the word and the note.
+        self.assertEqual(s.getvalue(), '\n- Cancelled -- partial index kept; re-run refresh\n')
         bare = Plain()
-        term.aborted(stream=bare)
-        self.assertIn('aborted', ' '.join(shape(bare.getvalue())))
+        with term.command_timing():
+            term.cancelled(stream=bare)
+        self.assertRegex(bare.getvalue(), r'^\n- Cancelled - \d+\.\ds\n$')
 
     def test_crash_frame_has_type_message_pointer_and_debug_hint(self):
         s = Plain()

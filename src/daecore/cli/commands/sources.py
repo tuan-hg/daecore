@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from daecore import exit_codes, term
@@ -207,10 +208,11 @@ def render_sources(payload, *, verbose=False):
 
 def cmd_sources(args) -> int:
     try:
-        payload = build_sources_snapshot(
-            workspace=getattr(args, 'workspace', None), source_path=getattr(args, 'path', None),
-            include_all=bool(getattr(args, 'all', False)),
-        )
+        with nullcontext() if getattr(args, 'json', False) else term.waiting('Reading sources'):
+            payload = build_sources_snapshot(
+                workspace=getattr(args, 'workspace', None), source_path=getattr(args, 'path', None),
+                include_all=bool(getattr(args, 'all', False)),
+            )
     except (SourceSelectionError, WorkspaceSelectorError) as exc:
         if getattr(args, 'json', False):
             machine.emit_error(str(exc), code='source_selection')

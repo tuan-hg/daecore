@@ -405,14 +405,11 @@ class CampaignRunner:
                         identity_digest=plan.identity_digest,
                     )
 
-            total_work = sum(
-                plan.work_units
-                for health_id, plan in plans.items()
-                if health_id not in records
-            )
+            # Progress is told how many checks will run; each reports its own work.
+            checks = sum(1 for health_id in plans if health_id not in records)
             progress_context = (
-                progress_factory(total_work)
-                if progress_factory is not None and total_work > 0
+                progress_factory(checks)
+                if progress_factory is not None and checks > 0
                 else nullcontext(None)
             )
             with progress_context as progress:

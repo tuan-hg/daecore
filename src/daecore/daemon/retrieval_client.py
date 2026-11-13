@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
@@ -171,6 +172,7 @@ def _credentials(
 def ensure_daemon_for_demand(
     *,
     budget_sec: float | None = None,
+    starting: Callable[[], None] | None = None,
 ) -> tuple[str, str, int, bool]:
     """Return one trusted endpoint, demand-starting or replacing if needed.
 
@@ -178,7 +180,8 @@ def ensure_daemon_for_demand(
     Process identity, stale-runtime replacement, and spawning stay with process
     control; this entry point owns the startup budget. An explicit endpoint
     belongs to its operator: an unreachable remote URL never becomes authority
-    to start a local process.
+    to start a local process. ``starting`` is called once, before Daecore is
+    recovered or started, so a caller can say it is waiting for that.
     """
     from daecore.daemon import spawning, trust
 
@@ -199,6 +202,8 @@ def ensure_daemon_for_demand(
         raise RuntimeError(
             f'the explicit Daecore endpoint {host}:{port} is unavailable'
         )
+    if starting is not None:
+        starting()
 
     from daecore.daemon.automatic_recovery import (
         attempt_automatic_maintenance_recovery,
@@ -221,13 +226,22 @@ def ensure_daemon_for_demand(
     return url, host, port, explicit_url
 
 
-def execute_daemon_retrieval(request: RetrievalRequest) -> RetrievalResponse:
-    """Prepare once, then give retrieval and attachment cleanup independent budgets."""
+def execute_daemon_retrieval(
+    request: RetrievalRequest,
+    *,
+    starting: Callable[[], None] | None = None,
+    ready: Callable[[], None] | None = None,
+) -> RetrievalResponse:
+    """Prepare once, then give retrieval and attachment cleanup independent budgets.
+
+    ``starting`` is called before Daecore is started on demand, and ``ready``
+    once Daecore answers, before the retrieval, so a caller can name each wait.
+    """
     preparation = _Deadline(float(envconf.get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC')),
                             message=_PREPARATION_DEADLINE_MESSAGE)
     try:
         _mcp_url, host, port, explicit_url = ensure_daemon_for_demand(
-            budget_sec=preparation.require(),
+            budget_sec=preparation.require(), starting=starting,
         )
     except DaemonRetrievalError:
         raise
@@ -242,6 +256,8 @@ def execute_daemon_retrieval(request: RetrievalRequest) -> RetrievalResponse:
             code='explicit_daemon_url_unsupported',
             retryable=False,
         )
+    if ready is not None:
+        ready()
     host, port, token = _credentials(
         host,
         port,

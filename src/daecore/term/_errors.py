@@ -38,16 +38,6 @@ def degraded(notice: str, fix_cmd: str = 'daecore refresh --all', *, stream=None
     fix_hint(fix_cmd, stream=s)
 
 
-def aborted(state_note: str = '', *, stream=None) -> None:
-    """Ctrl-C rendering: ``‒ aborted`` + what survived (the state guarantee)."""
-    s = _err_stream(stream)
-    mark = style(glyph('‒', s), 'dim', stream=s)
-    line = f'\n  {mark} aborted'
-    if state_note:
-        line += '  ' + style(safe_text(state_note), 'dim', stream=s)
-    _emit_text(s, line + '\n')
-
-
 def crash_frame(exc: BaseException, *, log_pointer: str | None = None, stream=None) -> None:
     """One compact frame for an unexpected exception — never a raw traceback.
 
@@ -69,4 +59,4 @@ def crash_frame(exc: BaseException, *, log_pointer: str | None = None, stream=No
     _emit_text(s, text)
 
 
-__all__ = ['precondition', 'degraded', 'aborted', 'crash_frame', 'reason', 'diagnostic_text', 'error_kind']
+__all__ = ['precondition', 'degraded', 'crash_frame', 'reason', 'diagnostic_text', 'error_kind']

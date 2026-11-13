@@ -2,7 +2,7 @@
 
 An unexpected exception renders one crash frame (type + message + log
 pointer) and exits 1; the full traceback appears only under ``--debug``; Ctrl-C
-renders ``‒ aborted`` and exits 130; argparse
+renders ``‒ Cancelled`` with the command's time and exits 130; argparse
 usage errors keep exit 2.
 """
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -620,19 +621,19 @@ def test_debug_controls_never_consume_literal_memory_text(crash_home, monkeypatc
 
 
 
-def test_keyboard_interrupt_exits_130_with_aborted_line(
+def test_keyboard_interrupt_exits_130_with_one_cancelled_line(
         crash_home, monkeypatch, capsys):
     def _interrupt(args):
         raise KeyboardInterrupt
     code = _run_main_with(_interrupt, ['daecore', 'status'], monkeypatch)
     err = capsys.readouterr().err
     assert code == 130
-    assert 'aborted' in err
-    assert 'Traceback' not in err
+    # One result line after a blank one: the mark, the word and the command's time.
+    assert re.fullmatch(r'\n‒ Cancelled · \d+\.\ds\n', err), err
 
 
 @pytest.mark.parametrize('owner', ['lifecycle', 'task'])
-def test_rendered_interrupt_exits_130_without_aborted_echo(
+def test_rendered_interrupt_exits_130_without_a_second_cancelled_line(
     crash_home, monkeypatch, capsys, owner,
 ):
     from daecore import term
@@ -649,8 +650,9 @@ def test_rendered_interrupt_exits_130_without_aborted_echo(
     captured = capsys.readouterr()
     text = captured.out + captured.err
     assert code == 130
-    assert text.count('Cancelled' if owner == 'lifecycle' else 'cancelled') == 1
-    assert 'aborted' not in text
+    # The flow's verdict or the step's row says it once; the boundary adds nothing.
+    assert text.count('Cancelled') == (1 if owner == 'lifecycle' else 0)
+    assert text.count('cancelled') == (0 if owner == 'lifecycle' else 1)
     assert 'failed' not in text.lower()
     assert 'KeyboardInterrupt' not in text
     # A prior receipt cannot suppress the next command's unrendered interrupt.
@@ -658,7 +660,7 @@ def test_rendered_interrupt_exits_130_without_aborted_echo(
         raise KeyboardInterrupt
 
     assert _run_main_with(_bare_interrupt, ['daecore', 'status'], monkeypatch) == 130
-    assert capsys.readouterr().err.count('aborted') == 1
+    assert capsys.readouterr().err.count('Cancelled') == 1
 
 
 @pytest.mark.parametrize("command", _live_leaf_names(), ids=_leaf_id)
@@ -709,7 +711,7 @@ def test_each_parser_leaf_keyboard_interrupt_exits_130(
     captured = capsys.readouterr()
     assert exc.value.code == 130
     assert captured.out == ""
-    assert "aborted" in captured.err
+    assert "Cancelled" in captured.err
     assert "Traceback" not in captured.err
 
 

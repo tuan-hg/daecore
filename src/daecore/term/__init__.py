@@ -21,12 +21,14 @@ from daecore.term.capabilities import (  # noqa: F401
 from daecore.term.lifecycle import (  # noqa: F401
     ChildFlow,
     LifecycleFlow,
+    cancelled,
     child_flow,
     consume_interrupt_receipt,
     lifecycle,
     loading,
     reset_interrupt_receipt,
     suspend_live_output,
+    waiting,
 )
 from daecore.term.live_region import screen as screen
 from daecore.term.progress import (  # noqa: F401
@@ -71,7 +73,6 @@ from daecore.term.rendering import (  # noqa: F401
 from ._brand import TAGLINE as TAGLINE
 from ._brand import brand_panel as brand_panel
 from ._brand import logo_lines as logo_lines
-from ._errors import aborted as aborted
 from ._errors import crash_frame as crash_frame
 from ._errors import degraded as degraded
 from ._errors import diagnostic_text as diagnostic_text

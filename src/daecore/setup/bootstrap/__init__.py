@@ -154,8 +154,7 @@ def run_install(opts: InstallOptions) -> int:
                         detail='install exited before final readiness verification',
                     )
         except KeyboardInterrupt:
-            term.aborted('Installation interrupted. Completed work is retained; rerun `daecore setup` to continue.',
-                         stream=sys.stderr)
+            term.cancelled('completed work is kept; run `daecore setup` again to continue', stream=sys.stderr)
             return 130
         except BaseException:
             wizard.failure_details()

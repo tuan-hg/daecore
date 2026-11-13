@@ -17,7 +17,8 @@ from tests.architecture import _census
 
 # Calls whose first positional argument is a label or title a person reads.
 _TERM_LABEL_CALLS = {'step': 1, 'summary': 0, 'header': 0, 'section': 0, 'panel': 0, 'task': 0,
-                     'lifecycle': 0, 'state_notice': 0, 'precondition': 0, 'Progress': 0}
+                     'lifecycle': 0, 'state_notice': 0, 'precondition': 0, 'Progress': 0, 'loading': 0,
+                     'waiting': 0}
 _FLOW_LABEL_CALLS = {'stage': 1}
 # Keyword arguments that carry copy a person reads beside the label.
 _COPY_KEYWORDS = {'detail', 'title', 'settled', 'fix'}

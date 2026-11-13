@@ -352,9 +352,10 @@ def test_progress_is_created_after_all_plans_and_names_each_check_with_its_own_w
 
     runner.run(progress_factory=factory)
 
+    # Told how many checks will run, not their work units, which differ in kind.
     assert progress_calls[0] == (
         "factory",
-        3 * len(catalog.health_contracts),
+        len(catalog.health_contracts),
     )
     assert progress_calls[1] == ("enter",)
     assert progress_calls[-1] == ("exit",)

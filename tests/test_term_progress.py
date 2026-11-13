@@ -351,14 +351,14 @@ class LiveLogBridgeTests(unittest.TestCase):
                     with flow, Progress('Preparing source files', 10, stream=out) as progress:
                         progress.update(1)
                         term.emit_line('important diagnostic', stream=out)
-                        term.aborted('saved state retained', stream=out)
+                        term.cancelled('saved state retained', stream=out)
                         term.crash_frame(ValueError('diagnostic failure'), log_pointer='diagnostic.log', stream=out)
                         progress.update(2)
                         visible = terminal_screen(out.getvalue())
                         self.assertEqual([line for line in visible if 'important diagnostic' in line],
                                          ['important diagnostic'])
                         text = '\n'.join(visible)
-                        for message in ('aborted', 'saved state retained', 'diagnostic failure', 'log: diagnostic.log', 're-run with --debug'):
+                        for message in ('Cancelled', 'saved state retained', 'diagnostic failure', 'log: diagnostic.log', 're-run with --debug'):
                             self.assertEqual(text.count(message), 1, text)
 
     def test_nested_indicators_do_not_write_through_the_outer_row(self):

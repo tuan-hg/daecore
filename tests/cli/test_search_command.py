@@ -172,7 +172,7 @@ def test_search_builds_the_daemon_request_and_renders_the_result(
 ) -> None:
     seen = []
 
-    def execute(request):
+    def execute(request, **_waits):
         seen.append(request)
         return _search_response(request)
 
@@ -191,10 +191,32 @@ def test_search_builds_the_daemon_request_and_renders_the_result(
     assert 'score 0.900' not in output
 
 
+@pytest.mark.parametrize('starts', [True, False], ids=['starts Daecore', 'Daecore running'])
+def test_one_loader_row_names_the_wait_while_daecore_starts_then_searches(monkeypatch, starts) -> None:
+    from tests.term.streams import PlainTTY
+
+    def execute(request, *, starting, ready):
+        if starts:
+            starting()
+        ready()
+        return _search_response(request)
+
+    out = PlainTTY()
+    monkeypatch.setattr('sys.stdout', out)
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+
+    assert cmd_search(_args()) == 0
+    # The suite shows each label at once; a terminal without animation holds
+    # each for the row's first second, so a quick search shows only results.
+    expected = '  Searching...\n  Starting Daecore...\n  Searching...\n' if starts else '  Searching...\n'
+    assert out.getvalue().startswith(expected)
+    assert out.getvalue().count('Searching...') == (2 if starts else 1)
+
+
 def test_json_search_emits_exactly_one_versioned_object(monkeypatch, capsys) -> None:
     monkeypatch.setattr(
         'daecore.daemon.retrieval_client.execute_daemon_retrieval',
-        lambda request: _search_response(request),
+        lambda request, **_waits: _search_response(request),
     )
 
     assert cmd_search(_args(json=True)) == 0
@@ -221,7 +243,7 @@ def test_json_search_shows_its_times_in_local_time(monkeypatch, capsys) -> None:
 
     _evening(monkeypatch)
 
-    def served(request):
+    def served(request, **_waits):
         response = _search_response(request)
         response.items[0].update(recorded_at='2026-10-22T02:52:00.123456Z', created_at='2026-10-22T02:52:00+00:00')
         return replace(response, pending=({'reference': 'imp_' + 'b' * 64, 'excerpt': 'Source text.',
@@ -268,7 +290,7 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
         '_daecore_parser_date': '2026-10-22T02:52:00Z'})
     _evening(monkeypatch)
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
-                        lambda request: RetrievalResponse.success_inspection(request, inspection))
+                        lambda request, **_waits: RetrievalResponse.success_inspection(request, inspection))
     evening = '2026-10-21T21:52:00-05:00'
     assert cmd_search(_args(query=None, inspect=record.id, json=True)) == 0
     shown = json.loads(capsys.readouterr().out)['inspection']
@@ -309,7 +331,7 @@ def test_available_correction_details_use_the_same_local_date_as_the_required_su
         inspection = inspect_evidence(winner.id, store=store)
     _evening(monkeypatch)
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
-                        lambda request: RetrievalResponse.success_inspection(request, inspection))
+                        lambda request, **_waits: RetrievalResponse.success_inspection(request, inspection))
     assert cmd_search(_args(query=None, inspect=winner.id, json=True)) == 0
     facts = json.loads(capsys.readouterr().out)['inspection']['read_facts']
     assert facts['correction']['relationships_shown'] == 4
@@ -332,7 +354,7 @@ def test_a_passage_inspection_shows_a_source_timestamp_in_local_time(monkeypatch
         },
     }
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
-                        lambda request: RetrievalResponse.success_inspection(request, inspection))
+                        lambda request, **_waits: RetrievalResponse.success_inspection(request, inspection))
     assert cmd_search(_args(query=None, inspect=passage, json=True)) == 0
     occurrence = json.loads(capsys.readouterr().out)['inspection']['occurrence']
     # The timestamp is stored only as its UTC instant; the date known only to the day stays as written.
@@ -349,7 +371,7 @@ def test_nested_inspection_dates_use_the_same_calendar_and_preserve_days(monkeyp
                'document': {**date, 'content': 'Retained file text.'}, 'body_dates': {'mem_example': date},
                'context': {'parent': date, 'siblings': [date, {'recorded_at': '2026-10-22', 'time_basis': 'dated_in_document'}]}}
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
-                        lambda request: RetrievalResponse.success_inspection(request, payload))
+                        lambda request, **_waits: RetrievalResponse.success_inspection(request, payload))
     assert cmd_search(_args(query=None, inspect=reference, json=True)) == 0
     result = json.loads(capsys.readouterr().out)['inspection']
     assert {result['document']['recorded_at'], result['body_dates']['mem_example']['recorded_at'],
@@ -379,7 +401,7 @@ def test_invalid_mode_combinations_fail_before_daemon_demand(
 ) -> None:
     monkeypatch.setattr(
         'daecore.daemon.retrieval_client.execute_daemon_retrieval',
-        lambda _request: pytest.fail('invalid usage must not demand-start the daemon'),
+        lambda _request, **_waits: pytest.fail('invalid usage must not demand-start the daemon'),
     )
 
     assert cmd_search(_args(**updates)) == 2
@@ -390,7 +412,7 @@ def test_a_memory_search_passes_a_workspace_choice_to_the_daemon(monkeypatch) ->
     """A workspace choice scopes documents only, so a memory search keeps it and the daemon checks the name."""
     seen = []
 
-    def execute(request):
+    def execute(request, **_waits):
         seen.append(request)
         return _search_response(request)
 
@@ -403,7 +425,7 @@ def test_a_memory_search_passes_a_workspace_choice_to_the_daemon(monkeypatch) ->
 def test_identity_shaped_query_is_not_reinterpreted_as_inspection(monkeypatch) -> None:
     seen = []
 
-    def execute(request):
+    def execute(request, **_waits):
         seen.append(request)
         return _search_response(request)
 
@@ -424,7 +446,7 @@ def test_json_flag_conflict_emits_one_machine_usage_envelope(
 ) -> None:
     monkeypatch.setattr(
         'daecore.daemon.retrieval_client.execute_daemon_retrieval',
-        lambda _request: pytest.fail('invalid usage must not demand-start the daemon'),
+        lambda _request, **_waits: pytest.fail('invalid usage must not demand-start the daemon'),
     )
 
     assert cmd_search(_args(json=True, include_bodies=True)) == 2
@@ -442,7 +464,7 @@ def test_piped_search_prints_a_one_paragraph_passage_whole(monkeypatch, capsys):
 
     full = 'The complete selected passage. ' * 35
 
-    def execute(request):
+    def execute(request, **_waits):
         response = _search_response(request)
         item = {**response.items[0], 'excerpt': full, 'original_length': len(full)}
         return replace(response, items=(item,))
@@ -460,7 +482,7 @@ def test_piped_search_prints_a_one_paragraph_passage_whole(monkeypatch, capsys):
 def test_cards_distinguish_estimates_from_unavailable_ranking(monkeypatch, capsys, status, probability):
     from dataclasses import replace
 
-    def execute(request):
+    def execute(request, **_waits):
         response = _search_response(request)
         body = 'Quoted evidence: owned_memory and 0.93 stay verbatim.'
         item = {**response.items[0], 'usefulness_probability': probability,
@@ -504,7 +526,7 @@ def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
 
     body = 'Quoted: 東京資料 and e\u0301vidence. ' * 12
     pending_reference = 'imp_' + 'b' * 64
-    def execute(request):
+    def execute(request, **_waits):
         response = _search_response(request)
         return replace(response, items=({**response.items[0], 'excerpt': body, 'original_length': len(body)},),
                        pending=({'reference': pending_reference, 'excerpt': 'Pending content.',
@@ -550,7 +572,7 @@ def test_wrapped_quote_keeps_indentation_and_spaces_and_inspection_command(monke
     from daecore.evidence_identity import abbreviate
 
     body = '    child(argument_one,  argument_two, argument_three)\n        nested_body()'
-    def execute(request):
+    def execute(request, **_waits):
         response = _search_response(request)
         return replace(response, items=({**response.items[0], 'excerpt': body,
                        'original_length': len(body) + 20, 'truncated': True},))
@@ -576,7 +598,7 @@ def test_deeply_indented_evidence_does_not_expand_into_one_row_per_character(mon
     from dataclasses import replace
 
     body = ' ' * source_indent + 'x' * 2000
-    def execute(request):
+    def execute(request, **_waits):
         response = _search_response(request)
         return replace(response, items=({**response.items[0], 'excerpt': body, 'original_length': len(body)},))
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
@@ -592,7 +614,7 @@ def test_deeply_indented_evidence_does_not_expand_into_one_row_per_character(mon
 def test_pending_unranked_memory_and_notices_precede_the_closing_count(monkeypatch, capsys):
     from dataclasses import replace
 
-    def execute(request):
+    def execute(request, **_waits):
         response = _search_response(request)
         return replace(response, items=(), pending=({'reference': 'mem_'+'b'*64,
                        'memory_revision': 'mrv1_' + '0' * 64,
@@ -616,7 +638,7 @@ def test_unresolved_workspace_notice_names_the_disabled_workspace(monkeypatch, c
 
     from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE, unresolved_notice
 
-    def execute(request):
+    def execute(request, **_waits):
         notice = {'code': CORPUS_UNRESOLVED_CODE, 'reason': 'workspace_disabled',
                   'message': unresolved_notice('workspace_disabled', 'docs')}
         return replace(_search_response(request), notices=(notice,))
@@ -636,7 +658,7 @@ def test_the_limit_notice_tells_a_person_to_narrow_the_query(monkeypatch, capsys
 
     from daecore.server.notices import tool_notice
 
-    def execute(request):
+    def execute(request, **_waits):
         notice = tool_notice('recall_limit_reached', count=omitted, limit=10)
         return replace(_search_response(request), notices=(notice,))
 
@@ -661,7 +683,7 @@ def test_search_deadline_and_capacity_failures_exit_one(monkeypatch, capsys, jso
     }[failure]
     code = 'deadline_exceeded' if failure == 'transport_timeout' else failure
 
-    def execute(request):
+    def execute(request, **_waits):
         if failure == 'transport_timeout':
             raise DaemonRetrievalError(message, code=code)
         return RetrievalResponse.failure(request, mode=request.mode, error=message, code=code, retryable=True)

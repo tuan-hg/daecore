@@ -140,7 +140,7 @@ class _PlanResolution:
                 enabled = (self.select_hosts(signals) if self.select_hosts is not None else
                            pick_hosts(signals, connected=self.connected or self.flow is not None))
             except KeyboardInterrupt:
-                term.aborted('host selection canceled; nothing was changed', stream=sys.stderr)
+                term.cancelled('nothing was changed', stream=sys.stderr)
                 return 130
         else:
             term.step(

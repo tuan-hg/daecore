@@ -248,7 +248,17 @@ def cmd_search(args):
     )
 
     try:
-        response = execute_daemon_retrieval(request)
+        if machine_mode:
+            response = execute_daemon_retrieval(request)
+        else:
+            # One loader row, which says so while Daecore has to start first.
+            label = 'Inspecting' if request.mode == 'inspect' else 'Searching'
+            with term.waiting(label) as flow:
+                response = execute_daemon_retrieval(
+                    request,
+                    starting=lambda: flow.stage('apply', 'Starting Daecore'),
+                    ready=lambda: flow.stage('apply', label),
+                )
     except DaemonRetrievalError as exc:
         if machine_mode:
             from daecore.retrieval.contracts import RetrievalResponse

@@ -312,9 +312,9 @@ class ProgressNoteTests(unittest.TestCase):
     def test_clearing_note_drops_it_from_the_line(self):
         p = term.Progress('ingesting', 100, stream=_Plain())
         p.set_note('busy')
-        self.assertIn('busy', p._render_line(20, ''))
+        self.assertIn('busy', p._render_line(''))
         p.set_note('')
-        self.assertNotIn('busy', p._render_line(20, ''))
+        self.assertNotIn('busy', p._render_line(''))
 
     def test_captured_notes_never_print(self):
         # Notes are transient: a log receives only the settled row.
@@ -332,7 +332,7 @@ class ProgressNoteTests(unittest.TestCase):
             p = term.Progress('ingesting', 100, stream=_Plain())
             p._done = 20
             p.set_note('x' * 200)
-            line = p._render_line(20, '~5 min')
+            line = p._render_line('~5 min')
         self.assertTrue(all(len(row) <= 38 for row in line.splitlines()))
         self.assertEqual(line.count('x'), 200)
 

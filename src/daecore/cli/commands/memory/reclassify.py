@@ -103,9 +103,9 @@ def cmd_reclassify(args) -> int:
     except LabelingUnavailable as exc:
         return refuse('Labeling unavailable', exc, 'reclassify.unavailable')
     except KeyboardInterrupt:
-        message = 'labeling was interrupted before it started; nothing was changed'
-        term.aborted(message, stream=sys.stderr)
-        _emit_error(message, code='reclassify.interrupted', json_mode=json_mode)
+        term.cancelled('nothing was changed', stream=sys.stderr)
+        _emit_error('labeling was interrupted before it started; nothing was changed',
+                    code='reclassify.interrupted', json_mode=json_mode)
         return exit_codes.INTERRUPTED
     except Exception as exc:  # noqa: BLE001 -- contracted command boundary
         return refuse('Labeling could not start', exc, 'reclassify.preflight_failed')
@@ -145,9 +145,9 @@ def cmd_reclassify(args) -> int:
         _emit_error(str(exc), code='reclassify.deferred', json_mode=json_mode, labeled=labeled)
         return exit_codes.PARTIAL
     except KeyboardInterrupt:
-        message = 'labeling was interrupted; labels already stored are kept and the rest stays owed'
-        term.aborted(message, stream=sys.stderr)
-        _emit_error(message, code='reclassify.interrupted', json_mode=json_mode, labeled=labeled)
+        term.cancelled('labels already stored are kept; the rest stays owed', stream=sys.stderr)
+        _emit_error('labeling was interrupted; labels already stored are kept and the rest stays owed',
+                    code='reclassify.interrupted', json_mode=json_mode, labeled=labeled)
         return exit_codes.INTERRUPTED
     except Exception as exc:  # noqa: BLE001 -- contracted command boundary
         term.fix_hint('daecore status', stream=sys.stderr)

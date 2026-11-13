@@ -31,21 +31,22 @@ def test_doctor_reports_its_checks_and_nothing_about_memory_content_or_files():
     assert {'citations', 'resources'}.isdisjoint(result.as_dict())
 
 
-def test_the_loader_names_each_phase_and_check_and_the_size_it_reads() -> None:
+def test_analyzing_fills_one_bar_with_an_equal_share_for_each_check() -> None:
     from types import SimpleNamespace
 
     from daecore import term
-    from daecore.doctor.render import CheckProgress
+    from daecore.doctor.render import ANALYZING, CheckProgress
 
     seen = []
     progress = CheckProgress(io.StringIO())
     stores = SimpleNamespace(health_id="storage.encryption.health")
     hosts = SimpleNamespace(health_id="host.integrations.health")
-    with term.observe_progress(lambda label, _done, _total, note: seen.append((label, note))):
-        progress.phase("Preparing the checks")
+    with term.observe_progress(lambda label, done, total, note: seen.append((label, done, total, note))):
+        progress.phase(ANALYZING)
         with progress(2) as live:
             live.begin(stores, SimpleNamespace(action="Checking encrypted stores . . .", work_unit="bytes",
                                                work_units=3 << 29))
+            live.set_note("Checking encrypted stores . . .")
             live.update(1 << 29)
             live.begin(hosts, SimpleNamespace(action="Checking host integrations . . .", work_unit="targets",
                                               work_units=3))
@@ -55,12 +56,16 @@ def test_the_loader_names_each_phase_and_check_and_the_size_it_reads() -> None:
         progress.phase(None)
 
     assert seen == [
-        ("Preparing the checks", ""),
-        ("Checking encrypted stores", ""),
-        ("Checking encrypted stores", "1.5 GiB"),
-        ("Checking encrypted stores", "512 MiB of 1.5 GiB"),
-        ("Checking host integrations", ""),
-        ("Saving the results", ""),
+        (ANALYZING, None, None, ""),
+        # The bar replaces the loader at once.
+        (ANALYZING, 0, 200, ""),
+        # A third of the first check's bytes fill a third of its half; no check is named.
+        (ANALYZING, 33, 200, ""),
+        (ANALYZING, 100, 200, ""),
+        (ANALYZING, 200, 200, ""),
+        # The last check's end confirms the full bar before the results are saved.
+        (ANALYZING, 200, 200, ""),
+        ("Saving the results", None, None, ""),
     ]
     # Each check's time runs until the next one starts.
     assert set(progress.seconds) == {"storage.encryption.health", "host.integrations.health"}

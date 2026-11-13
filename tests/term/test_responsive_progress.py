@@ -35,6 +35,29 @@ def test_progress_keeps_label_counts_time_and_note(monkeypatch, width):
     assert frame.index('58.0s') < frame.index('1,234')
 
 
+def test_a_bar_without_counts_shows_only_its_percentage(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', '1')
+    monkeypatch.setenv('COLUMNS', '100')
+    stream = ColorTTY()
+    with term.Progress('Analyzing', 200, stream=stream, counts=False, show_eta=False) as progress:
+        progress.update(80)
+    frame, settled = stream.getvalue().splitlines()
+    assert frame.lstrip().startswith('Analyzing...')
+    assert frame.rstrip().endswith('  40%')
+    # Neither the bar nor its settled row shows the units behind the percentage.
+    assert '/' not in frame and '200' not in settled
+
+
+def test_a_bar_that_takes_over_a_loaders_wait_keeps_its_time(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', '1')
+    clock = [50.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    stream = ColorTTY()
+    with term.Progress('Analyzing', 10, stream=stream, started=45.0) as progress:
+        progress.update(5)
+    assert '5.0s elapsed' in stream.getvalue().splitlines()[0]
+
+
 def test_live_details_wrap_and_disappear_after_stage_change(monkeypatch):
     monkeypatch.setenv('FORCE_COLOR', '1')
     monkeypatch.delenv('NO_COLOR', raising=False)

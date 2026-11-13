@@ -99,12 +99,14 @@ def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
                     'fail', 'Setup approval refused', detail=decision.detail,
                     stream=sys.stderr,
                 )
-            term.aborted('setup plan was not applied', stream=sys.stderr)
+            # One closing line: the flow's verdict when setup has one.
             if flow is not None:
                 flow.finish(
                     'failed' if decision.status.value == 'refused' else 'interrupted',
-                    detail='setup plan was not approved',
+                    detail='the setup plan was not applied',
                 )
+            else:
+                term.cancelled('the setup plan was not applied', stream=sys.stderr)
             return 2 if decision.status.value == 'refused' else 1
         if flow is not None:
             flow.approval_granted(

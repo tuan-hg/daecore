@@ -97,7 +97,7 @@ def wait_for_labels(config) -> int:
                     return exit_codes.PARTIAL
                 time.sleep(1)
     except KeyboardInterrupt:
-        term.aborted('Progress display stopped; background labeling continues', stream=sys.stderr)
+        term.cancelled('labeling continues in the background', stream=sys.stderr)
         return exit_codes.INTERRUPTED
     except LabelingUnavailable as exc:
         term.step('warn', 'Labeling unavailable', detail=str(exc), stream=sys.stderr)

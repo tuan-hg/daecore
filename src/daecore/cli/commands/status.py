@@ -4,7 +4,7 @@ from __future__ import annotations
 import io
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 from daecore import exit_codes, term
@@ -649,10 +649,11 @@ def cmd_status(args):
     if getattr(args, 'watch', False):
         return _watch(args)
     as_json = bool(getattr(args, 'json', False))
-    ok, snapshot = machine.guard_json_call(
-        build_status_snapshot,
-        enabled=as_json, schema_version=STATUS_SCHEMA_VERSION,
-    )
+    with nullcontext() if as_json else term.waiting('Reading status'):
+        ok, snapshot = machine.guard_json_call(
+            build_status_snapshot,
+            enabled=as_json, schema_version=STATUS_SCHEMA_VERSION,
+        )
     if not ok or snapshot is None:
         return exit_codes.FAILED
     verbose = bool(getattr(args, 'verbose', False))
@@ -681,8 +682,6 @@ class _ScreenBuffer(io.StringIO):
 
 
 def _watch(args):
-    from contextlib import nullcontext
-
     from daecore.status.watch import comparison_value, observations
     from daecore.time_utils import utc_now
 

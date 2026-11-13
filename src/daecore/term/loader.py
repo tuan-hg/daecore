@@ -3,11 +3,16 @@
 Every live row borrows these rules, so a wait looks and behaves the same in a
 standalone step, a lifecycle flow, a progress bar and setup's progress screen.
 A wait shows nothing for its first second, so quick work only ever shows its
-result. Once a row shows, it follows the work in place.
+result. Once a row shows, it follows the work in place; a terminal without
+animation gets one line instead, held back for the same second.
 """
 from __future__ import annotations
 
+import threading
+import time
+
 from daecore.term.capabilities import use_unicode
+from daecore.term.rendering import _emit_text
 
 DELAY = 1.0
 """Seconds a wait runs before any loader or bar appears."""
@@ -49,3 +54,50 @@ def working(label: str) -> str:
     if not text or text.endswith(('...', '…')):
         return text
     return text + '...'
+
+
+class Hold:
+    """One line for a terminal without animation, written at ``at`` (a
+    ``time.monotonic()`` reading, usually :func:`appear_at`), so work that
+    ends sooner shows only its result.
+
+    ``text`` is the line, or a function that returns it when it is written,
+    such as a bar's latest frame. A line whose time has passed is written at
+    once; a later one by a timer.
+    """
+
+    def __init__(self, stream, text, *, at: float) -> None:
+        self._stream = stream
+        self._text = text
+        self._lock = threading.Lock()
+        self._ended = False
+        self._timer = None
+        self.written = False
+        delay = at - time.monotonic()
+        if delay <= 0:
+            self._write()
+        else:
+            self._timer = threading.Timer(delay, self._write)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _write(self) -> None:
+        with self._lock:
+            if self._ended:
+                return
+            self._ended = True
+            try:
+                _emit_text(self._stream, self._text() if callable(self._text) else self._text)
+            except Exception:  # noqa: BLE001 - a sign of life, not a result: it never fails the work
+                return
+            self.written = True
+
+    def cancel(self) -> bool:
+        """End the hold and say whether its line was written. Once this
+        returns the line is written or never will be, so the caller's next
+        output always follows it."""
+        with self._lock:
+            self._ended = True
+        if self._timer is not None:
+            self._timer.cancel()
+        return self.written

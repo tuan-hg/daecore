@@ -144,7 +144,7 @@ def cmd_remember(args) -> int:
                 code="remember.interrupted",
             )
         else:
-            term.aborted("input interrupted; nothing was written", stream=sys.stderr)
+            term.cancelled("nothing was written", stream=sys.stderr)
         return exit_codes.INTERRUPTED
     except (TypeError, ValueError) as exc:
         return _emit_error(

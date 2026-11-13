@@ -2,13 +2,22 @@
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 
 import pytest
 
 from daecore import term
 from daecore.term import loader
 from tests.term.shape import strip_ansi, terminal_screen
-from tests.term.streams import ColorTTY, Plain
+from tests.term.streams import ColorTTY, Plain, PlainTTY
+
+
+def _wait_for(seen) -> None:
+    """Poll for output a hold's timer writes; the hold runs on real time."""
+    deadline = time.monotonic() + 5
+    while not seen() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert seen()
 
 
 @pytest.fixture
@@ -92,6 +101,73 @@ def test_after_a_flows_first_second_each_new_stage_shows_at_once(clock):
         flow._rich[0].refresh()
         assert terminal_screen(stream.getvalue())[-1].endswith('Verifying the index... · 0.0s elapsed')
         flow.finish('complete')
+
+
+def test_without_animation_quick_work_shows_only_its_result(monkeypatch):
+    # Far beyond the work, so the test never races the hold's timer.
+    monkeypatch.setattr(loader, 'DELAY', 30.0)
+    stream = PlainTTY()
+    with term.task('Checking sources', stream=stream):
+        pass
+    assert 'Checking sources...' not in stream.getvalue()
+    for wait in ('step', 'report'):
+        stream = PlainTTY()
+        with term.child_flow(stream=stream) if wait == 'step' else term.waiting('Reading status', stream=stream) as row:
+            row.stage('apply', 'Reading status')
+        assert stream.getvalue() == ''
+    stream = PlainTTY()
+    with term.Progress('Embedding texts', 4, stream=stream, min_interval=0) as bar:
+        for done in range(1, 5):
+            bar.update(done)
+    assert 'Embedding texts...' not in stream.getvalue()
+
+
+def test_without_animation_a_wait_prints_its_label_once_its_first_second_ends(monkeypatch):
+    monkeypatch.setattr(loader, 'DELAY', 0.2)
+    stream = PlainTTY()
+    with term.task('Checking sources', stream=stream):
+        assert stream.getvalue() == ''
+        _wait_for(lambda: 'Checking sources...' in stream.getvalue())
+    assert stream.getvalue().splitlines()[0] == '  Checking sources...'
+
+
+def test_without_animation_a_report_wait_names_each_step_it_reaches_and_leaves_no_row(monkeypatch):
+    monkeypatch.setattr(loader, 'DELAY', 0.2)
+    stream = PlainTTY()
+    with term.waiting('Searching', stream=stream) as wait:
+        # Moved on within the first second: the first label never shows.
+        wait.stage('apply', 'Starting Daecore')
+        _wait_for(lambda: 'Starting Daecore...' in stream.getvalue())
+        # After it, each new step shows at once; a repeated one adds nothing.
+        wait.stage('apply', 'Searching')
+        wait.stage('apply', 'Searching')
+        assert stream.getvalue() == '  Starting Daecore...\n  Searching...\n'
+    assert stream.getvalue() == '  Starting Daecore...\n  Searching...\n'
+
+
+def test_without_animation_a_bar_holds_its_early_frames_then_shows_the_latest(monkeypatch):
+    monkeypatch.setattr(loader, 'DELAY', 0.2)
+    stream = PlainTTY()
+    with term.Progress('Embedding texts', 10, stream=stream, min_interval=0) as bar:
+        bar.update(3)
+        bar.update(4)
+        assert stream.getvalue() == ''
+        # No further update arrives; the latest frame shows once the hold ends.
+        _wait_for(lambda: 'Embedding texts...' in stream.getvalue())
+        assert stream.getvalue().count('Embedding texts...') == 1 and '4 / 10' in stream.getvalue()
+
+
+@pytest.mark.parametrize('ending', [None, RuntimeError, KeyboardInterrupt], ids=['done', 'failed', 'ctrl-c'])
+def test_a_report_wait_leaves_no_row_whatever_ends_it(clock, ending):
+    stream = ColorTTY()
+    with pytest.raises(ending) if ending else nullcontext():
+        with term.waiting('Reading status', stream=stream) as wait:
+            clock[0] += 1.5
+            wait._rich[0].refresh()
+            assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 1.5s elapsed')
+            if ending:
+                raise ending
+    assert 'Reading status' not in ''.join(terminal_screen(stream.getvalue()))
 
 
 @pytest.mark.parametrize(('label', 'shown'), [

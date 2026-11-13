@@ -75,4 +75,4 @@ if __name__ == '__main__':
         )):
             main()
     except KeyboardInterrupt:
-        term.aborted('Preview cancelled. No installation changes were made.')
+        term.cancelled('no installation changes were made')
