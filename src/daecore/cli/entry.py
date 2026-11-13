@@ -218,7 +218,7 @@ def main():
     ``SystemExit`` passes through — argparse usage errors (2) and verb return
     codes own their meaning.
     """
-    from daecore.relay_support.environment import capture_handoffs
+    from daecore.relay_support.environment import SCREEN_HANDOFF, capture_handoffs, handoff_value
 
     capture_handoffs()
     from daecore.daemon import operation_hooks
@@ -235,8 +235,9 @@ def main():
     from daecore import term
 
     term.reset_interrupt_receipt()
+    started = term.continue_screen(handoff_value(SCREEN_HANDOFF))
     # The handlers run inside the command's timing, so Cancelled reports its time.
-    with term.command_timing():
+    with term.command_timing(started):
         try:
             rc = _dispatch()
         except KeyboardInterrupt as exc:

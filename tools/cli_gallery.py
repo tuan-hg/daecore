@@ -346,6 +346,19 @@ def lifecycle():
         flow.finish('complete', title='Workspace ready', detail='986 file chunks indexed')
 
 
+def _installed(title: str, shown: str = 'v0.3.0') -> None:
+    """The install code's screen once its work settled: the title the new version's screen continues."""
+    import json
+
+    from daecore import _handover
+
+    screen = _handover.Screen()
+    screen.title(title)
+    screen.work(f'Installing {shown}')
+    screen.done(f'Installed {shown}')
+    term.continue_screen(json.dumps({'started': screen.started}))
+
+
 def update():
     from daecore.cli.update_receipt import UpdateReceipt, render_receipt
 
@@ -356,9 +369,9 @@ def update():
     paused = ('paused', {'detail': 'rebuilding the index after a settings change failed 3 times',
                          'required_action': _REQUIRED_ACTION_REBUILD_FAILED})
     for disabled, rebuild in ((False, None), (True, None), (False, ('background', None)), (False, paused)):
+        _installed(r'Updating from C:\Users\person\daecore')
         with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
             flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
-            term.step('info', 'Installing Daecore 0.3.0', stream=sys.stdout)
             term.step('info', 'Verifying installation', stream=sys.stdout)
             render_receipt(UpdateReceipt('0.3.0', '0.3.0', '2m 40s', host_rc=0, restarted=not disabled,
                                          ok=True, source_refresh=True, remains_disabled=disabled,
@@ -370,9 +383,9 @@ def recovery():
     """A new version that failed its check: the worker's failing stage, then the restored verdict."""
     from daecore.cli.update_receipt import render_activation_problem
 
+    _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
-        term.step('info', 'Installing Daecore 0.3.0', stream=sys.stdout)
         term.step('fail', 'Verifying the new version, models and stored data',
                   detail='the new version did not answer its health check', elapsed='12.4s')
         render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=True),
@@ -398,9 +411,9 @@ def failure():
                                   'C:/Users/person/.daecore/models/managed', 'write')
     with mock.patch.object(paths, 'home', lambda: home), mock.patch.object(paths, 'models_home', lambda: home / 'models'):
         problem, remedy = custody_refusal(refusal)
+    _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
-        term.step('info', 'Installing Daecore 0.3.0', stream=sys.stdout)
         observe = model_preparation_observer(SimpleNamespace(embedder_model='example'), rerun='daecore update')
         with observe('embedder', 'example') as report:
             report(RolePrepareOutcome('embedder', 'failed', problem, refusal.path, remedy))
@@ -412,6 +425,7 @@ def refused():
     """A refusal before any change: the cause with its remedy, then an honest verdict."""
     from daecore.cli.update_receipt import render_not_applied
 
+    _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
         render_not_applied(SimpleNamespace(
@@ -463,13 +477,24 @@ def setup():
 
 
 def live():
-    """Live rows held long enough to watch: a flow's loader through several states, a bar, a standalone task."""
+    """Live rows held long enough to watch: the install screen's loader, then the update's flow
+    through several states, a bar, a standalone task."""
+    import json
     import time
 
+    from daecore import _handover
+
+    screen = _handover.Screen()
+    screen.work('Checking for updates')
+    time.sleep(2.0)
+    screen.title(r'Updating from C:\Users\person\daecore')
+    screen.work('Installing v0.3.0')
+    time.sleep(3.0)
+    screen.done('Installed v0.3.0')
+    term.continue_screen(json.dumps({'started': screen.started}))
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
         time.sleep(1.5)
-        term.step('info', 'Installing Daecore 0.3.0', stream=sys.stdout)
         for label in ('Saving the previous index for recovery',
                       'Verifying hardware and preparing acceleration support',
                       'Preparing classifier — Checking files and running a model test'):
@@ -482,6 +507,39 @@ def live():
         flow.finish('complete', title='Updated')
     with term.task('Loading classifier', stream=sys.stdout):
         time.sleep(2)
+
+
+def first_run():
+    """`daecore setup` on a new machine: the install under setup's title, then setup's receipt
+    once its full-screen pages close."""
+    from daecore.setup.bootstrap.receipt import render_completion
+    from daecore.setup.bootstrap.types import InstallReadiness, InstallResult, StepResult
+
+    _installed(r'Setting up C:\Users\person\.daecore')
+    result = InstallResult(0, steps=(StepResult('doctor', 'ok'),),
+                           readiness=InstallReadiness('memory-ready', True, 0, 'Memory tools verified'))
+    plan = SimpleNamespace(existing_setup=False, accelerator=SimpleNamespace(label='CUDA profile'),
+                           native_memory=SimpleNamespace(selected=()), setup_hosts=('example',), refresh=None)
+    render_completion(plan, result, home=r'C:\Users\person\.daecore')
+
+
+def install_ends():
+    """An install that fails under its title, one stopped with Ctrl-C, and a machine with no build."""
+    from unittest import mock
+
+    from daecore import _handover
+
+    failed = _handover.Screen()
+    failed.title('Updating to v0.3.1')
+    failed.work('Installing v0.3.1')
+    failed.failed('Could not install v0.3.1', 'package installation failed (exit 2)\n'
+                  'error: Failed to fetch: https://pypi.org/simple/onnxruntime/')
+    stopped = _handover.Screen()
+    stopped.title('Updating to v0.3.1')
+    stopped.work('Installing v0.3.1')
+    stopped.cancelled('nothing changed')
+    with mock.patch.object(_handover, 'this_platform', lambda: ('aarch64-pc-windows-msvc', 'Windows on Arm')):
+        _handover.Screen().problem(*_handover.platform_refusal())
 
 
 def help_all():
@@ -499,7 +557,8 @@ SCREENS = {'front': render_front_door,
            'restore': restore,
            'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
-           'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup}
+           'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup,
+           'first-run': first_run, 'install-ends': install_ends}
 # Timed demonstrations: never part of 'all' or the snapshot set.
 DEMOS = {'live': live}
 

@@ -1,0 +1,15 @@
+Setting up C:\Users\person\.daecore
+  Installed v0.3.0 · <t>
+
+  ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
+  ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
+  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.3.0
+  ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉   one local-first memory shared across your AI agents
+  ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
+  ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
+
+✓ Ready on this device · <t>
+
+  Next
+    Open a new session in your configured AI agent
+    Add your first workspace: daecore add <path>

@@ -24,6 +24,7 @@ from daecore.term.lifecycle import (  # noqa: F401
     cancelled,
     child_flow,
     consume_interrupt_receipt,
+    continue_screen,
     lifecycle,
     loading,
     reset_interrupt_receipt,

@@ -9,6 +9,7 @@ through them.
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
 from contextlib import contextmanager, suppress
@@ -95,6 +96,29 @@ def consume_interrupt_receipt() -> bool:
     rendered = _INTERRUPT_RECEIPT.get()
     _INTERRUPT_RECEIPT.set(False)
     return rendered
+
+# The install screen this process continues, as its start on this process's clock.
+_CONTINUED_FROM: list[float] = []
+
+
+def continue_screen(handoff: str | None) -> float | None:
+    """Continue the screen a release's install code opened, and return when it started.
+
+    ``handoff`` is that code's ``{"started": <time.time()>}``. The first titled flow on
+    stdout then prints no title of its own and times from that start, so an install and
+    the command it hands over to read as one screen. Anything unreadable opens a new screen.
+    """
+    _CONTINUED_FROM.clear()
+    try:
+        elapsed = time.time() - float(json.loads(handoff)['started'])
+    except (TypeError, ValueError, KeyError):
+        return None
+    if not 0 <= elapsed < 24 * 3600:
+        return None
+    started = time.monotonic() - elapsed
+    _CONTINUED_FROM.append(started)
+    return started
+
 
 def _start_state_line(stream, *, appear_at: float, label: str = ''):
     """One owned loader row: nothing until ``appear_at``, then the shared
@@ -198,14 +222,19 @@ class LifecycleFlow:
         self._t0 = 0.0
 
     def __enter__(self) -> LifecycleFlow:
-        self._t0 = time.monotonic() if self._started is None else self._started
+        # The first titled flow on stdout continues an install screen's title instead of its own.
+        continued = self.title is not None and self._s is sys.stdout and bool(_CONTINUED_FROM)
+        if continued:
+            self._t0 = _CONTINUED_FROM.pop()
+        else:
+            self._t0 = time.monotonic() if self._started is None else self._started
         try:
             if self._live and _acquire_live(self._s):
                 self._owns_live = True
             else:
                 self._live = False
             # Captured output keeps the same title as the finished screen.
-            if self.title is not None:
+            if self.title is not None and not continued:
                 self._s.write(style(self.title, 'bold', stream=self._s) + '\n')
             _ACTIVE_LIFECYCLE_FLOWS[id(self._s)] = self
             _flush_terminal(self._s)

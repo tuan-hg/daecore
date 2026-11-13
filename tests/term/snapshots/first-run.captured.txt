@@ -1,0 +1,11 @@
+Setting up C:\Users\person\.daecore
+  Installed v0.3.0 · <t>
+
+  v0.3.0
+
+✓ Ready on this device · <t>
+  CUDA profile verified · full diagnostics passed
+
+  Next
+    Open a new session in your configured AI agent
+    Add your first workspace: daecore add <path>

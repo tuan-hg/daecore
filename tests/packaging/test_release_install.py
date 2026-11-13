@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -313,7 +314,7 @@ def test_one_install_runs_at_a_time(handed, monkeypatch, capsys):
     monkeypatch.setattr(release_install, 'managed_python_root', lambda: Path(handed.request['staging']))
     monkeypatch.setattr(release_install, 'acquire_held_lock', lambda _path: None)
     assert release_install.run({**handed.request, 'mode': 'update'}) == 1
-    assert 'another install or update' in capsys.readouterr().err
+    assert 'Another install or update is already running' in capsys.readouterr().err
 
 
 def test_a_failed_step_prints_why_and_releases_the_lock(handed, monkeypatch, capsys):
@@ -665,9 +666,9 @@ def test_an_install_removes_only_the_pythons_nothing_uses(tmp_path, pythons):
     (home / 'setup-targets.json').write_text(json.dumps({'targets': [{'path': str(host)}]}), encoding='utf-8')
     _link(folders['3.14.8'], root / 'cpython-3.14-windows-x86_64-none')
 
-    said = release_install.retire_unused_pythons(home, (str(folders['3.14.11'] / 'python.exe'),))
+    removed = release_install.retire_unused_pythons(home, (str(folders['3.14.11'] / 'python.exe'),))
 
-    assert said == ['Removed cpython-3.14.8-windows-x86_64-none, a Python nothing uses any more']
+    assert removed == ['cpython-3.14.8-windows-x86_64-none']
     assert sorted(path.name for path in root.iterdir()) == [
         f'cpython-{version}-windows-x86_64-none' for version in ('3.14.10', '3.14.11', '3.14.9')
     ], 'the minor-version link to the removed Python goes with it'
@@ -710,11 +711,11 @@ def test_a_python_a_program_still_runs_from_stays(tmp_path, pythons):
     ) as holder:
         try:
             assert holder.stdout.readline().strip() == 'running'
-            said = release_install.retire_unused_pythons(tmp_path / 'home', ())
+            removed = release_install.retire_unused_pythons(tmp_path / 'home', ())
         finally:
             holder.kill()
 
-    assert folder.is_dir() and not any(folder.name in line for line in said)
+    assert folder.is_dir() and folder.name not in removed
     assert not folders['3.14.9'].exists(), 'Pythons nothing runs from are still removed'
 
 
@@ -735,3 +736,123 @@ def test_only_an_install_that_worked_retires_unused_pythons(handed, monkeypatch,
     assert release_install.run({**handed.request, 'mode': 'update', 'argv': argv}) == entered
 
     assert checked == ([handed.home] if retires else [])
+
+
+# --- The install screen and the platform refusal ------------------------------------------------
+
+@pytest.mark.parametrize(('machine', 'described'), [
+    (('aarch64-pc-windows-msvc', 'Windows on Arm'), 'Windows on Arm'),
+    (('x86_64-unknown-linux-musl', 'Linux on x64 with musl or another C library'), 'Linux on x64 with musl'),
+    (('x86_64-apple-darwin', 'macOS on Intel'), 'macOS on Intel'),
+])
+def test_a_machine_the_release_has_no_build_for_is_refused_before_anything_is_fetched(
+    tmp_path, monkeypatch, capsys, handover, machine, described,
+):
+    calls: list = []
+    _stub_tools(monkeypatch, handover, calls)
+    monkeypatch.setattr(handover, 'this_platform', lambda: machine)
+    assert handover.main([str(_handover_request(tmp_path))]) == 1
+    assert calls == [], 'nothing is downloaded for a machine the release cannot run on'
+    err = capsys.readouterr().err
+    assert f'Daecore has no build for {described}' in err
+    assert 'It installs on Windows on x64, Linux on x64 with glibc, macOS 15 or later on Apple silicon.' in err
+
+
+def test_a_mac_older_than_the_floor_is_refused(monkeypatch, handover):
+    monkeypatch.setattr(handover, 'this_platform', lambda: ('aarch64-apple-darwin', 'macOS on Apple silicon'))
+    monkeypatch.setattr(handover.sys, 'platform', 'darwin')
+    monkeypatch.setattr(handover.platform, 'mac_ver', lambda: ('14.6.1', ('', '', ''), 'arm64'))
+    assert handover.platform_refusal() == ('Daecore needs macOS 15 or later', 'This Mac runs macOS 14.6.1.')
+    monkeypatch.setattr(handover.platform, 'mac_ver', lambda: ('15.1', ('', '', ''), 'arm64'))
+    assert handover.platform_refusal() is None
+
+
+def test_this_machine_runs_the_release(handover):
+    assert handover.platform_refusal() is None
+
+
+@pytest.mark.parametrize(('request_', 'title'), [
+    ({'mode': 'provision', 'home': 'C:/Users/person/.daecore'}, 'Setting up C:/Users/person/.daecore'),
+    ({'mode': 'update', 'artifact': {'kind': 'index', 'version': None}}, 'Updating to v0.3.1'),
+    ({'mode': 'update', 'artifact': {'kind': 'source', 'tree': 'C:/src/daecore'}}, 'Updating from C:/src/daecore'),
+    ({'mode': 'repair', 'artifact': {'kind': 'index', 'version': None}}, 'Updating to v0.3.1'),
+])
+def test_an_install_opens_with_the_title_its_command_continues(handover, request_, title):
+    assert handover.install_title(request_, '0.3.1') == title
+
+
+def test_first_run_opens_with_its_title_while_the_install_is_prepared(tmp_path, monkeypatch, capsys, handover):
+    calls: list = []
+    _stub_tools(monkeypatch, handover, calls)
+    request = _handover_request(tmp_path)
+    payload = json.loads(request.read_text(encoding='utf-8'))
+    request.write_text(json.dumps({**payload, 'mode': 'provision', 'argv': ['setup']}), encoding='utf-8')
+    assert handover.main([str(request)]) == 0
+    assert capsys.readouterr().out == f'Setting up {tmp_path / "home"}\n'
+    continued = json.loads((tmp_path / 'staging' / 'install-request.json').read_text(encoding='utf-8'))
+    assert continued['screen']['titled'] is True, 'the install stage knows the title is showing'
+
+
+def test_an_update_opens_with_no_title_until_there_is_something_to_install(tmp_path, monkeypatch, capsys, handover):
+    _stub_tools(monkeypatch, handover, [])
+    assert handover.main([str(_handover_request(tmp_path))]) == 0
+    assert capsys.readouterr().out == ''
+
+
+def test_ctrl_c_while_the_install_is_prepared_ends_with_the_cancelled_line(tmp_path, monkeypatch, capsys, handover):
+    def interrupted(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(handover, '_locked_uv', interrupted)
+    assert handover.main([str(_handover_request(tmp_path))]) == 130
+    assert re.search(r'\n(‒|-) Cancelled (·|-) \d+\.\ds (—|--) nothing changed\n$', capsys.readouterr().err)
+
+
+def _hold_the_install_lock(monkeypatch, staging) -> None:
+    monkeypatch.setattr(release_install, 'managed_python_root', lambda: Path(staging))
+    monkeypatch.setattr(release_install, 'acquire_held_lock', lambda _path: SimpleNamespace(release=lambda: None))
+
+
+def test_an_install_settles_as_one_row_under_its_title(handed, from_source, monkeypatch, capsys):
+    _hold_the_install_lock(monkeypatch, handed.request['staging'])
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-old', '1'))
+    assert release_install.run({**handed.request, 'mode': 'update'}) == 0
+    shown = re.escape(release_install.__version__)
+    assert re.fullmatch(rf'Updating from {re.escape(str(from_source.tree))}\n  Installed v{shown} (·|-) \d+\.\ds\n',
+                        capsys.readouterr().out), 'one title, and one row for the build and the install'
+
+
+@pytest.mark.parametrize('titled', [True, False])
+def test_the_new_version_continues_the_screen_only_when_a_title_is_showing(tmp_path, monkeypatch, titled):
+    seen = {}
+
+    def child(command, *, env):
+        seen.update(env)
+        return 0
+
+    _hold_the_install_lock(monkeypatch, tmp_path)
+    monkeypatch.setattr(release_install, 'wait_for_child', child)
+    monkeypatch.setitem(release_install.MODES, 'update',
+                        lambda request: release_install.enter_runtime(tmp_path / 'runtime', request['argv']))
+    request = {'mode': 'update', 'home': str(tmp_path / 'home'), 'staging': str(tmp_path), 'argv': ['update'],
+               'artifact': {'kind': 'index', 'version': None}, 'screen': {'started': 1234.5, 'titled': titled}}
+    assert release_install.run(request) == 0
+    if titled:
+        assert json.loads(seen[release_install.SCREEN_HANDOFF]) == {'started': 1234.5}
+    else:
+        assert release_install.SCREEN_HANDOFF not in seen
+
+
+def test_a_failed_install_under_its_title_ends_with_a_verdict(handed, from_source, monkeypatch, capsys):
+    _hold_the_install_lock(monkeypatch, handed.request['staging'])
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-old', '1'))
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError('package installation failed (exit 2)\nerror: no route to the index')
+
+    monkeypatch.setattr(source_build, 'build_wheels', fail)
+    assert release_install.run({**handed.request, 'mode': 'update'}) == 1
+    err = capsys.readouterr().err
+    assert f'Could not install v{release_install.__version__}\n    package installation failed (exit 2)\n' in err
+    assert '\n    error: no route to the index\n' in err
+    assert re.search(r'\n(✗|x) Failed (·|-) ', err), 'the title opened a screen, so a verdict closes it'

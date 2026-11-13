@@ -25,6 +25,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tomllib
 from importlib import metadata
 from pathlib import Path
@@ -583,7 +585,10 @@ HANDOFF_ENV_VARS = frozenset({
     'DAECORE_SERVE_HANDOFF', 'DAECORE_SPAWN_OUTCOME',
     'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_UPDATE_CONVERGENCE',
     'DAECORE_SEED_VENV', 'DAECORE_WMI_SPAWN_COMMAND', 'DAECORE_LAUNCHER_WAITING',
+    'DAECORE_SCREEN',
 })
+
+SCREEN_HANDOFF = 'DAECORE_SCREEN'
 
 REMOVE_RUNTIME_EXIT = 0x44414543
 
@@ -1241,6 +1246,146 @@ def handover_route(command: str, args: list[str], selection: RuntimeSelection,
     return None
 
 
+class Loader:
+    """The loader beside work the launcher waits on, gone when the install code takes over.
+
+    It draws as ``daecore.term`` does: nothing for the command's first second, then the
+    logo's diamond and the work's time on a colour UTF-8 terminal, or one line on a terminal
+    without animation, and nothing on a pipe. tests/term/test_install_screen.py keeps these
+    values equal to the terminal package's. Drawing never fails the command.
+    """
+
+    DELAY = 1.0
+    FRAME_SECONDS = 0.15
+    FRAMES = ('⠐⠔', '⠐⠅', '⠐⠑', '⠀⠕')
+
+    def __init__(self, label: str, *, stream=None) -> None:
+        self.label = label
+        self.stream = sys.stdout if stream is None else stream
+        self.started = time.time()
+        tty = _isatty(self.stream)
+        self.live = tty and _color(self.stream) and _unicode(self.stream)
+        self.plain_tty = tty and not self.live
+        self.written = False
+        self._drawn = False
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread = None
+
+    def __enter__(self) -> Loader:
+        if self.live or self.plain_tty:
+            if self.live:
+                _enable_windows_vt()
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, *_error) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        with self._lock:
+            if self._drawn:
+                self._write('\r\x1b[K')
+                self._drawn = False
+
+    def state(self) -> dict:
+        """What the install code needs to continue this screen: when the command began, and
+        which line a terminal without animation already shows."""
+        return {'started': self.started, 'label': self.label, 'written': self.written}
+
+    def _write(self, text: str) -> None:
+        try:
+            self.stream.write(text)
+            self.stream.flush()
+        except (OSError, ValueError, UnicodeError):
+            pass
+
+    def _row(self, now: float) -> str:
+        """The row as the terminal package draws a wait: the diamond, the work and its time."""
+        frame = self.FRAMES[int(max(0.0, now - self.started - self.DELAY) / self.FRAME_SECONDS) % len(self.FRAMES)]
+        timing = f' · {_fmt_secs(max(0.0, now - self.started))} elapsed'
+        return (' ' * (4 - len(frame) - 1) + _styled(frame, '1', self.stream) + ' ' + self.label + '...'
+                + _styled(timing, '2', self.stream))
+
+    def _run(self) -> None:
+        if self._stop.wait(max(0.0, self.started + self.DELAY - time.time())):
+            return
+        if self.plain_tty:
+            with self._lock:
+                if not self._stop.is_set():
+                    self._write(' ' * 4 + self.label + '...\n')
+                    self.written = True
+            return
+        while True:
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                self._write('\r' + self._row(time.time()) + '\x1b[K')
+                self._drawn = True
+            if self._stop.wait(self.FRAME_SECONDS):
+                return
+
+    def cancel_line(self, note: str, stream) -> str:
+        """The line every interrupted command ends with: ``‒ Cancelled``, its time, and what survived."""
+        mark, dot, dash = ('‒', '·', '—') if _unicode(stream) else ('-', '-', '--')
+        return ('\n' + _styled(mark, '33', stream) + ' ' + _styled('Cancelled', '1', stream)
+                + _styled(f' {dot} {_fmt_secs(max(0.0, time.time() - self.started))}', '2', stream)
+                + ' ' + _styled(f'{dash} ', '2', stream) + _styled(note, '2', stream) + '\n')
+
+    def cancelled(self, note: str) -> None:
+        try:
+            sys.stderr.write(self.cancel_line(note, sys.stderr))
+            sys.stderr.flush()
+        except (OSError, ValueError, UnicodeError):
+            pass
+
+
+def _isatty(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except Exception:  # noqa: BLE001 - a stream without isatty is not a terminal
+        return False
+
+
+def _color(stream) -> bool:
+    if os.environ.get('NO_COLOR'):
+        return False
+    return os.environ.get('FORCE_COLOR', '').strip().lower() in {'1', 'true', 'yes', 'on'} or _isatty(stream)
+
+
+def _unicode(stream) -> bool:
+    return 'utf' in (getattr(stream, 'encoding', '') or '').lower()
+
+
+def _styled(text: str, code: str, stream) -> str:
+    return f'\x1b[{code}m{text}\x1b[0m' if _color(stream) else text
+
+
+def _fmt_secs(seconds: float) -> str:
+    if seconds >= 60:
+        minutes, rest = divmod(int(round(seconds)), 60)
+        return f'{minutes}m {rest:02d}s'
+    return f'{seconds:.1f}s'
+
+
+def _enable_windows_vt() -> None:
+    """Let a Windows console read the escape codes the loader repaints with."""
+    if os.name != 'nt':
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        for handle_id in (-11, -12):  # stdout, stderr
+            handle = kernel32.GetStdHandle(handle_id)
+            mode = ctypes.c_uint32()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:  # noqa: BLE001 - colour is cosmetic; the words still print
+        pass
+
+
 def seed_uv() -> str | None:
     beside = Path(sys.executable).parent / ('uv.exe' if os.name == 'nt' else 'uv')
     if file_probe.path_is_file(beside):
@@ -1366,8 +1511,18 @@ def hand_over(home: Path, args: list[str], mode: str, artifact: dict) -> int:
     """Stage what ``artifact`` names and give it control; nothing after this is the launcher's.
 
     When nothing can be staged, a missing or broken uv included, an interrupted update still
-    finishes from its own kit, which needs neither once its candidate is there.
+    finishes from its own kit, which needs neither once its candidate is there. The loader
+    shows while the release downloads; Ctrl-C then ends with the line every command ends with.
     """
+    loader = Loader('Checking for updates')
+    try:
+        return _hand_over(home, args, mode, artifact, loader)
+    except KeyboardInterrupt:
+        loader.cancelled('nothing changed')
+        return 130
+
+
+def _hand_over(home: Path, args: list[str], mode: str, artifact: dict, loader: Loader) -> int:
     uv = seed_uv()
     environment = child_environment()
     if (seed := _managed_seed_venv(Path(sys.prefix).resolve())) is not None:
@@ -1382,7 +1537,7 @@ def hand_over(home: Path, args: list[str], mode: str, artifact: dict) -> int:
         request = {
             'schema': _HANDOVER_SCHEMA, 'mode': mode, 'home': str(home), 'launcher_python': sys.executable,
             'python_root': str(managed_python_root()), 'uv': uv, 'staging': str(staging), 'argv': args,
-            'artifact': artifact,
+            'artifact': artifact, 'screen': loader.state(),
         }
         if artifact['kind'] == 'source' and uv is not None:
             handover = Path(artifact['tree']) / 'src' / 'daecore' / '_handover.py'
@@ -1390,7 +1545,9 @@ def hand_over(home: Path, args: list[str], mode: str, artifact: dict) -> int:
                 print(f'daecore: {artifact["tree"]} is not a Daecore source tree', file=sys.stderr)
                 return 1
             return _run_handover(handover, request, staging, environment)
-        problem = _staging_problem(uv, mode, artifact, staging)
+        with loader:
+            problem = _staging_problem(uv, mode, artifact, staging)
+        request['screen'] = loader.state()
         if problem is not None:
             recovered = _recover_from_kit(home, request, staging, environment)
             if recovered is None:
@@ -1438,7 +1595,7 @@ def main() -> None:
         print(f"daecore: {exc}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
-        # Interrupted while fetching a release, before anything was handed over.
+        # Interrupted before anything was handed over.
         sys.exit(130)
     target = selection.target
     if target is None:

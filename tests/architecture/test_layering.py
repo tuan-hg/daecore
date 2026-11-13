@@ -75,8 +75,10 @@ ALLOWED: dict[str, set[str]] = {
     "(root):corpus_pause": {"_atomic_file"},
     # The installer runs uv without a console window and reports its output.
     "(root):package_install": {"subprocesses", "runtime_enrollment"},
-    # A handover builds a runtime through the installer, from a release or a source build.
-    "(root):release_install": {"__version__", "package_build", "package_install", "runtime_enrollment", "source_build"},
+    # A handover builds a runtime through the installer, from a release or a source build,
+    # and draws on the install screen the handover file owns.
+    "(root):release_install": {"__version__", "_handover", "package_build", "package_install", "runtime_enrollment",
+                               "source_build"},
     # A local update's wheels are built before any runtime exists for that code.
     "(root):source_build": {"_atomic_file", "package_build", "package_install", "subprocesses"},
     # Source-wheel provenance is shared by update and the evaluation freezer.

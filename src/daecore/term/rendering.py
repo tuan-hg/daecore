@@ -61,9 +61,10 @@ _COMMAND_T0: ContextVar[float | None] = ContextVar('daecore_command_t0', default
 
 
 @contextmanager
-def command_timing():
-    """Scope flat-command elapsed metadata to one CLI dispatch."""
-    token = _COMMAND_T0.set(time.monotonic())
+def command_timing(started: float | None = None):
+    """Scope flat-command elapsed metadata to one CLI dispatch, from ``started`` when it
+    began earlier, such as in the install code that handed it over."""
+    token = _COMMAND_T0.set(time.monotonic() if started is None else started)
     try:
         yield
     finally:

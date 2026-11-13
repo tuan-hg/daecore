@@ -15,7 +15,6 @@ from pathlib import Path
 
 from _daecore_entry import (
     UNINSTALL_RUNTIME_NAME,
-    exception_reason,
     installed_distribution_evidence,
     managed_python_root,
     runtime_target_problem,
@@ -25,6 +24,7 @@ from _daecore_entry import (
 )
 from daecore import (
     __version__,
+    _handover,
     file_probe,
     package_build,
     package_install,
@@ -33,6 +33,7 @@ from daecore import (
     source_build,
 )
 from daecore.held_lock import acquire_held_lock
+from daecore.relay_support.environment import SCREEN_HANDOFF
 
 _CLI = "import sys; sys.argv[0] = 'daecore'; from daecore.cli import main; sys.exit(main())"
 _PLAN_SCHEMA = 1
@@ -46,8 +47,18 @@ class InstallFailed(RuntimeError):
     """A step failed; its message says what happened and what is unchanged."""
 
 
-def _say(text: str) -> None:
-    print(text, flush=True)
+#: The handover's screen, continued here; ``run`` resumes it from the request.
+_screen = _handover.Screen()
+
+
+@contextlib.contextmanager
+def _installing(request: dict):
+    """One row for the whole install, under the title the new version's screen continues."""
+    shown = _handover.version(__version__)
+    _screen.title(_handover.install_title(request, __version__))
+    _screen.work(f'Installing {shown}')
+    yield
+    _screen.done(f'Installed {shown}')
 
 
 def reusable(target: Path, root: Path, version: str) -> bool:
@@ -72,7 +83,6 @@ def build_runtime(request: dict, name: str, version: str, *, install) -> Path:
         if reusable(target, root, version):
             return target
         ordinal += 1
-    _say(f'Installing Daecore {version}')
     package_install.create_runtime(
         target, initialize=runtime_enrollment.enroll_runtime, python=request['python'], uv=request['uv'],
     )
@@ -81,9 +91,17 @@ def build_runtime(request: dict, name: str, version: str, *, install) -> Path:
 
 
 def _in_runtime(target: Path, *arguments: str) -> int:
-    """Run a runtime's own Python, with this terminal and the launcher's handoffs."""
+    """Run a runtime's own Python, with this terminal and the launcher's handoffs.
+
+    The install screen stops drawing first. Once it shows a title, the runtime's own screen
+    continues under it, timed from the command's start.
+    """
     python = package_install.runtime_executable(target, 'python')
-    return wait_for_child([str(python), '-I', *arguments], env=dict(os.environ))
+    _screen.clear()
+    environment = dict(os.environ)
+    if _screen.titled:
+        environment[SCREEN_HANDOFF] = json.dumps({'started': _screen.started})
+    return wait_for_child([str(python), '-I', *arguments], env=environment)
 
 
 def enter_runtime(target: Path, argv: list[str]) -> int:
@@ -121,7 +139,8 @@ def published_runtime(request: dict) -> Path:
     def install(runtime_python: str) -> None:
         package_install.install_runtime(runtime_python, requirement=f'daecore=={__version__}', uv=request['uv'])
 
-    target = build_runtime(request, __version__, __version__, install=install)
+    with _installing(request):
+        target = build_runtime(request, __version__, __version__, install=install)
     staged = Path(__file__).resolve().parent.parent / f'daecore-{__version__}.dist-info' / 'RECORD'
     evidence = installed_distribution_evidence(target)
     if evidence is None or _package_files(evidence[2]) != _package_files(staged.read_text(encoding='utf-8')):
@@ -267,16 +286,19 @@ def update_from_source(request: dict) -> int:
         return _update(request, current, name=name)
     wheel_dir = Path(request['staging']) / 'wheels'
     wheel_dir.mkdir()
-    built = source_build.build_wheels(tree, wheel_dir, uv=request['uv'], python=request['python'], say=_say)
-    if package_build.source_tree_hash(str(tree)) != fingerprint:
-        raise InstallFailed('source files changed during the build; retry from a stable checkout')
+    with _installing(request):
+        # Building the wheels is part of installing: one row covers both.
+        built = source_build.build_wheels(tree, wheel_dir, uv=request['uv'], python=request['python'],
+                                          say=lambda _step: None)
+        if package_build.source_tree_hash(str(tree)) != fingerprint:
+            raise InstallFailed('source files changed during the build; retry from a stable checkout')
 
-    def install(runtime_python: str) -> None:
-        package_install.install_runtime(runtime_python, wheels=built.wheels, uv=request['uv'])
-        if built.core_identity is not None:
-            package_build.record_core_identity(Path(runtime_python).parent.parent, built.core_identity)
+        def install(runtime_python: str) -> None:
+            package_install.install_runtime(runtime_python, wheels=built.wheels, uv=request['uv'])
+            if built.core_identity is not None:
+                package_build.record_core_identity(Path(runtime_python).parent.parent, built.core_identity)
 
-    target = build_runtime(request, name, __version__, install=install)
+        target = build_runtime(request, name, __version__, install=install)
     if current is None:
         first_activation(target, str(tree), fingerprint)
     return _update(request, target, extra={
@@ -286,14 +308,15 @@ def update_from_source(request: dict) -> int:
 
 
 def retire_unused_pythons(home: Path, running_on: tuple[str, ...]) -> list[str]:
-    """Remove each managed Python nothing still uses, and return what the user should hear.
+    """Remove each managed Python nothing still uses, and return the names of those removed.
 
     A Python is in use while this install runs on it, a runtime's ``pyvenv.cfg`` names it, a
     host configuration Daecore wrote names its interpreter, or a program started from it is
     running. Nothing is removed while an update is pending or an old runtime is still being
     retired, since a rollback can bring that runtime back, or when any of that cannot be read.
     A folder is moved aside before it is deleted, as a purge does, so a delete that a program
-    interrupts never leaves part of a Python where uv would find it.
+    interrupts never leaves part of a Python where uv would find it. A folder that cannot be
+    moved, or files a program still holds, stay for a later install to remove.
     """
     import time
 
@@ -307,7 +330,7 @@ def retire_unused_pythons(home: Path, running_on: tuple[str, ...]) -> list[str]:
     if named is None:
         return []
     paths, configurations = named
-    said = []
+    removed = []
     for folder in folders:
         spelled = str(folder).replace('\\', '/').casefold() + '/'
         if (any(_inside(path, folder) for path in paths) or any(spelled in text for text in configurations)
@@ -315,17 +338,16 @@ def retire_unused_pythons(home: Path, running_on: tuple[str, ...]) -> list[str]:
             continue
         try:
             os.replace(folder, root.with_name(f'{root.name}-removing-{time.time_ns()}'))
-        except OSError as exc:
-            said.append(f'Kept unused {folder.name}: {exception_reason(exc)}')
+        except OSError:
             continue
-        said.append(f'Removed {folder.name}, a Python nothing uses any more')
+        removed.append(folder.name)
     for alias in root.iterdir():
         if _PYTHON_ALIAS.fullmatch(alias.name) and not file_probe.path_exists(alias) and (
                 file_probe.path_is_junction(alias) or file_probe.path_is_symlink(alias)):
             with contextlib.suppress(OSError):  # A link left now is harmless; uv replaces it.
                 (os.rmdir if os.name == 'nt' else os.unlink)(alias)
-    left = sweep_moved_pythons(root)
-    return [*said, *([f'Files a program still uses remain in {", ".join(left)}'] if left else [])]
+    sweep_moved_pythons(root)
+    return removed
 
 
 def _named_interpreters(home: Path, running_on: tuple[str, ...]) -> tuple[list[Path], list[str]] | None:
@@ -394,13 +416,16 @@ def main(path: str) -> int:
 
 def run(request: dict) -> int:
     """Carry out one launcher request, one at a time on this machine."""
+    global _screen
+    _screen = _handover.Screen.resume(request.get('screen'))
     try:
         return _run(request)
     except (InstallFailed, OSError, RuntimeError) as exc:
-        print(f'daecore: {exc}', file=sys.stderr)
+        _screen.failed(f'Could not install {_handover.version(__version__)}', str(exc))
         return 1
     except KeyboardInterrupt:
-        # Interrupted while building, before a runtime had the terminal.
+        # Interrupted while building, before a runtime had the terminal; a runtime cancels for itself.
+        _screen.cancelled('nothing was installed' if request['mode'] == 'provision' else 'nothing changed')
         return 130
 
 
@@ -413,7 +438,7 @@ def _run(request: dict) -> int:
         restore_candidate(request)
     lock = acquire_held_lock(root / 'install.lock')
     if lock is None:
-        print('daecore: another install or update is already running; wait for it to finish', file=sys.stderr)
+        _screen.problem('Another install or update is already running', 'Wait for it to finish, then try again.')
         return 1
     try:
         if request['artifact']['kind'] == 'source' and request['mode'] != 'recover':
@@ -421,13 +446,11 @@ def _run(request: dict) -> int:
         else:
             code = MODES[request['mode']](request)
         if code == 0 and not _finishes_an_uninstall(request):
-            # Only an install that worked may judge what the machine still needs.
-            try:
-                for line in retire_unused_pythons(Path(request['home']), (
-                        request.get('python', ''), sys.executable, sys.base_prefix)):
-                    _say(line)
-            except (OSError, ValueError, ImportError) as exc:
-                _say(f'Unused Python versions stay until the next update: {exception_reason(exc)}')
+            # Only an install that worked may judge what the machine still needs. Routine
+            # cleanup says nothing: what it leaves, a later update removes.
+            with contextlib.suppress(OSError, ValueError, ImportError):
+                retire_unused_pythons(Path(request['home']), (
+                    request.get('python', ''), sys.executable, sys.base_prefix))
         return code
     finally:
         lock.release()

@@ -1,0 +1,11 @@
+Updating to v0.3.1
+  ✗ Could not install v0.3.1
+    package installation failed (exit 2)
+    error: Failed to fetch: https://pypi.org/simple/onnxruntime/
+
+✗ Failed · <t>
+Updating to v0.3.1
+
+‒ Cancelled · <t> — nothing changed
+  ✗ Daecore has no build for Windows on Arm
+    It installs on Windows on x64, Linux on x64 with glibc, macOS 15 or later on Apple silicon.

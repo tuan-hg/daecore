@@ -1,0 +1,266 @@
+"""The install screen and the launcher's loader draw as ``daecore.term`` does, without it.
+
+Both run before a release's renderer exists: the install screen in the handover file, on
+whichever Python a launcher has, and the loader in the launcher itself. Each keeps its own
+copy of the terminal package's look; these tests keep the copies equal to it.
+"""
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+import _daecore_entry as launcher
+from daecore import term
+from daecore.term import capabilities, loader, rendering
+from tests.term.streams import ColorTTY, Plain, PlainTTY, Utf8Pipe
+
+# The handover file runs by path on a launcher's Python, so it is loaded the same way here.
+_SPEC = importlib.util.spec_from_file_location(
+    'install_screen_under_test', Path(rendering.__file__).parents[1] / '_handover.py')
+install = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(install)
+
+_TIME = re.compile(r'\d+m \d{2}s|\d+\.\ds')
+
+
+def _timed(text: str, elapsed: str, stream) -> str:
+    """A time beside its words, dim after a dot, from the terminal package's public pieces."""
+    return text + capabilities.style(f' {capabilities.glyph("·", stream)} {elapsed}', 'dim', stream=stream)
+
+
+def _shipped(module, name: str):
+    """A constant as the module's source sets it; the test suite shortens some for speed."""
+    tree = ast.parse(Path(module.__file__).read_text(encoding='utf-8'))
+    return next(ast.literal_eval(node.value) for node in tree.body
+                if isinstance(node, ast.Assign) and any(getattr(t, 'id', None) == name for t in node.targets))
+
+
+@pytest.fixture
+def frozen(monkeypatch):
+    """The install code's clock, set by the test."""
+    clock = {'now': 1000.0}
+    monkeypatch.setattr(install.time, 'time', lambda: clock['now'])
+    return clock
+
+
+@pytest.fixture(params=['colour', 'pipe', 'legacy'])
+def stream(request, monkeypatch):
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    if request.param == 'colour':
+        monkeypatch.setenv('FORCE_COLOR', '1')
+        return ColorTTY()
+    monkeypatch.delenv('FORCE_COLOR', raising=False)
+    return Utf8Pipe() if request.param == 'pipe' else Plain()
+
+
+def test_the_copies_keep_the_terminal_packages_timing_frames_and_words():
+    delay = _shipped(loader, 'DELAY')
+    assert (install.DELAY, install.FRAME_SECONDS, install.LABEL_COLUMN) == (
+        delay, loader.FRAME_SECONDS, loader.LABEL_COLUMN)
+    assert (launcher.Loader.DELAY, launcher.Loader.FRAME_SECONDS) == (delay, loader.FRAME_SECONDS)
+    assert install._FRAMES == launcher.Loader.FRAMES == loader._DIAMOND
+    assert install._ASCII.items() <= capabilities._ASCII.items()
+    assert install._CODES.items() <= capabilities._CODES.items()
+    for seconds in (0.04, 4.25, 59.94, 64.4, 3600.0):
+        assert install.fmt_secs(seconds) == rendering.fmt_secs(seconds)
+    for value in ('0.3.1', 'v0.3.1'):
+        assert install.version(value) == rendering.version(value)
+
+
+def test_the_title_and_a_settled_row_match_the_terminal_package(stream, frozen):
+    screen = install.Screen(stream)
+    screen.title('Updating to v0.3.1')
+    screen._step = ('Installing v0.3.1', frozen['now'])
+    frozen['now'] += 64.4
+    screen.done('Installed v0.3.1')
+
+    expected = type(stream)()
+    expected.write(capabilities.style('Updating to v0.3.1', 'bold', stream=expected) + '\n')
+    term.step('ok', 'Installed v0.3.1', elapsed='1m 04s', persistent=True, stream=expected)
+    assert stream.getvalue() == expected.getvalue()
+
+
+def test_a_problem_and_its_verdict_match_the_terminal_package(stream, frozen, monkeypatch):
+    monkeypatch.setenv('COLUMNS', '40')  # too narrow for the reason beside the problem
+    screen = install.Screen(Plain(), errors=stream)
+    frozen['now'] += 12.0
+    screen.problem('Could not install v0.3.1', 'no route to the index', fix='daecore update')
+    screen.verdict('failed')
+
+    expected = type(stream)()
+    if isinstance(stream, ColorTTY):
+        term.step('fail', 'Could not install v0.3.1', detail='no route to the index', fix='daecore update',
+                  stream=expected)
+    else:
+        # A captured stream keeps a reason beside its problem; the install screen puts it beneath.
+        mark = capabilities.glyph('✗', expected)
+        expected.write(f'  {mark} Could not install v0.3.1\n    no route to the index\n    fix: daecore update\n')
+    verdict = rendering.verdict_line('failed', 'Failed', expected)
+    expected.write('\n' + _timed(verdict, '12.0s', expected) + '\n')
+    assert stream.getvalue() == expected.getvalue()
+
+
+def test_cancelling_reads_as_every_other_cancelled_command(stream, frozen):
+    install.Screen(Plain(), errors=stream).cancelled('nothing changed')
+    expected = type(stream)()
+    with term.command_timing():
+        term.cancelled('nothing changed', stream=expected)
+    assert _TIME.sub('<t>', stream.getvalue()) == _TIME.sub('<t>', expected.getvalue())
+
+    late = launcher.Loader('Checking for updates', stream=Plain())
+    assert _TIME.sub('<t>', late.cancel_line('nothing changed', stream)) == _TIME.sub('<t>', expected.getvalue())
+
+
+def test_the_loader_row_matches_the_terminal_package(monkeypatch, frozen):
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    stream = ColorTTY()
+    started = frozen['now']
+    screen = install.Screen(stream, started=started)
+    screen._step = ('Installing v0.3.1', started)
+    gate = launcher.Loader('Checking for updates', stream=stream)
+    gate.started = started
+
+    for elapsed in (1.0, 1.2, 41.25, 64.4):
+        now = started + elapsed
+        for label, row in (('Installing v0.3.1', screen._row(now)), ('Checking for updates', gate._row(now))):
+            body = _timed(loader.working(label), f'{rendering.fmt_secs(elapsed)} elapsed', stream)
+            frame = capabilities.style(loader.frame(elapsed - _shipped(loader, 'DELAY'), stream), 'bold', stream=stream)
+            assert row == loader.lead(stream) + frame + ' ' + body
+
+
+def _wait_for(predicate, seconds: float = 2.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def test_a_pipe_gets_the_rows_that_stay_and_no_loader(monkeypatch):
+    monkeypatch.setattr(install, 'DELAY', 0.0)
+    stream = Utf8Pipe()
+    screen = install.Screen(stream)
+    screen.title('Setting up home')
+    screen.work('Installing v0.3.0')
+    time.sleep(0.05)
+    screen.done('Installed v0.3.0')
+    assert re.fullmatch(r'Setting up home\n  Installed v0\.3\.0 · \d+\.\ds\n', stream.getvalue())
+
+
+def test_a_terminal_without_animation_gets_one_line_for_a_step_past_its_first_second(monkeypatch):
+    monkeypatch.setattr(install, 'DELAY', 0.05)
+    stream = PlainTTY()
+    screen = install.Screen(stream)
+    screen.work('Installing v0.3.0')
+    assert _wait_for(lambda: stream.getvalue() == '    Installing v0.3.0...\n')
+    screen.work('Checking quickly')
+    screen.clear()
+    time.sleep(0.1)
+    assert stream.getvalue() == '    Installing v0.3.0...\n', 'a step that ends sooner leaves no line'
+
+
+def test_a_colour_terminal_animates_one_row_and_clears_it(monkeypatch):
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setattr(install, 'DELAY', 0.0)
+    stream = ColorTTY()
+    screen = install.Screen(stream)
+    screen.work('Installing v0.3.1')
+    assert _wait_for(lambda: stream.getvalue().count('\r') >= 2)
+    screen.clear()
+    drawn = stream.getvalue()
+    assert drawn.startswith('\r') and drawn.endswith('\r\x1b[K') and 'Installing v0.3.1...' in drawn
+    assert '\n' not in drawn, 'the loader repaints one row in place'
+
+
+def test_the_launchers_step_keeps_its_clock_and_its_line_across_the_handover(monkeypatch, frozen):
+    monkeypatch.setattr(install, 'DELAY', 0.0)
+    stream = PlainTTY()
+    gate = launcher.Loader('Checking for updates', stream=stream)
+    gate.started, gate.written = frozen['now'] - 5, True
+    state = json.loads(json.dumps(gate.state()))
+
+    screen = install.Screen.resume(state)
+    screen.stream = stream
+    screen.plain_tty = True
+    screen.work('Checking for updates')
+    time.sleep(0.05)
+    assert stream.getvalue() == '', 'the launcher already wrote this step\'s line'
+    assert screen._step == ('Checking for updates', frozen['now'] - 5)
+    screen.work('Installing v0.3.1')
+    assert screen._step[1] == frozen['now'], 'a new step starts its own clock'
+    screen.clear()
+
+
+def test_the_launcher_loader_shows_nothing_on_a_pipe_and_one_line_without_animation(monkeypatch):
+    monkeypatch.delenv('FORCE_COLOR', raising=False)
+    monkeypatch.setattr(launcher.Loader, 'DELAY', 0.02)
+    piped = Utf8Pipe()
+    with launcher.Loader('Checking for updates', stream=piped) as gate:
+        time.sleep(0.08)
+    assert piped.getvalue() == '' and gate.state()['written'] is False
+
+    plain = PlainTTY()
+    with launcher.Loader('Checking for updates', stream=plain) as gate:
+        assert _wait_for(lambda: plain.getvalue() != '')
+    assert plain.getvalue() == '    Checking for updates...\n' and gate.state()['written'] is True
+
+
+def test_the_launcher_loader_clears_its_row_when_the_install_code_takes_over(monkeypatch):
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setattr(launcher.Loader, 'DELAY', 0.0)
+    stream = ColorTTY()
+    with launcher.Loader('Checking for updates', stream=stream):
+        assert _wait_for(lambda: 'Checking for updates...' in stream.getvalue())
+    assert stream.getvalue().endswith('\r\x1b[K') and '\n' not in stream.getvalue()
+
+
+def test_the_new_versions_first_titled_flow_continues_the_install_screen(capsys):
+    started = term.continue_screen(json.dumps({'started': time.time() - 5}))
+    assert started is not None and time.monotonic() - started == pytest.approx(5, abs=1)
+    try:
+        with term.lifecycle('Updating to v0.3.1', stream=sys.stderr):
+            pass
+        with term.lifecycle('Updating to v0.3.1', stream=sys.stdout) as flow:
+            assert time.monotonic() - flow._t0 == pytest.approx(5, abs=1)
+        with term.lifecycle('A later flow', stream=sys.stdout):
+            pass
+    finally:
+        term.continue_screen(None)
+    captured = capsys.readouterr()
+    assert 'Updating to v0.3.1' in captured.err, 'only stdout continues the install screen'
+    assert 'Updating to v0.3.1' not in captured.out and 'A later flow' in captured.out
+
+
+@pytest.mark.parametrize('handoff', [None, '', 'not json', '{}', '{"started": "soon"}', 'future', 'days old'])
+def test_an_unreadable_handoff_opens_a_new_screen(handoff, capsys):
+    offsets = {'future': 600, 'days old': -3 * 86400}
+    if handoff in offsets:
+        handoff = json.dumps({'started': time.time() + offsets[handoff]})
+    assert term.continue_screen(handoff) is None
+    with term.lifecycle('Updating to v0.3.1', stream=sys.stdout):
+        pass
+    assert 'Updating to v0.3.1' in capsys.readouterr().out
+
+
+def test_drawing_never_fails_the_install():
+    class Broken(ColorTTY):
+        def write(self, _text):
+            raise OSError('the console went away')
+
+    # A console that vanished loses the words; the install carries on.
+    screen = install.Screen(Broken(), errors=Broken())
+    screen.title('Updating to v0.3.1')
+    screen.done('Installed v0.3.1')
+    screen.failed('Could not install v0.3.1', 'no route')
+    assert screen.titled

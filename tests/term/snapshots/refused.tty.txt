@@ -1,4 +1,5 @@
 Updating from C:\Users\person\daecore
+  Installed v0.3.0 · <t>
   ✗ Could not switch to the new version
     Daecore could not be paused safely: it did not confirm the pause and is
     accepting work again

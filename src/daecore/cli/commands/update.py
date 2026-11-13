@@ -643,13 +643,6 @@ def _finish_committed_update(resolved: _UpdateResolution, prepared: _PreparedUpd
     new_venv = outcome.target_dir
     assert new_venv is not None
     new_exe = str(_exe(new_venv, 'daecore'))
-    if outcome.reused_existing:
-        term.step(
-            'info',
-            'Prepared version reused',
-            persistent=True,
-            stream=sys.stdout,
-        )
 
     # --- Post-commit convergence. The pair is committed and verified; these
     # steps make the rest of the installation current. A failure here is an

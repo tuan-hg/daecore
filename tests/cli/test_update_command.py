@@ -633,13 +633,15 @@ class CmdUpdateFlowTests:
         assert 'Updated' in output.getvalue()
         assert any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls
 
-    def test_update_renders_adopted_existing_runtime_as_the_settled_action(self):
+    def test_update_that_adopts_a_prepared_runtime_reads_as_an_ordinary_update(self):
+        # Reusing a runtime an earlier attempt prepared is internal; the screen says only that it updated.
         output = io.StringIO()
         with mock.patch('sys.stdout', output):
             rc, _calls = self._run_full(reused_existing=True)
 
         assert rc == 0
-        assert 'Prepared version reused' in output.getvalue()
+        assert 'Updated' in output.getvalue()
+        assert 'reused' not in output.getvalue().lower()
 
     def test_failed_transition_names_the_activation_failure_without_a_receipt(self):
         from daecore import exit_codes

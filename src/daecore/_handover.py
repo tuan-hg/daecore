@@ -11,13 +11,21 @@ version from 3.12 up and holds nothing but uv, so it imports the standard librar
 stays valid on 3.12. It fetches the uv and the exact Python this release locks, makes a
 small environment on that Python, and continues there. Nothing it does depends on a runtime
 or a managed Python already being healthy, so it can repair the loss of either.
+
+It also owns the install screen: what a person sees before the release's own renderer
+exists. ``release_install`` draws through the same code, and a test keeps it matching
+``daecore.term``.
 """
 from __future__ import annotations
 
 import json
 import os
+import platform
+import re
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 _LISTS = Path(__file__).resolve().parent / '_release'
@@ -26,10 +34,348 @@ _CONTINUE = (
     'sys.exit(release_install.main(sys.argv[2]))'
 )
 
+#: The platforms this release's locked lists cover, by uv's name for each, as a person reads them.
+#: ``scripts/lock_runtime.py`` locks exactly these.
+PLATFORMS = {
+    'x86_64-pc-windows-msvc': 'Windows on x64',
+    'x86_64-unknown-linux-gnu': 'Linux on x64 with glibc',
+    'aarch64-apple-darwin': 'macOS 15 or later on Apple silicon',
+}
+#: The oldest macOS the locked lists run on.
+MACOS_FLOOR = (15, 0)
+
 
 class _Failed(RuntimeError):
     """A step failed; its message says what happened."""
 
+
+# --- The install screen --------------------------------------------------------------------
+# The look of ``daecore.term``, drawn with the standard library: a bold title, the shared loader
+# beside the work, quiet settled rows, problems with their reasons, and a verdict. These values
+# are copies of the terminal package's; tests/term/test_install_screen.py keeps them equal.
+
+DELAY = 1.0
+"""Seconds a wait runs before any loader appears."""
+FRAME_SECONDS = 0.15
+LABEL_COLUMN = 4
+_FRAMES = ('⠐⠔', '⠐⠅', '⠐⠑', '⠀⠕')
+_ASCII = {'✗': 'x', '‒': '-', '·': '-', '—': '--'}
+_CODES = {'bold': '1', 'dim': '2', 'italic': '3', 'red': '31', 'yellow': '33'}
+_VERDICT_MARKS = {'failed': ('✗', 'red'), 'interrupted': ('‒', 'yellow')}
+_VERDICT_WORDS = {'failed': 'Failed', 'interrupted': 'Cancelled'}
+_ANSI = re.compile('\x1b\\[[0-9;]*m')
+_BACKTICKED = re.compile(r'`([^`\n]+)`')
+
+
+def fmt_secs(seconds: float) -> str:
+    """A duration as every screen shows it: ``4.2s`` or ``1m 04s``."""
+    if seconds >= 60:
+        minutes, rest = divmod(int(round(seconds)), 60)
+        return f'{minutes}m {rest:02d}s'
+    return f'{seconds:.1f}s'
+
+
+def version(value: str) -> str:
+    """A version as every screen shows it: ``v0.3.1``."""
+    return value if value.startswith('v') else f'v{value}'
+
+
+def _isatty(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except Exception:  # noqa: BLE001 - a stream without isatty is not a terminal
+        return False
+
+
+def _color(stream) -> bool:
+    if os.environ.get('NO_COLOR'):
+        return False
+    return os.environ.get('FORCE_COLOR', '').strip().lower() in {'1', 'true', 'yes', 'on'} or _isatty(stream)
+
+
+def _unicode(stream) -> bool:
+    return 'utf' in (getattr(stream, 'encoding', '') or '').lower()
+
+
+def _glyph(char: str, stream) -> str:
+    return char if _unicode(stream) else _ASCII.get(char, char)
+
+
+def _style(text: str, *names: str, stream) -> str:
+    if not names or not _color(stream):
+        return text
+    return f'\x1b[{";".join(_CODES[name] for name in names)}m{text}\x1b[0m'
+
+
+def _marked(text: str, stream) -> str:
+    """Copy with each backticked command bold; without colour the backticks are its mark."""
+    if '`' not in text or not _color(stream):
+        return text
+    return ''.join(_style(part, 'bold', stream=stream) if index % 2 else part
+                   for index, part in enumerate(_BACKTICKED.split(text)) if part)
+
+
+def _fix(action: str, stream) -> str:
+    """A fix's text: a lone ``daecore`` command is bold, as a person types it."""
+    if action.startswith('daecore ') and not re.search(r'[,;`]|\. |\.$', action):
+        return _style(action, 'bold', stream=stream)
+    return _marked(action, stream)
+
+
+def _width(stream) -> int:
+    try:
+        columns = os.get_terminal_size(stream.fileno()).columns
+    except (AttributeError, OSError, ValueError):
+        columns = 80
+    return max(24, columns) - 2
+
+
+def _enable_vt() -> None:
+    """Let a Windows console read the escape codes the loader repaints with."""
+    if os.name != 'nt':
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        for handle_id in (-11, -12):  # stdout, stderr
+            handle = kernel32.GetStdHandle(handle_id)
+            mode = ctypes.c_uint32()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:  # noqa: BLE001 - colour is cosmetic; the words still print
+        pass
+
+
+class Screen:
+    """The install code's screen: one title, the loader beside the work, then settled rows.
+
+    A colour UTF-8 terminal animates the loader on one row. A terminal without animation
+    gets one line for a step that runs past its first second; a pipe gets only the rows that
+    stay. ``started`` is the command's start, as ``time.time()``, so a later process continues
+    the same clock. Drawing never fails the install: a stream that breaks only loses its words.
+    """
+
+    def __init__(self, stream=None, *, errors=None, started: float | None = None, titled: bool = False,
+                 continued: tuple[str, bool] | None = None) -> None:
+        self.stream = sys.stdout if stream is None else stream
+        self.errors = sys.stderr if errors is None else errors
+        self.started = time.time() if started is None else float(started)
+        self.titled = titled
+        # A step an earlier process began at ``started``, and whether its plain line is written.
+        self._continued = continued
+        tty = _isatty(self.stream)
+        self.live = tty and _color(self.stream) and _unicode(self.stream)
+        self.plain_tty = tty and not self.live
+        self._lock = threading.Lock()
+        self._step: tuple[str, float] | None = None
+        self._drawn = False
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._timer: threading.Timer | None = None
+        if tty and _color(self.stream):
+            _enable_vt()
+
+    @classmethod
+    def resume(cls, state: dict | None) -> Screen:
+        """The screen an earlier process handed over: the launcher's loader, or the handover's screen."""
+        state = state if isinstance(state, dict) else {}
+        started, label = state.get('started'), state.get('label')
+        return cls(started=started if isinstance(started, (int, float)) else None,
+                   titled=state.get('titled') is True,
+                   continued=(label, state.get('written') is True) if isinstance(label, str) else None)
+
+    def state(self) -> dict:
+        """What the next stage needs to continue this screen."""
+        return {'started': self.started, 'titled': self.titled}
+
+    def _write(self, stream, text: str) -> None:
+        try:
+            stream.write(text)
+            stream.flush()
+        except (OSError, ValueError, UnicodeError):
+            pass
+
+    def _elapsed(self, since: float | None = None) -> str:
+        return fmt_secs(max(0.0, time.time() - (self.started if since is None else since)))
+
+    # The title and the work in progress.
+
+    def title(self, text: str) -> None:
+        """Open the screen with its bold title, once."""
+        if self.titled:
+            return
+        self.clear()
+        self.titled = True
+        self._write(self.stream, _style(text, 'bold', stream=self.stream) + '\n')
+
+    def work(self, label: str) -> None:
+        """Show ``label`` as the work in progress, after the command's first second.
+
+        The step an earlier process began keeps its clock, and its line is never written twice.
+        """
+        self.clear()
+        continued, self._continued = self._continued, None
+        same = continued is not None and continued[0] == label
+        with self._lock:
+            self._step = (label, self.started if same else time.time())
+            self._stop = threading.Event()
+        if self.live:
+            self._thread = threading.Thread(target=self._animate, args=(self._stop,), daemon=True)
+            self._thread.start()
+        elif self.plain_tty and not (same and continued[1]):
+            # A terminal without animation gets one line, once this step passes its own first second.
+            delay = max(0.0, self._step[1] + DELAY - time.time())
+            self._timer = threading.Timer(delay, self._plain_line, args=(label,))
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _working(self, label: str) -> str:
+        return label if label.endswith('...') else label + '...'
+
+    def _plain_line(self, label: str) -> None:
+        with self._lock:
+            if self._step is None or self._step[0] != label:
+                return
+            self._write(self.stream, ' ' * LABEL_COLUMN + self._working(label) + '\n')
+
+    def _row(self, now: float) -> str:
+        label, since = self._step
+        frame = _FRAMES[int(max(0.0, now - (self.started + DELAY)) / FRAME_SECONDS) % len(_FRAMES)]
+        lead = ' ' * (LABEL_COLUMN - len(frame) - 1)
+        timing = f' {_glyph("·", self.stream)} {fmt_secs(max(0.0, now - since))} elapsed'
+        row = (lead + _style(frame, 'bold', stream=self.stream) + ' ' + self._working(label)
+               + _style(timing, 'dim', stream=self.stream))
+        width = _width(self.stream)
+        if len(_ANSI.sub('', row)) > width:
+            # A wrapped row could not be repainted in place.
+            row = lead + frame + ' ' + (self._working(label) + timing)[:max(1, width - LABEL_COLUMN)]
+        return row
+
+    def _animate(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            now = time.time()
+            if now >= self.started + DELAY:
+                with self._lock:
+                    if stop.is_set() or self._step is None:
+                        return
+                    self._write(self.stream, '\r' + self._row(now) + '\x1b[K')
+                    self._drawn = True
+            stop.wait(FRAME_SECONDS)
+
+    def clear(self) -> None:
+        """End the work in progress and leave no trace of its row."""
+        timer, thread = self._timer, self._thread
+        self._timer = self._thread = None
+        if timer is not None:
+            timer.cancel()
+        with self._lock:
+            self._stop.set()
+            self._step = None
+            if self._drawn:
+                self._write(self.stream, '\r\x1b[K')
+                self._drawn = False
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+
+    def done(self, label: str) -> None:
+        """Settle the work in progress as one quiet row with its time."""
+        since = self._step[1] if self._step is not None else self.started
+        self.clear()
+        timing = _style(f' {_glyph("·", self.stream)} {self._elapsed(since)}', 'dim', stream=self.stream)
+        self._write(self.stream, '  ' + label + timing + '\n')
+
+    # Endings.
+
+    def problem(self, text: str, reason: str | None = None, *, fix: str | None = None) -> None:
+        """One problem row: its mark and words, the reason beneath and how to fix it."""
+        self.clear()
+        stream = self.errors
+        lines = [f'  {_style(_glyph("✗", stream), "red", stream=stream)} {text}']
+        lines.extend('    ' + line.rstrip() for line in (reason or '').strip().splitlines())
+        if fix:
+            lines.append('    ' + _style('fix:', 'italic', stream=stream) + ' ' + _fix(fix, stream))
+        self._write(stream, '\n'.join(lines) + '\n')
+
+    def verdict(self, status: str, note: str | None = None) -> None:
+        """Close the screen: ``✗ Failed`` or ``‒ Cancelled``, the command's time, and what survived."""
+        self.clear()
+        stream = self.errors
+        mark, colour = _VERDICT_MARKS[status]
+        line = (_style(_glyph(mark, stream), colour, stream=stream) + ' '
+                + _style(_VERDICT_WORDS[status], 'bold', stream=stream)
+                + _style(f' {_glyph("·", stream)} {self._elapsed()}', 'dim', stream=stream))
+        if note:
+            line += ' ' + _style(f'{_glyph("—", stream)} ', 'dim', stream=stream) + _style(note, 'dim', stream=stream)
+        self._write(stream, '\n' + line + '\n')
+
+    def failed(self, text: str, reason: str | None = None, *, fix: str | None = None) -> None:
+        """A problem that ends the install: its row, then the verdict when a title opened the screen."""
+        self.problem(text, reason, fix=fix)
+        if self.titled:
+            self.verdict('failed')
+
+    def cancelled(self, note: str) -> None:
+        """Ctrl-C ended the install's own work: one line saying what survived."""
+        self.verdict('interrupted', note)
+
+
+# --- What to install, and where it can run --------------------------------------------------
+
+def release_version() -> str:
+    """This release's version, read from its own files without importing them."""
+    text = (Path(__file__).resolve().parent / '_version.py').read_text(encoding='utf-8')
+    found = re.search(r'''^__version__\s*=\s*['"]([^'"]+)['"]''', text, re.MULTILINE)
+    if found is None:
+        raise _Failed('this release does not name its version')
+    return found.group(1)
+
+
+def install_title(request: dict, release: str) -> str:
+    """The title an install opens with, which the new version's own screen continues."""
+    if request.get('mode') == 'provision':
+        return f'Setting up {request["home"]}'
+    artifact = request.get('artifact') or {}
+    if artifact.get('kind') == 'source':
+        return f'Updating from {artifact["tree"]}'
+    return f'Updating to {version(release)}'
+
+
+def this_platform() -> tuple[str, str]:
+    """This machine as uv names a platform, and as a person reads it."""
+    machine = platform.machine().lower()
+    arch = {'amd64': 'x86_64', 'x86_64': 'x86_64', 'arm64': 'aarch64', 'aarch64': 'aarch64'}.get(machine, machine)
+    chip = {'x86_64': 'x64', 'aarch64': 'Arm'}.get(arch, machine or 'an unknown processor')
+    if sys.platform == 'win32':
+        return f'{arch}-pc-windows-msvc', f'Windows on {chip}'
+    if sys.platform == 'darwin':
+        return f'{arch}-apple-darwin', 'macOS on Apple silicon' if arch == 'aarch64' else 'macOS on Intel'
+    if sys.platform.startswith('linux'):
+        glibc = platform.libc_ver()[0] == 'glibc'
+        return (f'{arch}-unknown-linux-{"gnu" if glibc else "musl"}',
+                f'Linux on {chip} with {"glibc" if glibc else "musl or another C library"}')
+    return f'{arch}-{sys.platform}', f'{sys.platform} on {chip}'
+
+
+def platform_refusal() -> tuple[str, str] | None:
+    """Why this release cannot install on this machine, as a problem and its reason, or ``None``."""
+    name, described = this_platform()
+    where = ', '.join(PLATFORMS.values())
+    if name not in PLATFORMS:
+        return f'Daecore has no build for {described}', f'It installs on {where}.'
+    if sys.platform == 'darwin':
+        release = platform.mac_ver()[0]
+        try:
+            numbers = tuple(int(part) for part in release.split('.')[:2])
+        except ValueError:
+            numbers = ()
+        if numbers and numbers < MACOS_FLOOR:
+            return (f"Daecore needs macOS {MACOS_FLOOR[0]} or later",
+                    f'This Mac runs macOS {release}.')
+    return None
+
+
+# --- Preparing the install ------------------------------------------------------------------
 
 def _uv(command: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> str:
     """Run one uv step quietly; its output is shown only when it fails."""
@@ -67,11 +413,11 @@ def _locked_uv(request: dict, staging: Path, folder: Path) -> str:
 
 def _managed_python(uv: str, root: Path, folder: Path) -> str:
     """Install the exact Python the lock names, in a folder only Daecore uses."""
-    version = (_LISTS / 'python-version').read_text(encoding='utf-8').strip()
+    wanted = (_LISTS / 'python-version').read_text(encoding='utf-8').strip()
     root.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, 'UV_PYTHON_INSTALL_DIR': str(root)}
-    _uv([uv, 'python', 'install', version, '--no-bin', '--no-registry'], cwd=folder, env=env)
-    return _uv([uv, 'python', 'find', '--python-preference', 'only-managed', '--no-project', version],
+    _uv([uv, 'python', 'install', wanted, '--no-bin', '--no-registry'], cwd=folder, env=env)
+    return _uv([uv, 'python', 'find', '--python-preference', 'only-managed', '--no-project', wanted],
                cwd=folder, env=env).strip()
 
 
@@ -133,27 +479,55 @@ def _surviving_candidate() -> str | None:
     return str(interpreter) if interpreter.is_file() else None
 
 
+def _opening(screen: Screen, request: dict) -> None:
+    """What the screen shows while the install is prepared.
+
+    First run always installs, so it opens with its title. An update shows the loader alone
+    until the next stage knows whether there is anything to install.
+    """
+    mode = request['mode']
+    if mode == 'provision':
+        release = release_version()
+        screen.title(install_title(request, release))
+        screen.work(f'Installing {version(release)}')
+    elif mode == 'recover':
+        screen.work('Finishing the interrupted update')
+    else:
+        screen.work('Checking for updates')
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     request = json.loads(Path(arguments[0]).read_text(encoding='utf-8'))
     staging = Path(request['staging'])
+    screen = Screen.resume(request.get('screen'))
+    refusal = platform_refusal()
+    if refusal is not None:
+        screen.problem(*refusal)
+        return 1
     interpreter = _surviving_candidate() if request['mode'] == 'recover' else None
     if interpreter is None:
         if not request.get('uv'):
             # Only a recovery kit is run by a launcher that has lost its uv, and its candidate is gone too.
-            print('daecore: the uv Daecore installs with is missing; reinstall the Daecore command', file=sys.stderr)
+            screen.problem('The uv Daecore installs with is missing', fix='reinstall the Daecore command')
             return 1
         try:
+            _opening(screen, request)
             folder = _private_folder(staging)
             uv = _locked_uv(request, staging, folder)
             python = _managed_python(uv, Path(request['python_root']), folder)
             interpreter = _small_environment(uv, python, staging, folder)
         except (_Failed, OSError) as exc:
-            print(f'daecore: could not prepare the install: {exc}', file=sys.stderr)
+            screen.failed('Could not prepare the install', str(exc))
             return 1
+        except KeyboardInterrupt:
+            screen.cancelled('nothing was installed' if request['mode'] == 'provision' else 'nothing changed')
+            return 130
         request = {**request, 'uv': uv, 'python': python}
+    # The next stage takes over the row; its loader returns at once, since a second has passed.
+    screen.clear()
     continued = staging / 'install-request.json'
-    continued.write_text(json.dumps(request), encoding='utf-8')
+    continued.write_text(json.dumps({**request, 'screen': screen.state()}), encoding='utf-8')
     package_parent = str(Path(__file__).resolve().parent.parent)
     return _wait_for_child([interpreter, '-I', '-c', _CONTINUE, package_parent, str(continued)])
 
@@ -162,5 +536,5 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:
-        # Interrupted while preparing, before the next stage had the terminal.
+        # Interrupted before the screen existed, or after the next stage had the terminal.
         raise SystemExit(130) from None

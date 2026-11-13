@@ -106,7 +106,7 @@ def test_a_tree_gets_the_request_and_decides_the_exit_code(tmp_path, capfd, laun
     assert reported['staged'], 'the staging folder lasts as long as the handover'
     assert not Path(request['staging']).exists()
     assert set(request) == {
-        'schema', 'mode', 'home', 'launcher_python', 'python_root', 'uv', 'staging', 'argv', 'artifact',
+        'schema', 'mode', 'home', 'launcher_python', 'python_root', 'uv', 'staging', 'argv', 'artifact', 'screen',
     }
     assert (request['schema'], request['mode'], request['uv']) == (1, 'update', 'seed-uv')
     assert request['python_root'] == str(entry.managed_python_root())
@@ -334,3 +334,22 @@ def test_the_launcher_removes_the_runtime_a_staged_release_finished_an_uninstall
 
     assert entry.hand_over(tmp_path / 'home', ['uninstall', '--purge'], 'repair', NEWEST) == 0
     assert removed == [(tmp_path / 'home', target, purge)]
+
+
+def test_ctrl_c_while_a_release_downloads_ends_with_the_cancelled_line(tmp_path, capsys, monkeypatch, launcher):
+    def interrupted(*_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(entry, 'stage_release', interrupted)
+    assert entry.hand_over(tmp_path / 'home', ['update'], 'update', NEWEST) == 130
+    err = capsys.readouterr().err
+    assert 'Cancelled' in err and err.rstrip().endswith('nothing changed')
+
+
+def test_the_request_carries_the_loaders_clock_to_the_install_code(tmp_path, capfd, monkeypatch, launcher):
+    monkeypatch.setattr(entry, 'stage_release', lambda _uv, _version, staging: _handover_file(
+        staging / 'release' / 'daecore' / '_handover.py', 0))
+    assert entry.hand_over(tmp_path / 'home', ['update'], 'update', NEWEST) == 0
+    screen = json.loads(capfd.readouterr().out)['request']['screen']
+    assert set(screen) == {'started', 'label', 'written'}
+    assert screen['label'] == 'Checking for updates' and screen['written'] is False, 'a pipe shows no loader'

@@ -13,6 +13,11 @@
   "mode": "update",
   "python_root": "<python_root>",
   "schema": 1,
+  "screen": {
+    "label": "Checking for updates",
+    "started": 1763049600.0,
+    "written": false
+  },
   "staging": "<staging>",
   "uv": "<uv>"
 }

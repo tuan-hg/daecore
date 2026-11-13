@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import os
 import re
 import subprocess
@@ -50,14 +51,32 @@ CORE = 'daecore-core'
 HANDOVER_PACKAGES = ('packaging', 'psutil', 'pywin32')
 #: One wheel per supported platform, by what its filename's platform tag starts with.
 CORE_PLATFORMS = ('manylinux', 'win_amd64', 'macosx')
-#: A supported platform's uv name, and the lists it installs beyond the base two.
-PLATFORMS = {
+
+
+def _release_platforms():
+    """The release's own platform table, which its install code refuses every other platform by.
+
+    It lives in ``_handover.py``, which uses the standard library alone, so it loads without the package.
+    """
+    spec = importlib.util.spec_from_file_location('_lock_handover', ROOT / 'src' / 'daecore' / '_handover.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_RELEASE = _release_platforms()
+#: The lists each supported platform installs beyond the base two, by uv's name for the platform.
+OVERLAYS = {
     'x86_64-pc-windows-msvc': ('overlay-cuda.lock', 'overlay-vulkan.lock'),
     'x86_64-unknown-linux-gnu': ('overlay-cuda.lock', 'overlay-vulkan.lock'),
     'aarch64-apple-darwin': ('overlay-metal.lock',),
 }
+#: Every platform the release supports, each with its lists; a platform without lists is refused at import.
+PLATFORMS = {name: OVERLAYS[name] for name in _RELEASE.PLATFORMS}
+if set(OVERLAYS) != set(PLATFORMS):
+    raise RuntimeError('OVERLAYS must name exactly the platforms in src/daecore/_handover.py')
 #: The oldest macOS Daecore supports; uv assumes an older one that ONNX Runtime has left.
-MACOS_FLOOR = '15.0'
+MACOS_FLOOR = '.'.join(map(str, _RELEASE.MACOS_FLOOR))
 #: Versions a mode's overlay must avoid, so one list stays installable on every platform.
 OVERLAY_CONSTRAINTS = {
     # NVIDIA ships 12.9.3 for Linux only.
