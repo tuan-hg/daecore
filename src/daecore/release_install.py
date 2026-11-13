@@ -446,8 +446,8 @@ def _run(request: dict) -> int:
             code = MODES[request['mode']](request)
         if code == 0 and not _finishes_an_uninstall(request):
             # Only an install that worked may judge what the machine still needs. Routine
-            # cleanup says nothing: what it leaves, a later update removes.
-            with contextlib.suppress(OSError, ValueError, ImportError):
+            # cleanup says nothing, even when Ctrl-C stops it: what it leaves, a later update removes.
+            with contextlib.suppress(OSError, ValueError, ImportError, KeyboardInterrupt):
                 retire_unused_pythons(Path(request['home']), (
                     request.get('python', ''), sys.executable, sys.base_prefix))
         return code

@@ -738,6 +738,21 @@ def test_only_an_install_that_worked_retires_unused_pythons(handed, monkeypatch,
     assert checked == ([handed.home] if retires else [])
 
 
+def test_ctrl_c_during_the_cleanup_after_a_finished_install_says_nothing(handed, monkeypatch, capsys):
+    """The install already worked, so a cancel line would wrongly say that nothing changed."""
+    monkeypatch.setattr(release_install, 'managed_python_root', lambda: Path(handed.request['staging']))
+    monkeypatch.setattr(release_install, 'acquire_held_lock', lambda _path: SimpleNamespace(release=lambda: None))
+    monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-old', '0.0.1'))
+    monkeypatch.setattr(release_install, 'enter_runtime', lambda _target, _argv: 0)
+
+    def interrupted(_home, _running_on):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(release_install, 'retire_unused_pythons', interrupted)
+    assert release_install.run({**handed.request, 'mode': 'update', 'argv': ['update']}) == 0
+    assert 'Cancelled' not in capsys.readouterr().err
+
+
 # --- The install screen and the platform refusal ------------------------------------------------
 
 @pytest.mark.parametrize(('machine', 'described'), [
@@ -791,6 +806,7 @@ def test_first_run_opens_with_its_title_while_the_install_is_prepared(tmp_path, 
     assert capsys.readouterr().out == f'Setting up {tmp_path / "home"}\n'
     continued = json.loads((tmp_path / 'staging' / 'install-request.json').read_text(encoding='utf-8'))
     assert continued['screen']['titled'] is True, 'the install stage knows the title is showing'
+    assert continued['screen']['label'] == 'Installing', 'and continues the row already showing'
 
 
 def test_an_update_opens_with_no_title_until_there_is_something_to_install(tmp_path, monkeypatch, capsys, handover):

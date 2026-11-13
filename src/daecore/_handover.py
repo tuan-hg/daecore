@@ -157,18 +157,20 @@ class Screen:
     """
 
     def __init__(self, stream=None, *, errors=None, started: float | None = None, titled: bool = False,
-                 continued: tuple[str, bool] | None = None) -> None:
+                 continued: tuple[str, bool, float | None] | None = None) -> None:
         self.stream = sys.stdout if stream is None else stream
         self.errors = sys.stderr if errors is None else errors
         self.started = time.time() if started is None else float(started)
         self.titled = titled
-        # A step an earlier process began at ``started``, and whether its plain line is written.
+        # A step an earlier process began: its label, whether its plain line is written, and
+        # its start, or None when it began with the command, as the launcher's loader does.
         self._continued = continued
         tty = _isatty(self.stream)
         self.live = tty and _color(self.stream) and _unicode(self.stream)
         self.plain_tty = tty and not self.live
         self._lock = threading.Lock()
         self._step: tuple[str, float] | None = None
+        self._written = False
         self._drawn = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -180,14 +182,22 @@ class Screen:
     def resume(cls, state: dict | None) -> Screen:
         """The screen an earlier process handed over: the launcher's loader, or the handover's screen."""
         state = state if isinstance(state, dict) else {}
-        started, label = state.get('started'), state.get('label')
+        started, label, since = state.get('started'), state.get('label'), state.get('since')
         return cls(started=started if isinstance(started, (int, float)) else None,
                    titled=state.get('titled') is True,
-                   continued=(label, state.get('written') is True) if isinstance(label, str) else None)
+                   continued=(label, state.get('written') is True,
+                              since if isinstance(since, (int, float)) else None)
+                   if isinstance(label, str) else None)
 
     def state(self) -> dict:
-        """What the next stage needs to continue this screen."""
-        return {'started': self.started, 'titled': self.titled}
+        """What the next stage needs to continue this screen: the command's start, whether the
+        title shows, and the work in progress with its own start and whether its line is written."""
+        state = {'started': self.started, 'titled': self.titled}
+        with self._lock:
+            if self._step is not None:
+                label, since = self._step
+                state.update(label=label, since=since, written=self._written)
+        return state
 
     def _write(self, stream, text: str) -> None:
         try:
@@ -217,13 +227,15 @@ class Screen:
         self.clear()
         continued, self._continued = self._continued, None
         same = continued is not None and continued[0] == label
+        since = (self.started if continued[2] is None else continued[2]) if same else time.time()
         with self._lock:
-            self._step = (label, self.started if same else time.time())
+            self._step = (label, since)
+            self._written = same and continued[1]
             self._stop = threading.Event()
         if self.live:
             self._thread = threading.Thread(target=self._animate, args=(self._stop,), daemon=True)
             self._thread.start()
-        elif self.plain_tty and not (same and continued[1]):
+        elif self.plain_tty and not self._written:
             # A terminal without animation gets one line, once this step passes its own first second.
             delay = max(0.0, self._step[1] + DELAY - time.time())
             self._timer = threading.Timer(delay, self._plain_line, args=(label,))
@@ -238,6 +250,7 @@ class Screen:
             if self._step is None or self._step[0] != label:
                 return
             self._write(self.stream, ' ' * LABEL_COLUMN + self._working(label) + '\n')
+            self._written = True
 
     def _row(self, now: float) -> str:
         label, since = self._step
@@ -517,10 +530,12 @@ def main(argv: list[str] | None = None) -> int:
             screen.cancelled('nothing was installed' if request['mode'] == 'provision' else 'nothing changed')
             return 130
         request = {**request, 'uv': uv, 'python': python}
-    # The next stage takes over the row; its loader returns at once, since a second has passed.
+    # The next stage takes over the row, with its clock and line; its loader returns at once,
+    # since a second has passed.
+    state = screen.state()
     screen.clear()
     continued = staging / 'install-request.json'
-    continued.write_text(json.dumps({**request, 'screen': screen.state()}), encoding='utf-8')
+    continued.write_text(json.dumps({**request, 'screen': state}), encoding='utf-8')
     package_parent = str(Path(__file__).resolve().parent.parent)
     return _wait_for_child([interpreter, '-I', '-c', _CONTINUE, package_parent, str(continued)])
 

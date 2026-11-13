@@ -1303,11 +1303,15 @@ class Loader:
             pass
 
     def _row(self, now: float) -> str:
-        """The row as the terminal package draws a wait: the diamond, the work and its time."""
+        """The row as the terminal package draws a wait: the diamond, the work and its time,
+        cut to the terminal's width, since a wrapped row could not be repainted in place."""
         frame = self.FRAMES[int(max(0.0, now - self.started - self.DELAY) / self.FRAME_SECONDS) % len(self.FRAMES)]
         timing = f' · {_fmt_secs(max(0.0, now - self.started))} elapsed'
-        return (' ' * (4 - len(frame) - 1) + _styled(frame, '1', self.stream) + ' ' + self.label + '...'
-                + _styled(timing, '2', self.stream))
+        lead = ' ' * (4 - len(frame) - 1)
+        width = _row_width(self.stream)
+        if len(lead + frame + ' ' + self.label + '...' + timing) > width:
+            return lead + frame + ' ' + (self.label + '...' + timing)[:max(1, width - 4)]
+        return lead + _styled(frame, '1', self.stream) + ' ' + self.label + '...' + _styled(timing, '2', self.stream)
 
     def _run(self) -> None:
         if self._stop.wait(max(0.0, self.started + self.DELAY - time.time())):
@@ -1340,6 +1344,15 @@ class Loader:
             sys.stderr.flush()
         except (OSError, ValueError, UnicodeError):
             pass
+
+
+def _row_width(stream) -> int:
+    """The columns a repainted row may use, two short of the terminal's against wrapping."""
+    try:
+        columns = os.get_terminal_size(stream.fileno()).columns
+    except (AttributeError, OSError, ValueError):
+        columns = 80
+    return max(24, columns) - 2
 
 
 def _isatty(stream) -> bool:

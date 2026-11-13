@@ -201,6 +201,50 @@ def test_the_launchers_step_keeps_its_clock_and_its_line_across_the_handover(mon
     screen.clear()
 
 
+def test_the_handovers_step_keeps_its_clock_and_its_line_in_the_install_stage(monkeypatch, frozen):
+    """First run shows Installing from the handover on; the install stage continues that row."""
+    monkeypatch.setattr(install, 'DELAY', 0.0)
+    stream = PlainTTY()
+    handover = install.Screen(stream, started=frozen['now'] - 10)
+    handover.title('Setting up home')
+    handover.work('Installing')
+    assert _wait_for(lambda: stream.getvalue() == 'Setting up home\n    Installing...\n')
+    state = json.loads(json.dumps(handover.state()))
+    handover.clear()
+
+    frozen['now'] += 4
+    stage = install.Screen.resume(state)
+    stage.stream = stream
+    stage.plain_tty = True
+    stage.title('Setting up home')
+    stage.work('Installing')
+    time.sleep(0.05)
+    stage.done('Installed')
+    assert re.fullmatch(r'Setting up home\n    Installing\.\.\.\n  Installed (·|-) 4\.0s\n', stream.getvalue()), \
+        'one title, one line for the step, and its time from the handover on'
+
+
+class _NarrowTTY(ColorTTY):
+    def fileno(self) -> int:
+        return 1
+
+
+def test_a_narrow_terminal_gets_the_loader_row_cut_to_fit(monkeypatch, frozen):
+    """A row the terminal wraps cannot be repainted in place: its first part would stay behind."""
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setattr(install.os, 'get_terminal_size', lambda _descriptor: install.os.terminal_size((30, 24)))
+    stream = _NarrowTTY()
+    started = frozen['now']
+    screen = install.Screen(stream, started=started)
+    screen._step = ('Checking for updates', started)
+    gate = launcher.Loader('Checking for updates', stream=stream)
+    gate.started = started
+    now = started + 64.4
+    assert gate._row(now) == screen._row(now)
+    assert len(gate._row(now)) <= 28
+
+
 def test_the_launcher_loader_shows_nothing_on_a_pipe_and_one_line_without_animation(monkeypatch):
     monkeypatch.delenv('FORCE_COLOR', raising=False)
     monkeypatch.setattr(launcher.Loader, 'DELAY', 0.02)
