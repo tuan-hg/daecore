@@ -6,7 +6,7 @@
   ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
 
   daecore setup         Prepare Daecore and connect your AI agents
-  daecore add <path>    Add a workspace's files
-  daecore search "..."  Search your agents' memory
+  daecore add <path>    Add a workspace's files to Daecore
+  daecore search "..."  Search your agents' memory and workspace files
 
 daecore --help lists all commands

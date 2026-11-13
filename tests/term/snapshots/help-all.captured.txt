@@ -1,0 +1,43 @@
+daecore <command> [options]
+New to Daecore? Start with `daecore setup`
+
+Memory
+  search    Search your agents' memory and workspace files
+  remember  Keep information available across future sessions
+  forget    Permanently erase memory Daecore owns, after a 24-hour undo window
+  memory    Back up, transfer and correct saved memories
+
+Workspaces
+  add      Add a workspace's files to Daecore
+  remove   Remove a workspace's files from Daecore; keep saved memories
+  sources  Show connected sources and which files each workspace includes
+  sync     Catch up sources or control automatic syncing
+
+Installation
+  setup      Prepare Daecore and connect your AI agents
+  update     Update Daecore, or repair the current version
+  doctor     Check that every part of Daecore works
+  status     Show installation and workspace status; -v for details
+  enable     Re-enable Daecore entirely, or enable one workspace
+  disable    Disable Daecore entirely, or disable one workspace
+  restart    Restart Daecore so settings read at start take effect
+  uninstall  Remove this Daecore installation while preserving memory
+
+Advanced
+  refresh                    Rebuild the index from workspace files
+  relocate                   Move the active Daecore home to a local-only path
+  memory restore             Recover from a verified backup; replaces current
+                             memory state
+  memory reclassify          Label memories and documents that are not labeled
+                             yet
+  memory rebuild-word-index  Rebuild the word index that exact-word search reads
+  setup --accelerator MODE   Choose how models run, or `auto` to let Daecore
+                             pick; for troubleshooting
+
+Options
+  -h, --help  Show help
+  --version   Print the active version
+  --debug     Show full tracebacks on unexpected errors
+
+`daecore <command> --help` for details
+Docs: https://github.com/tuan-hg/daecore/blob/main/docs/README.md

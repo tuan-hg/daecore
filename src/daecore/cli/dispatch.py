@@ -238,7 +238,7 @@ def _ordered_leaf_argv(argv: list[str]) -> list[str]:
     flags: list[str] = []
     tokens = iter(argv[1:])
     for token in tokens:
-        if token in {'--workspace', '--filter'}:
+        if token in {'-w', '--workspace', '--filter'}:
             flags.append(token)
             value = next(tokens, None)
             if value is not None:

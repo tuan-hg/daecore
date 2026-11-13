@@ -33,6 +33,7 @@ from daecore.cli.parser.visibility import (
     VisibilityClass,
     _is_visible,
     classification_for,
+    listed_with_all_help,
 )
 
 _HANDLER_DEFAULT_SUFFIX = '_func'
@@ -323,9 +324,29 @@ def hidden_invocable_routes(
     return tuple(r for r in routes if r.invocable and not r.in_normal_help)
 
 
+def advanced_routes(
+    routes: tuple[CommandRoute, ...],
+) -> tuple[CommandRoute, ...]:
+    """Hidden routes that ``daecore --help --all`` lists: those a finding names."""
+    return tuple(r for r in hidden_invocable_routes(routes) if listed_with_all_help(r.spelling))
+
+
+def advanced_members(group_parser: argparse.ArgumentParser, group: tuple[str, ...]) -> list[str]:
+    """The hidden members of one group that ``daecore <group> --help --all`` lists."""
+    return [
+        name
+        for action in _subparser_actions(group_parser)
+        for name in action.choices
+        if not _is_visible(name, action._dc_subcommand_visibility)  # noqa: SLF001
+        and listed_with_all_help(' '.join((*group, name)))
+    ]
+
+
 __all__ = [
     'CommandRoute',
     'RouteKind',
+    'advanced_members',
+    'advanced_routes',
     'command_routes',
     'finalize_surface',
     'hidden_invocable_routes',

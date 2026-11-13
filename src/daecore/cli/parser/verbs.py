@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 
 from daecore.cli.machine import JSON_RESULT_HELP
+from daecore.command_help import page, summary
 
 
 def _tcp_port(value: str) -> int:
@@ -13,16 +14,19 @@ def _tcp_port(value: str) -> int:
     return port
 
 
+def _command(sub, name: str):
+    """Register a command with its summary, notes, examples and exit codes."""
+    return sub.add_parser(name, help=summary(name), **page(name))
+
+
+def _workspace_option(parser, help: str, **kwargs):  # noqa: A002 - argparse's own keyword
+    """The one spelling of the workspace selector: ``-w, --workspace WORKSPACE``."""
+    return parser.add_argument('-w', '--workspace', metavar='WORKSPACE', help=help, **kwargs)
 
 
 def _wire_workspace_verbs(sub):
     """Sync, exact index recovery and workspace membership."""
-    sync_p = sub.add_parser(
-        'sync',
-        help='Catch up sources or control automatic syncing',
-        examples=('daecore sync', 'daecore sync --auto', 'daecore sync connect SOURCE --dry-run'),
-        epilog='Exit codes: 0 complete; 1 failed; 3 catch-up required; 4 partly complete; 130 interrupted',
-    )
+    sync_p = _command(sub, 'sync')
     sync_p.add_argument(
         'sync_action',
         nargs='?',
@@ -66,16 +70,7 @@ def _wire_workspace_verbs(sub):
         action='store_true',
         help=JSON_RESULT_HELP,
     )
-    refresh_p = sub.add_parser(
-        'refresh',
-        help='Rebuild the index from workspace files',
-        description=(
-            'Rebuild the index from workspace files and switch to it in one '
-            'step. Only the current workspace is refreshed unless you pass '
-            '--all. Unchanged work is reused, and an interrupted refresh '
-            'resumes automatically.'
-        ),
-    )
+    refresh_p = _command(sub, 'refresh')
     refresh_p.add_argument(
         '--cold',
         action='store_true',
@@ -87,12 +82,7 @@ def _wire_workspace_verbs(sub):
         action='store_true',
         help='Refresh every registered workspace, not only the current one',
     )
-    add_p = sub.add_parser(
-        'add',
-        help="Add a workspace's files to Daecore",
-        examples=('daecore add .', 'daecore add ../notes --dry-run', 'daecore add ../notes --yes'),
-        epilog='Exit codes: 0 complete; 1 failed; 4 workspace registered but indexing incomplete',
-    )
+    add_p = _command(sub, 'add')
     add_p.add_argument(
         'path',
         nargs='?',
@@ -113,12 +103,7 @@ def _wire_workspace_verbs(sub):
         help='Approve the resolved changes without prompting',
     )
     add_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP + '; applying changes requires --yes')
-    remove_p = sub.add_parser(
-        'remove',
-        help="Remove a workspace's files from Daecore; keep saved memories",
-        description=("Remove a workspace's files from Daecore and stop syncing it. "
-                     'Saved memories keep their source details; the files on disk are untouched.'),
-    )
+    remove_p = _command(sub, 'remove')
     remove_p.add_argument('workspace', metavar='WORKSPACE', help='Exact workspace name')
     remove_p.add_argument('--cancel', action='store_true', help='Cancel a pending removal before it commits')
     remove_p.add_argument('--dry-run', action='store_true', help='Preview indexed file removal without making changes')
@@ -128,15 +113,9 @@ def _wire_workspace_verbs(sub):
 
 def _wire_lifecycle_verbs(sub):
     """Installation lifecycle and host wiring: setup, uninstall, relocate, disable."""
-    sub.add_parser(
-        'setup',
-        help='Set up Daecore for your AI agents',
-        add_help=False,
-    )
-    uninstall_p = sub.add_parser(
-        'uninstall',
-        help='Remove this Daecore installation while preserving memory',
-    )
+    # Setup's own parser in daecore.setup.cli prints its page.
+    sub.add_parser('setup', help=summary('setup'), add_help=False)
+    uninstall_p = _command(sub, 'uninstall')
     uninstall_p.add_argument(
         '--purge',
         action='store_true',
@@ -165,10 +144,7 @@ def _wire_lifecycle_verbs(sub):
             'needs --confirm-purge PURGE'
         ),
     )
-    relocate_p = sub.add_parser(
-        'relocate',
-        help='Move the active Daecore home to a local-only path',
-    )
+    relocate_p = _command(sub, 'relocate')
     relocate_p.add_argument('--to', required=True, metavar='PATH', help='New Daecore home path')
     relocate_p.add_argument(
         '--dry-run', action='store_true',
@@ -182,16 +158,7 @@ def _wire_lifecycle_verbs(sub):
         '--json', action='store_true',
         help=JSON_RESULT_HELP + '; moving also requires --yes',
     )
-    disable_p = sub.add_parser(
-        'disable',
-        help='Disable Daecore entirely, or disable one workspace',
-        description=(
-            'Without a workspace, turn Daecore off: the MCP server refuses work '
-            'and Daecore stops. With a workspace (name, or NAME@SUFFIX when names '
-            'collide), turn off only that workspace: recall, indexing and watching '
-            'skip it until it is enabled again.'
-        ),
-    )
+    disable_p = _command(sub, 'disable')
     disable_p.add_argument(
         'workspace',
         nargs='?',
@@ -203,20 +170,7 @@ def _wire_lifecycle_verbs(sub):
 def _wire_versioning_verbs(sub):
     """Update, daemon restart & diagnostics: update,
     restart, enable, status, doctor."""
-    update_p = sub.add_parser(
-        'update',
-        help='Update Daecore, or repair the current version',
-        examples=('daecore update', 'daecore update --models'),
-        description=(
-            'Install the newest stable release, or a local source tree with '
-            '--source. The new runtime is installed beside the current one; '
-            'update then refreshes agent connections, finishes any index '
-            'rebuild it needs, verifies the result and restarts Daecore. It '
-            'reuses earlier work and never starts a '
-            'from-scratch rebuild on its own. With --models it only repairs the '
-            "installed version's models."
-        ),
-    )
+    update_p = _command(sub, 'update')
     update_p.add_argument(
         '--source', metavar='PATH',
         help='Install from a local source tree instead of the published package',
@@ -233,29 +187,9 @@ def _wire_versioning_verbs(sub):
     update_p.add_argument('--classifier', choices=('install', 'remove'),
                           help='Install or remove optional classifier labels and tools; requires --models')
     update_p.add_argument('--yes', action='store_true', help='Approve classifier removal without prompting')
-    sub.add_parser(
-        'restart',
-        help='Restart Daecore so settings read at start take effect',
-        description=(
-            'Replace the running Daecore with a fresh start, so settings that '
-            'apply at the next start take effect. Connected agents stay '
-            'attached. Starts Daecore if it is stopped; if Daecore is disabled, '
-            'follow the reported `daecore enable` command first.'
-        ),
-    )
+    _command(sub, 'restart')
 
-    enable_p = sub.add_parser(
-        'enable',
-        help='Re-enable Daecore entirely, or enable one workspace',
-        description=(
-            'Without a workspace, turn Daecore back on: remove the disabled '
-            'state, then restart and verify Daecore even if it was already on. '
-            'With a workspace (name, or NAME@SUFFIX when names collide), turn '
-            'that workspace back on. With automatic sync on, Daecore catches up '
-            'its file changes while it runs or at its next start; otherwise run '
-            '`daecore sync`.'
-        ),
-    )
+    enable_p = _command(sub, 'enable')
     enable_p.add_argument(
         'workspace',
         nargs='?',
@@ -263,13 +197,7 @@ def _wire_versioning_verbs(sub):
              'omit to enable the whole installation',
     )
 
-    status_p = sub.add_parser(
-        'status',
-        # The root help row points to -v; the verb's own help lists it.
-        help='Show installation and workspace status; -v for details',
-        description='Show installation and workspace status',
-        examples=('daecore status', 'daecore status -v', 'daecore status --watch'),
-    )
+    status_p = _command(sub, 'status')
     status_p.set_defaults(_skip_autonomous_housekeeping=True)
     status_p.add_argument('--watch', action='store_true',
                           help='Watch until Ctrl-C; stopping this view leaves ongoing work running')
@@ -281,22 +209,21 @@ def _wire_versioning_verbs(sub):
         help=JSON_RESULT_HELP + '; --watch emits one object per changed state',
     )
 
-    sources_p = sub.add_parser('sources', help='Show connected sources and stored file decisions')
-    sources_p.add_argument('-w', '--workspace', help='Workspace name or NAME@SUFFIX (default: all workspaces)')
+    sources_p = _command(sub, 'sources')
+    _workspace_option(sources_p, 'Workspace name or NAME@SUFFIX (default: all workspaces)')
     detail = sources_p.add_mutually_exclusive_group()
-    detail.add_argument('--path', help='Explain a stored file decision; relative to cwd, or the root with -w')
-    detail.add_argument('--all', action='store_true', help='Show every stored file decision; requires -w WORKSPACE')
-    sources_p.add_argument('-v', '--verbose', action='store_true', help='Include folders and the evidence behind file decisions')
+    detail.add_argument('--path', help='Explain why the last scan included or skipped one file; relative to '
+                                       'the current folder, or to the workspace root with -w')
+    detail.add_argument('--all', action='store_true',
+                        help='List every file the last scan saw and whether it is included; '
+                             'requires -w WORKSPACE')
+    sources_p.add_argument('-v', '--verbose', action='store_true',
+                           help="Also show folders and the reason behind each file's decision")
     sources_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)
     sources_p.set_defaults(_skip_autonomous_housekeeping=True)
 
     # --- Diagnostics ----------------------------------------------------------
-    doctor_p = sub.add_parser(
-        'doctor',
-        help='Check that Daecore works: settings, models, storage, search, agent apps and backups',
-        examples=('daecore doctor', 'daecore doctor -v', 'daecore doctor --json'),
-        epilog='Exit codes: 0 checks completed without failure; 1 failed or incomplete; 130 interrupted',
-    )
+    doctor_p = _command(sub, 'doctor')
     doctor_p.add_argument(
         '-v', '--verbose',
         action='store_true',
@@ -353,16 +280,7 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
         ),
     )
 
-    search_p = sub.add_parser(
-        'search',
-        help="Search your agents' memory and workspace files",
-        examples=('daecore search "why was this approach chosen?"',
-                  'daecore search "release checks" -w Atlas', 'daecore search --inspect MEM_ID'),
-        description=(
-            "Search memory and workspace files in the same order your agents' "
-            'recall uses, or inspect one result'
-        ),
-    )
+    search_p = _command(sub, 'search')
     search_p.add_argument('query', nargs='?', help='Natural-language search query')
     search_p.add_argument(
         '--inspect',
@@ -373,10 +291,8 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
     if classifier_installed:
         search_p.add_argument('--focus', choices=FOCUS_VALUES, default=None, help='Highlight a role without changing result order')
     search_scope = search_p.add_mutually_exclusive_group()
-    search_scope.add_argument(
-        '-w', '--workspace', action='append',
-        help='Workspace name or NAME@SUFFIX; repeat to include more workspaces',
-    )
+    _workspace_option(search_scope, 'Workspace name or NAME@SUFFIX; repeat to include more workspaces',
+                      action='append')
     search_scope.add_argument(
         '--all',
         dest='all_workspaces',
@@ -388,7 +304,7 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
         dest='result_type',
         metavar='TYPE',
         choices=('memory', 'corpus'),
-        help='Show only memory, or only workspace files (corpus)',
+        help='Show only saved memories (memory) or only workspace files (corpus)',
     )
     search_p.add_argument(
         '--include-bodies',
@@ -397,12 +313,12 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
     )
     search_p.add_argument(
         '--cursor',
-        help='With --inspect, continue a retained event page',
+        help="With --inspect, show the next page of a result's history",
     )
     search_p.add_argument(
         '-v', '--verbose',
         action='store_true',
-        help='Show the served request and exact ranking identity',
+        help='Also show which workspaces were searched and how results were ranked',
     )
     search_p.add_argument(
         '--json',
@@ -414,11 +330,7 @@ def _wire_daemon_verbs(sub, *, classifier_installed: bool = False):
 
 def _wire_memory_root_verbs(sub):
     """Memory root verbs: remember, forget."""
-    remember_p = sub.add_parser(
-        'remember',
-        help='Keep information available across future sessions',
-        examples=('daecore remember "Verify the changed behavior before committing"',),
-    )
+    remember_p = _command(sub, 'remember')
     remember_p.add_argument(
         'content',
         nargs='?',
@@ -430,22 +342,7 @@ def _wire_memory_root_verbs(sub):
         help=JSON_RESULT_HELP,
     )
 
-    forget_p = sub.add_parser(
-        'forget',
-        help='Permanently erase owned memory after a 24-hour undo window',
-        examples=('daecore forget MEM_ID --dry-run', 'daecore forget --filter "@filters.json" --dry-run',
-                  'daecore forget status', 'daecore forget undo REQUEST'),
-        description=(
-            'Permanently erase memory Daecore owns: one memory by its mem_ '
-            'reference, every memory from one --workspace, a --filter, or '
-            '--all. Older revisions go with the memory; newer replacements stay '
-            'unless selected. Each request waits 24 hours and can be undone '
-            'until it runs; after that, nothing in Daecore can bring the memory '
-            'back. Imported memories and workspace files belong to their '
-            'sources and cannot be erased here; to fix a memory, correct it '
-            'instead. Copies outside Daecore are not affected.'
-        ),
-    )
+    forget_p = _command(sub, 'forget')
     # `status` and `undo` are reserved action words on the same leaf; the
     # typed mem_ namespace guarantees a memory reference can never collide
     # with them.
@@ -463,13 +360,8 @@ def _wire_memory_root_verbs(sub):
         metavar='REQUEST',
         help='Request ID: optional for `status`, required for `undo`',
     )
-    forget_p.add_argument(
-        '--workspace',
-        help=(
-            'Erase every memory from this workspace (name, NAME@SUFFIX, or its '
-            'origin ID after removal)'
-        ),
-    )
+    _workspace_option(forget_p, 'Erase every memory saved from this workspace (name, NAME@SUFFIX, or its '
+                                'origin ID after removal)')
     forget_p.add_argument(
         '--all',
         action='store_true',
@@ -477,8 +369,8 @@ def _wire_memory_root_verbs(sub):
     )
     forget_p.add_argument(
         '--filter', metavar='JSON|@FILE',
-        help=('Select memory with a fetch_stats JSON filter (no links or source_provider); '
-              'current revisions only by default'),
+        help=('Select memories with a JSON filter, such as {"created_by":{"client":"cursor"}}; '
+              'current versions only unless the filter sets "state"'),
     )
     forget_p.add_argument('--dry-run', action='store_true', help='Preview the exact impact without scheduling erasure')
     forget_p.add_argument(

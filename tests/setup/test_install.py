@@ -54,8 +54,8 @@ class CliParserTests:
 
         out = ' '.join(capsys.readouterr().out.split())
         assert (
-            'Exit codes: 0 complete; 1 failed verification; 2 invalid usage; '
-            '4 partly complete'
+            'Exit codes: 0 complete; 1 failed, or --check found settings out of date; 2 invalid usage; '
+            '4 partly complete; 5 Daecore is disabled, or its on/off state could not be read; 130 cancelled'
         ) in out
 
     def test_repeated_skip_flags_aggregate(self):

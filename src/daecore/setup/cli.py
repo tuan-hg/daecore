@@ -6,8 +6,9 @@ import sys
 from pathlib import Path
 
 from daecore import term
+from daecore.command_help import page
 from daecore.runtime_contracts import SUPPORTED_ACCELERATOR_MODES
-from daecore.term.verb_help import DesignedVerbParser
+from daecore.term.verb_help import DesignedVerbParser, advanced
 
 from ._application import apply_setup_plan as apply_setup_plan
 from ._contracts import (
@@ -39,15 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     Kept separate so `daecore.cli` can attach it to the top-level
     subparsers without circular imports.
     """
-    p = DesignedVerbParser(
-        prog='daecore setup',
-        description=(
-            'Prepare and verify Daecore for this user account, then connect your AI agents. '
-            'Use --guide for any compatible MCP host.'
-        ),
-        examples=('daecore setup', 'daecore setup --host detected --yes', 'daecore setup --check'),
-        epilog='Exit codes: 0 complete; 1 failed verification; 2 invalid usage; 4 partly complete',
-    )
+    p = DesignedVerbParser(prog='daecore setup', **page('setup'))
     selector = p.add_mutually_exclusive_group()
     selector.add_argument(
         '--host',
@@ -61,12 +54,16 @@ def build_parser() -> argparse.ArgumentParser:
     selector.add_argument(
         '--plan', type=Path, metavar='FILE', help='Path to a YAML plan file (`-` for stdin)',
     )
-    selector.add_argument('--accelerator', choices=SUPPORTED_ACCELERATOR_MODES, help=argparse.SUPPRESS)
+    advanced(selector.add_argument(
+        '--accelerator', choices=SUPPORTED_ACCELERATOR_MODES, metavar='MODE',
+        help='Choose how models run, or `auto` to let Daecore pick; for troubleshooting',
+    ))
     selector.add_argument('--guide', action='store_true', help='Print the agent skill and its connection, maintenance and diagnosis references')
     from daecore.setup import STEP_NAMES
 
     p.add_argument('--skip', action='append', choices=STEP_NAMES, default=[], metavar='STAGE',
-                   help='Skip a setup stage and leave readiness incomplete; repeatable')
+                   help='Skip a stage and leave setup incomplete: models (prepare models), setup (configure '
+                        'agent apps), refresh (build workspace indexes), doctor (final checks); repeatable')
     p.add_argument('--confirm-detected', action='store_true',
                    help='Import every newly detected agent-memory source')
     p.add_argument('--force-virtualized-fs', action='store_true',
@@ -76,9 +73,11 @@ def build_parser() -> argparse.ArgumentParser:
     focused.add_argument(
         '--refresh-templates',
         action='store_true',
-        help='Refresh stale Daecore-managed host templates and config blocks',
+        help="Update Daecore's instructions and settings in your agent apps where they are out of date",
     )
-    focused.add_argument('--check', action='store_true', help='Exit 0 if current, 1 if stale')
+    focused.add_argument('--check', action='store_true',
+                         help="Check whether Daecore's instructions and settings in your agent apps are "
+                              'current: exit 0 if they are, 1 if not')
     p.add_argument(
         '--yes',
         action='store_true',

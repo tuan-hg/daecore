@@ -122,13 +122,13 @@ def test_host_and_plan_selectors_are_mutually_exclusive(tmp_path):
     assert exc.value.code == 2
 
 
-def test_setup_help_names_every_supported_host():
-    help_text = cli.build_parser().format_help()
-    from daecore.setup.hosts import HOST_KEYS
+def test_setup_help_names_every_supported_host(capsys):
+    cli.build_parser().print_help()
+    help_text = capsys.readouterr().out
 
     for name in HOST_KEYS:
         assert name in help_text
-    assert 'compatible MCP host' in ' '.join(help_text.split())
+    assert 'Use --guide to connect any other app that supports MCP' in ' '.join(help_text.split())
 
 
 def test_setup_refusal_uses_the_designed_error_frame(monkeypatch, capsys):

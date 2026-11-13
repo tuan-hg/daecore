@@ -26,6 +26,7 @@ from daecore.cli.parser.verbs import (
 from daecore.cli.parser.visibility import (
     _TOP_LEVEL_VISIBILITY,
 )
+from daecore.command_help import summary
 
 
 def build_parser(*, classifier_installed: bool = False) -> argparse.ArgumentParser:
@@ -67,10 +68,7 @@ def build_parser(*, classifier_installed: bool = False) -> argparse.ArgumentPars
     # The group parent is itself a _SuggestiveParser (parser_class propagates
     # from the top-level subparsers), so a grandchild typo (`daecore memory
     # bakup`) still routes through the suggestion-aware error().
-    memory_p = sub.add_parser(
-        'memory',
-        help='Back up, transfer and correct saved memories',
-    )
+    memory_p = sub.add_parser('memory', help=summary('memory'))
     memory_sub = memory_p.add_subparsers(dest='memory_cmd', required=True)
     _wire_memory(memory_sub)
 

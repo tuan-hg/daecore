@@ -64,9 +64,9 @@ class _SuggestiveParser(DesignedVerbParser):
         from daecore.cli import help_screens
         role = getattr(self, '_dc_role', None)
         if role == 'root':
-            help_screens.render_root_help(self, stream=file or sys.stdout)
+            help_screens.render_root_help(self, stream=file or sys.stdout, show_all=self.help_all)
         elif isinstance(role, tuple):
-            help_screens.render_group_help(role[1], self, stream=file or sys.stdout)
+            help_screens.render_group_help(role[1], self, stream=file or sys.stdout, show_all=self.help_all)
         else:
             super().print_help(file)
 

@@ -429,8 +429,15 @@ def live():
         time.sleep(2)
 
 
+def help_all():
+    """`daecore --help --all`: plain help plus the advanced commands and options."""
+    parser = build_parser()
+    parser.help_all = True
+    parser.print_help()
+
+
 SCREENS = {'front': render_front_door,
-           'help': lambda: build_parser().print_help(), 'search': search,
+           'help': lambda: build_parser().print_help(), 'help-all': help_all, 'search': search,
            'sources': sources, 'status': status, 'status-verbose': lambda: status(verbose=True),
            'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'memory-health': memory_health,
            'restore': restore,

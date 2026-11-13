@@ -192,3 +192,13 @@ def _is_visible(
 ) -> bool:
     classification = classification_for(name, visibility)
     return classification is VisibilityClass.OPERATOR
+
+
+def listed_with_all_help(spelling: str) -> bool:
+    """Whether ``daecore --help --all`` lists this hidden command.
+
+    A command a finding tells people to run is listed there; one only programs
+    start, such as ``serve``, never appears in any help.
+    """
+    disclosure = _RECOVERY_DISCLOSURE.get(spelling)
+    return disclosure is not None and disclosure.kind is DiscoveryKind.FINDING

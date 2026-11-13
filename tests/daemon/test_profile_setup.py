@@ -1,6 +1,7 @@
 """Profile configuration keeps release identity and uses the recovery owner."""
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,11 +20,16 @@ from daecore.operations.registry import descriptor_for, operation_type_for_cli
 from daecore.setup.cli import parse_args
 
 
-def test_accelerator_mode_is_hidden_and_has_runtime_authority():
+def test_accelerator_mode_is_advanced_and_has_runtime_authority():
     from daecore.operations.contract import Authority, Effect
     from daecore.setup.cli import build_parser
 
-    assert '--accelerator' not in build_parser().format_help()
+    plain, full = io.StringIO(), io.StringIO()
+    build_parser().print_help(plain)
+    parser = build_parser()
+    parser.help_all = True
+    parser.print_help(full)
+    assert '--accelerator' not in plain.getvalue() and '--accelerator MODE' in full.getvalue()
     args = parse_args(['--accelerator', 'cpu'])
     args.cmd = 'setup'
     operation = operation_type_for_cli(args)
@@ -32,7 +38,7 @@ def test_accelerator_mode_is_hidden_and_has_runtime_authority():
 
 
 def test_accelerator_hints_name_every_accepted_mode():
-    """The flag is hidden from help, so its hints are where people learn the modes."""
+    """Only `--help --all` lists the flag, so its hints are where most people learn the modes."""
     from daecore.doctor.guidance import action_for_reason
 
     listed = profile.PROFILE_STATE_REPAIR.removeprefix('daecore setup --accelerator <')

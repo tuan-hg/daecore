@@ -265,6 +265,17 @@ def test_retired_forget_spellings_are_unparseable(argv: list[str]) -> None:
             },
         ),
         (
+            ['daecore', 'forget', '-w', 'repo', '--yes'],
+            'cmd_forget',
+            {
+                'cmd': 'forget',
+                'target': None,
+                'workspace': 'repo',
+                'all': False,
+                'yes': True,
+            },
+        ),
+        (
             ['daecore', 'forget', '--all'],
             'cmd_forget',
             {

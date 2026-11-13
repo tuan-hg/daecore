@@ -1,0 +1,101 @@
+"""Every command and option the documentation names exists in the CLI."""
+from __future__ import annotations
+
+import re
+import shlex
+import subprocess
+from pathlib import Path
+
+from daecore.cli.help_screens import help_parser
+from daecore.cli.parser.builder import build_parser
+from daecore.cli.parser.surface import RouteKind, command_routes
+
+ROOT = Path(__file__).resolve().parents[2]
+# The changelog records commands as they were when each release shipped.
+_HISTORY = {'CHANGELOG.md'}
+_CODE_SPAN = re.compile(r'`([^`\n]+)`')
+_FENCE = re.compile(r'^```[^\n]*\n(.*?)^```', re.MULTILINE | re.DOTALL)
+# Words that end a command inside a shell line.
+_SHELL_BREAK = {'|', '||', '&&', ';', '>', '>>', '<', '#', '2>&1'}
+
+
+def _documents() -> list[Path]:
+    listed = subprocess.run(['git', 'ls-files', '*.md'], cwd=ROOT, capture_output=True, text=True,
+                            check=True).stdout.split()
+    return [ROOT / name for name in listed
+            if name not in _HISTORY and not name.startswith('eval/')]
+
+
+def _commands(text: str):
+    """Each line written in a code span or a code block."""
+    for match in _CODE_SPAN.finditer(_FENCE.sub('', text)):
+        yield match.group(1)
+    for block in _FENCE.finditer(text):
+        yield from block.group(1).splitlines()
+
+
+def _words(line: str) -> list[str] | None:
+    """The words of a line that runs ``daecore``, up to the end of the command."""
+    try:
+        words = shlex.split(line, posix=True)
+    except ValueError:
+        return None
+    if words[:1] in (['$'], ['>'], ['PS>']):
+        words = words[1:]
+    if words[:1] != ['daecore']:
+        return None
+    words = words[1:]
+    end = next((i for i, word in enumerate(words) if word in _SHELL_BREAK), len(words))
+    return words[:end]
+
+
+def _problems(text: str, pages, groups, root) -> list[str]:
+    problems = []
+    for line in _commands(text):
+        words = _words(line)
+        if not words:
+            continue
+        path: tuple[str, ...] = ()
+        # A group's member follows it; options and operands follow the leaf.
+        while words and (*path, words[0]) in pages:
+            path = (*path, words.pop(0))
+        # After the root or a group, a word that is not an option must be a command.
+        if (not path or path in groups) and words and not words[0].startswith('-'):
+            problems.append(f'unknown command in `{line}`')
+            continue
+        known = {name for action in pages.get(path, root)._actions for name in action.option_strings}  # noqa: SLF001
+        if '--all' in words and ('-h' in words or '--help' in words):
+            known.add('--all')
+        for word in words:
+            option = word.split('=', 1)[0]
+            if option.startswith('-') and option != '-' and option not in known:
+                problems.append(f'unknown option {option} in `{line}`')
+    return problems
+
+
+def _surface():
+    root = build_parser(classifier_installed=True)
+    routes = command_routes(root)
+    pages = {route.path: help_parser(route) for route in routes}
+    return pages, {route.path for route in routes if route.kind is RouteKind.GROUP}, root
+
+
+def test_every_documented_command_and_option_exists():
+    pages, groups, root = _surface()
+    problems = [f'{document.relative_to(ROOT)}: {problem}'
+                for document in _documents()
+                for problem in _problems(document.read_text(encoding='utf-8'), pages, groups, root)]
+    assert not problems, '\n'.join(problems)
+
+
+def test_the_check_finds_a_command_or_option_the_cli_lacks():
+    pages, groups, root = _surface()
+    text = ('Run `daecore serach "x"`, `daecore memory reclassfy`, then `daecore memory backup D:/b --zip`.\n'
+            '```bash\ndaecore setup --host claude --allow-editable-runtime | tee log\n```\n'
+            'Fine: `daecore forget -w Atlas --dry-run`, `daecore --help --all`, `Get-Command daecore -All`.\n')
+    assert _problems(text, pages, groups, root) == [
+        'unknown command in `daecore serach "x"`',
+        'unknown command in `daecore memory reclassfy`',
+        'unknown option --zip in `daecore memory backup D:/b --zip`',
+        'unknown option --allow-editable-runtime in `daecore setup --host claude --allow-editable-runtime | tee log`',
+    ]
