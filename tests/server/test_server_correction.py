@@ -1232,6 +1232,16 @@ class MergeToolTests(_CorrectionToolCase):
         ))
         assert 'merge needs new_content' in result
 
+    def test_a_request_that_breaks_several_rules_names_the_target_count_first(self):
+        store = self._fresh_store()
+        a = store.remember('A.').record
+        b = store.remember('B.').record
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='retire', new_content='Retire takes no text.', correction_reason='y',
+            **correction_arguments([a.id, b.id]),
+        ))
+        assert 'retire takes exactly one target' in result and 'takes no new_content' not in result
+
     def test_merge_target_not_found(self):
         a = self._fresh_store().remember('A.').record
         result = _text(server_tools_correction.correct_memory(model='claude-test',
