@@ -208,7 +208,8 @@ def test_one_loader_row_names_the_wait_while_daecore_starts_then_searches(monkey
     assert cmd_search(_args()) == 0
     # The suite shows each label at once; a terminal without animation holds
     # each for the row's first second, so a quick search shows only results.
-    expected = '  Searching...\n  Starting Daecore...\n  Searching...\n' if starts else '  Searching...\n'
+    expected = ('    Searching...\n    Starting Daecore...\n    Searching...\n' if starts
+                else '    Searching...\n')
     assert out.getvalue().startswith(expected)
     assert out.getvalue().count('Searching...') == (2 if starts else 1)
 

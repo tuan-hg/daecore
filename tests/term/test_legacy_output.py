@@ -83,7 +83,8 @@ def test_legacy_indicators_do_not_leave_a_hidden_cursor(monkeypatch, encoding):
         with term.task(label, stream=stream):
             pass
         text = output.getvalue().decode(encoding)
-        assert label in text
+        # The label wraps at 24 columns, keeping every word.
+        assert ''.join(label.split()) in ''.join(text.split())
         assert '\x1b[?25l' not in text
         assert '\r' not in text
 

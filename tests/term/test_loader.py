@@ -1,6 +1,7 @@
 """The shared loader waits a second before it shows, then follows the work in place."""
 from __future__ import annotations
 
+import threading
 import time
 from contextlib import nullcontext
 
@@ -123,30 +124,136 @@ def test_without_animation_quick_work_shows_only_its_result(monkeypatch):
 
 
 def test_without_animation_a_wait_prints_its_label_once_its_first_second_ends(monkeypatch):
-    monkeypatch.setattr(loader, 'DELAY', 0.2)
+    # The real second, so nothing can show before the first check.
+    monkeypatch.setattr(loader, 'DELAY', 1.0)
     stream = PlainTTY()
     with term.task('Checking sources', stream=stream):
         assert stream.getvalue() == ''
         _wait_for(lambda: 'Checking sources...' in stream.getvalue())
-    assert stream.getvalue().splitlines()[0] == '  Checking sources...'
+    # The text starts in the live row's column, level with marked rows' text.
+    assert stream.getvalue().splitlines()[0] == '    Checking sources...'
 
 
-def test_without_animation_a_report_wait_names_each_step_it_reaches_and_leaves_no_row(monkeypatch):
-    monkeypatch.setattr(loader, 'DELAY', 0.2)
+# Each step's hold reads the delay when the step begins, so a test gives a step
+# that must not show a delay it can never reach, and one that must a short one.
+_NEVER, _SOON = 30.0, 0.1
+
+
+def test_without_animation_each_step_that_passes_its_first_second_gets_one_line(monkeypatch):
     stream = PlainTTY()
+    monkeypatch.setattr(loader, 'DELAY', _NEVER)
     with term.waiting('Searching', stream=stream) as wait:
-        # Moved on within the first second: the first label never shows.
+        # Moved on within its first second: the first step never shows.
+        monkeypatch.setattr(loader, 'DELAY', _SOON)
         wait.stage('apply', 'Starting Daecore')
         _wait_for(lambda: 'Starting Daecore...' in stream.getvalue())
-        # After it, each new step shows at once; a repeated one adds nothing.
+        # A repeated step adds nothing; the next one shows once it passes its own second.
+        wait.stage('apply', 'Starting Daecore')
         wait.stage('apply', 'Searching')
+        _wait_for(lambda: 'Searching...' in stream.getvalue())
+    assert stream.getvalue() == '    Starting Daecore...\n    Searching...\n'
+    # A step that ends within its own second shows nothing, however long the wait has run.
+    stream = PlainTTY()
+    monkeypatch.setattr(loader, 'DELAY', _SOON)
+    with term.waiting('Starting Daecore', stream=stream) as wait:
+        _wait_for(lambda: 'Starting Daecore...' in stream.getvalue())
+        monkeypatch.setattr(loader, 'DELAY', _NEVER)
         wait.stage('apply', 'Searching')
-        assert stream.getvalue() == '  Starting Daecore...\n  Searching...\n'
-    assert stream.getvalue() == '  Starting Daecore...\n  Searching...\n'
+    assert stream.getvalue() == '    Starting Daecore...\n'
+
+
+def test_without_animation_a_titled_flow_gives_each_slow_step_one_line(monkeypatch):
+    stream = PlainTTY()
+    monkeypatch.setattr(loader, 'DELAY', _NEVER)
+    with term.lifecycle('Updating Daecore', stream=stream) as flow:
+        flow.stage('apply', 'Stopping Daecore')
+        monkeypatch.setattr(loader, 'DELAY', _SOON)
+        flow.stage('apply', 'Installing the new version')
+        _wait_for(lambda: 'Installing the new version...' in stream.getvalue())
+        monkeypatch.setattr(loader, 'DELAY', _NEVER)
+        with term.task('Checking the new version', stream=stream):
+            pass
+        # A routine event is not work in progress, so it never gets a line,
+        # even with no hold at all.
+        monkeypatch.setattr(loader, 'DELAY', 0.0)
+        term.step('ok', 'Daecore stopped', stream=stream)
+        flow.finish('complete')
+    lines = stream.getvalue().splitlines()
+    # The quick steps leave nothing, and the slow one's line is not repeated
+    # when the flow returns to it after the quick task.
+    assert lines[:2] == ['Updating Daecore', '    Installing the new version...']
+    assert stream.getvalue().count('...') == 1
+    assert 'Daecore stopped' not in stream.getvalue()
+
+
+def test_a_colour_terminal_whose_screen_is_taken_prints_no_step_lines(monkeypatch):
+    """A titled flow under another live region, as inside setup's page, keeps quiet."""
+    monkeypatch.setenv('FORCE_COLOR', '1')
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    stream = ColorTTY()
+    with term.Progress('Outer work', 10, stream=stream) as bar:
+        bar.update(1)
+        with term.lifecycle('Inner flow', stream=stream) as flow:
+            flow.stage('apply', 'Inner step')
+            flow.finish('complete')
+    assert 'Inner step' not in strip_ansi(stream.getvalue())
+
+
+def test_a_wait_inside_a_flow_is_one_of_its_steps_and_ends_with_the_wait(clock):
+    stream = ColorTTY()
+    with term.lifecycle('Updating Daecore', stream=stream) as flow:
+        flow.stage('apply', 'Parent work')
+        clock[0] += 1.5
+        with term.waiting('Reading status', stream=stream):
+            flow._rich[0].refresh()
+            assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 0.0s elapsed')
+        flow._rich[0].refresh()
+        assert terminal_screen(stream.getvalue())[-1].endswith('Parent work... · 0.0s elapsed')
+        flow.finish('complete')
+
+
+def test_a_child_repeating_its_step_keeps_the_parents_time(clock):
+    stream = ColorTTY()
+    with term.lifecycle('Syncing sources', stream=stream) as flow:
+        child = term.child_flow(stream=stream)
+        child.stage('apply', 'Searching')
+        clock[0] += 1.5
+        child.stage('apply', 'Searching')
+        flow._rich[0].refresh()
+        assert terminal_screen(stream.getvalue())[-1].endswith('Searching... · 1.5s elapsed')
+        child.finish('complete')
+        flow.finish('complete')
+
+
+@pytest.mark.parametrize('owner', ['task', 'wait', 'bar'])
+def test_an_interrupted_start_never_leaves_a_line_behind(monkeypatch, owner):
+    """Ctrl-C can arrive just after a hold's timer starts; its owner still ends it."""
+    monkeypatch.setattr(loader, 'DELAY', 0.1)
+    start = threading.Timer.start
+
+    def start_then_interrupt(timer):
+        start(timer)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(threading.Timer, 'start', start_then_interrupt)
+    stream = PlainTTY()
+    with pytest.raises(KeyboardInterrupt):
+        if owner == 'task':
+            with term.task('Checking sources', stream=stream):
+                pass
+        elif owner == 'wait':
+            with term.waiting('Checking sources', stream=stream):
+                pass
+        else:
+            with term.Progress('Checking sources', 10, stream=stream) as bar:
+                bar.update(1)
+    time.sleep(0.4)
+    assert 'Checking sources...' not in stream.getvalue()
 
 
 def test_without_animation_a_bar_holds_its_early_frames_then_shows_the_latest(monkeypatch):
-    monkeypatch.setattr(loader, 'DELAY', 0.2)
+    # The real second, so nothing can show before the first check.
+    monkeypatch.setattr(loader, 'DELAY', 1.0)
     stream = PlainTTY()
     with term.Progress('Embedding texts', 10, stream=stream, min_interval=0) as bar:
         bar.update(3)
@@ -163,7 +270,7 @@ def test_a_report_wait_leaves_no_row_whatever_ends_it(clock, ending):
     with pytest.raises(ending) if ending else nullcontext():
         with term.waiting('Reading status', stream=stream) as wait:
             clock[0] += 1.5
-            wait._rich[0].refresh()
+            wait._flow._rich[0].refresh()
             assert terminal_screen(stream.getvalue())[-1].endswith('Reading status... · 1.5s elapsed')
             if ending:
                 raise ending

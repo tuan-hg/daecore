@@ -37,7 +37,7 @@ class LiveRowWidthTests(unittest.TestCase):
                 bar.update(2)
                 visible = terminal_screen(stream.getvalue())
                 self.assertEqual([line for line in visible if 'Preparing models' in line],
-                                 ['  Preparing models...'])
+                                 ['    Preparing models...'])
 
     def test_wrapped_labels_and_detail_keep_every_word(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \

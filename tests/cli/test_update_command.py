@@ -776,11 +776,11 @@ class CmdUpdateFlowTests:
             rc, _ = self._run_full(remaining_rules=['schema'])
         rendered = output.getvalue()
         assert rc == 0
-        assert rendered.count('Daecore v') == 1
-        assert rendered.count('9.9.9') == 1
-        # The logo closes the flow, with the new version beside it.
-        assert (rendered.index('Updating from ') < rendered.index('Daecore v')
-                < rendered.index('9.9.9') < rendered.rindex('Updated'))
+        # One logo closes the flow, with the new version beside it. Without
+        # animation the install step's own line names the version as well.
+        logo_line = 'Daecore v9.9.8 → v9.9.9'
+        assert rendered.count(logo_line) == 1
+        assert rendered.index('Updating from ') < rendered.index(logo_line) < rendered.rindex('Updated')
 
     def test_required_migration_finishes_inside_one_update_verdict(self):
         output = io.StringIO()

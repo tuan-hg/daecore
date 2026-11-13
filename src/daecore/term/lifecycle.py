@@ -18,7 +18,6 @@ from daecore import live_output
 from daecore.exception_text import reason
 from daecore.term.capabilities import (
     _resolve,
-    live_width,
     style,
     use_color,
     use_unicode,
@@ -34,7 +33,7 @@ from daecore.term.live_region import (
     _stop_renderer,
     _suspend_lifecycle_flow,
 )
-from daecore.term.loader import LABEL_COLUMN, Hold, appear_at, frame, lead, working
+from daecore.term.loader import LABEL_COLUMN, Hold, appear_at, frame, lead, plain_line, working
 from daecore.term.rendering import (
     _COMMAND_T0,
     _emit_text,
@@ -125,13 +124,45 @@ def _start_state_line(stream, *, appear_at: float, label: str = ''):
     return _start_renderer(stream, rp, label, total=None, t0=time.monotonic(), detail=None)
 
 
+class _PlainLines:
+    """A flow's work in progress on an interactive terminal without animation.
+
+    Each step that runs past its own first second gets one line, the text its
+    live row would show; a step that ends sooner gets none, and a step is not
+    written twice in a row. Only the flow's own thread calls ``follow``.
+    """
+
+    def __init__(self, stream) -> None:
+        self._s = stream
+        self._hold: Hold | None = None
+        self._held: str | None = None
+        self._written: str | None = None
+
+    def follow(self, state: tuple[str, str | None] | None) -> None:
+        """Show ``state``, the flow's step now as ``(label, detail)``, or nothing for ``None``."""
+        label = state[0] if state is not None else None
+        if self._hold is not None:
+            if label == self._held:
+                return
+            if self._hold.cancel():
+                self._written = self._held
+            self._hold = None
+        if label is None or label == self._written:
+            return
+        self._held = label
+        self._hold = Hold(self._s, plain_line(label, state[1], self._s), at=appear_at(time.monotonic()))
+        self._hold.start()
+
+
 class LifecycleFlow:
     """The staged register for staged or mutating foreground verbs.
 
     A color UTF-8 TTY gets one live region that follows routine stages in
     place. Selected completed stages and granted approvals persist above the
     closing verdict. Captured and legacy tiers keep the same compact semantic
-    record without cursor movement: title, persistent receipts, final state.
+    record without cursor movement: title, persistent receipts, final state;
+    an interactive terminal without animation also gets a line for each step
+    that runs past a second.
     """
 
     def __init__(self, title: str | None, *, stream=None, started: float | None = None) -> None:
@@ -143,6 +174,9 @@ class LifecycleFlow:
         except Exception:  # noqa: BLE001 - unknown streams use captured form
             self._tty = False
         self._live = self._tty and use_color(self._s) and use_unicode(self._s)
+        # An interactive terminal that cannot animate. A colour terminal whose
+        # screen another region owns, such as setup's page, prints no lines.
+        self._plain_tty = self._tty and not self._live
         self._finished = False
         self._active: tuple[str, str, str | None] | None = None
         self._settled: str | None = None
@@ -152,6 +186,7 @@ class LifecycleFlow:
         self._rich = None
         self._activities: list[tuple[str, str | None]] = []
         self._transient: tuple[str, str | None] | None = None
+        self._plain = _PlainLines(self._s)
         self._t0 = 0.0
 
     def __enter__(self) -> LifecycleFlow:
@@ -242,18 +277,22 @@ class LifecycleFlow:
         _kind, label, detail = self._active
         return label, detail
 
-    def _active_line(self) -> str:
-        """The work in progress as one static row, for a terminal whose live row failed."""
-        state = self._display_state()
-        if state is None:
-            return ''
-        label, detail = state
-        body = _with_reason(working(label), detail, self._s)
-        margin = ' ' * LABEL_COLUMN
-        return _wrap_row(body, live_width(self._s), prefix=margin, hang=margin)
+    def _work_state(self) -> tuple[str, str | None] | None:
+        """The work in progress, without routine events: a plain terminal's
+        line for a finished event would read as work still running."""
+        if self._activities:
+            return self._activities[-1]
+        if self._active is None:
+            return None
+        _kind, label, detail = self._active
+        return label, detail
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
-        if not self._live or self._suspended:
+        if not self._live:
+            if self._plain_tty:
+                self._plain.follow(self._work_state())
+            return
+        if self._suspended:
             return
         if self._display_state() is None:
             # A flow with no stage shows nothing once its last activity ends.
@@ -265,9 +304,7 @@ class LifecycleFlow:
                 self._rich = _start_state_line(self._s, appear_at=self._appear_at())
             except Exception:  # noqa: BLE001 - display failure must not break command work
                 self._rich = None
-                self._live = False
-                self._s.write(self._active_line() + '\n')
-                _flush_terminal(self._s)
+                self._fall_back_to_lines()
                 return
         rp, task_id = self._rich
         fields = {'description': description, 'detail': detail}
@@ -278,9 +315,13 @@ class LifecycleFlow:
             rp.refresh()
         except Exception:  # noqa: BLE001 - preserve work if the animation breaks
             self._stop_live_row()
-            self._live = False
-            self._s.write(self._active_line() + '\n')
-            _flush_terminal(self._s)
+            self._fall_back_to_lines()
+
+    def _fall_back_to_lines(self) -> None:
+        """A renderer that failed leaves the work in progress visible as lines."""
+        self._live = False
+        self._plain_tty = True
+        self._plain.follow(self._work_state())
 
     def _stop_live_row(self) -> None:
         if self._rich is not None:
@@ -298,6 +339,7 @@ class LifecycleFlow:
         self._active = None
         self._activities.clear()
         self._transient = None
+        self._plain.follow(None)
         step(_ROW_STATUS.get(kind, 'info'), label, detail=detail, persistent=True, stream=self._s)
 
     def _discard_active(self) -> None:
@@ -306,6 +348,7 @@ class LifecycleFlow:
         self._activities.clear()
         self._transient = None
         self._settled = None
+        self._plain.follow(None)
 
     def complete_stage(self, *, timed: bool = True) -> None:
         """Record a selected stage after its caller confirms completion.
@@ -362,6 +405,15 @@ class LifecycleFlow:
         self._activities[-1] = (label, safe_text(detail) if detail is not None else None)
         self._set_live_state()
 
+    def _relabel_activity(self, label: str, detail: str | None = None) -> None:
+        """Move the current activity on to its next step, in place; the same
+        step again changes nothing, so its time keeps running."""
+        moved = (safe_text(label), safe_text(detail) if detail is not None else None)
+        if not self._activities or self._activities[-1] == moved:
+            return
+        self._activities[-1] = moved
+        self._set_live_state(reset_clock=True)
+
     def _show_transient(self, label: str, detail: str | None = None) -> None:
         """Show a routine success/info event until the next lifecycle event."""
         self._transient = (safe_text(label), safe_text(detail) if detail is not None else None)
@@ -381,6 +433,7 @@ class LifecycleFlow:
         self._set_live_state(reset_clock=True)
 
     def _release(self) -> None:
+        self._plain.follow(None)
         if _ACTIVE_LIFECYCLE_FLOWS.get(id(self._s)) is self:
             _ACTIVE_LIFECYCLE_FLOWS.pop(id(self._s))
         if self._owns_live:
@@ -509,7 +562,7 @@ class ChildFlow:
         self._finished = False
         self._current: tuple[str, str | None] | None = None
         self._activities: list[tuple[str, str | None]] = []
-        self._hold: Hold | None = None
+        self._plain = _PlainLines(self._s)
         self.finished = False
         # A same-process child delegates to the already-active parent flow.
         # A connected subprocess has no such parent, so register this compact
@@ -527,25 +580,14 @@ class ChildFlow:
     ) -> None:
         if self._finished:
             return
-        if self._parent is not None:
-            self._parent._show_transient(label, detail)
-            return
         current = (safe_text(label), safe_text(detail) if detail is not None else None)
         if current == self._current:
             return  # The row already says this; its time keeps running.
         self._current = current
+        if self._parent is not None:
+            self._parent._show_transient(*current)
+            return
         self._set_live_state(reset_clock=True)
-        if not self._live and self._tty:
-            # A terminal without animation, or whose renderer failed, still
-            # announces the work once it passes the row's first second.
-            self._end_hold()
-            text = _with_reason(working(current[0]), current[1] or None, self._s)
-            self._hold = Hold(self._s, f'  {text}\n', at=self._appear_at())
-
-    def _end_hold(self) -> None:
-        if self._hold is not None:
-            self._hold.cancel()
-            self._hold = None
 
     def complete_stage(self, *, timed: bool = True) -> None:
         """The parent owns completed major stages, not composed child work."""
@@ -558,7 +600,7 @@ class ChildFlow:
             return
         self._finished = True
         self.finished = True
-        self._end_hold()
+        self._plain.follow(None)
         if self._parent is None:
             try:
                 self._stop_live_row()
@@ -587,7 +629,13 @@ class ChildFlow:
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
         state = self._display_state()
-        if not self._live or self._suspended:
+        if not self._live:
+            # A child under a parent shows through it; on its own, a terminal
+            # without animation, or whose renderer failed, gets a line per step.
+            if self._tty and self._parent is None:
+                self._plain.follow(state)
+            return
+        if self._suspended:
             return
         if state is None:
             # Nothing runs once the last activity ends; no finished row stays.
@@ -598,6 +646,7 @@ class ChildFlow:
             if not self._owns_live:
                 if not _acquire_live(self._s):
                     self._live = False
+                    self._set_live_state()
                     return
                 self._owns_live = True
             try:
@@ -608,6 +657,7 @@ class ChildFlow:
                 if not isinstance(exc, Exception):
                     raise
                 self._live = False
+                self._set_live_state()
                 return
         rp, task_id = self._rich
         fields = {'description': label, 'detail': detail}
@@ -619,6 +669,7 @@ class ChildFlow:
         except Exception:  # noqa: BLE001 - rendering cannot break child work
             self._stop_live_row()
             self._live = False
+            self._set_live_state()
 
     def _stop_live_row(self) -> None:
         if self._rich is not None:
@@ -665,6 +716,15 @@ class ChildFlow:
         self._activities[-1] = (label, safe_text(detail) if detail is not None else None)
         self._set_live_state()
 
+    def _relabel_activity(self, label: str, detail: str | None = None) -> None:
+        """Move the current activity on to its next step, in place; the same
+        step again changes nothing, so its time keeps running."""
+        moved = (safe_text(label), safe_text(detail) if detail is not None else None)
+        if not self._activities or self._activities[-1] == moved:
+            return
+        self._activities[-1] = moved
+        self._set_live_state(reset_clock=True)
+
     def _lend_live_region(self) -> bool:
         if not self._live:
             return False
@@ -682,19 +742,43 @@ def child_flow(*, stream=None) -> ChildFlow:
     return ChildFlow(stream=stream)
 
 
+class _Wait:
+    """The row of one wait: an activity in the flow that shows on its stream."""
+
+    def __init__(self, flow) -> None:
+        self._flow = flow
+
+    def stage(self, kind: str, label: str, *, detail: str | None = None) -> None:
+        """Move the wait on to its next step in the same row. ``kind`` is
+        accepted, as a flow's stage takes it, and does not change the row."""
+        self._flow._relabel_activity(label, detail)
+
+
 @contextmanager
 def waiting(label: str, *, stream=None):
     """Show the shared loader beside ``label`` while the body runs, for a wait
     whose result prints after it, such as a report.
 
     It leaves no row, a failure or Ctrl-C included: the command reports the
-    outcome. The body can move the row on to its next step with ``stage``, as
+    outcome. The yielded wait's ``stage`` moves the row on to its next step, as
     a search that has to start Daecore first does. Inside another command's
-    flow it shows in that flow.
+    flow the wait is a step of that flow, removed when the wait ends.
     """
-    with ChildFlow(stream=stream) as flow:
-        flow.stage('apply', label)
-        yield flow
+    s = _resolve(stream)
+    parent = _active_lifecycle_flow(s)
+    own = None
+    try:
+        if parent is None:
+            own = ChildFlow(stream=s)
+        flow = parent if own is None else own
+        flow._begin_activity(label)
+        try:
+            yield _Wait(flow)
+        finally:
+            flow._end_activity()
+    finally:
+        if own is not None:
+            own.finish('complete')
 
 
 @contextmanager

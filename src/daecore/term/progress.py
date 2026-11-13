@@ -23,7 +23,7 @@ from daecore.term.live_region import (
     _start_renderer,
     _stop_renderer,
 )
-from daecore.term.loader import LABEL_COLUMN, Hold, appear_at, working
+from daecore.term.loader import LABEL_COLUMN, Hold, appear_at, plain_line, working
 from daecore.term.rendering import (
     _bar,
     _fmt_eta_coarse,
@@ -102,7 +102,14 @@ class _Task:
         if self._rich is None and _is_tty(self._s):
             # An interactive reader needs a sign of life once the step passes
             # its first second; a log receives only the settled row.
-            self._hold = Hold(self._s, f'  {working(self.label)}\n', at=appear_at(self._t0))
+            self._hold = Hold(self._s, plain_line(self.label, None, self._s), at=appear_at(self._t0))
+            try:
+                self._hold.start()
+                return self
+            except BaseException:
+                # An interrupted entry never reaches __exit__, so the hold ends here.
+                self._hold.cancel()
+                raise
         return self
 
     def stop(self, status: str = 'ok', *, detail: str | None = None, path: str | None = None,
@@ -637,6 +644,7 @@ class Progress:
                 # then writes the latest frame, so a slow first batch shows.
                 if self._hold is None:
                     self._hold = Hold(self.stream, self._held_frame, at=self._appear_at())
+                    self._hold.start()
                 return
             if self._hold is not None:
                 self._hold.cancel()

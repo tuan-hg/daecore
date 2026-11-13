@@ -11,8 +11,8 @@ from __future__ import annotations
 import threading
 import time
 
-from daecore.term.capabilities import use_unicode
-from daecore.term.rendering import _emit_text
+from daecore.term.capabilities import live_width, use_unicode
+from daecore.term.rendering import _emit_text, _with_reason, _wrap_row
 
 DELAY = 1.0
 """Seconds a wait runs before any loader or bar appears."""
@@ -56,30 +56,43 @@ def working(label: str) -> str:
     return text + '...'
 
 
+def plain_line(label: str, detail: str | None, stream) -> str:
+    """Work in progress as one static line, for a terminal without animation:
+    the text a live row shows, in the same column, wrapped without loss."""
+    margin = ' ' * LABEL_COLUMN
+    return _wrap_row(_with_reason(working(label), detail or None, stream), live_width(stream),
+                     prefix=margin, hang=margin) + '\n'
+
+
 class Hold:
     """One line for a terminal without animation, written at ``at`` (a
     ``time.monotonic()`` reading, usually :func:`appear_at`), so work that
     ends sooner shows only its result.
 
     ``text`` is the line, or a function that returns it when it is written,
-    such as a bar's latest frame. A line whose time has passed is written at
-    once; a later one by a timer.
+    such as a bar's latest frame. The owner keeps the hold before calling
+    ``start``, so an interruption at any point leaves it able to cancel: a
+    line whose time has passed is written at once, a later one by a timer.
     """
 
     def __init__(self, stream, text, *, at: float) -> None:
         self._stream = stream
         self._text = text
+        self._at = at
         self._lock = threading.Lock()
         self._ended = False
         self._timer = None
         self.written = False
-        delay = at - time.monotonic()
+
+    def start(self) -> None:
+        delay = self._at - time.monotonic()
         if delay <= 0:
             self._write()
-        else:
-            self._timer = threading.Timer(delay, self._write)
-            self._timer.daemon = True
-            self._timer.start()
+            return
+        timer = threading.Timer(delay, self._write)
+        timer.daemon = True
+        self._timer = timer
+        timer.start()
 
     def _write(self) -> None:
         with self._lock:
@@ -87,7 +100,9 @@ class Hold:
                 return
             self._ended = True
             try:
-                _emit_text(self._stream, self._text() if callable(self._text) else self._text)
+                text = self._text() if callable(self._text) else self._text
+                # A timer's line never pauses the flow, which belongs to the main thread.
+                _emit_text(self._stream, text, pause_flow=False)
             except Exception:  # noqa: BLE001 - a sign of life, not a result: it never fails the work
                 return
             self.written = True

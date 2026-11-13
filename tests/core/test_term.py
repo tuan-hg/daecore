@@ -161,7 +161,9 @@ class TestLifecycleFlow:
             flow.finish("complete")
 
         text = out.getvalue()
-        assert text.splitlines() == ["uninstall", "", "+ Complete - 0.0s"]
+        # Without animation a step that runs past its first second gets one line;
+        # the suite's loader has no hold, so this step's line shows.
+        assert text.splitlines() == ["uninstall", "    Preflight... -- safe", "", "+ Complete - 0.0s"]
         text.encode("ascii")
 
     def test_pipe_is_append_only_and_chrome_light(self, monkeypatch):

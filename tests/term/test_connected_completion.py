@@ -27,7 +27,11 @@ def test_selected_stages_survive_child_output_and_precede_the_receipt(monkeypatc
     assert rendered.index('Service') < rendered.index('Updated')
     assert rendered.count('Installation verified') == 1
     assert 'Child complete' not in rendered and 'Child finished' not in rendered
-    assert 'Installing' not in rendered and 'Verifying' not in rendered
+    if stream_type is PlainTTY:
+        # Without animation, an interactive terminal keeps one line for each step that ran.
+        assert rendered.count('Installing...') == 1 and rendered.count('Verifying...') == 1
+    else:
+        assert 'Installing' not in rendered and 'Verifying' not in rendered
 
 
 @pytest.mark.parametrize('outcome', ['failed', 'partial', 'interrupted', 'exception', 'cancel'])

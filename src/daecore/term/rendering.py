@@ -267,12 +267,14 @@ def fix_lines(action: str, *, indent: str, width: int = 0, stream=None) -> list[
             *(indent + ' ' * 5 + styled(row) for row in rows[1:])]
 
 
-def _emit_text(stream, text: str) -> None:
+def _emit_text(stream, text: str, *, pause_flow: bool = True) -> None:
     """Write ordinary terminal output above whichever renderer owns the row.
 
     Stderr carries only diagnostics, so a closed, broken or full stderr loses
     the text rather than failing the work that reported it. Other streams carry
-    results, and their errors propagate.
+    results, and their errors propagate. ``pause_flow=False`` leaves the
+    stream's flow alone, for a timer's line: a flow without a live renderer
+    has no row to pause, and only the flow's own thread may change it.
     """
     from daecore.term.live_region import _active_live_renderer
 
@@ -283,7 +285,7 @@ def _emit_text(stream, text: str) -> None:
 
             renderer.console.print(Text.from_ansi(text), end='', soft_wrap=True)
             return
-        token = _suspend_lifecycle_flow(stream)
+        token = _suspend_lifecycle_flow(stream) if pause_flow else (None, False)
         try:
             stream.write(text)
             _flush_terminal(stream)

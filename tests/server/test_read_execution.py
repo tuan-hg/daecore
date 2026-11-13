@@ -243,7 +243,8 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     assert [row['excerpt'] for row in response.items] == [row['text'] for row in results[:10]]
     assert all(row['truncated'] is False for row in response.items)
     assert response.pending[0]['excerpt'] == pending
-    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', lambda _request: response)
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
+                        lambda _request, **_waits: response)
     assert cmd_search(SimpleNamespace(query='query', inspect=None, focus='general', workspace=None,
                                      all_workspaces=False, result_type=None, verbose=False, json=False,
                                      include_bodies=False, cursor=None)) == 0

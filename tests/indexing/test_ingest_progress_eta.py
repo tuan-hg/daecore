@@ -33,7 +33,7 @@ def test_weighted_eta_does_not_expose_compute_units(monkeypatch):
             clock[0] = elapsed
             progress.update(done, work_done=work)
         assert progress._eta_seconds == pytest.approx(10)
-        row = progress._render_line(50, '~10s')
+        row = progress._render_line('~10s')
         assert '5 / 10' in row
         assert '50%' in row
         assert '800' not in row and '1,000' not in row
