@@ -5,7 +5,13 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind, require_kind, resolve
+from daecore.evidence_identity import (
+    EvidenceIdentityError,
+    EvidenceKind,
+    UnknownEvidenceReference,
+    require_kind,
+    resolve,
+)
 from daecore.memory.citation_resolution import resolve_citation_entries
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_changes import apply_citation_delta, without_renewed
@@ -81,7 +87,7 @@ def _lost_response(store: Any, record: MemoryRecord, citations_revision: str) ->
     return _LostResponse(record, current, deltas)
 
 
-def _resolved_edge(edge: str, *, candidates: list[str], lost: _LostResponse | None) -> str:
+def _resolved_edge(edge: str, *, record: MemoryRecord, candidates: list[str], lost: _LostResponse | None) -> str:
     """The citation edge a caller's reference names among ``candidates``."""
     try:
         parsed = require_kind(edge, EvidenceKind.EDGE, operation='update_citations')
@@ -89,6 +95,9 @@ def _resolved_edge(edge: str, *, candidates: list[str], lost: _LostResponse | No
     except EvidenceIdentityError as exc:
         if lost is not None:
             raise _revision_conflict(lost.record, lost.current) from exc
+        if isinstance(exc, UnknownEvidenceReference):
+            # Refused as a full id is, by the commit's own check.
+            raise CitationError('citation_edge_unknown', f'{edge} is not an active citation of {record.id}') from exc
         raise CitationError('invalid_citation', str(exc)) from exc
 
 
@@ -135,7 +144,7 @@ def update_citations(
         # recorded for its old token. The exact-delta proof still requires the
         # current head, so later edits cannot be overwritten or reported as applied.
         candidates = lost.removed_edges if lost is not None else [entry['edge_id'] for entry in record.citations]
-        edge_of = partial(_resolved_edge, candidates=candidates, lost=lost)
+        edge_of = partial(_resolved_edge, record=record, candidates=candidates, lost=lost)
         resolved_entries = partial(
             resolve_citation_entries, source_record=record, store=store, corpus_resolver=corpus_resolver, now=at,
         )

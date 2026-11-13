@@ -257,10 +257,13 @@ def test_update_citations_is_atomic_token_checked_and_replay_safe(tmp_path) -> N
         store.update_citations(record.id, citations_revision='0' * 32, add=(CitationInput(other.id),),
             memory_revision=store.observe(record.id).memory_revision,
         )
-    with pytest.raises(CitationError, match='not an active citation'):
-        store.update_citations(record.id, citations_revision=token, remove=('edge_' + 'f' * 64,),
-            memory_revision=store.observe(record.id).memory_revision,
-        )
+    # A citation id this memory does not hold is unknown, in its full form or its short one.
+    for unknown in ('edge_' + 'f' * 64, 'edge_' + 'f' * 16):
+        with pytest.raises(CitationError, match='not an active citation') as refused:
+            store.update_citations(record.id, citations_revision=token, remove=(unknown,),
+                memory_revision=store.observe(record.id).memory_revision,
+            )
+        assert refused.value.code == 'citation_edge_unknown'
 
     result = store.update_citations(
         record.id, citations_revision=token, add=(CitationInput(other.id),), remove=(edge,), author=MemoryAuthor(model='claude-test'),
