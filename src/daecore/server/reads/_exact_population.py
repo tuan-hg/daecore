@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any
 
-from daecore.classifier.labels import classification_state, evidence_roles
 from daecore.documents.excerpts import unframed_text
-from daecore.evidence_dates import passage_basis
 from daecore.memory.canonical.query_projection import (
     padded_time_sql,
     records_phrase_query,
@@ -20,8 +19,8 @@ from daecore.memory.filter_sql import (
     retired_how_sql,
     stored_frame,
 )
-from daecore.memory.filtering import Filters, within
-from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY, recorded_time
+from daecore.memory.filtering import Filters
+from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
 from daecore.read_vocabulary import INAPPLICABLE
 from daecore.server.reads.dating import (
     STORED_BASIS_SQL,
@@ -35,13 +34,7 @@ from daecore.storage.index.text_match import (
 )
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
-from ._exact_types import (
-    Creator,
-    ExactMatch,
-    Omission,
-    Position,
-    RecordFacts,
-)
+from ._exact_snapshot import Snapshot
 
 _RECORDED_KEY = 'r.timeline_at'
 # The path of the file a passage ``c`` of the search view comes from; the view itself carries no path.
@@ -80,87 +73,11 @@ def _fts_query(query: CompiledQuery) -> str:
     return ' OR '.join('(' + records_word_query(group, every=True) + ')' for group in query.candidate_groups)
 
 
-def memory_match(row, *, reader, creators, contract, labels_readable, now_text, matcher, query, memory_read,
-                 link_read=None, name_read=None, lineage=None):
-    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-    from daecore.memory.records.origin_rights import mirrored_header_length
-    from daecore.memory.records.schema import revision_is_current
-    from daecore.time_utils import format_time
-
-    position = Position(str(row['recorded_key']), str(row['id']))
-    try:
-        observation = reader.observe_record(position.id)
-    except MemoryStoreIntegrityError:
-        observation = None
-    if observation is None:
-        return Omission(position, 'memory_record_unreadable')
-    record = observation.record
-    body = unframed_text(record.content, mirrored_header_length(record))
-    span = matcher.first_span(query, body) if query else None
-    if query is not None and span is None:
-        return None
-    if link_read is not None and not link_read.matches(record):
-        return None
-    if name_read is not None and not name_read.matches(record.id):
-        return None
-    if lineage is not None and not within(memory_read.lineage_members(record.id), lineage):
-        return None
-    owned = str(row['origin']) == 'authored'
-    roles = evidence_roles({'facet_posteriors': json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None,
-                            'classifier_version': row['classifier_version'], 'tau_version': row['tau_version']})
-    creator = creators.get(position.id)
-    lifecycle, tier = lifecycle_and_tier(row, owned=owned, now_text=now_text)
-    recorded_at, time_basis = recorded_time(record.origin, record.created_at, record.metadata)
-    facts = RecordFacts(
-        kind='owned_memory' if owned else 'source_projection', recorded_at=recorded_at,
-        time_basis=time_basis, time_precision='instant',
-        current=revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
-                                    pending_winner_for=row['pending_winner_for']),
-        roles=tuple(roles) if roles is not None else None,
-        content_types=tuple(json.loads(row['content_types'])) if row['content_types'] else None,
-        workspace_id=row['workspace_id'], source_provider=row['source_provider'] if not owned else None,
-        created_by=Creator(creator.get('client'), creator.get('model')) if creator else None,
-        classification=(classification_state(contract=contract, labeled=row['label_input_digest'] is not None).value
-                        if labels_readable else None),
-        citations=int(row['citation_count'] or 0) if owned else None,
-        lifecycle=lifecycle if owned else None, tier=tier if owned else None,
-        invalid_at=format_time(record.invalid_at) if record.invalid_at else None,
-        memory_revision=observation.memory_revision,
-        memory_facts=memory_read.facts(observation),
-        named_file=next(iter(name_read.files(record.id)), None) if name_read else None,
-        named_file_match=next(iter(name_read.files(record.id).values()), None) if name_read else None,
-        link_counts=link_read.link_counts(record.id) if link_read else None,
-    )
-    return ExactMatch(position.id, position, body, span, facts)
-
-
 def passage_body(row) -> str:
     """A passage's own words: its parser frame is never searched."""
     from daecore.retrieval.context_composer import passage_body
 
     return passage_body({'text': row['content'], 'header_length': row['header_length']})
-
-
-def corpus_match(row, *, contract, labels_readable, matcher, query):
-
-    body = passage_body(row)
-    span = matcher.first_span(query, body) if query else None
-    if query is not None and span is None:
-        return None
-    position = Position(str(row['recorded_key']), str(row['id']))
-    roles = evidence_roles({**row, 'facet_posteriors': json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None})
-    types = row.get('content_types')
-    facts = RecordFacts(
-        kind='source_projection', recorded_at=row['timeline_at'],
-        time_basis=passage_basis(row['timeline_basis'], row['stored_basis']),
-        time_precision=row['timeline_precision'], current=True,
-        roles=tuple(roles) if roles is not None else None,
-        content_types=tuple(json.loads(types)) if types else None,
-        classification=(classification_state(contract=contract, labeled=row['label_input_digest'] is not None).value
-                        if labels_readable else None),
-        workspace_id=row['workspace_id'], source_path=row['source_path'], section_path=row['section_path'],
-    )
-    return ExactMatch(position.id, position, body, span, facts)
 
 
 def _label_columns(contract: str | None, *, alias: str = 'label') -> str:
@@ -190,91 +107,125 @@ def corpus_relation(contract: str | None, *, membership: bytes | None = None) ->
     return relation, params
 
 
-def _memory_predicate(filters: Filters, *, consent: dict, now_text: str, database: str = 'main',
-                      contract: str | None = None, link_read=None) -> tuple[str, list[Any]]:
-    from daecore.memory.filter_sql import memory_filter_sql
-    from daecore.memory.policy import canonical_selection_sql
+@dataclass(frozen=True)
+class MemoryColumns:
+    """What a read of memory rows carries beside what every row has."""
 
-    eligibility, eligible_params = canonical_selection_sql(consent, database=database)
-    selected, params = memory_filter_sql(filters, now_text=now_text, database=database, contract=contract)
-    clauses = [f'({eligibility})', selected]
-    params = [*eligible_params, *params]
-    if filters.links is not None:
-        from daecore.server.reads.browse_links import link_candidates_sql
-
-        linked, linked_params = link_candidates_sql(filters.links, consent=consent,
-                                                    landed=link_read.landed_memories)
-        clauses.append(linked)
-        params.extend(linked_params)
-    return ' AND '.join(clauses), params
+    # The whole stored record, for a reader of its links.
+    payload: bool = False
+    # The stored words and what binds them to the record, to confirm words without decoding the record.
+    body: bool = False
+    # How many citations the memory makes.
+    citations: bool = True
+    # How a retired memory ended.
+    retirement: bool = False
+    # The length of the memory's own text.
+    size: bool = False
 
 
-def memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order: str,
-                 after: tuple[str, str] | None, limit: int | None, include_payload: bool = False,
-                 include_body: bool = False, include_citations: bool = True, include_retirement: bool = False,
-                 include_size: bool = False, link_read=None, name_read=None, contract: str | None = None):
-    """Ordered memory rows of the selection; ``include_retirement`` adds how each one ended and
-    ``include_size`` the length of its own text."""
-    if filters.links is not None and link_read is None:
-        raise ValueError('a links filter requires the paired index and canonical snapshot')
-    conn = link_read.conn if link_read is not None else reader._connection()
-    database = 'canonical_memory' if link_read is not None else 'main'
-    if include_size or filters.size is not None:
-        read_memory_size(conn)
-    predicate, params = _memory_predicate(filters, consent=consent, now_text=now_text,
-                                          database=database, contract=contract, link_read=link_read)
-    if filters.named_file is not None:
-        if name_read is None:
-            raise ValueError('a named-file filter requires its canonical presence read')
-        predicate += ' AND r.id IN (SELECT value FROM json_each(?))'
-        params.append(json.dumps(name_read.matching_ids()))
-    direction = 'DESC' if order == 'newest_first' else 'ASC'
-    if after is not None:
-        comparison = '<' if direction == 'DESC' else '>'
-        predicate += f' AND ({_RECORDED_KEY}, r.id) {comparison} (?, ?)'
-        params.extend(after)
-    # Chronology pages seek the time index. A phrase supplies its own small
-    # candidate set, so make rowid lookups drive that query instead of scanning
-    # the chronology and probing the text index once per unrelated record.
-    if filters.query is not None and all(filters.query.candidate_groups):
-        # Match the same normalized word sequence that the body was indexed
-        # with. CROSS JOIN keeps selective text hits as the outer loop even
-        # before SQLite has collected statistics for a newly built store.
-        relation = (f'{database}.records_fts CROSS JOIN {database}.record_queries r ON r.rowid = records_fts.rowid '
-                    f'CROSS JOIN {database}.records rec ON rec.id = r.id')
-        predicate = 'records_fts MATCH ? AND ' + predicate
-        params.insert(0, _fts_query(filters.query))
-    else:
-        relation = (f'{database}.record_queries r INDEXED BY idx_records_timeline '
-                    f'CROSS JOIN {database}.records rec ON r.id = rec.id')
-    bound = ''
-    if limit is not None:
-        bound = ' LIMIT ?'
-        params.append(limit)
-    # Text hits arrive unordered, so the page is chosen by its keys alone and
-    # only its rows read their JSON columns. Bounding both orderings keeps each
-    # sort to the page's rows.
-    citations = ''
-    if include_citations:
-        from daecore.memory.citation_lookup import assertion_count_sql
+@dataclass(frozen=True)
+class MemoryPopulation:
+    """The memory one read selects: its conditions, the instant they are read at, and the readers that
+    conditions on links and named files need."""
 
-        citations = ', ' + assertion_count_sql('rec.payload') + ' AS citation_count'
-    extra = f', {retired_how_sql(database=database)} AS retired_how' if include_retirement else ''
-    extra += f', {memory_size_sql()} AS size' if include_size else ''
-    label_join, label_params = _label_join('rec.classifier_input_digest', contract, database=database)
-    params.extend(label_params)
-    if limit is not None:
-        params.append(limit)
-    sql = (
-        f'WITH page AS MATERIALIZED (SELECT r.id, {_RECORDED_KEY} AS recorded_key FROM {relation} '
-        f'WHERE {predicate} ORDER BY recorded_key {direction}, r.id {direction}{bound}) '
-        f'SELECT {"rec.payload, " if include_payload else ""}{_STORED_BODY if include_body else ""}'
-        f'{_MEMORY_COLUMNS}, {_label_columns(contract)}{citations}{extra} '
-        f'FROM page CROSS JOIN {database}.record_queries r ON r.id = page.id '
-        f'CROSS JOIN {database}.records rec ON rec.id = page.id {label_join} '
-        f'ORDER BY page.recorded_key {direction}, page.id {direction}{bound}'
-    )
-    return conn.execute(sql, tuple(params))
+    snapshot: Snapshot
+    filters: Filters
+    now_text: str
+    link_read: Any = None
+    name_read: Any = None
+
+    def rows(self, columns: MemoryColumns, *, order: str, after: tuple[str, str] | None = None,
+             limit: int | None = None):
+        """The population's memory rows in ``order``, past ``after``, at most ``limit`` of them."""
+        filters, link_read = self.filters, self.link_read
+        if filters.links is not None and link_read is None:
+            raise ValueError('a links filter requires the paired index and canonical snapshot')
+        conn = link_read.conn if link_read is not None else self.snapshot.reader._connection()
+        database = 'canonical_memory' if link_read is not None else 'main'
+        if columns.size or filters.size is not None:
+            read_memory_size(conn)
+        direction = 'DESC' if order == 'newest_first' else 'ASC'
+        relation, predicate, params = self._candidates(database, direction, after)
+        selected = self._selected(columns, database)
+        label_join, label_params = _label_join('rec.classifier_input_digest', self.snapshot.label_contract,
+                                               database=database)
+        # The limit bounds the choice of the page and the read of its rows, either side of the label join.
+        bound = '' if limit is None else ' LIMIT ?'
+        bounds = [] if limit is None else [limit]
+        params = [*params, *bounds, *label_params, *bounds]
+        # Text hits arrive unordered, so the page is chosen by its keys alone and
+        # only its rows read their JSON columns. Bounding both orderings keeps each
+        # sort to the page's rows.
+        sql = (
+            f'WITH page AS MATERIALIZED (SELECT r.id, {_RECORDED_KEY} AS recorded_key FROM {relation} '
+            f'WHERE {predicate} ORDER BY recorded_key {direction}, r.id {direction}{bound}) '
+            f'SELECT {selected} '
+            f'FROM page CROSS JOIN {database}.record_queries r ON r.id = page.id '
+            f'CROSS JOIN {database}.records rec ON rec.id = page.id {label_join} '
+            f'ORDER BY page.recorded_key {direction}, page.id {direction}{bound}'
+        )
+        return conn.execute(sql, tuple(params))
+
+    def _predicate(self, database: str) -> tuple[str, list[Any]]:
+        """What the reader may see and the selection's conditions on stored fields and links."""
+        from daecore.memory.filter_sql import memory_filter_sql
+        from daecore.memory.policy import canonical_selection_sql
+
+        consent = self.snapshot.policy['consent']
+        eligibility, eligible_params = canonical_selection_sql(consent, database=database)
+        selected, params = memory_filter_sql(self.filters, now_text=self.now_text, database=database,
+                                             contract=self.snapshot.label_contract)
+        clauses = [f'({eligibility})', selected]
+        params = [*eligible_params, *params]
+        if self.filters.links is not None:
+            from daecore.server.reads.browse_links import link_candidates_sql
+
+            linked, linked_params = link_candidates_sql(self.filters.links, consent=consent,
+                                                        landed=self.link_read.landed_memories)
+            clauses.append(linked)
+            params.extend(linked_params)
+        return ' AND '.join(clauses), params
+
+    def _candidates(self, database: str, direction: str, after: tuple[str, str] | None) -> tuple[str, str, list[Any]]:
+        """The relation the page's rows are chosen from, the condition they meet and its parameters."""
+        filters = self.filters
+        predicate, params = self._predicate(database)
+        if filters.named_file is not None:
+            if self.name_read is None:
+                raise ValueError('a named-file filter requires its canonical presence read')
+            predicate += ' AND r.id IN (SELECT value FROM json_each(?))'
+            params.append(json.dumps(self.name_read.matching_ids()))
+        if after is not None:
+            comparison = '<' if direction == 'DESC' else '>'
+            predicate += f' AND ({_RECORDED_KEY}, r.id) {comparison} (?, ?)'
+            params.extend(after)
+        # Chronology pages seek the time index. A phrase supplies its own small
+        # candidate set, so make rowid lookups drive that query instead of scanning
+        # the chronology and probing the text index once per unrelated record.
+        if filters.query is not None and all(filters.query.candidate_groups):
+            # Match the same normalized word sequence that the body was indexed
+            # with. CROSS JOIN keeps selective text hits as the outer loop even
+            # before SQLite has collected statistics for a newly built store.
+            relation = (f'{database}.records_fts CROSS JOIN {database}.record_queries r ON r.rowid = records_fts.rowid '
+                        f'CROSS JOIN {database}.records rec ON rec.id = r.id')
+            predicate = 'records_fts MATCH ? AND ' + predicate
+            params.insert(0, _fts_query(filters.query))
+        else:
+            relation = (f'{database}.record_queries r INDEXED BY idx_records_timeline '
+                        f'CROSS JOIN {database}.records rec ON r.id = rec.id')
+        return relation, predicate, params
+
+    def _selected(self, columns: MemoryColumns, database: str) -> str:
+        """The columns each row carries."""
+        citations = ''
+        if columns.citations:
+            from daecore.memory.citation_lookup import assertion_count_sql
+
+            citations = ', ' + assertion_count_sql('rec.payload') + ' AS citation_count'
+        extra = f', {retired_how_sql(database=database)} AS retired_how' if columns.retirement else ''
+        extra += f', {memory_size_sql()} AS size' if columns.size else ''
+        return (f'{"rec.payload, " if columns.payload else ""}{_STORED_BODY if columns.body else ""}'
+                f'{_MEMORY_COLUMNS}, {_label_columns(self.snapshot.label_contract)}{citations}{extra}')
 
 
 def stored_body(row) -> str | None:

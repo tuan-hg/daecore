@@ -47,11 +47,12 @@ from ._exact_documents import count_documents
 from ._exact_population import (
     PASSAGE_PATH_SQL,
     PASSAGE_SIZE_SQL,
+    MemoryColumns,
+    MemoryPopulation,
     corpus_predicate,
     corpus_relation,
     corpus_rows,
     lifecycle_and_tier,
-    memory_rows,
     passage_body,
     stored_body,
 )
@@ -129,9 +130,9 @@ class _MemoryFactProjection:
         }
 
 
-def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float,
-                  include: frozenset[str], dimensions: tuple[str, ...], link_read=None, name_read=None, clock=time.monotonic,
-                  contract: str | None = None, dates: DateBuckets | None = None, measured: str | None = None,
+def _record_facts(population: MemoryPopulation, *, budget_deadline: float, include: frozenset[str],
+                  dimensions: tuple[str, ...], clock=time.monotonic, dates: DateBuckets | None = None,
+                  measured: str | None = None,
                   link_rows: tuple[Mapping[str, Any], tuple[str, ...]] | None = None):
     """Confirm the memory population and gather facts, or explain why it is incomplete.
 
@@ -139,22 +140,22 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     ``link_rows`` the condition and link splits whose links a count of links
     reads: each fact then carries its links' split values.
     """
+    filters, link_read, name_read = population.filters, population.link_read, population.name_read
     facts: list[dict[str, Any]] = []
-    projection = _MemoryFactProjection(include, dimensions, now_text, dates, measured, sized=filters.size is not None)
+    projection = _MemoryFactProjection(include, dimensions, population.now_text, dates, measured,
+                                       sized=filters.size is not None)
     # A memory's lineage is read from its correction history, one component at a time.
     lineage = None
     if filters.lineage_members is not None or 'lineage_members' in (*dimensions, measured):
         from daecore.memory.read_facts import MemoryRead
 
-        lineage = MemoryRead(reader)
+        lineage = MemoryRead(population.snapshot.reader)
     if name_read is not None:
         name_read.prepare()
-    with closing(memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
-                              after=None, limit=None,
-                              include_body=filters.query is not None, include_citations=projection.counts_citations,
-                              include_payload=link_read is not None, include_retirement=projection.retirement,
-                              include_size=projection.reads_size,
-                              link_read=link_read, name_read=name_read, contract=contract)) as cursor, (
+    columns = MemoryColumns(
+        payload=link_read is not None, body=filters.query is not None, citations=projection.counts_citations,
+        retirement=projection.retirement, size=projection.reads_size)
+    with closing(population.rows(columns, order='oldest_first')) as cursor, (
             TextMatcher() if filters.query else nullcontext()
     ) as matcher:
         for batch in iter(lambda: cursor.fetchmany(500), []):
@@ -517,12 +518,13 @@ class _PopulationCounter:
         snapshot, count = self.snapshot, self.count
         if not count.complete or snapshot.reader is None or not self.filters.wants_memory:
             return
+        population = MemoryPopulation(
+            snapshot, self.filters, self.now_text,
+            link_read=snapshot.link_read(self.filters, self.selection, split=self.split),
+            name_read=snapshot.name_read(self.filters, grouped='named_file' in self.group_by))
         count.facts, count.complete, count.reason = _record_facts(
-            snapshot.reader, self.filters, consent=snapshot.policy['consent'], now_text=self.now_text,
-            budget_deadline=self.deadline, include=self.include, dimensions=self.group_by,
-            link_read=snapshot.link_read(self.filters, self.selection, split=self.split), clock=self.clock,
-            name_read=snapshot.name_read(self.filters, grouped='named_file' in self.group_by),
-            contract=snapshot.label_contract, dates=self.dates, measured=self.measured, link_rows=self.link_rows,
+            population, budget_deadline=self.deadline, include=self.include, dimensions=self.group_by,
+            clock=self.clock, dates=self.dates, measured=self.measured, link_rows=self.link_rows,
         )
 
     def _attribution(self):

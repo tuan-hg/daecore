@@ -1,19 +1,16 @@
 """Bounded exact-read lane scans and common-frontier page assembly."""
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
 from dataclasses import fields
 
 from daecore.memory.filtering import plain_filter, requires_labels
 from daecore.request_deadline import ReadBudgetExceeded, check_read_budget, current_read_budget
-from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.pagination import PageError, decode_cursor, digest
 from daecore.storage.database import sql_read_budget
 from daecore.storage.index.text_match import TextMatcher
 
 from . import _exact_statistics as statistics
-from ._exact_documents import document_match, document_number, document_rows
-from ._exact_population import corpus_match, corpus_rows, memory_match, memory_rows
+from ._exact_lanes import ByNumber, DocumentLane, MemoryLane, PassageLane
 from ._exact_request import Request
 from ._exact_snapshot import Needs, Sources, read_instant, read_snapshot
 from ._exact_types import (
@@ -32,183 +29,16 @@ from ._exact_types import (
 )
 
 
-class _MemorySource:
-    name = 'memory'
+class _Scan:
+    """One lane read toward the page: the entries found so far and where the next read resumes."""
 
-    def __init__(self, snapshot, request, selection, *, now_text, matcher, positions):
-        from daecore.memory.policy import record_is_consented
-        from daecore.memory.read_facts import MemoryRead
-        from daecore.retrieval.name_history import current_name_support
-        from daecore.server.reads.links import support_view
-
-        self.snapshot, self.request = snapshot, request
-        self.now_text, self.matcher = now_text, matcher
-        self.positions = positions
-        self.memory_read = MemoryRead(snapshot.reader, citations=support_view(
-            snapshot.searcher.conn if snapshot.searcher is not None else None,
-            selection.workspace_ids, snapshot.policy),
-            names=current_name_support(snapshot.reader, snapshot.searcher.conn if snapshot.searcher is not None else None),
-            admit=lambda record: record_is_consented(record, snapshot.policy['consent']))
-        self.link_read = snapshot.link_read(request.where, selection, counting='link_counts' in request.include)
-        self.name_read = snapshot.name_read(request.where)
-
-    def fetch(self, after, size, *, sized=False):
-        snapshot = self.snapshot
-        return memory_rows(
-            snapshot.reader, self.request.where, consent=snapshot.policy['consent'],
-            now_text=self.now_text, order=self.request.direction,
-            after=(after.sort_at, after.id) if after else None, limit=size, include_size=sized,
-            link_read=self.link_read, name_read=self.name_read, contract=snapshot.label_contract,
-        ).fetchall()
-
-    def valued(self):
-        """Every memory of the selection, each with the number the request orders by."""
-        by = self.request.by
-        for row in self.fetch(None, None, sized=by == 'size'):
-            check_read_budget()
-            if by == 'lineage_members':
-                yield row, self.memory_read.lineage_members(str(row['id']))
-            elif by == 'size':
-                # A size the record's reader refuses sorts as none; the page names the record as unreadable.
-                yield row, int(row['size'] or 0)
-            else:
-                yield row, int(row['citation_count'] or 0)
-
-    def project(self, rows):
-        snapshot = self.snapshot
-        creators = read_creators(snapshot.reader, [str(row['id']) for row in rows])
-        for start in range(0, len(rows), self.positions):
-            batch = rows[start:start + self.positions]
-            if self.link_read is not None:
-                self.link_read.prefetch([str(row['id']) for row in batch])
-            for row in batch:
-                check_read_budget()
-                yield row, memory_match(
-                    row, reader=snapshot.reader, creators=creators, contract=snapshot.contract,
-                    labels_readable=snapshot.labels_readable, now_text=self.now_text,
-                    matcher=self.matcher, query=self.request.where.query, memory_read=self.memory_read,
-                    link_read=self.link_read, name_read=self.name_read,
-                    lineage=self.request.where.lineage_members,
-                )
-
-
-class _CorpusSource:
-    name = 'corpus'
-
-    def __init__(self, snapshot, request, selection, *, matcher, calendar, positions):
-        self.snapshot, self.request, self.selection = snapshot, request, selection
-        self.matcher, self.calendar, self.positions = matcher, calendar, positions
-        query = request.where.query
-        self.membership = snapshot.searcher.exact_membership(query) if query else None
-
-    def fetch(self, after, size):
-        return corpus_rows(
-            self.snapshot.searcher, self.selection, self.request.where, order=self.request.direction,
-            after=(after.sort_at, after.id) if after else None, limit=size,
-            membership=self.membership, calendar=self.calendar, contract=self.snapshot.label_contract,
-        )
-
-    def valued(self):
-        """Every passage of the selection with its size, the one number a passage carries."""
-        for row in self.fetch(None, None):
-            check_read_budget()
-            yield row, int(row['content_length']) - int(row['header_length'])
-
-    def project(self, rows):
-        from daecore.storage.index.payloads import hydrate_text_rows
-
-        snapshot = self.snapshot
-        # Text is read as rows are consumed, so a scan that stops early reads
-        # little past its last position.
-        for start in range(0, len(rows), self.positions):
-            for row in hydrate_text_rows(snapshot.searcher.conn, rows[start:start + self.positions]):
-                check_read_budget()
-                yield row, corpus_match(
-                    row, contract=snapshot.contract, labels_readable=snapshot.labels_readable,
-                    matcher=self.matcher, query=self.request.where.query,
-                )
-
-
-class _DocumentSource:
-    name = 'documents'
-
-    def __init__(self, snapshot, request, selection, *, matcher, calendar):
-        self.snapshot, self.request, self.selection = snapshot, request, selection
-        self.matcher, self.calendar = matcher, calendar
-        self.link_read = snapshot.link_read(request.where, selection, counting='link_counts' in request.include)
-
-    def fetch(self, after, size):
-        return document_rows(
-            self.snapshot, self.selection, self.request.where, order=self.request.direction,
-            after=(after.sort_at, after.id) if after else None, limit=size, calendar=self.calendar,
-            count_passages=self.request.by == 'passages',
-        )
-
-    def valued(self):
-        """Every document of the selection, each with the number the request orders by."""
-        for row in self.fetch(None, None):
-            check_read_budget()
-            yield row, document_number(self.snapshot.searcher.conn, row, self.request.by)
-
-    def project(self, rows):
-        # A file's text is read as its row is consumed, so a scan that stops early reads no further file.
-        for row in rows:
-            check_read_budget()
-            yield row, document_match(self.snapshot.searcher.conn, row, matcher=self.matcher,
-                                      query=self.request.where.query, size=self.request.where.size,
-                                      link_read=self.link_read)
-
-
-def number_position(value: int) -> str:
-    """A number as a sort position: its digits padded, so text order is number order."""
-    return f'{value:020d}'
-
-
-class _ByNumber:
-    """A lane listed in the order of a number in place of its date.
-
-    No index holds that order, so the lane's whole selection is valued and
-    sorted once for the page, and each fetch serves the rows past a position.
-    A row's position is its number, with its id to tell equal numbers apart.
-    """
-
-    def __init__(self, source, *, descending):
-        self.source, self.name, self.descending = source, source.name, descending
-        self._positions: list[tuple[str, str]] | None = None
-        self._rows: list = []
-
-    @property
-    def ordered(self) -> bool:
-        """Whether the lane's whole selection was valued and sorted before the read stopped."""
-        return self._positions is not None
-
-    def fetch(self, after, size):
-        if self._positions is None:
-            valued = sorted(((number_position(value), str(row['id'])), row) for row, value in self.source.valued())
-            self._rows = [row for _, row in valued]
-            self._positions = [position for position, _ in valued]
-        # Positions run from the smallest up; a descending list reads them from the end.
-        if self.descending:
-            end = len(self._positions) if after is None else bisect_left(self._positions, (after.sort_at, after.id))
-            chosen = range(end - 1, max(end - size, 0) - 1, -1)
-        else:
-            start = 0 if after is None else bisect_right(self._positions, (after.sort_at, after.id))
-            chosen = range(start, min(start + size, len(self._positions)))
-        return [{**{key: self._rows[index][key] for key in self._rows[index].keys()},
-                 'recorded_key': self._positions[index][0]} for index in chosen]
-
-    def project(self, rows):
-        return self.source.project(rows)
-
-
-class _Lane:
     # The first read asks for the open positions alone. Each read orders the
     # lane's whole candidate set, so a lane whose matches are sparse then reads
     # in growing batches instead of one result slot at a time.
     LARGEST_BATCH = 400
 
-    def __init__(self, source, after, *, positions, confirming):
-        self.source = source
+    def __init__(self, lane, after, *, positions, confirming):
+        self.lane = lane
         self.after = after
         self.position_limit, self.confirming = positions, confirming
         self.entries: list[ExactMatch | Omission] = []
@@ -218,7 +48,7 @@ class _Lane:
 
     def _consume(self, rows):
         consumed = 0
-        for row, entry in self.source.project(rows):
+        for row, entry in self.lane.project(rows):
             consumed += 1
             if self.confirming:
                 self.confirmations += 1
@@ -235,7 +65,7 @@ class _Lane:
         while not self.exhausted and len(self.entries) < self.position_limit and examined < allowance:
             check_read_budget()
             size = min(self.batch, allowance - examined)
-            rows = self.source.fetch(self.after, size)
+            rows = self.lane.fetch(self.after, size)
             consumed = self._consume(rows)
             examined += consumed
             # Only a batch read to its end can show that the lane holds no more rows.
@@ -291,22 +121,22 @@ class _PageRead:
         self.remaining = limits.identifier_confirmations if self.query and self.query.has_identifiers else limits.ordinary_confirmations
         # One position past the page shows whether another page follows.
         self.positions = limits.max_positions + 1
-        self.lanes: list[_Lane] = []
+        self.scans: list[_Scan] = []
         self.confirmations = {'memory': 0, 'corpus': 0, 'documents': 0}
 
-    def _scan_lane(self, lane, allowance):
-        before = lane.confirmations
+    def _advance(self, scan, allowance):
+        before = scan.confirmations
         try:
-            lane.scan(allowance)
+            scan.scan(allowance)
         finally:
             # Invalidated attempts consumed real confirmation work too.
-            used = lane.confirmations - before
+            used = scan.confirmations - before
             self.remaining -= used
-            self.confirmations[lane.source.name] += used
+            self.confirmations[scan.lane.name] += used
 
     def may_retry(self):
         return current_read_budget().remaining() > 0 and (
-            not self.confirming or self.remaining >= max(1, len(self.lanes))
+            not self.confirming or self.remaining >= max(1, len(self.scans))
         )
 
     def scan(self, snapshot, stack):
@@ -321,41 +151,41 @@ class _PageRead:
             self._open_lanes(snapshot, matcher)
         try:
             with sql_read_budget(connections):
-                for index, lane in enumerate(self.lanes):
-                    allowance = self.remaining // (len(self.lanes) - index) if self.confirming else self.positions
-                    self._scan_lane(lane, allowance)
+                for index, scan in enumerate(self.scans):
+                    allowance = self.remaining // (len(self.scans) - index) if self.confirming else self.positions
+                    self._advance(scan, allowance)
                 if self.confirming:
-                    for lane in self.lanes:
-                        self._scan_lane(lane, self.remaining)
+                    for scan in self.scans:
+                        self._advance(scan, self.remaining)
         except ReadBudgetExceeded:
             self.deadline_exhausted = True
 
     def _open_lanes(self, snapshot, matcher):
         filters = self.asked.where
-        sources = []
+        lanes = []
         if snapshot.reader is not None and filters.wants_memory:
-            sources.append(_MemorySource(
+            lanes.append(MemoryLane(
                 snapshot, self.asked, self.selection, now_text=self.now_text, matcher=matcher,
                 positions=self.positions,
             ))
         if snapshot.searcher is not None and filters.wants_corpus:
-            sources.append(_CorpusSource(
+            lanes.append(PassageLane(
                 snapshot, self.asked, self.selection, matcher=matcher, calendar=self.calendar,
                 positions=self.positions,
             ))
         if snapshot.searcher is not None and filters.wants_documents:
-            sources.append(_DocumentSource(
+            lanes.append(DocumentLane(
                 snapshot, self.asked, self.selection, matcher=matcher, calendar=self.calendar,
             ))
         if self.asked.by is not None:
-            sources = [_ByNumber(source, descending=self.asked.descending) for source in sources]
-        self.lanes = [_Lane(source, self.after, positions=self.positions, confirming=self.confirming)
-                      for source in sources]
+            lanes = [ByNumber(lane, descending=self.asked.descending) for lane in lanes]
+        self.scans = [_Scan(lane, self.after, positions=self.positions, confirming=self.confirming)
+                      for lane in lanes]
 
     def _ordered(self):
         """The page's records in order, the position after which the next page's records start, and the
         lanes not read to their end."""
-        if self.asked.by is not None and not all(lane.source.ordered for lane in self.lanes):
+        if self.asked.by is not None and not all(scan.lane.ordered for scan in self.scans):
             # A list by a number resumes only from a kind it finished ordering: a cursor from before
             # that would repeat the same work and stop at the same place.
             raise PageError('read_incomplete', f'the read deadline was reached before the records could be '
@@ -365,10 +195,10 @@ class _PageRead:
         # establish the shared frontier yet. A bound cursor resumes from the
         # beginning without dropping rows or pretending the scan finished.
         beginning = Position('\uffff', '\uffff') if order == 'newest_first' else Position('', '')
-        unfinished = [lane.after or self.after or beginning for lane in self.lanes if not lane.exhausted]
+        unfinished = [scan.after or self.after or beginning for scan in self.scans if not scan.exhausted]
         frontier = ((max(unfinished) if order == 'newest_first' else min(unfinished))
                     if unfinished else None)
-        entries = sorted((entry for lane in self.lanes for entry in lane.entries
+        entries = sorted((entry for scan in self.scans for entry in scan.entries
                           if frontier is None or within(entry.position, frontier, order)),
                          key=lambda entry: entry.position, reverse=order == 'newest_first')
         shown = entries[:self.limits.max_positions]
