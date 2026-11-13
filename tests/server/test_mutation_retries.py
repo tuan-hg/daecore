@@ -111,6 +111,39 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
     assert counts(store) == before
 
 
+def test_an_undo_finished_by_recovery_replays_the_citations_it_removed(harness, monkeypatch):
+    """An undo interrupted after its intent finishes when the store reopens; the identical retry then
+    reports what that finish removed, as the uninterrupted undo would have."""
+    from tests._helpers.memory_revisions import correction_arguments
+
+    manager, store = harness
+    evidence = store.remember('The measured retry budget is three.').record
+    kept = store.remember('the retry budget is three').record
+    stale = store.remember('the retry budget is two').record
+    reused = call(manager, 'correct_memory', operation='replace', correction_reason='three now',
+                  new_content=kept.content, citations=[{'target_id': shown(evidence.id)}], model=None,
+                  **correction_arguments(stale.id, kept.content))
+    assert reused['ok'] and reused['id'] == shown(kept.id), reused
+    (edge,) = [entry['edge_id'] for entry in store.get(kept.id).citations]
+    arguments = {'correction_id': reused['correction_id'], 'model': None}
+
+    def interrupt(name):
+        if name == 'correction-cancel-intent-committed':
+            raise OSError('interrupted after the durable intent')
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr('daecore.testing.crashpoints.crashpoint', interrupt)
+        pending = call(manager, 'revert_correction', **arguments)
+    assert pending['code'] == 'correction_recovery_pending', pending
+    config = store.authority_config
+    store.close()
+    with closing(MemoryStore(config)) as reopened:
+        monkeypatch.setattr(get_context(), 'memory_store', lambda **_kw: reopened)
+        replay = call(manager, 'revert_correction', **arguments)
+        assert reopened.get(kept.id).is_current and reopened.get(kept.id).citations == []
+    assert replay['retry']['replayed'] and replay['citations_removed'] == [shown(edge)], replay
+
+
 def domain_rows(store):
     return {table: [tuple(row) for row in store.database._connection().execute(f'SELECT * FROM {table} ORDER BY rowid')]
             for table in ('records', 'events', 'stamp_ledger', 'projection_outbox')}

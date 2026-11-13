@@ -173,7 +173,7 @@ def mutation_transaction(database, records, events, *, expected_revisions=None):
         yield writer.connection
 
 
-def _recover_cancellation_audit(database, connection, decision, audit):
+def _recover_cancellation_audit(database, connection, decision, audit, *, events=()):
     """Complete an interrupted retry receipt in the same recovered canonical write.
 
     The permanent intent can outlive the bounded request slot. An expired or
@@ -190,6 +190,7 @@ def _recover_cancellation_audit(database, connection, decision, audit):
         return
     from daecore.memory.canonical._revisions import receipt_revisions
     from daecore.memory.consent import imported_record_is_eligible
+    from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.correction_occurrences import WinnerDisposition
 
     refs, retained, restored, retired, positions = decision.reference_map, [], [], [], {}
@@ -216,6 +217,12 @@ def _recover_cancellation_audit(database, connection, decision, audit):
               '_correction_positions': positions, '_authoring_notices': []}
     if retired:
         packet['retired'] = retired
+    # The citations the finished undo removed, read from its own citation event, as an uninterrupted undo reports them.
+    if removed := [edge for event in events if event.event_type is MemoryEventType.CITATIONS_CHANGED
+                   and (event.metadata or {}).get('operation') == 'revert'
+                   and (event.metadata or {}).get('correction_id') == decision.correction_id
+                   for edge in event.metadata.get('removed', ())]:
+        packet['citations_removed'] = removed
     connection.execute('UPDATE mutation_invocations SET outcome=?,result_json=? WHERE request_digest=?',
                        ('reverted', canonical_json(packet) if available else None, audit.retry_digest))
     if available:
@@ -226,9 +233,10 @@ def _recover_cancellation_audit(database, connection, decision, audit):
         )
 
 
-def recover_cancellation_outcome(database, connection, decision):
+def recover_cancellation_outcome(database, connection, decision, *, events=()):
+    """Complete each interrupted retry receipt of ``decision``; ``events`` are those its recovered write added."""
     for audit in decision.audits:
-        _recover_cancellation_audit(database, connection, decision, audit)
+        _recover_cancellation_audit(database, connection, decision, audit, events=events)
 
 
 class MutationInvocation:

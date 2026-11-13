@@ -66,7 +66,8 @@ def _uncite_winner(
         winner, operation='revert', added=restored, removed=exclusive,
         author=author, now=now, correction_id=correction_id,
     )
-    return [event], exclusive
+    # The event's own list, which a recovered undo's receipt reads back.
+    return [event], list(event.metadata['removed'])
 
 
 

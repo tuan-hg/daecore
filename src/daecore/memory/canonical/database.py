@@ -310,7 +310,7 @@ class CanonicalDatabase(StoreConnections):
                 return _erasure.apply(conn, prepared, erasure_generation=None)
 
             counts = remove(privacy)
-            records, events, processed = {}, [], []
+            records, events, processed, recovered = {}, [], [], []
             for decision in ordered_cancellations(tuple(state.cancellations.values())):
                 changed, added = prepare_inverse(decision, state, tuple(processed), frozenset(all_removals.items()))
                 if writer.invocation is not None:
@@ -322,6 +322,7 @@ class CanonicalDatabase(StoreConnections):
                 _erasure.minimize_cancellation(conn, decision)
                 events.extend(added)
                 processed.append(decision)
+                recovered.append((decision, added))
             remaining = remove({identity: incarnation for identity, incarnation in all_removals.items() if identity not in privacy})
             counts.records_deleted += remaining.records_deleted
             counts.events_deleted += remaining.events_deleted
@@ -329,8 +330,8 @@ class CanonicalDatabase(StoreConnections):
                                [event for event in events if event.record_id not in all_removals])
             from daecore.memory.canonical.retry_outcomes import recover_cancellation_outcome
 
-            for decision in processed:
-                recover_cancellation_outcome(self, conn, decision)
+            for decision, added in recovered:
+                recover_cancellation_outcome(self, conn, decision, events=added)
             generation = admit(state)
             _erasure.advance_generation(conn, generation)
         return counts
