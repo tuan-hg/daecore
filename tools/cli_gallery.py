@@ -542,6 +542,17 @@ def install_ends():
         _handover.Screen().problem(*_handover.platform_refusal())
 
 
+def not_set_up():
+    """Before setup: the launcher's answers for a command, `setup --guide` and an agent host,
+    then doctor's answer where setup was undone, all one sentence."""
+    import _daecore_entry as launcher
+
+    fresh = launcher.RuntimeSelection(None, False)
+    for command, args in (('daecore', ['status']), ('daecore', ['setup', '--guide']), ('daecore-mcp', [])):
+        launcher.answer_without_runtime(command, args, fresh)
+    term.precondition(launcher.NOT_SET_UP, 'setup', stream=sys.stdout)
+
+
 def help_all():
     """`daecore --help --all`: plain help plus the advanced commands and options."""
     parser = build_parser()
@@ -558,7 +569,7 @@ SCREENS = {'front': render_front_door,
            'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup,
-           'first-run': first_run, 'install-ends': install_ends}
+           'first-run': first_run, 'install-ends': install_ends, 'not-set-up': not_set_up}
 # Timed demonstrations: never part of 'all' or the snapshot set.
 DEMOS = {'live': live}
 

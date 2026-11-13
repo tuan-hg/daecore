@@ -217,7 +217,30 @@ def test_a_fresh_launcher_answers_version_and_help_itself(capsys, monkeypatch):
     assert entry.answer_without_runtime('daecore', ['--version'], FRESH) == 0
     assert capsys.readouterr().out == 'daecore 0.3.0\n'
     assert entry.answer_without_runtime('daecore', ['--help'], FRESH) == 0
-    assert '`daecore setup`' in capsys.readouterr().out
+    assert capsys.readouterr().out == entry.not_set_up_answer(sys.stdout)
+
+
+@pytest.mark.parametrize(('args', 'answer'), [
+    (['status'], 'Daecore is not set up yet\n    fix: daecore setup\n'),
+    (['setup', '--check'], 'Daecore is not set up yet\n    fix: daecore setup\n'),
+    (['setup', '--guide'], 'Daecore is not set up yet — the guide shows the connection setup creates\n'
+                           '    fix: run daecore setup, then daecore setup --guide\n'),
+])
+def test_before_setup_every_command_says_so_in_one_sentence(capsys, args, answer):
+    assert entry.answer_without_runtime('daecore', args, FRESH) == 1
+    assert capsys.readouterr().err == f'  ▲ {answer}'
+
+
+def test_a_terminal_that_cannot_draw_the_mark_gets_plain_characters():
+    from tests.term.streams import Plain
+
+    assert entry.not_set_up_answer(Plain()) == '  ! Daecore is not set up yet\n    fix: daecore setup\n'
+    assert entry.not_set_up_answer(Plain(), guide=True).startswith('  ! Daecore is not set up yet -- the guide')
+
+
+def test_an_agent_host_logs_one_line_before_setup(capsys):
+    assert entry.answer_without_runtime('daecore-mcp', [], FRESH) == 1
+    assert capsys.readouterr().err == 'daecore-mcp: Daecore is not set up yet; run daecore setup\n'
 
 
 def test_a_damaged_install_is_sent_to_update(capsys):

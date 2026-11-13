@@ -167,4 +167,4 @@ def test_a_fresh_home_asks_for_setup_in_both_spellings(tmp_path):
     assert console.returncode == module.returncode == 1
     assert console.stdout == module.stdout == ''
     assert console.stderr == module.stderr
-    assert '`daecore setup`' in console.stderr
+    assert 'Daecore is not set up yet' in console.stderr and 'daecore setup' in console.stderr

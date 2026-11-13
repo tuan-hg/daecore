@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from _daecore_entry import NOT_SET_UP
 from daecore import exit_codes
 from daecore.cli.commands.memory import health
 from daecore.cli.commands.memory.health import render_memory_health
@@ -234,4 +235,4 @@ def test_before_setup_nothing_is_read(monkeypatch, capsys):
     monkeypatch.setattr('daecore.status.snapshot.setup_absent', lambda: True)
     monkeypatch.setattr(health, 'build_memory_health', lambda: pytest.fail('read before setup'))
     assert health.cmd_health(SimpleNamespace(json=False, verbose=False)) == exit_codes.FAILED
-    assert 'Daecore is not set up for this account yet' in capsys.readouterr().out
+    assert NOT_SET_UP in capsys.readouterr().out

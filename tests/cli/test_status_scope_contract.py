@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from _daecore_entry import NOT_SET_UP
 from daecore.status.snapshot import build_status_snapshot
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
 from tests._helpers.access import grant_others_write
@@ -504,7 +505,7 @@ def test_status_names_an_unsafe_home_before_setup_as_well(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     problem, _remedy = custody_refusal(control_refusal(home))
     assert problem in out and str(home) in out
-    assert 'Daecore is not set up for this account yet' in out
+    assert NOT_SET_UP in out
 
 
 @pytest.mark.parametrize(('kind', 'reason'), [
@@ -557,13 +558,13 @@ def test_status_and_doctor_name_setup_before_anything_is_set_up(tmp_path, monkey
     monkeypatch.setattr(sys, "argv", ["daecore", "status"])
     assert cli_dispatch._dispatch() == 0
     status = capsys.readouterr().out
-    assert 'Daecore is not set up for this account yet' in status
+    assert NOT_SET_UP in status
     assert 'daecore setup' in status and 'daecore doctor' not in status
 
     monkeypatch.setattr(sys, "argv", ["daecore", "doctor"])
     assert cli_dispatch._dispatch() == 1
     doctor = capsys.readouterr().out
-    assert 'Daecore is not set up for this account yet' in doctor
+    assert NOT_SET_UP in doctor
     assert 'fix: daecore setup' in doctor
 
 

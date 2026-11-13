@@ -626,8 +626,10 @@ def render_status(snapshot, *, verbose=False, stream=None):
 
         _render_custody_refusal(control_refusal(Path(snapshot.daecore_home)), stream, setup_repairs=True)
     if 'not_set_up' in snapshot.degradation:
+        from _daecore_entry import NOT_SET_UP
+
         # Everything else follows from the missing setup; name the one prerequisite.
-        term.step('warn', 'Daecore is not set up for this account yet', stream=stream)
+        term.step('warn', NOT_SET_UP, stream=stream)
         term.fix_hint('daecore setup', stream=stream)
     else:
         # Folder custody and the settings file show as their own rows with their own fixes.

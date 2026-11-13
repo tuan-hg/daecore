@@ -1,0 +1,7 @@
+  ▲ Daecore is not set up yet
+    fix: daecore setup
+  ▲ Daecore is not set up yet — the guide shows the connection setup creates
+    fix: run daecore setup, then daecore setup --guide
+daecore-mcp: Daecore is not set up yet; run daecore setup
+  ✗ Daecore is not set up yet
+    fix: daecore setup

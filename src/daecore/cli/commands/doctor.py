@@ -88,13 +88,14 @@ def cmd_doctor(args, *, config_override=None) -> int:
     # One flow carries the live check, each area's row and the counted verdict.
     with nullcontext() if machine else term.lifecycle(TITLE, stream=sys.stdout) as flow:
         if setup_absent():
+            from _daecore_entry import NOT_SET_UP
+
             # Every check would only restate that setup has not run.
-            missing = 'Daecore is not set up for this account yet'
             if machine:
-                emit_failure(RuntimeError(missing), duration_ms=0, reason_code='not_set_up',
+                emit_failure(RuntimeError(NOT_SET_UP), duration_ms=0, reason_code='not_set_up',
                              owner='setup', action='daecore setup')
             else:
-                term.precondition(missing, 'setup', stream=sys.stdout)
+                term.precondition(NOT_SET_UP, 'setup', stream=sys.stdout)
                 flow.finish('failed', title='Nothing was checked')
             return exit_codes.FAILED
         started = time.monotonic()

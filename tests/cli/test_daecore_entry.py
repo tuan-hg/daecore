@@ -246,6 +246,6 @@ def test_a_fresh_home_runs_nothing_and_asks_for_setup(tmp_path, monkeypatch, cap
          pytest.raises(SystemExit) as stopped:
         _daecore_entry.main()
     assert stopped.value.code == 1
-    assert '`daecore setup`' in capsys.readouterr().err
+    assert _daecore_entry.NOT_SET_UP in capsys.readouterr().err
     spawn.assert_not_called()
     execve.assert_not_called()

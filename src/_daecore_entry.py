@@ -1180,7 +1180,8 @@ def remove_uninstalled_runtime(home: Path, target: Path, *, purge: bool) -> int:
 _HELP = frozenset({'-h', '--help'})
 _UPDATE_IN_RUNTIME = frozenset({'--models', '--classifier'})
 _SETUP_IN_RUNTIME = frozenset({'--check', '--guide', '--refresh-templates', '--accelerator'})
-_NOT_SET_UP = 'Daecore is not set up yet. Run `daecore setup`.'
+#: The one sentence every surface says before setup: this launcher, status, doctor and memory health.
+NOT_SET_UP = 'Daecore is not set up yet'
 _UNINSTALL_JOURNAL = 'uninstall-transaction.json'
 #: In a handover's staging folder: the runtime a release built to finish an uninstall, for the launcher to remove.
 UNINSTALL_RUNTIME_NAME = 'uninstall-runtime'
@@ -1559,6 +1560,18 @@ def _hand_over(home: Path, args: list[str], mode: str, artifact: dict, loader: L
         return code
 
 
+def not_set_up_answer(stream, *, guide: bool = False) -> str:
+    """The answer before setup, in the row layout Daecore's own screens use, without colour.
+
+    ``guide`` says why ``setup --guide`` cannot answer yet: it shows a connection setup creates.
+    """
+    mark, dash = ('▲', '—') if _unicode(stream) else ('!', '--')
+    if guide:
+        return (f'  {mark} {NOT_SET_UP} {dash} the guide shows the connection setup creates\n'
+                '    fix: run daecore setup, then daecore setup --guide\n')
+    return f'  {mark} {NOT_SET_UP}\n    fix: daecore setup\n'
+
+
 def answer_without_runtime(command: str, args: list[str], selection: RuntimeSelection) -> int:
     """Answer the few things a launcher with no runtime can."""
     if selection.managed:
@@ -1567,11 +1580,19 @@ def answer_without_runtime(command: str, args: list[str], selection: RuntimeSele
     if command == 'daecore' and '--version' in args:
         print(f'daecore {own_version() or "version unknown"}')
         return 0
-    if command == 'daecore' and _names_option(args, _HELP):
-        print(_NOT_SET_UP)
-        return 0
-    print(f'{command}: {_NOT_SET_UP}', file=sys.stderr)
-    return 1
+    if command != 'daecore':
+        # An agent host keeps this in its log, where one line reads best.
+        print(f'{command}: {NOT_SET_UP}; run daecore setup', file=sys.stderr)
+        return 1
+    asked = _names_option(args, _HELP)
+    stream = sys.stdout if asked else sys.stderr
+    guide = not asked and _verb(args) == 'setup' and _names_option(args, frozenset({'--guide'}))
+    try:
+        stream.write(not_set_up_answer(stream, guide=guide))
+        stream.flush()
+    except (OSError, ValueError, UnicodeError):
+        pass
+    return 0 if asked else 1
 
 
 def main() -> None:

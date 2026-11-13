@@ -30,11 +30,12 @@ def cmd_health(args) -> int:
 
     as_json = bool(getattr(args, 'json', False))
     if setup_absent():
-        missing = 'Daecore is not set up for this account yet'
+        from _daecore_entry import NOT_SET_UP
+
         if as_json:
-            machine.emit_error(missing, code='not_set_up')
+            machine.emit_error(NOT_SET_UP, code='not_set_up')
         else:
-            term.precondition(missing, 'setup', stream=sys.stdout)
+            term.precondition(NOT_SET_UP, 'setup', stream=sys.stdout)
         return exit_codes.FAILED
     with nullcontext() if as_json else term.waiting('Checking memory health'):
         ok, report = machine.guard_json_call(build_memory_health, enabled=as_json)
