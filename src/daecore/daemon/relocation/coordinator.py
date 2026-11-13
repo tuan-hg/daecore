@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import exception_text, file_probe, home_activation
+from daecore import exception_text, file_probe, home_activation, term
 from daecore.daemon.relocation import state as relocation_state
 from daecore.daemon.relocation.copy import (
     apply_copy_changes,
@@ -694,4 +694,5 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
         return replace(result, backup=source if retained else None,
                        cleanup='removed' if removed else 'retained' if retained else 'deferred',
                        detail=(f'copied, verified and activated {target}; previous copy removed' if removed else
-                               f'copied, verified and activated {target}; previous copy cleanup is pending; see daecore status -v'))
+                               f'copied, verified and activated {target}; previous copy cleanup is pending; '
+                               f'{term.for_details("daecore status -v")}'))

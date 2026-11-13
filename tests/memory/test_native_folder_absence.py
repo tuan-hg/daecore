@@ -447,6 +447,9 @@ def test_sync_names_the_wait_without_failing_the_lane(tmp_path, monkeypatch):
     assert lane.ok and lane.detail == 'current' and lane.repair is None
     warning, = lane.warnings
     assert warning.startswith(f'folder missing: {old}; its memory leaves after ')
+    # A person reads the day and time; `sources --json` keeps the exact moment.
+    leaves = warning.rpartition('leaves after ')[2]
+    assert leaves[:1].isdigit() and leaves.split()[1].isalpha() and 'T' not in leaves
 
 
 def test_sync_disconnects_a_source_whose_last_folder_left(tmp_path, monkeypatch):

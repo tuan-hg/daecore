@@ -24,7 +24,8 @@ def report_capacity_preparation(preparation, *, rerun: str, stream, error_stream
             term.step('warn', 'Cleanup incomplete', detail=cleanup['errors'][0], stream=error_stream)
         if cleanup['deferred']:
             term.step('info', 'Cleanup deferred',
-                      detail=f'{term.count(cleanup["deferred"], "item")} still protected or busy; inspect daecore status --verbose',
+                      detail=(f'{term.count(cleanup["deferred"], "item")} still protected or busy; '
+                              f'{term.for_details("daecore status -v")}'),
                       stream=stream)
         before = preparation.before.free_disk_bytes
         if before is not None and plan.free_disk_bytes is not None:
@@ -42,7 +43,7 @@ def report_capacity_preparation(preparation, *, rerun: str, stream, error_stream
     if preparation.sufficient is None:
         term.step('fail', 'Cannot establish disk capacity for model preparation',
                   detail='required sizes or available space are unknown; nothing was downloaded',
-                  fix=f'check model storage with daecore doctor --verbose, then run {rerun}', stream=error_stream)
+                  fix=f'check model storage with `daecore doctor -v`, then run `{rerun}`', stream=error_stream)
         return False
     term.step(
         'fail', 'Not enough disk space for model preparation',

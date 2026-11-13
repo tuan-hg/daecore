@@ -131,8 +131,8 @@ class TestPersistedState:
         active = profile.active_profile(tmp_path)
         assert active.provenance == 'corrupt'
         assert active.profile.profile_id == 'cpu.r3'
-        assert active.repair == 'daecore doctor --verbose'
-        with pytest.raises(profile.ProfileStateError, match='daecore doctor --verbose'):
+        assert active.repair == 'daecore doctor -v'
+        with pytest.raises(profile.ProfileStateError, match='daecore doctor -v'):
             profile.load_state_strict(tmp_path)
         assert path.read_text(encoding='utf-8') == '{not json'
 

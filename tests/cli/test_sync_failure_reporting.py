@@ -59,4 +59,4 @@ def test_a_failed_mirror_with_no_corpus_does_not_claim_corpus_success(
 
     rendered = capsys.readouterr().out
     assert 'the corpus is reconciled' not in rendered
-    assert 'native' in rendered.lower()
+    assert 'codex' in rendered.lower() and 'mirror failed' in rendered

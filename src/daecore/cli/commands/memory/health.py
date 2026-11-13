@@ -81,9 +81,9 @@ def _render_attention(citations, *, verbose: bool, stream, dot: str) -> int:
             term.paragraph(f"{ids[item['id']]}  {_REASONS[item['status']]:<7}  {item['opening']}", indent=4,
                            stream=stream)
         if len(memories) > len(shown):
-            term.paragraph(f'… {len(memories) - len(shown):,} more {dot} daecore memory health -v lists every one',
-                           indent=4, stream=stream)
-        term.paragraph('next: ask your agent to recheck the citations Daecore flagged', indent=4, stream=stream)
+            term.paragraph(f"… {len(memories) - len(shown):,} more {dot} {term.for_details('daecore memory health -v')}",
+                           indent=4, stream=stream, copy=True)
+        term.fix_hint('ask your agent to recheck the citations Daecore flagged', stream=stream)
     if counts['pending']:
         term.step('info', f"{term.count(counts['pending'], 'citation')} not checked yet", stream=stream)
     return attention
@@ -96,11 +96,12 @@ def _render_countdowns(entries, *, stream, dot: str) -> None:
     unique = sorted({entry['id'] for entry in entries})
     ids = dict(zip(unique, abbreviate_many(unique, minimum=DISPLAY_BODY_LENGTH), strict=True))
     for entry in entries[:_COUNTDOWNS_SHOWN]:
-        term.paragraph(f"{ids[entry['id']]}  {entry['reference']}  missing since {entry['since']}", indent=4,
+        term.paragraph(f"{ids[entry['id']]}  {entry['reference']}  missing since {term.format_when(entry['since'])}",
+                       indent=4,
                        stream=stream)
     if len(entries) > _COUNTDOWNS_SHOWN:
-        term.paragraph(f'… {len(entries) - _COUNTDOWNS_SHOWN:,} more {dot} daecore memory health --json lists every one',
-                       indent=4, stream=stream)
+        term.paragraph(f"… {len(entries) - _COUNTDOWNS_SHOWN:,} more {dot} "
+                       f"{term.for_details('daecore memory health --json')}", indent=4, stream=stream, copy=True)
 
 
 def _render_creators(section, title: str, noun: str, label, *, stream, dot: str) -> None:
@@ -135,23 +136,23 @@ def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
         term.step('warn', 'Code reference count unavailable', detail=names['error'], stream=stream)
     elif flagged is None:
         term.step('info', 'Code reference count unknown',
-                  detail='Daecore checks code references in the background, and those checks could not be read.',
+                  detail='Daecore checks code references in the background, and those checks could not be read',
                   stream=stream)
     elif flagged:
         term.step('warn', f"{term.count(flagged, 'memory', 'memories')} with missing code references",
-                  detail='Ask your agent to inspect the flagged code references and check the claims.', stream=stream)
+                  fix='ask your agent to inspect the flagged code references and check their claims', stream=stream)
     if names.get('recently_missing'):
         term.step('info', f"{term.count(names['recently_missing'], 'code reference')} missing for under a day",
-                  detail='A code reference flags its memory once it has been missing from every workspace for 24 hours.',
+                  detail='a code reference flags its memory once it has been missing from every workspace for 24 hours',
                   stream=stream)
         if verbose:
             _render_countdowns(names.get('recently_missing_references') or (), stream=stream, dot=dot)
     if names.get('unchecked'):
         term.step('info', f"{term.count(names['unchecked'], 'code reference')} not checked yet",
-                  detail='A workspace has not finished checking them since the memory was saved.', stream=stream)
+                  detail='a workspace has not finished checking them since the memory was saved', stream=stream)
     if verbose and names.get('not_tracked'):
         term.step('info', f"{term.count(names['not_tracked'], 'code reference')} not tracked",
-                  detail='No registered workspace has ever held them.', stream=stream)
+                  detail='no registered workspace has ever held them', stream=stream)
 
     composition = report['composition']
     if composition['state'] == 'available':

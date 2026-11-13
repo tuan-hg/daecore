@@ -23,6 +23,8 @@ from tests.term.streams import ColorTTY, Utf8Pipe
 ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOTS = Path(__file__).with_name('snapshots')
 _ELAPSED = re.compile(r'\b\d+m \d\ds\b|\b\d+(?:\.\d+)?s\b')
+# A stored date or timestamp, which only --json shows.
+_RAW_DATE = re.compile(r'\b\d{4}-\d{2}-\d{2}\b')
 
 
 def _load_gallery():
@@ -75,6 +77,15 @@ def test_gallery_screen_matches_its_snapshot(name, form, monkeypatch):
         path.write_bytes(text.encode('utf-8'))
     assert path.exists(), f'missing snapshot {path.name}: run with DAECORE_UPDATE_SNAPSHOTS=1'
     assert text == path.read_text(encoding='utf-8'), f'{path.name} changed: review the diff, then regenerate'
+
+
+def test_screens_show_dates_as_people_read_them_and_close_each_problem_with_one_fix():
+    """No screen prints a stored date or timestamp, and no problem ends with two fix lines."""
+    for path in sorted(SNAPSHOTS.glob('*.txt')):
+        lines = path.read_text(encoding='utf-8').splitlines()
+        assert not [line for line in lines if _RAW_DATE.search(line)], path.name
+        fixes = [line.lstrip().startswith('fix:') for line in lines]
+        assert not any(first and second for first, second in zip(fixes, fixes[1:], strict=False)), path.name
 
 
 def test_recovery_gallery_keeps_distinct_runtimes_and_unusable_backups_in_view():

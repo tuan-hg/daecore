@@ -155,8 +155,9 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
 
     assert human_label in human
     assert record.id in human
-    assert 'workspace: unattributed' in human
-    assert 'source: cli' in human
+    # People read the workspace's name; its id and the save's origin stay in --json.
+    assert 'Workspace — none' in human or 'Workspace -- none' in human
+    assert 'source' not in human
     assert payload['memory_id'] == record.id
     assert payload['disposition'] == disposition.value
     assert payload['workspace_id'] is None
@@ -296,6 +297,7 @@ def test_a_failure_quoting_a_busy_store_shows_the_quote_in_local_time(monkeypatc
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     busy = StoreAccessBusyError.held(
         'waited 1 s for the store lease', LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), 'memory receive'))
     with pytest.raises(CheckpointError) as raised:
@@ -306,7 +308,7 @@ def test_a_failure_quoting_a_busy_store_shows_the_quote_in_local_time(monkeypatc
     assert str(raised.value).endswith('since 2026-10-22T02:52:00Z')
     assert shown_error(raised.value) == (
         'checkpoint source capture failed: waited 1 s for the store lease; its last recorded holder is '
-        'memory receive in process 4242 since 2026-10-21T21:52:00-05:00')
+        'memory receive in process 4242 since 21 Oct 21:52')
 
 
 @pytest.mark.parametrize('failure', ['busy', 'clock'])
@@ -422,3 +424,20 @@ def test_cli_does_not_offer_readoption_flags(capsys, flags):
         build_parser().parse_args(['remember', 'Retained wording.', '--json', *flags])
     assert refused.value.code == 2
     assert f'unrecognized argument: {flags[0]}' in capsys.readouterr().err
+
+
+def test_a_saved_memory_names_its_workspace_as_people_know_it(monkeypatch, capsys) -> None:
+    from daecore.workspace import registry as workspace_registry
+    from daecore.workspace.identity import mint_workspace_id
+
+    workspace_id = mint_workspace_id()
+    atlas = SimpleNamespace(workspace_id=workspace_id, display_name='atlas')
+    monkeypatch.setattr(workspace_registry, 'load_registry_cached',
+                        lambda: SimpleNamespace(workspaces=(atlas,), get={workspace_id: atlas}.get))
+    record = make_record('named workspace', workspace_id=workspace_id, origin_subtype='cli')
+
+    _render_human(RememberWriteResult(record, RememberDisposition.CREATED, memory_revision='mrv1_' + '0' * 64))
+    human = capsys.readouterr().out
+
+    # People read the workspace's name; its id stays in --json.
+    assert 'Workspace — atlas' in human and workspace_id not in human

@@ -124,7 +124,8 @@ def render_retained(value: dict, *, stream) -> None:
         term.panel('Retained files', rows, subtitle=f"checked {observed_ago(value['observed_at'])}", stream=stream)
         others = len(items) - sum(map(len, groups.values()))
         if others:
-            term.step('info', f'{term.count(others, "more retained file")} listed in status --json -v', stream=stream)
+            term.step('info', f'{term.count(others, "more retained file")}',
+                      detail=term.for_details('daecore status --json -v'), stream=stream)
     if value.get('issues'):
         term.step('warn', 'Retained file list incomplete', detail='; '.join(value['issues']), stream=stream)
 

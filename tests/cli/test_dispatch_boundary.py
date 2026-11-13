@@ -236,10 +236,11 @@ def test_a_clock_refusal_reaching_the_boundary_is_designed_and_local(crash_home,
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     code = _run_main_with(refuse, ['daecore', 'memory', 'backup', 'fixture'], monkeypatch, command='memory')
     error = capsys.readouterr().err
     assert code == 1 and 'Clock behind saved memory' in error and 'unexpected' not in error.lower()
-    assert 'the clock time 2026-10-21T21:52:00-05:00 precedes retained state at 2026-10-21T22:00:00-05:00' in error
+    assert 'the clock time 21 Oct 21:52 precedes retained state at 21 Oct 22:00' in error
 
 
 @pytest.mark.parametrize('json_mode', [True, False])

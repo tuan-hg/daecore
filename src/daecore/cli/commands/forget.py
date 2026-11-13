@@ -189,7 +189,7 @@ def _render_impact(plan: ForgetPlan) -> None:
         persistent=True,
         stream=sys.stdout,
     )
-    term.step('info', 'For corrections, supersede the memory instead', persistent=True, stream=sys.stdout)
+    term.step('info', 'To fix a memory instead, use `daecore memory correct`', persistent=True, stream=sys.stdout)
 
 
 def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool, show) -> None:
@@ -201,15 +201,15 @@ def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool, show) -> 
     term.panel(
         'Forget request',
         [
-            ('request_id', request.request_id),
-            ('records', str(request.record_count)),
-            ('earliest_execution', show(request.execute_after)),
+            ('Request', request.request_id),
+            ('Records', f'{request.record_count:,}'),
+            ('Erases after', term.format_when(request.execute_after)),
         ],
         stream=sys.stdout,
     )
     term.step(
         'info',
-        'Undo until execution begins',
+        'Undo until erasure begins',
         detail=f'daecore forget undo {request.request_id}',
         persistent=True,
         stream=sys.stdout,
@@ -283,7 +283,7 @@ def _schedule(args, show) -> int:
                     'delay_hours': int(FORGET_DELAY.total_seconds() // 3600),
                     'warning': ('Permanent erasure of the selected memories and all their older revisions. '
                                 'Undo until execution begins; Daecore cannot restore them afterward. '
-                                'For corrections, supersede the memory instead.'),
+                                'To fix a memory instead, use `daecore memory correct`.'),
                 })
             return True
 
@@ -388,23 +388,18 @@ def _status(args, show) -> int:
         term.summary('No forget requests open', stream=sys.stdout)
         return exit_codes.OK
     term.header('Forget requests', stream=sys.stdout)
+    dot = term.glyph('·', sys.stdout)
     for request in requests:
-        moment = (
-            f'completed_at={show(request.completed_at)}'
-            if request.completed_at
-            else f'undone_at={show(request.undone_at)}'
-            if request.undone_at
-            else f'erases_after={show(request.execute_after)}'
-        )
-        term.step(
-            'info',
-            f'{request.request_id} {request.status}',
-            detail=(
-                f'{_scope_label(request.scope)} · '
-                f'records={request.record_count} {moment}'
-            ),
-            stream=sys.stdout,
-        )
+        what = f"{_scope_label(request.scope)} {dot} {term.count(request.record_count, 'record')}"
+        if request.completed_at:
+            detail = f'erased {term.format_when(request.completed_at)} {dot} {what}'
+        elif request.undone_at:
+            detail = f'undone {term.format_when(request.undone_at)} {dot} {what}'
+        elif request.status == 'executing':
+            detail = f'erasure started, not finished {dot} {what}'
+        else:
+            detail = f'waiting {dot} {what} {dot} erases after {term.format_when(request.execute_after)}'
+        term.step('info', request.request_id, detail=detail, stream=sys.stdout)
         if request.last_error:
             term.step(
                 'warn',

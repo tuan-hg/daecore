@@ -212,7 +212,7 @@ def _catch_up_native() -> list[LaneResult]:
         disconnected = 'disconnected: every folder stayed missing past the wait, and their memory has left'
         errors = [*(str(error) for error in report.errors), *retirement_errors]
         if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
-            errors.append('one or more native-memory directories could not be fully read')
+            errors.append('some memory folders could not be fully read')
         lanes.append(LaneResult(
             lane_id=consent_key,
             family='native',

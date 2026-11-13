@@ -195,14 +195,21 @@ def _fingerprint_lines(label: str, digest: str, stream) -> None:
 # ---------------------------------------------------------------------------
 
 
-def cmd_send(args) -> int:
-    from daecore.approval import ApprovalStatus, approve_binary
+def _time_shown(as_json: bool):
+    """How this transfer writes times: exactly under --json, its prompts included, and as
+    people read dates on a screen."""
     from daecore.time_utils import calendar
 
-    show_time = calendar().show
+    return calendar().show if as_json else term.format_when
+
+
+def cmd_send(args) -> int:
+    from daecore.approval import ApprovalStatus, approve_binary
+
     config = load_config()
     receive_file = Path(args.receive_file)
     as_json = bool(getattr(args, 'json', False))
+    show_time = _time_shown(as_json)
     chrome = sys.stderr if as_json else sys.stdout
     if not _interactive_ready(chrome):
         return _usage(_INTERACTIVE_ONLY, as_json=as_json, role='source', receive_file=str(receive_file))
@@ -260,14 +267,12 @@ def cmd_send(args) -> int:
 def cmd_receive(args) -> int:
     from daecore.approval import ApprovalStatus, approve_binary
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
-    from daecore.time_utils import calendar
-
-    show_time = calendar().show
 
     config = load_config()
     pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
     receive_file = Path(args.receive_file)
     as_json = bool(getattr(args, 'json', False))
+    show_time = _time_shown(as_json)
     try:
         listen_host, listen_port = parse_listen(args.listen)
     except ValueError as exc:

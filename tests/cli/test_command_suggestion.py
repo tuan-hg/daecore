@@ -55,7 +55,7 @@ class CommandSuggestionTests(unittest.TestCase):
         self.assertNotIn('did you mean', out)
         self.assertNotIn('usage:', out)
         self.assertIn('required', out)
-        self.assertIn("see `daecore --help`", out)
+        self.assertIn("`daecore --help` for details", out)
 
     def test_nested_typo_suggests_at_nested_level(self):
         code, out = self._err(['memory', 'lsit'])

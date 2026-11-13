@@ -1,10 +1,26 @@
-"""Shared, content-free watcher evidence for sources and status."""
+"""Output that sources, sync and status share: source names and content-free watcher evidence."""
 from __future__ import annotations
 
 import sys
 from typing import Any
 
 from daecore import term
+
+
+def source_app(row) -> str:
+    """The agent app whose memory a source holds."""
+    from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
+
+    return next((provider.display_name for provider in NATIVE_MEMORY_PROVIDERS
+                 if provider.family == row['family']), row['family'])
+
+
+def source_name(row, dot) -> str:
+    """What a person calls a source; its id stays in JSON and in the commands that act on it."""
+    if row['kind'] != 'native':
+        return row['display_attribution']
+    app = source_app(row)
+    return app if row['display_attribution'] == app else f"{app} {dot} {row['display_attribution']}"
 
 
 def render_watcher(watcher, *, pending_unknown, stream=None):

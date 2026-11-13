@@ -55,7 +55,7 @@ def members(conn):
     if held_count:
         raise MemoryStoreIntegrityError(
             f'complete memory read refused: {held_count} held record(s); '
-            'run `daecore doctor --verbose`'
+            'run `daecore doctor -v`'
         )
     counts = {
         table: int(conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0])
@@ -166,6 +166,6 @@ def _decode_transfer_member(kind: str, identity: Any, payload: Any, factory: Any
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as exc:
         raise MemoryStoreIntegrityError(
             f'{kind} {identity!r} payload is malformed; '
-            'run `daecore doctor --verbose`'
+            'run `daecore doctor -v`'
         ) from exc
 

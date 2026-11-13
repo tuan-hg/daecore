@@ -495,12 +495,11 @@ def refuse_user_site_install(flow=None) -> bool:
     term.step(
         'fail',
         "Daecore was installed into Python's per-user folder",
-        detail=('setup cannot build its managed runtime from there; remove it with '
-                '`pip uninstall daecore daecore-core`, then install with uv, pipx or into a '
-                'virtual environment. Nothing was changed'),
+        detail='setup cannot build its managed runtime from there; nothing was changed',
+        fix=('run `pip uninstall daecore daecore-core`, then reinstall with `pipx install daecore` '
+             'or `uv tool install daecore`'),
         stream=sys.stderr,
     )
-    term.fix_hint('pipx install daecore', stream=sys.stderr)
     return True
 
 

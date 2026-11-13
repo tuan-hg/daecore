@@ -20,7 +20,7 @@ def test_unsupported_fixture_uses_real_refusal_and_disclosure_contracts(tmp_path
     write_empty_managed_checkpoint(checkpoint, 'cp-test', datetime.now(UTC), 'a' * 64)
     result = storage_probe.probe('unsupported', root=str(tmp_path), home=str(home), checkpoint=str(checkpoint))
     path = Path(result['path'])
-    with pytest.raises(UnsupportedCheckpointFormat, match='schema version is unsupported'):
+    with pytest.raises(UnsupportedCheckpointFormat, match="cannot read the backup's format"):
         load_manifest(path)
     observed = read_managed(home / 'recovery' / 'checkpoints', MASTER_KEY, home=home)
     item, = observed.artifacts

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
-from daecore.cli.source_output import render_watcher
+from daecore.cli.source_output import render_watcher, source_app, source_name
 from daecore.memory.native_folders import leaving_note
 from daecore.status.sources import (
     SOURCES_TIMES,
@@ -61,22 +61,6 @@ def _decision(item) -> tuple[str, str]:
     return (item['parser_disposition'] or 'recorded'), reason
 
 
-def _app(row) -> str:
-    """The agent app whose memory a source holds."""
-    from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
-
-    return next((provider.display_name for provider in NATIVE_MEMORY_PROVIDERS
-                 if provider.family == row['family']), row['family'])
-
-
-def _name(row, dot) -> str:
-    """What a person calls a source; its id stays in JSON and in the commands that act on it."""
-    if row['kind'] != 'native':
-        return row['display_attribution']
-    app = _app(row)
-    return app if row['display_attribution'] == app else f"{app} {dot} {row['display_attribution']}"
-
-
 def _unrecognized(row) -> str | None:
     """What a memory folder holds that Daecore has no rule for, which can mean the app moved it."""
     names = row.get('unrecognized') or ()
@@ -107,7 +91,7 @@ def _source_rows(row, dot, *, verbose):
         if unknown := _unrecognized(row):
             folders.append(unknown)
         folders.extend(leaving_note(Path(item['path']), item['leaves_at']) for item in missing)
-    rows = [(_name(row, dot), f' {dot} '.join(details)), *(('', folder) for folder in folders)]
+    rows = [(source_name(row, dot), f' {dot} '.join(details)), *(('', folder) for folder in folders)]
     # Files the intake check kept although it was unsure; nobody is asked to review them.
     unsure = ((row['decisions'] or {}).get('summary') or {}).get('flagged_files')
     if verbose and unsure:
@@ -125,7 +109,7 @@ def _render_unconnected(found, *, verbose, listed) -> None:
             folders = [str(Path(path)) for path in row['paths']] or ['folder unknown']
             if row['availability'] != 'available':
                 folders[-1] += ' (folder unavailable)'
-            rows.extend([(_app(row), folders[0]), *(('', folder) for folder in folders[1:])])
+            rows.extend([(source_app(row), folders[0]), *(('', folder) for folder in folders[1:])])
             if unknown := _unrecognized(row):
                 rows.append(('', unknown))
             # A deliberate no gets no prompt to undo it, only what `sync connect` takes.
@@ -134,11 +118,11 @@ def _render_unconnected(found, *, verbose, listed) -> None:
         return
     apps: dict[str, int] = {}
     for row in found:
-        apps[_app(row)] = apps.get(_app(row), 0) + 1
+        apps[source_app(row)] = apps.get(source_app(row), 0) + 1
     for app, count in apps.items():
         noun = f"{'more ' if listed else ''}{app} memory folder"
         term.step('info', f'{term.count(count, noun)} found, not connected',
-                  detail='daecore sources -v lists them', stream=sys.stdout)
+                  detail=term.for_details('daecore sources -v'), stream=sys.stdout)
 
 
 def _render_decisions(row, dot, *, verbose) -> None:

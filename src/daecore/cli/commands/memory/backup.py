@@ -156,8 +156,8 @@ def _checkpoint_engine(config) -> CanonicalCheckpointEngine:
 # --- backup ------------------------------------------------------------------
 
 
-def _run_backup(config, destination: Path) -> BackupOutcome:
-    """Create one checkpoint and describe the outcome, however it ends."""
+def _run_backup(config, destination: Path, *, machine: bool) -> BackupOutcome:
+    """Create one checkpoint and describe the outcome, however it ends; ``machine`` for --json."""
     from daecore.backup.checkpoint.inventory import verified_observation
     from daecore.storage.database import StoreFsUnsafeError
 
@@ -170,7 +170,7 @@ def _run_backup(config, destination: Path) -> BackupOutcome:
         )
     except (BackupRestoreError, CheckpointError, OSError) as exc:
         return BackupOutcome(
-            False, destination, shown_error(exc),
+            False, destination, shown_error(exc, machine=machine),
             recovery_command=(
                 'daecore memory backup <new-path>  (a checkpoint is immutable; '
                 'choose a destination that does not exist)'
@@ -199,7 +199,7 @@ def cmd_backup(args) -> int:
     as_json = bool(getattr(args, 'json', False))
 
     if as_json:
-        outcome = _run_backup(config, destination)
+        outcome = _run_backup(config, destination, machine=True)
         data.emit_json(outcome.to_dict())
         return exit_codes.OK if outcome.ok else exit_codes.FAILED
 
@@ -211,7 +211,7 @@ def cmd_backup(args) -> int:
             detail='encrypted canonical stores + key envelopes; derived index excluded',
         )
         with term.task('Creating canonical snapshot', stream=sys.stdout) as task:
-            outcome = _run_backup(config, destination)
+            outcome = _run_backup(config, destination, machine=False)
             task.stop(
                 'ok' if outcome.ok else 'fail',
                 detail='captured and scratch-verified' if outcome.ok else outcome.detail,
@@ -252,9 +252,6 @@ def _restore_plan_lines(plan) -> list[str]:
     indistinguishable from "erase everything", and the person approving it
     must be able to see that from the plan rather than from the result.
     """
-    from daecore.time_utils import calendar, shown_times
-
-    capture = shown_times({'created_at': plan.created_at}, (('created_at',),), calendar())
     contents = f'stores={plan.project_count}, records={plan.record_count}'
     if not plan.record_count:
         contents += ' — this checkpoint holds no memory; restoring it leaves '
@@ -263,7 +260,7 @@ def _restore_plan_lines(plan) -> list[str]:
                if _erasure_floor_unknown(plan) else 'permanently erased memory stays erased')
     return [
         f'checkpoint: {plan.path}',
-        f'captured: {capture["created_at"]} ({plan.checkpoint_id})',
+        f'captured: {term.format_when(plan.created_at)} ({plan.checkpoint_id})',
         f'contains: {contents}',
         f'installation: {plan.destination_home}',
         *(f'damaged: {store.path} could not be verified ({store.reason}); what it holds '
@@ -287,7 +284,7 @@ def _plan_restore(config, checkpoint: Path):
     return engine, engine.plan_explicit_restore(checkpoint)
 
 
-def _run_restore(config, engine, plan) -> RestoreOutcome:
+def _run_restore(config, engine, plan, *, machine: bool) -> RestoreOutcome:
     from daecore.backup.checkpoint.inventory import verified_observation
     from daecore.storage.database import StoreFsUnsafeError
 
@@ -304,7 +301,7 @@ def _run_restore(config, engine, plan) -> RestoreOutcome:
         return RestoreOutcome(
             False,
             plan.path,
-            shown_error(exc),
+            shown_error(exc, machine=machine),
             approved=True,
             recovery_command='daecore status',
         )
@@ -350,6 +347,11 @@ def restore_listing(detail: str, *, artifacts=(), issues=(), selectable=()) -> d
     }, tuple(('artifacts', *path) for path in ARTIFACT_TIMES), calendar())
 
 
+# What leads a retained backup's reason in the restore list; an unsupported
+# format's reason already says this version cannot read it.
+_EXCLUDED = {'incompatible': 'made by another Daecore version: ', 'unsupported': ''}
+
+
 def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
     """Offer authenticated current-format entries; disclose everything else."""
     from daecore.backup.checkpoint.inventory import recovery_candidates
@@ -364,7 +366,7 @@ def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
         issues = (*census.issues, *(f'{item.path.name}: {item.reason}' for item in census.outcomes
                                    if item.status in {'failed', 'deferred'}))
     except (BackupRestoreError, CheckpointError, OSError) as exc:
-        artifacts, entries, issues = (), {}, (shown_error(exc),)
+        artifacts, entries, issues = (), {}, (shown_error(exc, machine=as_json),)
     selectable = [item for item in artifacts if item.path in entries]
     excluded = [item for item in artifacts if item not in selectable]
     failed = not selectable and bool(issues or excluded)
@@ -377,7 +379,8 @@ def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
         return exit_codes.FAILED if failed else exit_codes.USAGE
     if excluded:
         term.panel('Retained recovery artifacts', [
-            (Path(item.path).name, f'{compatibility_label(item)}: {item.compatibility_reason}')
+            (Path(item.path).name, _EXCLUDED.get(item.compatibility, f'{compatibility_label(item)}: ')
+             + item.compatibility_reason)
             for item in excluded], stream=sys.stderr)
     if issues:
         term.step('warn', 'Checkpoint observation is incomplete', detail='; '.join(issues), stream=sys.stderr)
@@ -473,8 +476,9 @@ def cmd_restore(args) -> int:
     except (BackupRestoreError, CheckpointError, OSError) as exc:
         if lock_fault(exc) is not None:
             raise  # A lock fault is the operator's to repair; the command boundary reports it.
-        outcome = RestoreOutcome(False, checkpoint, shown_error(exc), recovery_command='daecore status')
         if as_json:
+            outcome = RestoreOutcome(False, checkpoint, shown_error(exc, machine=True),
+                                     recovery_command='daecore status')
             data.emit_json(outcome.to_dict())
         else:
             term.step('fail', 'Checkpoint unavailable', detail=shown_error(exc), stream=sys.stderr)
@@ -491,11 +495,11 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
             outcome = RestoreOutcome(
                 False,
                 checkpoint,
-                shown_error(exc),
+                shown_error(exc, machine=True),
                 recovery_command='daecore status',
             )
         else:
-            outcome = _run_restore(config, engine, plan)
+            outcome = _run_restore(config, engine, plan, machine=True)
         data.emit_json(outcome.to_dict())
         return exit_codes.OK if outcome.ok else exit_codes.FAILED
 
@@ -535,7 +539,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
             detail='rollback-protected replacement of canonical state',
         )
         with term.task('Restoring canonical state', stream=sys.stdout) as task:
-            outcome = _run_restore(config, engine, plan)
+            outcome = _run_restore(config, engine, plan, machine=False)
             task.stop(
                 'ok' if outcome.ok else 'fail',
                 detail='verified and applied' if outcome.ok else outcome.detail,

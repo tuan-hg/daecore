@@ -22,7 +22,7 @@ def test_a_held_record_refuses_the_transfer_and_names_the_repair(homes) -> None:
     outcome, sent = homes.receive()
 
     assert sent['refusal_code'] == 'source_state_inconsistent'
-    assert sent['recovery_command'] == 'daecore doctor --verbose'
+    assert sent['recovery_command'] == 'daecore doctor -v'
     assert 'held' in sent['detail']
     assert homes.source_staging_paths() == []
     assert homes.store_sha256(homes.source) == before
@@ -40,7 +40,7 @@ def test_a_malformed_record_refuses_the_transfer_and_names_the_repair(homes) -> 
 
     assert sent['ok'] is False
     assert sent['refusal_code'] == 'source_state_inconsistent'
-    assert sent['recovery_command'] == 'daecore doctor --verbose'
+    assert sent['recovery_command'] == 'daecore doctor -v'
     assert 'malformed' in sent['detail']
     assert homes.source_staging_paths() == []
     assert homes.store_sha256(homes.source) == before
@@ -63,7 +63,7 @@ def test_an_owned_lifecycle_event_on_a_native_record_refuses_the_transfer(homes)
     assert sent['ok'] is False
     assert sent['refusal_code'] == 'source_state_inconsistent'
     assert 'reaffirmed' in sent['detail']
-    assert sent['recovery_command'] == 'daecore doctor --verbose'
+    assert sent['recovery_command'] == 'daecore doctor -v'
     assert homes.source_staging_paths() == []
     assert homes.store_sha256(homes.source) == before
     assert outcome.refusal_code == 'request_expired'

@@ -9,7 +9,7 @@ for routine work, use [usage](usage.md).
 ```bash
 daecore status
 daecore doctor
-daecore doctor --verbose
+daecore doctor -v
 ```
 
 Status reads a bounded snapshot without starting the daemon or repairing state.
@@ -59,7 +59,7 @@ not an unrelated system Python. For example, in PowerShell, replace the quoted
 path before running:
 
 ```powershell
-& 'PATH/TO/DAECORE-VENV/Scripts/python.exe' -m daecore doctor --verbose
+& 'PATH/TO/DAECORE-VENV/Scripts/python.exe' -m daecore doctor -v
 ```
 
 Module invocation selects the same managed runtime as the installed command.

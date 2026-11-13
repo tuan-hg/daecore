@@ -682,8 +682,9 @@ class CmdUpdateFlowTests:
         assert rc == exit_codes.FAILED
         rendered = stderr.getvalue()
         assert 'previous version was not fully restored' in rendered
-        assert 'fix: daecore update' in rendered
-        assert 'fix: daecore doctor' in rendered
+        # One ordered fix: the next update resumes the recovery, and Doctor is the fallback.
+        assert 'fix: run `daecore update`; if it fails again, run `daecore doctor`' in rendered
+        assert rendered.count('fix:') == 1
         assert 'Could not switch to the new version' not in rendered
         assert 'the previous version was restored' not in rendered
         assert self._marker_writes == 0

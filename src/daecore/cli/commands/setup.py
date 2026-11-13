@@ -295,7 +295,7 @@ def _cmd_uninstall(args, *, flow):
         term.step(
             'fail', 'Credential store',
             detail=(
-                'this purge includes an operating-system credential entry, '
+                'This purge includes an operating-system credential entry, '
                 'but the credential store is not responding. Nothing was '
                 'removed. Repair the credential store and retry.'
             ),
@@ -336,7 +336,7 @@ def _cmd_uninstall(args, *, flow):
         term.step(
             'fail', 'Home preflight',
             detail=(
-                f'could not freeze destructive filesystem identity: '
+                f'Could not freeze destructive filesystem identity: '
                 f'{term.reason(exc)}. Nothing was removed.'
             ),
             stream=sys.stdout,

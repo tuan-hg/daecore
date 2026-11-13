@@ -715,7 +715,7 @@ class TransferHomes:
         from daecore.config import load_config
 
         with self.as_destination(), cli_operation('memory backup'):
-            outcome = _run_backup(load_config(), destination_path)
+            outcome = _run_backup(load_config(), destination_path, machine=False)
         assert outcome.ok, outcome.detail
         return Path(outcome.destination)
 
@@ -728,7 +728,7 @@ class TransferHomes:
         with self.as_destination(), model_free_release_stack(), cli_operation('memory restore'):
             config = load_config()
             engine, plan = _plan_restore(config, checkpoint)
-            outcome = _run_restore(config, engine, plan)
+            outcome = _run_restore(config, engine, plan, machine=False)
         assert outcome.ok, outcome.detail
         return outcome
 

@@ -11,13 +11,13 @@ Scheduling permanent erasure
   · Execution is permanent: Daecore prevents its own restore, import, replay,
     and rebuild paths from reviving erased memory, and no recovery snapshot is
     kept. Copies managed outside Daecore are not affected.
-  · For corrections, supersede the memory instead
+  · To fix a memory instead, use daecore memory correct
   · Approval — typed confirmation matched
 
 Forget request
-          request_id  fr_0a1b2c3d4e5f
-             records  3
-  earliest_execution  2026-10-21T17:00:00+00:00
-  · Undo until execution begins — daecore forget undo fr_0a1b2c3d4e5f
+       Request  fr_0a1b2c3d4e5f
+       Records  3
+  Erases after  21 Oct 17:00
+  · Undo until erasure begins — daecore forget undo fr_0a1b2c3d4e5f
 
 ✓ Erasure scheduled · <t>

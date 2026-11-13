@@ -7,7 +7,7 @@ Agent memory
   Claude Code · Atlas  connected · 200 imported
                 Codex  connected · 66 imported
   · 1 more Claude Code memory folder found, not connected
-    daecore sources -v lists them
+    daecore sources -v for details
 
 Files in Atlas
   ▲ notes/scan.pdf — unsupported: no extractable text

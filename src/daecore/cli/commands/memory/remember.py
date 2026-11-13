@@ -108,17 +108,26 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool, flow=None) 
     }
     if result.similar_memory_id is not None:
         term.step('info', 'Possible duplicate', detail=result.similar_memory_id, persistent=True, stream=sys.stdout)
-    workspace = payload['workspace_id'] or 'unattributed'
-    term.step(
-        "info",
-        "Provenance",
-        detail=f"workspace: {workspace} | source: {payload['origin_subtype']}",
-        persistent=True,
-        stream=sys.stdout,
-    )
+    term.step('info', 'Workspace', detail=_workspace_label(payload['workspace_id']), persistent=True,
+              stream=sys.stdout)
     for warning in result.warnings:
         term.step("warn", "Remembered with degraded policy", detail=warning, stream=sys.stdout)
     flow.finish('complete', title=labels[result.disposition], detail=payload['memory_id'])
+
+
+def _workspace_label(workspace_id: str | None) -> str:
+    """The workspace a memory was saved in, as ordinary output names it; its id stays in --json."""
+    if workspace_id is None:
+        return 'none'
+    from daecore.workspace.registry import load_registry_cached
+    from daecore.workspace.scope import display_label
+
+    try:
+        registry = load_registry_cached()
+    except Exception:  # noqa: BLE001 - the memory is saved; only its workspace's name is unknown
+        return workspace_id
+    entry = registry.get(workspace_id)
+    return display_label(entry, registry) if entry is not None else workspace_id
 
 
 def cmd_remember(args) -> int:
@@ -200,7 +209,7 @@ def cmd_remember(args) -> int:
             return exit_codes.INTERRUPTED
         except (MemoryStoreLockTimeout, StoreAccessBusyError) as exc:
             return _emit_error(
-                shown_error(exc),
+                shown_error(exc, machine=json_mode),
                 json_mode=json_mode,
                 code="remember.store_busy",
                 title="memory store busy",
@@ -218,7 +227,8 @@ def cmd_remember(args) -> int:
             retirement = getattr(exc, 'retirement', None)
             def refused(error=exc):
                 return _emit_error(
-                    _retirement_message(retirement) if retirement is not None else shown_error(error),
+                    _retirement_message(retirement) if retirement is not None
+                    else shown_error(error, machine=json_mode),
                     json_mode=json_mode, code=getattr(error, 'code', 'remember.refused'),
                     title="memory write refused", flow=flow, retirement=retirement,
                 )

@@ -2,10 +2,11 @@
 
 Every command renders through ``daecore.term``. These guards keep later work
 from drifting away from the shared design: labels and titles are sentence
-case, one-sentence labels carry no trailing period, copy names Daecore
-rather than its daemon process, modules that render to the terminal never
-format an exception class name into copy, and only the named data and
-protocol channels write to standard streams directly.
+case, one-sentence labels carry no trailing period, a row's reason is a
+lowercase clause or full sentences, commands in copy use short flags, copy
+names Daecore rather than its daemon process, modules that render to the
+terminal never format an exception class name into copy, and only the named
+data and protocol channels write to standard streams directly.
 """
 from __future__ import annotations
 
@@ -55,6 +56,14 @@ _DAEMON_WORD = re.compile(r'(?<![\w./\\-])daemons?(?![\w+-]|\.\w)', re.IGNORECAS
 _HAND_COUNT = re.compile(r'^ (?:[a-z]+ ){0,2}(?:[a-z]+\(s\)|(?:calls|changes|chunks|documents|entries|errors|events|'
                          r'files|items|matches|memories|models|passages|records|results|rows|sessions|sources|'
                          r'tools|vectors|warnings|workspaces)\b)')
+
+# Where one sentence of a reason ends and the next begins.
+_SENTENCE_BREAK = re.compile(r'(?<=[.!?]) +(?=[A-Z])')
+# Names that keep their own capital letter at the start of a reason.
+_NAME_START = re.compile(r"(?:Daecore|Ctrl-C|Claude|Codex|Windows|Git|OneDrive|Dropbox|Google|Gemma|Ettin|"
+                         r"Hugging Face|Python|[A-Z][A-Z0-9_]+)\b")
+# A daecore command written with the long form of -v.
+_LONG_VERBOSE = re.compile(r'\bdaecore(?: [a-z][a-z-]*)+ --verbose\b')
 
 _LEADING_IDENTIFIER = re.compile(r'(?:daecore\b|--|[a-z]+_[a-z0-9_]*\b|[a-z]+:|mem_|imp_|corp_|[./\\~]|\d)')
 
@@ -140,6 +149,54 @@ def test_terminal_labels_are_sentence_case_without_a_trailing_period():
                 offenders.append(f'{rel}:{line} lowercase: {stripped!r}')
             if stripped.endswith('.') and not stripped.endswith('...') and '. ' not in stripped.rstrip('.'):
                 offenders.append(f'{rel}:{line} trailing period: {stripped!r}')
+    assert offenders == [], '\n'.join(offenders)
+
+
+def _reasons(tree):
+    """Literal reasons Daecore writes on a row: a step's detail and every fix."""
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == 'term'):
+            continue
+        if node.func.attr == 'fix_hint' and node.args:
+            for text in _texts(node.args[0]):
+                yield node.lineno, text
+        if node.func.attr in {'step', 'fix_hint'}:
+            for keyword in node.keywords:
+                if keyword.arg in {'detail', 'fix'}:
+                    for text in _texts(keyword.value):
+                        yield node.lineno, text
+
+
+def test_reasons_are_lowercase_clauses_or_full_sentences():
+    """A one-clause reason continues its row in lower case without a final period; a
+    reason of several sentences is written as sentences. Names keep their capitals."""
+    offenders = []
+    for rel, tree in _source_files():
+        for line, text in _reasons(tree):
+            stripped = (text or '').strip()
+            if not stripped or stripped.startswith('{}'):
+                continue
+            sentences = len(_SENTENCE_BREAK.split(stripped.rstrip('.')))
+            if sentences > 1:
+                if not (stripped[0].isupper() and stripped.endswith('.')):
+                    offenders.append(f'{rel}:{line} not written as sentences: {stripped!r}')
+                continue
+            if stripped[0].isupper() and not _NAME_START.match(stripped):
+                offenders.append(f'{rel}:{line} capitalized clause: {stripped!r}')
+            if stripped.endswith('.') and not stripped.endswith('...'):
+                offenders.append(f'{rel}:{line} trailing period: {stripped!r}')
+    assert offenders == [], '\n'.join(offenders)
+
+
+def test_commands_in_copy_use_short_flags():
+    """Every text that names a daecore command spells its flags the short way: ``-v``."""
+    offenders = []
+    for rel, tree in _source_files():
+        for node in ast.walk(tree):
+            text = _literal(node)
+            if text and _LONG_VERBOSE.search(text):
+                offenders.append(f'{rel}:{node.lineno} {text!r}')
     assert offenders == [], '\n'.join(offenders)
 
 

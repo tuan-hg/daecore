@@ -61,13 +61,13 @@ def render_front_door(*, stream=None) -> None:
     s = stream or sys.stdout
     lines = [*term.logo_lines(term.version(__version__), tagline=True, stream=s), '',
              help_rows([(shown, command_help.summary(name)) for shown, name in _FRONT_DOOR], stream=s), '',
-             help_copy('`daecore --help` lists all commands', 'dim', stream=s)]
+             help_copy(term.for_details('daecore --help'), 'dim', stream=s)]
     term.block('\n'.join(lines), stream=s, styled=True)
 
 
 def render_bare_usage(*, stream=None) -> None:
     s = stream or sys.stderr
-    term.block('usage: daecore <command> [options] - `daecore --help` lists all commands', stream=s)
+    term.block(f"usage: daecore <command> [options] - {term.for_details('daecore --help')}", stream=s)
 
 
 def render_root_help(parser: argparse.ArgumentParser, *, stream=None, show_all: bool = False) -> None:
@@ -93,7 +93,7 @@ def render_root_help(parser: argparse.ArgumentParser, *, stream=None, show_all: 
                for action in parser._actions  # noqa: SLF001 - argparse has no public tree API
                if action.option_strings and action.help is not argparse.SUPPRESS]
     lines += ['', heading('Options', stream=s), help_rows(options, stream=s), '',
-              help_copy('`daecore <command> --help` for details', 'dim', stream=s),
+              help_copy(term.for_details('daecore <command> --help'), 'dim', stream=s),
               help_copy(f'Docs: {command_help.DOCS_URL}', 'dim', stream=s)]
     term.block('\n'.join(lines), stream=s, styled=True)
 
@@ -116,5 +116,5 @@ def render_group_help(group: str, parser: argparse.ArgumentParser, *, bare=False
         if advanced:
             lines += ['', heading('Advanced', stream=s), help_rows(advanced, stream=s)]
     if help_map:
-        lines += ['', help_copy(f'`daecore {group} <subcommand> --help` for details', 'dim', stream=s)]
+        lines += ['', help_copy(term.for_details(f'daecore {group} <subcommand> --help'), 'dim', stream=s)]
     term.block('\n'.join(lines), stream=s, styled=True)

@@ -30,7 +30,7 @@ def emit_failure(
         "evidence_persisted": False,
         "areas": [],
         "duration_ms": max(0, duration_ms),
-        "error": shown_error(exc),
+        "error": shown_error(exc, machine=True),
     }
     if reason_code is not None or owner is not None or action is not None:
         payload["blocker"] = {

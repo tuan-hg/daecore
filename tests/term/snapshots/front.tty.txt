@@ -9,4 +9,4 @@
   daecore add <path>    Add a workspace's files to Daecore
   daecore search "..."  Search your agents' memory and workspace files
 
-daecore --help lists all commands
+daecore --help for details

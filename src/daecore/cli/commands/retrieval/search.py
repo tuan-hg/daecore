@@ -1,12 +1,13 @@
 """The search command and faithful evidence rendering."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import data
-from daecore.evidence_dates import date_label, shown_date
+from daecore.evidence_dates import date_label
 from daecore.memory.name_support import NAME_DETAILS_TIME_PATHS, NAME_SUPPORT_TIME_PATHS
 from daecore.memory.read_facts import CORRECTION_TIME_PATHS
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
@@ -143,12 +144,39 @@ def _request_from_args(args):
 _TYPE_PREFIXES = {'memory': ('mem_', 'imp_'), 'corpus': ('corp_',)}
 
 
+# The counters the indexer appends when it splits a section, and the words a card uses for them.
+_SPLIT_COUNTER = re.compile(r'\s*\((part|passage|segment|token geometry) (\d+)/(\d+)\)$')
+# A split section that had no heading of its own: ``part 2/3``.
+_BARE_PART = re.compile(r'(part) (\d+)/(\d+)')
+_SPLIT_WORDS = {'part': 'part', 'passage': 'passage', 'segment': 'segment', 'token geometry': 'piece'}
+_HEADING_MARKS = re.compile(r'^#{1,6}\s+')
+# The indexer's name for a passage outside any heading.
+_NO_HEADING = 'chunk'
+
+
+def section_label(section_path: str, *, verbose: bool, dot: str) -> str:
+    """Where a passage sits in its file, as a search card shows it: the headings without
+    their Markdown marks, and the indexer's split counters only with ``-v``."""
+    counters: list[str] = []
+    text = section_path.strip()
+    while match := _SPLIT_COUNTER.search(text):
+        counters.insert(0, f'{_SPLIT_WORDS[match[1]]} {match[2]} of {match[3]}')
+        text = text[:match.start()].rstrip()
+    if bare := _BARE_PART.fullmatch(text):
+        counters.insert(0, f'part {bare[2]} of {bare[3]}')
+        text = ''
+    if text == _NO_HEADING:
+        text = ''
+    headings = ' > '.join(_HEADING_MARKS.sub('', part.strip()) for part in text.split(' > ')) if text else ''
+    if verbose and counters:
+        return f'{headings} {dot} {", ".join(counters)}' if headings else ', '.join(counters)
+    return headings
+
+
 def _render_search(response, *, verbose: bool) -> None:
     from daecore.evidence_identity import abbreviate_many
-    from daecore.time_utils import calendar
     from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE, notice_cause
 
-    local = calendar()
     items = list(response.items)
     status = (response.selection or {}).get('status')
     dot = term.glyph('·', sys.stdout)
@@ -166,9 +194,9 @@ def _render_search(response, *, verbose: bool) -> None:
             # Keep operands on one emitted line; terminals may soft-wrap them.
             term.block('  ' + term.style(f"{int(item['rank'])}.", 'bold') + f' {label}', stream=sys.stdout, styled=True)
             term.paragraph(term.style(f'{kind} {dot} {estimate}', 'dim'), indent=4, stream=sys.stdout, styled=True)
-            term.paragraph(date_label(shown_date(item, local)), indent=4, stream=sys.stdout)
+            term.paragraph(date_label(item, term.format_when), indent=4, stream=sys.stdout)
             location = item.get('source_path')
-            section = item.get('section_path')
+            section = section_label(item.get('section_path') or '', verbose=verbose, dot=dot)
             if location:
                 term.block(
                     '    ' + str(location) + (f' {dot} {section}' if section else ''),
@@ -180,17 +208,17 @@ def _render_search(response, *, verbose: bool) -> None:
         term.block('', stream=sys.stdout)
         term.paragraph('Memory awaiting indexing (unranked)', indent=2, stream=sys.stdout)
         term.block(f"    {pending['reference']}", stream=sys.stdout)
-        term.paragraph(date_label(shown_date(pending, local)), indent=4, stream=sys.stdout)
+        term.paragraph(date_label(pending, term.format_when), indent=4, stream=sys.stdout)
         term.excerpt(pending['excerpt'], max_lines=6,
                      inspect=f"daecore search --inspect {pending['reference']}", stream=sys.stdout)
     if status == 'low_confidence_best_available':
-        term.report([('warn', 'low confidence: showing the best available matches', '')], stream=sys.stdout)
+        term.report([('warn', 'Low confidence: showing the best available matches', '')], stream=sys.stdout)
     elif items and status == 'reranker_not_configured':
         # The installation's normal posture, not a fault.
-        term.report([('info', 'no reranker on this installation: matches are in search order', '')],
+        term.report([('info', 'No reranker on this installation: matches are in search order', '')],
                     stream=sys.stdout)
     elif items and status != 'confident':
-        term.report([('warn', 'confidence unavailable: showing best-available matches', '')], stream=sys.stdout)
+        term.report([('warn', 'Confidence unavailable: showing the best available matches', '')], stream=sys.stdout)
     for notice in response.notices:
         message = str(notice.get('message') or notice.get('reason') or 'Search is operating with limited information')
         if notice.get('code') == CORPUS_UNRESOLVED_CODE:

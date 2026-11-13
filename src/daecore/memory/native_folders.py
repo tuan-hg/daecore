@@ -184,10 +184,11 @@ def waiting_folders(paths: Iterable[str]) -> dict[str, float]:
 
 
 def leaving_note(path: object, leaves_at: float) -> str:
-    """The one sentence every surface shows for a folder counting down."""
-    from daecore.time_utils import calendar, shown_epoch
+    """The one sentence every surface shows for a folder counting down; the exact
+    time stays in `sources --json`."""
+    from daecore import term
 
-    return f'folder missing: {path}; its memory leaves after {shown_epoch(leaves_at, calendar())}'
+    return f'folder missing: {path}; its memory leaves after {term.format_when(leaves_at)}'
 
 
 __all__ = [

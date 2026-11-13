@@ -13,7 +13,7 @@ Resources
   GPU memory  1.8 GiB of 8.0 GiB
         disk  10.2 GiB · measured 4 days ago (stale)
   ▲ 6 retained files need attention
-    checked 4 days ago (stale); daecore status -v lists them
+    checked 4 days ago (stale); daecore status -v for details
 
 Agents
        sessions  2 connected now

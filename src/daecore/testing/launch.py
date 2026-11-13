@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         args.pop(0)
     if not args:
         term.step('fail', 'No test command supplied',
-                  detail='Use python -m daecore.testing.launch -- COMMAND [ARG ...]', stream=sys.stderr)
+                  detail='use python -m daecore.testing.launch -- COMMAND [ARG ...]', stream=sys.stderr)
         return 2
     with activate() as admission:
         # A foreground command keeps the caller's console and streams.

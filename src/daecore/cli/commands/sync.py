@@ -107,6 +107,8 @@ def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
             )
         return result.exit_code
     shown = set()
+    dot = term.glyph('·', sys.stdout)
+    rows = _source_rows() if any(lane.source_ref for lane in result.lanes) else []
 
     def fix(command: str) -> None:
         # Several lanes often share one repair; it is shown once.
@@ -115,7 +117,7 @@ def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
             term.fix_hint(command, stream=sys.stdout)
 
     for lane in result.lanes:
-        label = f'{lane.family} {lane.source_ref or lane.lane_id}'
+        label = _lane_label(lane, rows, dot)
         for warning in lane.warnings:
             term.step('warn', label, detail=warning, stream=sys.stdout)
         if lane.ok:
@@ -146,6 +148,39 @@ def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
     else:
         flow.finish('failed', title=title, detail=detail)
     return result.exit_code
+
+
+# Lanes that stand for one step of the catch-up rather than one source.
+_STEP_LABELS = {
+    'registry': 'Workspaces',
+    'configuration': 'Settings',
+    'native-discovery': 'Agent memory folders',
+    'native-config': 'Agent memory',
+    'native-disconnection': 'Agent memory',
+}
+
+
+def _source_rows() -> list[dict]:
+    """The sources as `daecore sources` lists them, for naming lanes; none when they cannot be read."""
+    from daecore.sync.snapshot import load_source_snapshot
+
+    try:
+        return [record.as_dict() for record in load_source_snapshot().sources]
+    except Exception:  # noqa: BLE001 - a name falls back to the source's reference, never fails the sync
+        return []
+
+
+def _lane_label(lane: LaneResult, rows: list[dict], dot: str) -> str:
+    """What a person calls what a lane synced: the name `daecore sources` shows, or the step."""
+    from daecore.cli.source_output import source_name
+
+    if lane.source_ref is None:
+        return _STEP_LABELS.get(lane.lane_id, 'Sources')
+    for row in rows:
+        if (row['source_id'] == lane.lane_id if lane.family == 'corpus'
+                else row['kind'] == 'native' and row['source_ref'] == lane.source_ref):
+            return source_name(row, dot)
+    return lane.source_ref
 
 
 def _attach_runtime_state(result: SyncResult) -> None:

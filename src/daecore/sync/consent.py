@@ -214,7 +214,7 @@ def apply_connect(plan: ConnectPlan) -> ConsentOutcome:
             )
         errors = [str(error) for error in getattr(report, 'errors', ()) or ()]
         if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
-            errors.append('one or more native-memory directories could not be fully read')
+            errors.append('some memory folders could not be fully read')
         if errors:
             return ConsentOutcome(
                 plan=plan,

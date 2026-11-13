@@ -74,7 +74,7 @@ def _adopt_orphaned_bundle() -> dict | None:
             return None
         count = manifest.get('record_count')
         saved = parse_time(manifest.get('created_at'))
-        saved_txt = f', saved {calendar().wall(saved).date().isoformat()}' if saved is not None else ''
+        saved_txt = f', saved {term.format_when(calendar().wall(saved).date())}' if saved is not None else ''
         count_txt = term.count(count, 'record') if isinstance(count, int) else 'prior memory'
         term.step(
             'info',
@@ -329,7 +329,7 @@ def _apply_native_memory_plan(
         term.step('warn', 'External memory import', detail=f'skipped {item}', stream=sys.stderr)
     problems = consent_errors + [str(error) for error in report.errors]
     if int(getattr(report, 'transient_unavailable_sources', 0) or 0):
-        problems.append('one or more native-memory directories could not be fully read')
+        problems.append('some memory folders could not be fully read')
     return PlanApplyOutcome(
         not problems,
         '; '.join(problems) if problems else 'selected native-memory sources imported',

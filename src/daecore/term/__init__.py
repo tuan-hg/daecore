@@ -52,6 +52,7 @@ from daecore.term.rendering import (  # noqa: F401
     fix_hint,
     fix_lines,
     fmt_secs,
+    for_details,
     format_ago,
     format_bytes,
     format_duration_ms_with_seconds,

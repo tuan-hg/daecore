@@ -183,6 +183,7 @@ def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypat
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, "calendar", lambda: local)
+    monkeypatch.setattr(time_utils, "utc_now", lambda: datetime(2026, 11, 1, tzinfo=UTC))
     busy = StoreAccessBusyError.held(
         "waited 1 s for the store lease",
         LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), "memory receive"),
@@ -201,7 +202,7 @@ def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypat
 
     err = capsys.readouterr().err
     assert rc == exit_codes.FAILED
-    assert "memory receive in process 4242 since 2026-10-21T21:52:00-05:00" in " ".join(err.split())
+    assert "memory receive in process 4242 since 21 Oct 21:52" in " ".join(err.split())
     assert "02:52:00Z" not in err
 
 
@@ -444,7 +445,7 @@ def test_restore_json_without_a_name_lists_kept_checkpoints(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize('json_mode', [False, True])
 def test_restore_preview_shows_local_capture_without_changing_the_plan(monkeypatch, tmp_path, capsys, json_mode):
-    from datetime import timedelta, timezone
+    from datetime import UTC, datetime, timedelta, timezone
 
     from daecore import time_utils
     from daecore.backup.checkpoint.contracts import RestorePlan
@@ -452,6 +453,7 @@ def test_restore_preview_shows_local_capture_without_changing_the_plan(monkeypat
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     path = tmp_path / 'checkpoint'
     path.mkdir()
     plan = RestorePlan(
@@ -465,7 +467,7 @@ def test_restore_preview_shows_local_capture_without_changing_the_plan(monkeypat
 
     assert backup_commands.cmd_restore(_restore_args(tmp_path, dry_run=True, yes=False, json=json_mode)) == exit_codes.OK
     output = capsys.readouterr().out
-    assert '2026-10-21T21:52:00-05:00' in output
+    assert ('2026-10-21T21:52:00-05:00' if json_mode else '21 Oct 21:52') in output
     if json_mode:
         payload = json.loads(output)
         assert 'schema_version' not in payload

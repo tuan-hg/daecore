@@ -24,7 +24,7 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
         route += ' ' + getattr(args, route + '_cmd')
     from daecore.cli.common import shown_error
 
-    message = shown_error(error) or 'Command interrupted.'
+    message = shown_error(error, machine=True) or 'Command interrupted.'
     if route in machine.CONTRACTED:
         payload = {'ok': False, 'error': message, 'code': code, **fields}
         if route == 'status':

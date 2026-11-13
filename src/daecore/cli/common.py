@@ -6,17 +6,18 @@ from dataclasses import dataclass
 from daecore import term
 
 
-def shown_error(error: BaseException) -> str:
+def shown_error(error: BaseException, *, machine: bool = False) -> str:
     """An error's message as the command line shows it: the times a clock refusal or a busy store's
-    holder carries in local time, any other message as written.
+    holder carries in local time, any other message as written. A screen shows those times as people
+    read dates; ``machine`` keeps them exact, for ``--json``.
 
-    A failure that wraps such a refusal, quoting its text and raised from it, shows that quote in
-    local time too.
+    A failure that wraps such a refusal, quoting its text and raised from it, shows that quote the
+    same way.
     """
     from daecore.memory.canonical.access_lock import shown_message
     from daecore.time_utils import calendar
 
-    return shown_message(error, calendar().show)
+    return shown_message(error, calendar().show if machine else term.format_when)
 
 
 @dataclass(frozen=True)

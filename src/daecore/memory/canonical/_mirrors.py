@@ -38,7 +38,7 @@ def record_ids(conn, consent_key: str) -> tuple[str, ...]:
                     continue
                 raise MemoryStoreIntegrityError(
                     'native mirror inventory cannot classify held imported '
-                    f'record {record_id}; run `daecore doctor --verbose`'
+                    f'record {record_id}; run `daecore doctor -v`'
                 ) from None
             metadata = payload.get('metadata')
             family = (
@@ -49,7 +49,7 @@ def record_ids(conn, consent_key: str) -> tuple[str, ...]:
             if not imported or not isinstance(family, str) or not family:
                 raise MemoryStoreIntegrityError(
                     'native mirror inventory cannot classify imported record '
-                    f'{record_id}; run `daecore doctor --verbose`'
+                    f'{record_id}; run `daecore doctor -v`'
                 )
             if family == consent_key:
                 records.append(record_id)

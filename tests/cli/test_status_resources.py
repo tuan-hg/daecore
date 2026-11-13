@@ -189,10 +189,10 @@ def test_status_shows_the_newest_automatic_checkpoint_apart_from_manual_backups(
 
 
 @pytest.mark.parametrize(('attention', 'issues', 'shown'), [
-    (2, [], '▲ 2 retained files need attention — checked 1 h ago; daecore status -v lists them'),
+    (2, [], '▲ 2 retained files need attention — checked 1 h ago; `daecore status -v` for details'),
     (1, ['the census reached its time limit'],
-     '▲ at least 1 retained file needs attention — checked 1 h ago; daecore status -v lists them'),
-    (0, ['the census reached its time limit'], '· Retained files only partly checked — 1 h ago; daecore status -v says why'),
+     '▲ at least 1 retained file needs attention — checked 1 h ago; `daecore status -v` for details'),
+    (0, ['the census reached its time limit'], '· Retained files only partly checked — 1 h ago; `daecore status -v` for details'),
     (0, [], None),
 ])
 def test_plain_status_flags_retained_files_that_need_attention(tmp_path, monkeypatch, attention, issues, shown):
@@ -253,19 +253,24 @@ def test_usage_window_and_lifetime_are_distinct_and_unnamed_clients_say_so(capsy
 
 @pytest.mark.parametrize('errors', [0, 1, 2])
 @pytest.mark.parametrize('code', ['rate_limited', None])
-def test_failed_calls_are_a_historical_alert_with_the_reason(errors, code, capsys):
+def test_failed_calls_are_a_historical_alert_whose_error_code_only_verbose_shows(errors, code, capsys):
     snapshot = replace(status_snapshot(), tool_usage={
-        'state': 'available',
+        'state': 'available', 'started_at': 1700000000, 'coverage': 'Recorded MCP calls only.',
         'recent': {'calls': 3, 'tools': 2, 'complete_window': True, 'errors': errors,
                    'error_groups': [{'tool': 'inspect', 'code': code, 'calls': errors}] if errors else [],
                    'errors_omitted': 0},
+        'all_time': {'calls': 3, 'duration_ms': 30.0, 'by_tool': [], 'by_agent': [],
+                     'by_outcome': [{'name': 'error', 'calls': errors}]},
     })
     render_status(snapshot)
     text = ' '.join(capsys.readouterr().out.split())
     assert ('Agent tool errors in the last 24 hours' in text) == bool(errors)
     if errors:
         assert f"{errors} failed call{'s' if errors != 1 else ''}" in text
-        assert f"inspect: {'rate limited' if code else 'reason not recorded'}" in text
+        assert f"inspect · {errors} call" in text and 'rate_limited' not in text
+        render_status(snapshot, verbose=True)
+        detailed = ' '.join(capsys.readouterr().out.split())
+        assert f"inspect: {code or 'no error code recorded'} · {errors} call" in detailed
     assert 'fix: daecore doctor' not in text
 
 
@@ -278,7 +283,7 @@ def test_failure_alert_discloses_details_omitted_from_the_bounded_summary(capsys
     })
     render_status(snapshot)
     text = ' '.join(capsys.readouterr().out.split())
-    assert '8 failed calls' in text and 'inspect: timeout' in text
+    assert '8 failed calls' in text and 'inspect · 6 calls' in text
     assert '2 more failed calls (details omitted)' in text
 
 

@@ -197,7 +197,7 @@ def exercise(drive, held, *, read_state, state_problems, state_evidence, read_me
     except ValueError:
         refused = {}
     _require(refusal.accepted and not refusal.ok and refused.get('ok') is False
-             and 'checkpoint schema version is unsupported' in refused.get('detail', ''),
+             and "this version cannot read the backup's format" in refused.get('detail', ''),
              'restore did not specifically refuse the unsupported checkpoint format')
 
     before_probe, before_state = read_state(drive, python=_candidate_python(drive), verify_vectors=False)

@@ -208,6 +208,7 @@ def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch,
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     at = datetime(2026, 10, 22, 2, 52, 0, 123456, tzinfo=UTC)
 
     class Clock(datetime):
@@ -220,7 +221,7 @@ def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch,
     assert cmd_forget(_args(target=record.id, yes=True, json=json_mode)) == exit_codes.OK
     request = list_requests(cli.config)[0]
     output = capsys.readouterr().out
-    assert '2026-10-22T21:52:00-05:00' in output
+    assert ('2026-10-22T21:52:00-05:00' if json_mode else 'Erases after  22 Oct 21:52') in output
     if json_mode:
         payload = json.loads(output)
         assert payload['created_at'] == '2026-10-21T21:52:00-05:00'
@@ -228,14 +229,14 @@ def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch,
     assert request.created_at == at and request.execute_after == at + FORGET_DELAY
 
     assert cmd_forget(_args(target='status', request=request.request_id, json=json_mode)) == exit_codes.OK
-    assert '2026-10-22T21:52:00-05:00' in capsys.readouterr().out
+    assert ('2026-10-22T21:52:00-05:00' if json_mode else 'erases after 22 Oct 21:52') in capsys.readouterr().out
     at += timedelta(minutes=1)
     assert cmd_forget(_args(target='undo', request=request.request_id, json=json_mode)) == exit_codes.OK
     output = capsys.readouterr().out
     if json_mode:
         assert json.loads(output)['undone_at'] == '2026-10-21T21:53:00-05:00'
     assert cmd_forget(_args(target='status', request=request.request_id, json=json_mode)) == exit_codes.OK
-    assert '2026-10-21T21:53:00-05:00' in capsys.readouterr().out
+    assert ('2026-10-21T21:53:00-05:00' if json_mode else 'undone 21 Oct 21:53') in capsys.readouterr().out
     assert find_request(cli.config, request.request_id).undone_at == at
 
     assert cmd_forget(_args(target=record.id, yes=True, json=json_mode)) == exit_codes.OK
@@ -244,7 +245,7 @@ def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch,
     at += FORGET_DELAY + timedelta(minutes=1)
     forget.execute_due_forgets(cli.config, now=at, store=cli.store)
     assert cmd_forget(_args(target='status', request=pending.request_id, json=json_mode)) == exit_codes.OK
-    assert '2026-10-22T21:54:00-05:00' in capsys.readouterr().out
+    assert ('2026-10-22T21:54:00-05:00' if json_mode else 'erased 22 Oct 21:54') in capsys.readouterr().out
     assert find_request(cli.config, pending.request_id).completed_at == at
 
 
@@ -424,7 +425,7 @@ def test_status_reports_without_executing_a_due_request(
     assert rc == exit_codes.OK
     out = capsys.readouterr().out
     assert request_id in out
-    assert 'pending' in out
+    assert 'waiting' in out and 'erases after' in out
     assert cli.store.get(record.id) is not None
     assert find_request(cli.config, request_id).status == 'pending'
     with ErasureAuthority.open(

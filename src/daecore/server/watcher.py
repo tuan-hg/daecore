@@ -250,10 +250,9 @@ class WatcherService:
             workspace_id=scope, index_path=routing.index_path,
             repo_root=Path(entry.root_path), embedder_model=routing.embedder_model,
         )
-        detail = (
-            f'background admission of workspace {scope!r} under the current admission '
-            f'policy did not publish after {attempts} attempts'
-        )
+        from daecore.server.scoping import workspace_label
+
+        detail = f"{workspace_label(scope)}'s index could not be rebuilt under the current file rules after {attempts} attempts"
         return self._pause_if_still_drifted(config, reason='admission_rebuild_failed', detail=detail) is not None
 
     def _pause_if_still_drifted(self, config, *, reason: str, detail: str) -> bool | None:

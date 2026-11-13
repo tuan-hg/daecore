@@ -1,7 +1,7 @@
   · Cleanup — removed 320 MiB of file data
-  · Cleanup deferred — 1 item still protected or busy; inspect daecore status --verbose
+  · Cleanup deferred — 1 item still protected or busy; `daecore status -v` for details
   · Volume free space — 192 MiB before · 512 MiB after
   · Disk space — 128 MiB installed output · 257 MiB peak additional · 512 MiB available
   · Disk space — 128 MiB installed output · at least 129 MiB peak additional · 512 MiB available
   ✗ Cannot establish disk capacity for model preparation — required sizes or available space are unknown; nothing was downloaded
-    fix: check model storage with daecore doctor --verbose, then run daecore update --models
+    fix: check model storage with `daecore doctor -v`, then run `daecore update --models`

@@ -238,26 +238,44 @@ def forget():
 
 
 def sync():
-    """A catch-up that finds a source not yet connected, then a saved memory."""
+    """A catch-up with a source it could not fully read and one not yet connected, then a saved memory."""
+    from unittest import mock
+
+    from daecore.cli.commands import sync as sync_command
     from daecore.cli.commands.memory.remember import _render_success
     from daecore.cli.commands.sync import _emit_result
     from daecore.memory.records.remember import RememberDisposition
     from daecore.sync.result import LaneResult, SyncResult
+    from daecore.workspace import registry as workspace_registry
 
     lanes = [LaneResult(lane_id='ws-0a1b2c3d', family='corpus', source_ref='atlas@0a1b2c3d', ok=True,
                         detail='current'),
+             LaneResult(lane_id='claude:atlas', family='native', source_ref='claude:atlas@5e6f7a8b', ok=False,
+                        detail='some memory folders could not be fully read',
+                        repair='daecore sync'),
              LaneResult(lane_id='imported:codex', family='native', source_ref='codex', ok=True,
                         detail='available; not connected', next_action='daecore sync connect codex',
                         applicable=False)]
-    with term.lifecycle('Syncing sources', stream=sys.stdout) as flow:
-        _emit_result(SyncResult(mode='manual', ok=True, exit_code=0, lanes=lanes,
-                                summary='sources are current; additional sources are available'),
+    # The sources as `daecore sources` would list them, which name each lane.
+    rows = [{'source_id': 'ws-0a1b2c3d', 'kind': 'corpus', 'family': 'workspace', 'display_attribution': 'Atlas',
+             'source_ref': 'atlas@0a1b2c3d'},
+            {'source_id': 'src-claude', 'kind': 'native', 'family': 'claude', 'display_attribution': 'Atlas',
+             'source_ref': 'claude:atlas@5e6f7a8b'},
+            {'source_id': 'src-codex', 'kind': 'native', 'family': 'codex', 'display_attribution': 'Codex',
+             'source_ref': 'codex'}]
+    with mock.patch.object(sync_command, '_source_rows', lambda: rows), \
+            term.lifecycle('Syncing sources', stream=sys.stdout) as flow:
+        _emit_result(SyncResult(mode='manual', ok=False, exit_code=4, lanes=lanes,
+                                summary='1 source could not be fully synced'),
                      json_mode=False, flow=flow)
     saved = SimpleNamespace(
         disposition=RememberDisposition.CREATED, similar_memory_id=None, warnings=(),
         as_payload=lambda: {'memory_id': f'mem_{"0a1b2c3d" * 8}', 'workspace_id': 'ws-0a1b2c3d',
                             'origin_subtype': 'cli'})
-    with term.lifecycle('Saving a memory', stream=sys.stdout) as flow:
+    atlas = SimpleNamespace(workspace_id='ws-0a1b2c3d', display_name='atlas')
+    registry = SimpleNamespace(workspaces=(atlas,), get={'ws-0a1b2c3d': atlas}.get)
+    with mock.patch.object(workspace_registry, 'load_registry_cached', lambda: registry), \
+            term.lifecycle('Saving a memory', stream=sys.stdout) as flow:
         _render_success(saved, json_mode=False, flow=flow)
 
 
@@ -298,8 +316,10 @@ def update():
 
     # Online, disabled, online with the index rebuild a new policy needs, and
     # that rebuild held by a durable pause.
-    paused = ('paused', {'detail': "automatic configuration rebuild for '*' did not publish after 3 attempts",
-                         'required_action': 'run `daecore sync` to retry the cache-aware build'})
+    from daecore.server.config_observer import _REQUIRED_ACTION_REBUILD_FAILED
+
+    paused = ('paused', {'detail': 'rebuilding the index after a settings change failed 3 times',
+                         'required_action': _REQUIRED_ACTION_REBUILD_FAILED})
     for disabled, rebuild in ((False, None), (True, None), (False, ('background', None)), (False, paused)):
         with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
             flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')

@@ -157,7 +157,7 @@ class NativeTarget:
             raise TransferRefusal(
                 'source_state_inconsistent',
                 f'native record {record.id} is not current; mirrored memory is deleted when its source withdraws it',
-                repair='daecore doctor --verbose',
+                repair='daecore doctor -v',
             )
         self.count += 1
         if kind:
@@ -227,7 +227,7 @@ def _combined_annotations(
                 'source_state_inconsistent',
                 f'note {note_id} is denormalized onto more than one '
                 'native memory that combines onto a single identity',
-                repair='daecore doctor --verbose',
+                repair='daecore doctor -v',
             )
         seen.add(note_id)
     # A native duplicate may enrich owned memory, but it must never reorder or
@@ -241,7 +241,7 @@ def _combined_annotations(
             f'combining these native memories would carry {len(notes)} notes onto '
             f'one owned memory, above the {ANNOTATIONS_CAP}-note ceiling; withdraw notes '
             'on the source before transferring',
-            repair='daecore doctor --verbose',
+            repair='daecore doctor -v',
         )
     return notes
 
@@ -563,5 +563,5 @@ def _payload_order(payload: dict[str, Any], *, time_key: str = 'created_at', id_
             'source_state_inconsistent',
             f'cannot order transferred history without valid {time_key} and {id_key}; '
             'the source dates and identities were preserved',
-            repair='daecore doctor --verbose',
+            repair='daecore doctor -v',
         ) from exc

@@ -1,10 +1,12 @@
 Syncing sources
-  · native codex — available; not connected
+  ▲ Claude Code · Atlas — some memory folders could not be fully read
+    fix: daecore sync
+  · Codex — available; not connected
     fix: daecore sync connect codex
 
-✓ Sources are current; additional sources are available · <t>
+▲ 1 source could not be fully synced · <t>
 Saving a memory
-  · Provenance — workspace: ws-0a1b2c3d | source: cli
+  · Workspace — atlas
 
 ✓ New memory saved · <t>
   mem_0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d

@@ -173,6 +173,14 @@ def command(text: str, *, stream=None) -> str:
     return style(safe_text(text), 'bold', stream=_resolve(stream))
 
 
+def for_details(command_text: str) -> str:
+    """The one pointer to more detail, as interface copy: ``daecore status -v for details``.
+
+    The command is backticked, so copy renderers show it bold and never break it.
+    """
+    return f'`{command_text}` for details'
+
+
 def version(value: str) -> str:
     """A version as every screen shows it: ``v0.3.1``."""
     text = safe_text(value).strip()
@@ -350,11 +358,20 @@ def block(text: str, *, stream=None, styled: bool = False) -> None:
     _emit_text(s, rendered if rendered.endswith('\n') else rendered + '\n')
 
 
-def paragraph(text: str, *, indent: int = 0, preserve_whitespace: bool = False, stream=None, styled: bool = False) -> None:
-    """Wrap complete prose or quoted evidence; preserve lines through a pipe."""
+def paragraph(text: str, *, indent: int = 0, preserve_whitespace: bool = False, stream=None, styled: bool = False,
+              copy: bool = False) -> None:
+    """Wrap complete prose or quoted evidence; preserve lines through a pipe.
+
+    ``copy`` marks Daecore's own text, whose backticked commands show bold and
+    never break; quoted evidence never sets it, so its backticks stay as written.
+    """
     s = _resolve(stream)
     margin = ' ' * indent
     width = max(1, term_width(s) - indent) if s.isatty() else 0
+    if copy:
+        rows = [row for line in safe_text(text).split('\n') for row in _wrap_copy(line, width)]
+        _emit_text(s, '\n'.join(margin + _marked(row, (), s) for row in rows) + '\n')
+        return
     lines = []
     for line in (str(text) if styled else safe_text(text)).split('\n'):
         # Source indentation is evidence too. Keep it on continuation rows,
@@ -436,7 +453,7 @@ def excerpt(text: str, *, max_lines: int, inspect: str, complete: bool = True, i
     remaining = sum(1 for row in hidden if row.strip())
     if remaining or not complete:
         more = count(remaining, 'more line') if remaining else 'more text'
-        lines.append(margin + style(f'{glyph("…", s)} {more} {glyph("·", s)} {inspect}', 'dim', stream=s))
+        lines.append(margin + _marked(f'{glyph("…", s)} {more} {glyph("·", s)} {for_details(safe_text(inspect))}', ('dim',), s))
     if lines:
         _emit_text(s, '\n'.join(lines) + '\n')
 
@@ -836,22 +853,30 @@ def _fmt_eta_coarse(seconds: float) -> str:
 
 
 def format_when(value) -> str:
-    """A moment in local time: ``13 Oct 19:38``, with the year when it differs from this year's.
+    """When something happened, as every human screen shows it: a moment in local time,
+    ``13 Oct 19:38``, or a day, ``13 Oct``, with the year when it differs from this year's.
 
-    Accepts epoch seconds or a timezone-aware ``datetime``. The machine's calendar gives both the
+    Accepts epoch seconds, a timezone-aware ``datetime``, a ``date``, or ISO text for either; a
+    day stays a day rather than becoming a fabricated midnight. The machine's calendar gives both the
     moment's local time and the current year; zone names are omitted because the reader's own clock is
-    the reference.
+    the reference. Exact timestamps belong to ``--json``.
     """
-    from datetime import datetime
+    from datetime import date, datetime
 
-    from daecore.time_utils import calendar, epoch_instant, utc_now
+    from daecore.time_utils import calendar, epoch_instant, parse_time, utc_now
 
     local = calendar()
-    instant = value if isinstance(value, datetime) else epoch_instant(value)
+    this_year = local.wall(utc_now()).year
+    if isinstance(value, str) and len(value) == 10:
+        value = date.fromisoformat(value)
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return f'{value.day} {value:%b}' + ('' if value.year == this_year else f' {value.year}')
+    instant = (value if isinstance(value, datetime) else parse_time(value) if isinstance(value, str)
+               else epoch_instant(value))
     if instant is None:
         raise ValueError(f'not a moment: {value!r}')
     moment = local.wall(instant)
-    if moment.year != local.wall(utc_now()).year:
+    if moment.year != this_year:
         return f'{moment.day} {moment:%b %Y %H:%M}'
     return f'{moment.day} {moment:%b %H:%M}'
 

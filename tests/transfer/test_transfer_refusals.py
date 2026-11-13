@@ -130,7 +130,7 @@ def test_an_unmeasurable_disk_refuses_instead_of_assuming_space(homes, monkeypat
     outcome, sent = homes.receive()
 
     assert outcome.refusal_code == 'destination_not_ready'
-    assert outcome.recovery_command == 'daecore doctor --verbose'
+    assert outcome.recovery_command == 'daecore doctor -v'
     assert sent['refusal_code'] == 'destination_not_ready'
     assert str(homes.destination) not in sent['detail']
     assert len(homes.pending_requests()) == 1
@@ -314,7 +314,7 @@ def test_source_staging_io_failure_is_a_typed_refusal(homes, monkeypatch) -> Non
     assert outcome.ok is False
     assert outcome.refusal_code == 'source_not_ready'
     assert '(system error)' in outcome.detail
-    assert outcome.recovery_command == 'daecore doctor --verbose'
+    assert outcome.recovery_command == 'daecore doctor -v'
     assert (not homes.source_staging_paths())
 
 

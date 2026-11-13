@@ -31,7 +31,7 @@ def test_retirement_receipt_requires_every_observation(tmp_path, monkeypatch, de
         output, code = 'unsupported format', 0
         if args[:2] == ('memory', 'restore'):
             output = json.dumps({'ok': False, 'detail': (
-                'checkpoint schema version is unsupported' if defect != 'refusal' else 'permission denied'
+                "this version cannot read the backup's format" if defect != 'refusal' else 'permission denied'
             )})
             code = 3 if defect == 'exit' else 1
         return runner.Outcome(('daecore', *args), code, output, '', 1, kwargs.get('accept', (0,)))

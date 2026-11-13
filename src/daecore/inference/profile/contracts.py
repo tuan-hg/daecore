@@ -174,7 +174,7 @@ class ProfileStateError(ProfileError):
 
 # `--accelerator` is hidden from help, so the hint lists every accepted mode.
 PROFILE_STATE_REPAIR = ACCELERATOR_REPAIR_COMMAND
-PROFILE_STATE_DIAGNOSIS = "daecore doctor --verbose"
+PROFILE_STATE_DIAGNOSIS = "daecore doctor -v"
 
 
 __all__ = [

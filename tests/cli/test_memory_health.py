@@ -70,8 +70,8 @@ def test_the_worklist_comes_first_and_lists_a_few_memories_by_their_opening():
     assert len(SHOWN_IDS[FLAGGED[0]['id']]) == len('mem_') + DISPLAY_BODY_LENGTH
     assert lines[start + 2] == f"    {SHOWN_IDS[FLAGGED[0]['id']]}  removed  Memory number 0 opens like this…"
     assert lines[start + 4] == f"    {SHOWN_IDS[FLAGGED[2]['id']]}  changed  Memory number 2 opens like this…"
-    assert lines[start + 5] == '    … 2 more · daecore memory health -v lists every one'
-    assert lines[start + 6] == '    next: ask your agent to recheck the citations Daecore flagged'
+    assert lines[start + 5] == '    … 2 more · `daecore memory health -v` for details'
+    assert lines[start + 6] == '    fix: ask your agent to recheck the citations Daecore flagged'
     assert lines[-1].startswith('▲ 52 usable memories · 6 citations to recheck')
 
 
@@ -118,7 +118,15 @@ def test_names_not_checked_or_missing_under_a_day_are_shown_and_leave_health_gre
                                                                   verbose=True))
 
 
-def test_verbose_health_lists_each_countdown_with_its_start_and_bounds_the_list():
+def test_verbose_health_lists_each_countdown_with_its_start_and_bounds_the_list(monkeypatch):
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+
+    monkeypatch.setattr(time_utils, 'calendar',
+                        lambda: time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-6)))))
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     quiet = {'state': 'available', 'memories': [], 'counts': dict.fromkeys(REPORT['citations']['counts'], 0)}
     countdowns = [{'id': mem_ref(f'counting-{index:02}'), 'reference': f'module_{index:02}.py',
                    'since': f'2026-11-12T09:{index:02}:00-06:00'} for index in range(23)]
@@ -128,8 +136,8 @@ def test_verbose_health_lists_each_countdown_with_its_start_and_bounds_the_list(
     lines = _screen(_changed(code_references=names, citations=quiet), verbose=True)
     listed = [line for line in lines if 'missing since' in line]
     # The first twenty, the first to flag first, then how many more the JSON output lists.
-    assert len(listed) == 20 and 'module_00.py  missing since 2026-11-12T09:00:00-06:00' in listed[0]
-    assert any('… 3 more · daecore memory health --json lists every one' in line for line in lines)
+    assert len(listed) == 20 and 'module_00.py  missing since 12 Nov 09:00' in listed[0]
+    assert any('… 3 more · `daecore memory health --json` for details' in line for line in lines)
 
 
 def test_zero_counts_are_never_mentioned():

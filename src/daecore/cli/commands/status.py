@@ -229,11 +229,12 @@ def _retained_note(artifacts, stream) -> None:
     if attention:
         headline = term.count(attention, 'retained file') + (' needs' if attention == 1 else ' need') + ' attention'
         term.step('warn', ('at least ' if partial else '') + headline,
-                  detail=f"checked {observed_ago(artifacts['observed_at'])}; daecore status -v lists them",
+                  detail=f"checked {observed_ago(artifacts['observed_at'])}; {term.for_details('daecore status -v')}",
                   stream=stream)
     elif partial:
         term.step('info', 'Retained files only partly checked',
-                  detail=f"{observed_ago(artifacts['observed_at'])}; daecore status -v says why", stream=stream)
+                  detail=f"{observed_ago(artifacts['observed_at'])}; {term.for_details('daecore status -v')}",
+                  stream=stream)
 
 
 def _memory_use_rows(memory, dot):
@@ -514,8 +515,9 @@ def render_status(snapshot, *, verbose=False, stream=None):
     if errors:
         term.step('warn', 'Agent tool errors in the last 24 hours', detail=term.count(errors, 'failed call'), stream=stream)
         for failure in snapshot.tool_usage['recent']['error_groups']:
-            reason = failure['code'].replace('_', ' ') if failure['code'] else 'reason not recorded'
-            term.paragraph(f"{failure['tool']}: {reason} {dot} {term.count(failure['calls'], 'call')}",
+            # The tool's error code is an exact token: -v and --json carry it.
+            reason = f": {failure['code'] or 'no error code recorded'}" if verbose else ''
+            term.paragraph(f"{failure['tool']}{reason} {dot} {term.count(failure['calls'], 'call')}",
                            indent=4, stream=stream)
         omitted = snapshot.tool_usage['recent']['errors_omitted']
         if omitted:

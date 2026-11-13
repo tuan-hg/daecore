@@ -515,7 +515,7 @@ def _run(
             return _finish_published(session)
         if state.phase == PHASE_ADOPTING:
             raise TransferRefusal('destination_not_ready',
-                                  'accepted exclusion authority is awaiting recovery; run daecore doctor --verbose')
+                                  'accepted exclusion authority is awaiting recovery; run daecore doctor -v')
         if state.phase == PHASE_RECEIVED:
             session.report('resumed', 'the complete payload is already staged; publishing')
             return _publish_and_consume(session, tls=None)

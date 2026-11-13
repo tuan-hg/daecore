@@ -80,7 +80,7 @@ def render_inspection_markdown(payload: dict) -> str:
         lines += [
             f"- source: `{document['source_path']}` section=`{document['section_path']}`",
             f"- corpus_state: `{document['corpus_state']}`",
-            f'- {date_label(document)}',
+            f'- {date_label(document, str)}',
             '', '## Indexed text', '', document['content'], '',
         ]
     elif lane in ('owned_memory', 'mirrored_memory'):
@@ -92,7 +92,7 @@ def render_inspection_markdown(payload: dict) -> str:
             + (f".{record['origin_subtype']}" if record.get('origin_subtype') else '')
             + f"` governance=`{record['governance']}`",
             *_label_lines(record),
-            f'- {date_label(record)}',
+            f'- {date_label(record, str)}',
             '',
             '## Content',
             '',
@@ -213,7 +213,7 @@ def render_inspection_markdown(payload: dict) -> str:
             lines += ['## Related bodies', '']
             for reference, content in payload['expanded_bodies'].items():
                 dates = payload.get('body_dates', {}).get(reference, {})
-                lines += [f'### {shown(reference)}', '', date_label(dates), '', content, '']
+                lines += [f'### {shown(reference)}', '', date_label(dates, str), '', content, '']
         lines += [
             f"## Events ({events.get('total', 0)} retained; showing "
             f"{events.get('returned', 0)})",
@@ -239,7 +239,7 @@ def render_inspection_markdown(payload: dict) -> str:
             f"- passage_content_hash: "
             f"`{occurrence['identities'].get('passage_content_hash')}`",
             *_label_lines(occurrence),
-            f'- {date_label(occurrence)}',
+            f'- {date_label(occurrence, str)}',
             '',
             '## Current occurrence',
             '',
@@ -258,12 +258,12 @@ def render_inspection_markdown(payload: dict) -> str:
         if parent is not None or siblings:
             lines += ['', f"## Current source context ({term.count(len(siblings), 'sibling')})"]
             if parent is not None:
-                lines += ['', date_label(parent), '', _context_preview(parent, 600)]
+                lines += ['', date_label(parent, str), '', _context_preview(parent, 600)]
             for sibling in siblings:
                 label = sibling.get('section_path') or sibling.get('passage_ordinal')
                 lines.append(
                     f"- `{shown(sibling.get('id'))}` ({label}): "
-                    f"{date_label(sibling)}; "
+                    f"{date_label(sibling, str)}; "
                     f"{_context_preview(sibling, 160)}"
                 )
     return '\n'.join(lines) + '\n'

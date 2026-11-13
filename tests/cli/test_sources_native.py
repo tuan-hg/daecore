@@ -345,7 +345,7 @@ def test_sources_lists_newly_detected_source_with_copyable_connect_action(
         rc = cmd_sources(SimpleNamespace(json=False, verbose=True))
 
     # One quiet line by default; -v names each folder and the command that connects it.
-    assert '1 Claude Code memory folder found, not connected' in plain and 'sources -v lists them' in plain
+    assert '1 Claude Code memory folder found, not connected' in plain and '`daecore sources -v` for details' in plain
     assert source_ref not in plain
     rendered = capsys.readouterr()
     assert rc == exit_codes.OK

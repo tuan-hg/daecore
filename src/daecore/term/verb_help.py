@@ -6,7 +6,14 @@ import sys
 
 from daecore import exit_codes
 from daecore.term.capabilities import glyph, style, term_width
-from daecore.term.rendering import _emit_text, _marked, _visible_len, _wrap_copy, wrap_text
+from daecore.term.rendering import (
+    _emit_text,
+    _marked,
+    _visible_len,
+    _wrap_copy,
+    for_details,
+    wrap_text,
+)
 from daecore.term.safety import safe_text
 
 
@@ -74,7 +81,7 @@ def render_usage_error(prog: str, message: str, *, suggestion: str | None = None
         message = 'required: ' + message.partition(': ')[2]
     elif message.startswith('unrecognized arguments: '):
         message = 'unrecognized argument: ' + message.partition(': ')[2]
-    pointer = (f'did you mean `{suggestion}`?  ' if suggestion else '') + f'see `{prog} --help`'
+    pointer = (f'did you mean `{suggestion}`?  ' if suggestion else '') + for_details(f'{prog} --help')
     _emit_text(s, help_text(f"{glyph('✗', s)} {message}", stream=s, indent=2) + '\n'
                + help_copy(pointer, 'dim', stream=s, indent=4) + '\n')
 

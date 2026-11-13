@@ -186,13 +186,18 @@ def test_bare_sync_reports_new_sources_without_granting_consent(
             'daecore.sync.discovery.persist_native_discovery',
             return_value=(discovered,),
         ),
+        # The source as `daecore sources` lists it, which names the row.
+        patch('daecore.sync.snapshot.load_source_snapshot', return_value=SimpleNamespace(sources=(
+            SimpleNamespace(as_dict=lambda: {'source_id': 'src-codex', 'kind': 'native', 'family': 'codex',
+                                             'display_attribution': 'Codex', 'source_ref': 'codex'}),))),
     ):
         rc = cmd_sync(_args())
 
     rendered = capsys.readouterr()
     assert rc == exit_codes.OK
     assert 'additional sources are available' in rendered.out
-    assert 'native codex' in rendered.out
+    assert 'Codex — available; not connected' in rendered.out
+    assert 'native' not in rendered.out
     assert 'daecore sync connect codex' in rendered.out
 
 

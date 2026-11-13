@@ -210,7 +210,7 @@ def load_manifest(checkpoint: Path | str) -> tuple[dict[str, Any], str]:
     digest_path = root / MANIFEST_DIGEST_NAME
     manifest = _read_json_object(manifest_path)
     if manifest.get('schema_version') != CHECKPOINT_SCHEMA_VERSION:
-        raise UnsupportedCheckpointFormat('checkpoint schema version is unsupported; preserve this backup for explicit offline recovery or conversion')
+        raise UnsupportedCheckpointFormat("this version cannot read the backup's format; keep it for offline recovery or conversion")
     _require_exact_keys(manifest, _MANIFEST_TOP_LEVEL, field="manifest")
     if manifest["kind"] != CHECKPOINT_KIND:
         raise CheckpointError("checkpoint kind is unsupported")

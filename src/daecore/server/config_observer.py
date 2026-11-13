@@ -66,8 +66,7 @@ _REQUIRED_ACTION_CUSTODY = (
     'restore write access to ~/.daecore; a later lifecycle tick retries'
 )
 _REQUIRED_ACTION_REBUILD_FAILED = (
-    'run `daecore sync` to retry the cache-aware build; use '
-    '`daecore refresh` if repair is required'
+    'run `daecore sync`; if the rebuild pauses again, run `daecore refresh`'
 )
 _CORPUS_REBUILD_UNIT = 'live-reindex-watcher'
 
@@ -464,11 +463,10 @@ class ConfigObserver:
             latch_corpus_pause,
             read_corpus_pause,
         )
+        from daecore.server.scoping import workspace_label
 
-        detail = (
-            f'automatic configuration rebuild for {scope!r} did not publish '
-            f'after {attempts} attempts'
-        )
+        whose = 'the index' if scope == '*' else f"{workspace_label(scope)}'s index"
+        detail = f'rebuilding {whose} after a settings change failed {attempts} times'
         try:
             latched = latch_corpus_pause(
                 scope='*',

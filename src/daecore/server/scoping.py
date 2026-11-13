@@ -198,6 +198,20 @@ def workspace_name(workspace_id: str | None, names: Mapping[str, str]) -> str | 
     return workspace_id if is_workspace_id(workspace_id) else None
 
 
+def workspace_label(workspace_id: str) -> str:
+    """How a message names one workspace: its public name, or its id when the registry cannot name it.
+
+    A registry that waits for its rename refuses to be read; naming never fails the message.
+    """
+    from daecore.workspace.registry import RegistryRenameRequiredError
+
+    try:
+        names = workspace_names()
+    except RegistryRenameRequiredError:
+        return workspace_id
+    return workspace_name(workspace_id, names) or workspace_id
+
+
 def origin_workspace_names(origin_ids: Iterable[str | None], names: Mapping[str, str], *, include_single=False) -> list[str]:
     """Sorted origin labels; include a single label when no primary origin is known."""
     shown = sorted({name for origin in origin_ids if (name := workspace_name(origin, names)) is not None})

@@ -799,13 +799,14 @@ def test_custody_cleanup_gates_foreign_shaped_keystore_and_manifest(tmp_path):
 
 
 def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypatch, capsys):
-    from datetime import timedelta, timezone
+    from datetime import UTC, datetime, timedelta, timezone
 
     from daecore import time_utils
     from daecore.local_zone import tzinfo_zone
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     home = tmp_path / '.daecore'
     home.mkdir()
     uninstall.write_orphaned_manifest(
@@ -817,7 +818,7 @@ def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypa
     out = capsys.readouterr().out
     assert 'Retained memory store found' in out
     assert '7 records' in out
-    assert 'saved 2026-07-08' in out
+    assert 'saved 8 Jul;' in out
     assert uninstall.read_orphaned_manifest(home)['created_at'] == '2026-07-09T02:00:00+00:00'
 
 

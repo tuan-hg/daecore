@@ -67,9 +67,29 @@ def shown_date(fields, calendar: Calendar | None = None) -> dict[str, str | None
     return shown
 
 
-def date_label(fields) -> str:
-    """One short human label for date facts already shown in the reader's calendar."""
-    return f"{(fields.get('time_basis') or UNKNOWN).replace('_', ' ')}: {fields.get('recorded_at') or UNKNOWN}"
+# How a person reads each basis; ``{}`` is the date as the screen shows dates.
+_BASIS_LABELS = {
+    'recorded': 'recorded {}',
+    'source_written': 'written {}',
+    DATED_IN_DOCUMENT: 'dated {} in the document',
+    LAST_COMMITTED: 'last committed {}',
+    FIRST_INDEXED: 'first indexed {}',
+}
+
+
+def date_label(fields, show) -> str:
+    """One short human label for a date fact: ``recorded 20 Oct 15:04``, ``dated 18 Oct in the document``.
+
+    ``show`` writes the date the way human screens show dates; a value it cannot read stays as stored.
+    """
+    value = fields.get('recorded_at')
+    if not value:
+        return 'date unknown'
+    try:
+        shown = show(value)
+    except ValueError:
+        shown = str(value)
+    return _BASIS_LABELS.get(fields.get('time_basis') or UNKNOWN, 'dated {}').format(shown)
 
 
 def passage_basis(timeline_basis: str, stored_basis: object) -> str:

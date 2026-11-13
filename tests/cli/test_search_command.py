@@ -307,7 +307,7 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     assert cmd_search(_args(query=None, inspect=record.id)) == 0
     rendered = capsys.readouterr().out
     assert f'- `{evening}` `created`' in rendered and 'first seen 2026-10-01T07:00:00-05:00' in rendered
-    assert f'recorded: {evening}' in rendered
+    assert f'recorded {evening}' in rendered
 
 
 def test_available_correction_details_use_the_same_local_date_as_the_required_summary(
@@ -475,7 +475,7 @@ def test_piped_search_prints_a_one_paragraph_passage_whole(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert full.strip() in output
     assert 'more line' not in output
-    assert 'confidence unavailable' in output
+    assert 'Confidence unavailable' in output
 
 
 @pytest.mark.parametrize('status,probability', [('confident', .93), ('low_confidence_best_available', .31),
@@ -504,8 +504,8 @@ def test_cards_distinguish_estimates_from_unavailable_ranking(monkeypatch, capsy
         assert f'estimated usefulness {probability:.0%}' in text
     assert ('▲ 1 result' if status != 'confident' else '✓ 1 result') in text
     # An installation without a reranker is told so plainly, not warned of a fault.
-    assert ('no reranker on this installation' in text) is (status == 'reranker_not_configured')
-    assert ('confidence unavailable' in text) is (status == 'ranking_degraded')
+    assert ('No reranker on this installation' in text) is (status == 'reranker_not_configured')
+    assert ('Confidence unavailable' in text) is (status == 'ranking_degraded')
 
 
 def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
@@ -590,7 +590,7 @@ def test_wrapped_quote_keeps_indentation_and_spaces_and_inspection_command(monke
     assert ''.join(row[8:] for row in rows[first:nested]) == body.splitlines()[0][4:]
     assert all(row.startswith('            ') for row in rows[nested:pointer])
     assert ''.join(row[12:] for row in rows[nested:pointer]) == body.splitlines()[1][8:]
-    assert rows[pointer].endswith(f"daecore search --inspect {abbreviate('mem_' + 'a' * 64)}")
+    assert rows[pointer].endswith(f"daecore search --inspect {abbreviate('mem_' + 'a' * 64)}` for details")
 
 
 @pytest.mark.parametrize('source_indent', [20, 2000])
@@ -700,3 +700,65 @@ def test_search_deadline_and_capacity_failures_exit_one(monkeypatch, capsys, jso
         assert payload['error'] == message and payload['items'] == []
     else:
         assert 'Search failed' in streams.err and message in streams.err
+
+
+@pytest.mark.parametrize(('stored', 'plain', 'verbose'), [
+    ('## 2. Settled decisions > ### 2.2 Rendering (part 3/3) (passage 1/2)',
+     '2. Settled decisions > 2.2 Rendering', '2. Settled decisions > 2.2 Rendering · part 3 of 3, passage 1 of 2'),
+    ('Verification', 'Verification', 'Verification'),
+    ('# Notes (token geometry 2/4)', 'Notes', 'Notes · piece 2 of 4'),
+    ('part 2/3', '', 'part 2 of 3'),
+    ('chunk (passage 1/2)', '', 'passage 1 of 2'),
+    ('## chunk', 'chunk', 'chunk'),
+    ('record_1 (segment 2/3)', 'record_1', 'record_1 · segment 2 of 3'),
+    ('', '', ''),
+])
+def test_a_card_names_its_section_without_markdown_marks_and_counts_parts_only_with_verbose(stored, plain, verbose):
+    from daecore.cli.commands.retrieval.search import section_label
+
+    assert section_label(stored, verbose=False, dot='·') == plain
+    assert section_label(stored, verbose=True, dot='·') == verbose
+
+
+@pytest.mark.parametrize(('fields', 'shown'), [
+    ({'recorded_at': '2026-10-20T15:04:00Z', 'time_basis': 'recorded'}, 'recorded 20 Oct 15:04'),
+    ({'recorded_at': '2026-10-20T15:04:00Z', 'time_basis': 'source_written'}, 'written 20 Oct 15:04'),
+    ({'recorded_at': '2026-10-18', 'time_basis': 'dated_in_document'}, 'dated 18 Oct in the document'),
+    ({'recorded_at': '2026-10-18', 'time_basis': 'last_committed'}, 'last committed 18 Oct'),
+    ({'recorded_at': '2026-10-20T15:04:00Z', 'time_basis': 'first_indexed'}, 'first indexed 20 Oct 15:04'),
+    ({'recorded_at': None, 'time_basis': 'unknown'}, 'date unknown'),
+    ({'recorded_at': 'not a date', 'time_basis': 'recorded'}, 'recorded not a date'),
+])
+def test_a_card_labels_its_date_by_what_the_date_is(monkeypatch, fields, shown):
+    from datetime import UTC, datetime
+
+    from daecore import term, time_utils
+    from daecore.evidence_dates import date_label
+
+    monkeypatch.setattr(time_utils, 'calendar', lambda: time_utils.UTC_CALENDAR)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
+    assert date_label(fields, term.format_when) == shown
+
+
+def test_card_sections_hold_no_counters_from_the_real_parsers(tmp_path):
+    # Every split the parsers write leaves the default card; -v names each piece.
+    import json
+    import re
+
+    from daecore.cli.commands.retrieval.search import section_label
+    from daecore.parsers import builtin
+
+    jsonl = tmp_path / 'giant.jsonl'
+    jsonl.write_text(json.dumps({'id': 'A-17', 'body': 'word ' * 4_000}) + '\n', encoding='utf-8')
+    markdown = tmp_path / 'long.md'
+    markdown.write_text('# Guide\n\n## chunk\n\nA heading named like the placeholder.\n\n## Long\n\n'
+                        + ('A sentence that fills the section. ' * 900) + '\n', encoding='utf-8')
+    paths = [chunk['section_path'] for chunk in builtin.parse_jsonl_records_outcome(jsonl, 'fixtures', {}, tmp_path).chunks]
+    paths += [chunk['section_path'] for chunk in builtin.parse_sections(markdown, 'fixtures', {}, tmp_path)]
+    counters = re.compile(r'\((?:part|passage|segment|token geometry) \d+/\d+\)|#')
+    assert any(counters.search(path) for path in paths), paths
+    for path in paths:
+        shown = section_label(path, verbose=False, dot='·')
+        assert not counters.search(shown), (path, shown)
+    assert any(section_label(path, verbose=False, dot='·').endswith('chunk') for path in paths), paths
+    assert any(' of ' in section_label(path, verbose=True, dot='·') for path in paths), paths

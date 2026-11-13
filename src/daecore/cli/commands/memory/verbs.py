@@ -61,7 +61,7 @@ def cmd_correction_revert(args):
             elif isinstance(exc, MemoryRecoveryRequired):
                 code, label, detail, fix = exc.code, 'Memory recovery required', str(exc), 'daecore doctor'
             elif isinstance(exc, MemoryStoreLockTimeout | StoreAccessBusyError):
-                code, label, detail, fix = 'store_busy', 'Memory store busy', shown_error(exc), retry
+                code, label, detail, fix = 'store_busy', 'Memory store busy', shown_error(exc, machine=json_mode), retry
             elif isinstance(exc, MemoryStoreLockError):
                 code, label, detail, fix = 'store_lock_failed', 'Memory store lock failed', str(exc), 'daecore doctor'
             elif isinstance(exc, CorrectionError):
@@ -102,7 +102,7 @@ def cmd_correction_revert(args):
             if json_mode:
                 machine.emit_success({'outcome': 'reverted', 'result_availability': 'unavailable'})
             else:
-                term.step('info', 'Correction reverted', detail='The state changed before its details could be shown.',
+                term.step('info', 'Correction reverted', detail='the state changed before its details could be shown',
                           persistent=True, stream=sys.stdout)
         emit_content(render, unavailable)
         # The operator CLI has no daemon embedder, so it cannot re-embed the restored
@@ -370,7 +370,7 @@ def cmd_memory_correct(args):
             return refused(str(exc), exc.code, fix='daecore doctor')
         except MEMORY_STORE_ACQUISITION_ERRORS as exc:
             lock = isinstance(exc, MemoryStoreLockError)
-            return refused(shown_error(exc), 'store_lock_failed' if lock else 'store_busy',
+            return refused(shown_error(exc, machine=json_mode), 'store_lock_failed' if lock else 'store_busy',
                            fix='daecore doctor' if lock else 'retry the identical command')
         # Last: the specific errors above are ValueErrors too. An identity refusal can
         # name stored ids, such as an ambiguous prefix's matches, so it is guarded.
@@ -409,7 +409,7 @@ def cmd_memory_correct(args):
                                       'result_availability': 'unavailable',
                                       **({'warnings': [warning]} if warning else {})})
             else:
-                term.step('info', 'Correction applied', detail='The state changed before its details could be shown.',
+                term.step('info', 'Correction applied', detail='the state changed before its details could be shown',
                           persistent=True, stream=sys.stdout)
         emit_content(render, unavailable)
         if not json_mode:

@@ -105,3 +105,39 @@ def test_a_wrapped_fix_never_splits_a_command():
         '  fix: run `daecore setup --refresh-templates`',
         '       and then `daecore doctor`',
     ]
+
+
+@pytest.fixture
+def local_clock(monkeypatch):
+    """A machine five hours behind UTC, in 2026."""
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
+
+
+@pytest.mark.parametrize(('value', 'shown'), [
+    ('2026-10-22T02:52:00Z', '21 Oct 21:52'),
+    ('2026-10-21T21:52:00-05:00', '21 Oct 21:52'),
+    ('2025-03-03T15:00:00Z', '3 Mar 2025 10:00'),
+    ('2026-10-18', '18 Oct'),
+    ('2025-10-18', '18 Oct 2025'),
+])
+def test_a_date_reads_as_people_read_it_in_local_time(local_clock, value, shown):
+    # A day stays a day; a moment shows in the reader's own clock; the year only when it differs.
+    from datetime import date, datetime
+
+    assert term.format_when(value) == shown
+    parsed = date.fromisoformat(value) if len(value) == 10 else datetime.fromisoformat(value.replace('Z', '+00:00'))
+    assert term.format_when(parsed) == shown
+
+
+def test_a_pointer_to_more_detail_reads_one_way_with_its_command_bold(colour):
+    assert term.for_details('daecore status -v') == '`daecore status -v` for details'
+    tty = ColorTTY()
+    term.step('warn', 'Backups', detail=f"2 days ago; {term.for_details('daecore status -v')}", stream=tty)
+    assert term.command('daecore status -v', stream=tty) in tty.getvalue() and '`' not in tty.getvalue()

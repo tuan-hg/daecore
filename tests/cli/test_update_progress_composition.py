@@ -257,3 +257,26 @@ def test_only_a_rebuild_automatic_sync_will_run_is_handed_off(snapshot, expected
     from daecore.daemon.status import rebuild_outlook
 
     assert rebuild_outlook(snapshot) == expected
+
+
+@pytest.mark.parametrize(('restarted', 'disabled', 'note'), [
+    (True, False, 'Previous version restored · Daecore is running it again'),
+    (False, True, 'Previous version restored · Daecore stays disabled until `daecore enable`'),
+    (False, False, 'Previous version restored · Daecore did not restart; `daecore restart` starts it'),
+])
+def test_a_restored_update_says_how_daecore_was_left_without_a_second_fix(restarted, disabled, note) -> None:
+    # The failing step already closed with the one fix; resuming Daecore is not part of it.
+    from types import SimpleNamespace
+
+    from daecore import term
+    from tests.term.streams import Utf8Pipe
+
+    out = Utf8Pipe()
+    with mock.patch.object(sys, 'stdout', out), mock.patch.object(sys, 'stderr', out), \
+            term.lifecycle('Updating from C:/source', stream=out) as flow:
+        update_receipt.render_activation_problem(
+            SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=restarted),
+            flow=flow, remains_disabled=disabled)
+    shown = ' '.join(out.getvalue().split())
+    assert 'fix:' not in shown
+    assert ' '.join(note.split()) in shown

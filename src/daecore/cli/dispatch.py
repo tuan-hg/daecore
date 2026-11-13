@@ -357,7 +357,7 @@ def _dispatch_parsed(args) -> int:
 
         def on_wait():
             term.step('info', 'Waiting for active Daecore work to finish',
-                      detail='Ctrl-C cancels only this command.', stream=sys.stderr)
+                      detail='Ctrl-C cancels only this command', stream=sys.stderr)
 
     removes_telemetry_home = operation_type == 'daecore.cli.uninstall.system'
     with operation_scope(

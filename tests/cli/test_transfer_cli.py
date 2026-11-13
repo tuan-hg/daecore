@@ -129,6 +129,7 @@ def test_transfer_prompts_show_local_expiry_without_changing_the_request(monkeyp
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     request = ReceiveRequest('b' * 64, datetime(2026, 10, 22, 2, 52, tzinfo=UTC),
                              Endpoint('192.0.2.10', 7700), b'\x30\x00', 'c' * 64, 'd' * 64)
     original = receive_file_bytes(request)
@@ -149,7 +150,8 @@ def test_transfer_prompts_show_local_expiry_without_changing_the_request(monkeyp
 
     assert getattr(transfer, command)(_args(json=json_mode)) == exit_codes.FAILED
     captured = capsys.readouterr()
-    assert '2026-10-21T21:52:00-05:00' in (captured.err if json_mode else captured.out)
+    # --json keeps exact times, its prompts on stderr included; a screen shows them as people read dates.
+    assert ('2026-10-21T21:52:00-05:00' in captured.err) if json_mode else ('21 Oct 21:52' in captured.out)
     assert receive_file_bytes(request) == original
     if json_mode:
         assert 'schema_version' not in json.loads(captured.out)
@@ -173,6 +175,7 @@ def test_receiver_listening_progress_is_local_and_the_receive_file_is_unchanged(
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     home = tmp_path / 'home'
     monkeypatch.setenv('DAECORE_HOME', str(home))
     config = Config(tmp_path, None, home / 'index.db', '', '', (), memory_root=home / 'memory')
@@ -206,7 +209,9 @@ def test_receiver_listening_progress_is_local_and_the_receive_file_is_unchanged(
     with cli_operation('memory receive'):
         assert transfer.cmd_receive(_args(receive_file=str(receive_file), json=json_mode)) == exit_codes.FAILED
     captured = capsys.readouterr()
-    assert '127.0.0.1:7700 until 2030-01-01T21:52:00-05:00' in (captured.err if json_mode else captured.out)
+    # --json keeps the exact time; a screen shows it as people read dates.
+    assert ('127.0.0.1:7700 until 2030-01-01T21:52:00-05:00' in captured.err if json_mode
+            else '127.0.0.1:7700 until 1 Jan 2030 21:52' in captured.out)
     document = json.loads(receive_file.read_bytes())
     assert document['expires_at'] == '2030-01-02T02:52:00Z'
     parsed, _digest = request.read_receive_file(receive_file)
@@ -225,6 +230,7 @@ def test_receiver_clock_refusal_is_local_but_the_wire_reason_stays_canonical(mon
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     refusal = SourceClockSkewRefusal(
         datetime(2026, 10, 24, 2, 52, tzinfo=UTC), datetime(2026, 10, 22, 2, 52, tzinfo=UTC),
     )
@@ -240,8 +246,8 @@ def test_receiver_clock_refusal_is_local_but_the_wire_reason_stays_canonical(mon
     assert transfer.cmd_receive(_args(json=json_mode)) == exit_codes.FAILED
     captured = capsys.readouterr()
     detail = json.loads(captured.out)['detail'] if json_mode else captured.err
-    assert '2026-10-23T21:52:00-05:00' in detail
-    assert '2026-10-21T21:52:00-05:00' in detail
+    assert ('2026-10-23T21:52:00-05:00' if json_mode else '23 Oct 21:52') in detail
+    assert ('2026-10-21T21:52:00-05:00' if json_mode else '21 Oct 21:52') in detail
     assert 'Nothing was published' in detail
     assert refusal_frame_fields(refusal) == canonical
     assert '2026-10-24T02:52:00Z' in canonical['reason']
@@ -261,6 +267,7 @@ def test_receiver_busy_store_refusal_shows_its_holder_locally(monkeypatch, capsy
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 11, 1, tzinfo=UTC))
     busy = StoreAccessBusyError.held(
         'waited 1 s for the store lease', LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), 'memory receive'))
     # As publication refuses while another process holds the destination store.
@@ -276,7 +283,8 @@ def test_receiver_busy_store_refusal_shows_its_holder_locally(monkeypatch, capsy
     assert transfer.cmd_receive(_args(json=json_mode)) == exit_codes.FAILED
     captured = capsys.readouterr()
     detail = json.loads(captured.out)['detail'] if json_mode else captured.err
-    assert 'memory receive in process 4242 since 2026-10-21T21:52:00-05:00' in ' '.join(detail.split())
+    shown = '2026-10-21T21:52:00-05:00' if json_mode else '21 Oct 21:52'
+    assert f'memory receive in process 4242 since {shown}' in ' '.join(detail.split())
     assert '02:52:00Z' not in detail
     assert refusal.reason.endswith('since 2026-10-22T02:52:00Z')
 

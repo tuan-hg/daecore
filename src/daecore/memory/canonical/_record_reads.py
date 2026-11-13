@@ -97,7 +97,7 @@ class RecordReads:
             if record is None:
                 raise MemoryStoreIntegrityError(
                     f'native file reconciliation cannot read {row["id"]}; '
-                    'run `daecore doctor --verbose`'
+                    'run `daecore doctor -v`'
                 )
             records.append(record)
         return records

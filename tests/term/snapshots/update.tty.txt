@@ -50,7 +50,7 @@ Updating from C:\Users\person\daecore
 
   Online  open agent sessions reconnect on their next request
   ▲ Index rebuild paused
-    automatic configuration rebuild for '*' did not publish after 3 attempts
-    fix: run daecore sync to retry the cache-aware build
+    rebuilding the index after a settings change failed 3 times
+    fix: run daecore sync; if the rebuild pauses again, run daecore refresh
 
 ✓ Updated · <t>

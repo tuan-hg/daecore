@@ -31,7 +31,7 @@ def _inspect(config):
 
     with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI,
                          on_wait=lambda: term.step('info', 'Waiting for active Daecore work',
-                                                   detail='Ctrl-C stops only verification.', stream=sys.stderr)) as context:
+                                                   detail='Ctrl-C stops only verification', stream=sys.stderr)) as context:
         result = run_doctor(config_override=config)
         # Setup's own flow and receipt carry the verdict; Doctor adds its rows.
         with term.child_flow(stream=sys.stdout) as flow:

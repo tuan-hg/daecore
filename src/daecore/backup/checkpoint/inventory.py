@@ -80,10 +80,12 @@ def schema_mismatches(manifest: dict) -> tuple[str, ...]:
     differences = []
     meta = manifest['canonical']['meta']
     if meta['included'] and meta['schema_version'] != str(ENCRYPTED_META_SCHEMA_VERSION):
-        differences.append(f"assurance schema {meta['schema_version']}; required {ENCRYPTED_META_SCHEMA_VERSION}")
+        differences.append(f"its integrity records use format {meta['schema_version']}, "
+                           f"this version reads {ENCRYPTED_META_SCHEMA_VERSION}")
     for project in manifest['canonical']['projects']:
         if project['schema_version'] != str(ENCRYPTED_SCHEMA_VERSION):
-            differences.append(f"memory schema {project['schema_version']}; required {ENCRYPTED_SCHEMA_VERSION}")
+            differences.append(f"its memory format is {project['schema_version']}, "
+                               f"this version reads {ENCRYPTED_SCHEMA_VERSION}")
     return tuple(dict.fromkeys(differences))
 
 

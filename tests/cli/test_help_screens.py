@@ -15,7 +15,7 @@ def test_bare_daecore_non_tty_is_one_usage_line_exit_2():
     result = _run_cli()
     assert result.returncode == 2 and result.stdout == ''
     assert result.stderr.startswith('usage: daecore <command>')
-    assert "`daecore --help` lists all commands" in result.stderr
+    assert "`daecore --help` for details" in result.stderr
     assert len(result.stderr.strip().splitlines()) == 1
 
 
@@ -112,7 +112,7 @@ def test_delegated_parsers_share_the_help_and_error_layout():
         refused = _run_cli(command, '--invalid')
         assert refused.returncode == 2
         assert 'unrecognized argument: --invalid' in refused.stderr
-        assert f"see `daecore {command} --help`" in refused.stderr
+        assert f"`daecore {command} --help` for details" in refused.stderr
 
 
 def test_unknown_command_has_one_suggestion_pointer_and_no_inventory():
@@ -121,8 +121,8 @@ def test_unknown_command_has_one_suggestion_pointer_and_no_inventory():
     lines = result.stderr.strip().splitlines()
     assert len(lines) == 2
     assert "'serach' is not a daecore command" in lines[0]
-    assert "did you mean `search`?" in lines[1] and "see `daecore --help`" in lines[1]
+    assert "did you mean `search`?" in lines[1] and "`daecore --help` for details" in lines[1]
     missing = _run_cli('memory', 'receive')
     assert missing.returncode == 2
     assert 'required: RECEIVE_FILE, --listen' in missing.stderr
-    assert "see `daecore memory receive --help`" in missing.stderr
+    assert "`daecore memory receive --help` for details" in missing.stderr

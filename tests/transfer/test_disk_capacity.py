@@ -159,7 +159,7 @@ def test_receive_refuses_a_missing_target_without_using_its_ancestor(homes, tmp_
     monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', lambda path: probes.append(path))
     outcome, sent = homes.receive()
     assert outcome.refusal_code == sent['refusal_code'] == 'destination_not_ready'
-    assert outcome.recovery_command == 'daecore doctor --verbose'
+    assert outcome.recovery_command == 'daecore doctor -v'
     assert str(missing) in outcome.detail and str(missing) not in sent['detail']
     assert probes == []
     assert not missing.exists()

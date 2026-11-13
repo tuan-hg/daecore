@@ -124,27 +124,28 @@ def render_not_applied(outcome, *, flow=None) -> None:
         flow.finish('failed', title='Update not applied', detail='nothing changed')
 
 
-def render_restored_failure(outcome, *, service: tuple[str, str | None], flow=None) -> None:
-    """Report restoration after the update worker has shown the original failure."""
+def render_restored_failure(outcome, *, service: str, flow=None) -> None:
+    """Report restoration after the update worker has shown the original failure.
+
+    The failing step already closed with its one fix; the verdict says how
+    Daecore was left and, when it is not running, the command that resumes it.
+    """
     for note in outcome.notes:
         term.step('warn', 'Recovery', detail=note, stream=sys.stdout)
-    state, command = service
-    detail = f'Previous version restored {term.glyph("·", sys.stdout)} {state}'
+    detail = f'Previous version restored {term.glyph("·", sys.stdout)} {service}'
     if flow is not None:
-        if command:
-            term.fix_hint(command, stream=sys.stdout)
         flow.finish('failed', title='Update failed', detail=detail)
     else:
-        term.step('fail', 'Update failed', detail=detail, fix=command, stream=sys.stderr)
+        term.step('fail', 'Update failed', detail=detail, stream=sys.stderr)
 
 
-def _restored_service(outcome, *, remains_disabled: bool) -> tuple[str, str | None]:
-    """How Daecore was left after a restored update, and the command that resumes it."""
+def _restored_service(outcome, *, remains_disabled: bool) -> str:
+    """How Daecore was left after a restored update, with the command that resumes it."""
     if outcome.daemon_restarted:
-        return 'Daecore is running it again', None
+        return 'Daecore is running it again'
     if remains_disabled:
-        return 'Daecore stays disabled', 'daecore enable'
-    return 'Daecore did not restart', 'daecore restart'
+        return 'Daecore stays disabled until `daecore enable`'
+    return 'Daecore did not restart; `daecore restart` starts it'
 
 
 def _render_maintenance_refusal(outcome, flow) -> None:
@@ -198,8 +199,8 @@ def _render_restoration_failed(outcome, flow) -> None:
         detail=outcome.detail,
         stream=sys.stderr,
     )
-    term.fix_hint('daecore update', stream=sys.stderr)
-    term.fix_hint('daecore doctor', stream=sys.stderr)
+    # The next update resumes the recovery; Doctor is the fallback.
+    term.fix_hint('run `daecore update`; if it fails again, run `daecore doctor`', stream=sys.stderr)
     if flow is not None:
         flow.finish(
             'failed',

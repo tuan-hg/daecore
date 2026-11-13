@@ -59,7 +59,7 @@ def owned_event_transfers(event: Any) -> bool:
     raise TransferRefusal(
         'source_state_inconsistent',
         f'owned record {event.record_id} carries an event with no transfer policy ({event.event_type.value})',
-        repair='daecore doctor --verbose',
+        repair='daecore doctor -v',
     )
 
 
@@ -85,7 +85,7 @@ def require_local_native_event(event_type: str, record_id: str) -> None:
         'source_state_inconsistent',
         f'native record {record_id} carries an owned lifecycle event '
         f'({event_type}) that mirrored memory cannot earn',
-        repair='daecore doctor --verbose',
+        repair='daecore doctor -v',
     )
 
 

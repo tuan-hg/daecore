@@ -73,7 +73,7 @@ HOST_FIELDS = frozenset({
     '_daecore_source_uid',
 })
 
-REPAIR_DOCTOR = 'daecore doctor --verbose'
+REPAIR_DOCTOR = 'daecore doctor -v'
 REPAIR_SOURCES = 'daecore sources'
 
 # Only imported identities change when native memory becomes owned memory.

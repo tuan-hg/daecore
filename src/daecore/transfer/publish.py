@@ -349,7 +349,7 @@ def _publish_fenced(
                 if state.authority_admission() is not None:
                     raise TransferRecoveryRequired(
                         'The transfer accepted permanent exclusion decisions and must finish forward. '
-                        'The installation remains fenced; run daecore doctor --verbose to recover.'
+                        'The installation remains fenced; run daecore doctor -v to recover.'
                     ) from exc
                 try:
                     fence.begin_rollback(reason=f'publication did not commit: {term.error_kind(exc)}')
