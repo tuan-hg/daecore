@@ -206,10 +206,7 @@ def test_daemon_verification_reads_the_candidate_internal_snapshot(
     assert runtime_switch.verify_activated_daemon(str(exe), 'cpu.r3') is True
 
     command = run.call_args.args[0]
-    assert command[0] == str(candidate / 'Scripts' / 'python.exe')
-    assert command[1] == '-c'
-    assert 'build_snapshot' in command[2]
-    assert 'status --json' not in command[2]
+    assert command == [str(candidate / 'Scripts' / 'python.exe'), '-I', '-m', 'daecore.entry', 'status-snapshot']
     child_env = run.call_args.kwargs['env']
     assert 'PYTHONPATH' not in child_env
     assert 'PYTHONHOME' not in child_env

@@ -25,8 +25,9 @@ def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
     (which carries generation and per-role state) is being served. The public
     ``status --json`` contract deliberately omits runtime fingerprints and
     drain internals, so activation must never depend on that product surface.
-    The snapshot is produced through the candidate interpreter, preserving
-    the installed-runtime boundary without publishing activation internals.
+    The snapshot is produced through the candidate interpreter, by its
+    ``status-snapshot`` entry of :mod:`daecore.entry`, preserving the
+    installed-runtime boundary without publishing activation internals.
 
     The window is generous relative to a normal boot (five polls over ~12s of
     sleep, each probe itself bounded at 30s) because a false negative here
@@ -44,12 +45,7 @@ def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
     expected_fingerprint = runtime_fingerprint_for_install(candidate_root)
     if expected_fingerprint is None:
         return False
-    candidate_python = candidate_exe(candidate_root, "python")
-    probe_code = (
-        "import json\n"
-        "from daecore.daemon.status import build_snapshot\n"
-        "print(json.dumps(build_snapshot(), sort_keys=True))\n"
-    )
+    command = [candidate_exe(candidate_root, "python"), "-I", "-m", "daecore.entry", "status-snapshot"]
     env = child_environment()
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
@@ -59,7 +55,7 @@ def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
             time.sleep(3.0)
         try:
             probe = runtime_use.runtime_run(
-                [candidate_python, "-c", probe_code],
+                command,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
