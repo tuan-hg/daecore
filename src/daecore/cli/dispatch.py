@@ -17,36 +17,25 @@ def _machine_output_requested(args) -> bool:
     return bool(getattr(args, 'json', False)) or getattr(args, 'format', None) == 'json'
 
 
-def _maybe_release_notice(args) -> None:
-    """Show a state-only release notice on eligible interactive commands.
-
-    Network refresh belongs to the daemon worker. Dispatch only reads and
-    atomically claims a notice that was already recorded, so command latency
-    never depends on PyPI or Git. Machine output, pipes, internal host calls,
-    daemon startup, and the update command itself remain silent.
-    """
+def _notice_eligible(args) -> bool:
+    """Whether a command shows the version notice: interactive commands do, while machine
+    output, pipes, internal host calls, daemon startup and the update command stay silent."""
     command = getattr(args, 'cmd', None)
-    if (
-        command in {None, 'update', 'serve', '_drift-plan'}
-        or _machine_output_requested(args)
-        or not sys.stdout.isatty()
-    ):
-        return
-    try:
-        from daecore import term
-        from daecore.daemon.release_notices import claim_human_release_notice, notice_command
+    return (command not in {None, 'update', 'serve', '_drift-plan'}
+            and not _machine_output_requested(args) and sys.stdout.isatty())
 
-        message = claim_human_release_notice()
-        if message:
-            term.state_notice(
-                'Daecore update available',
-                detail=message,
-                action_label='update',
-                action=notice_command(),
-                stream=sys.stderr,
-            )
-    except Exception:  # noqa: BLE001 - passive awareness never blocks a command
-        return
+
+def _maybe_release_notice(args) -> None:
+    """Show the version notice on eligible interactive commands.
+
+    Network refresh belongs to the daemon worker. Dispatch only reads two installed
+    versions and atomically claims a notice that was already recorded, so command
+    latency never depends on PyPI or Git.
+    """
+    if _notice_eligible(args):
+        from daecore.cli import version_notice
+
+        version_notice.show(args)
 
 
 def _refuse_disabled_command(args, *, operation_type: str) -> int | None:
@@ -271,6 +260,15 @@ def _dispatch() -> int:
         if refusal is not None:
             return refusal
         read_only = delegated_args.check or delegated_args.guide
+        if (not read_only and not getattr(delegated_args, '_daecore_lifecycle_fenced', False)
+                and not _machine_output_requested(delegated_args)):
+            from daecore.cli import version_notice
+
+            # Before any operation is admitted, so the update it may run can take the installation.
+            # Unattended setup shows the line too; only someone at a terminal is asked.
+            updated = version_notice.offer_update(delegated_args, argv)
+            if updated is not None:
+                return updated
         if not read_only:
             # Admission refuses every command while other accounts can change
             # the control folder, so setup offers that repair before it.

@@ -88,23 +88,22 @@ def test_update_exposes_one_direct_operator_surface():
         assert exc.value.code == 2
 
 
-def test_interactive_command_renders_only_a_precomputed_release_notice(monkeypatch):
+def test_interactive_command_renders_only_a_precomputed_release_notice(monkeypatch, capsys):
+    from daecore.daemon import release_notices
+
     monkeypatch.setattr(_dispatch.sys, "stdout", _TTY())
+    monkeypatch.setattr("daecore.daemon.runtime.detect_seed_drift", lambda: None)
     args = argparse.Namespace(cmd="status", json=False, format=None)
+    notice = release_notices.ReleaseNotice("1.2.0", False, "1.1.0", "daecore update")
 
     with mock.patch(
-        "daecore.daemon.release_notices.claim_human_release_notice",
-        return_value="Daecore 1.2.0 is available.",
-    ) as claim, mock.patch("daecore.term.state_notice") as notice:
+        "daecore.daemon.release_notices.claim_human_release_notice", return_value=notice,
+    ) as claim:
         _dispatch._maybe_release_notice(args)
 
     claim.assert_called_once_with()
-    notice.assert_called_once_with(
-        "Daecore update available",
-        detail="Daecore 1.2.0 is available.",
-        action_label="update",
-        action="daecore update",
-        stream=_dispatch.sys.stderr,
+    assert capsys.readouterr().err == (
+        "Newest version available: v1.2.0, current version v1.1.0 \u2192 run daecore update\n"
     )
 
 

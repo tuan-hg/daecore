@@ -336,7 +336,7 @@ class UpdateStateTests:
             now=200.0,
             urlopen=poll_while_a_command_shows_the_notice,
         ) is True
-        assert shown[0] is not None and "1.1.0" in shown[0]
+        assert shown[0] is not None and shown[0].newer == "1.1.0"
         assert release_notices.claim_human_release_notice(now=250.0) is None
         state = update_state.read_update_state(path)
         assert (state.checked_at, state.latest_version, state.human_notified_at) == (200.0, "1.1.0", 150.0)
@@ -402,7 +402,7 @@ class UpdateNoticeTests:
             now=100.0 + DEFAULT_POLL_INTERVAL_SEC + 1,
         )
 
-        assert first is not None and "1.1.0" in first
+        assert first == release_notices.ReleaseNotice("1.1.0", False, "1.0.0", "daecore update")
         assert second is None
         assert next_day is not None
         (tmp_path / 'daecore.toml.last-valid').write_bytes(disabled)

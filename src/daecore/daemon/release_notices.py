@@ -38,6 +38,17 @@ CHANGELOG_URL = 'https://github.com/tuan-hg/daecore/blob/main/CHANGELOG.md'
 
 
 @dataclass(frozen=True)
+class ReleaseNotice:
+    """What a claimed notice names: the newer release or commit, the version running now,
+    and the command that reaches the newer one. The command line words it."""
+
+    newer: str
+    commit: bool
+    current: str
+    command: str
+
+
+@dataclass(frozen=True)
 class VersionPollResult:
     """Latest stable PyPI release, or a fail-soft poll error."""
 
@@ -285,25 +296,8 @@ def _notice_target(state: update_state.UpdateState) -> str | None:
     return state.latest_revision if state.source_kind == 'local' else state.latest_version
 
 
-def _release_notice_text(state: update_state.UpdateState) -> str | None:
-    target = _notice_target(state)
-    if target is None:
-        return None
-    if state.source_kind == 'local':
-        summary = (
-            'The recorded Daecore source tree has a newer committed revision '
-            f'({target[:12]}).'
-        )
-    else:
-        summary = (
-            f'Daecore {target} is available; this runtime is '
-            f'{state.installed_version}.'
-        )
-    return f'{summary} Release notes: {CHANGELOG_URL}'
-
-
-def claim_human_release_notice(*, now: float | None = None) -> str | None:
-    """Claim a cached notice using the settings accepted at command start."""
+def claim_human_release_notice(*, now: float | None = None) -> ReleaseNotice | None:
+    """Claim a cached notice, at most once a day, using the settings accepted at command start."""
     from daecore.config import load_authority, resolve_setting
 
     if not resolve_setting(load_authority('ordinary').raw, 'updates.check'):
@@ -340,13 +334,13 @@ def claim_human_release_notice(*, now: float | None = None) -> str | None:
             and observed_at - current.human_notified_at < DEFAULT_POLL_INTERVAL_SEC
         ):
             return None
-        message = _release_notice_text(current)
         update_state.write_update_state(replace(
             current,
             human_notified_at=observed_at,
             human_notified_target=target,
         ))
-        return message
+        return ReleaseNotice(newer=target, commit=current.source_kind == 'local',
+                             current=current.installed_version, command=_update_command(current))
     finally:
         lock.release()
 
@@ -381,6 +375,7 @@ __all__ = [
     'DEFAULT_POLL_INTERVAL_SEC',
     'POLL_TIMEOUT_SEC',
     'PYPI_JSON_URL',
+    'ReleaseNotice',
     'VersionPollResult',
     'claim_human_release_notice',
     'notice_command',

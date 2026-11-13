@@ -553,6 +553,27 @@ def not_set_up():
     term.precondition(launcher.NOT_SET_UP, 'setup', stream=sys.stdout)
 
 
+def version_notice():
+    """The line before an interactive command: a newer Daecore command, then the daily notices
+    for a newer release and for a newer commit in a source install's folder."""
+    import argparse
+    from unittest import mock
+
+    from daecore.cli import version_notice as notice
+    from daecore.daemon import release_notices
+
+    newer = SimpleNamespace(seed_version='0.3.1', active_version='0.3.0')
+    claims = (release_notices.ReleaseNotice('0.3.2', False, '0.3.1', 'daecore update'),
+              release_notices.ReleaseNotice('1a2b3c4d5e6f7a8b', True, '0.3.0+src1f2e',
+                                            r'daecore update --source C:\Users\person\daecore'))
+    with mock.patch('daecore.daemon.runtime.detect_seed_drift', lambda: newer):
+        notice.show(argparse.Namespace(cmd='status'))
+    for claimed in claims:
+        with mock.patch('daecore.daemon.runtime.detect_seed_drift', lambda: None), \
+                mock.patch.object(release_notices, 'claim_human_release_notice', lambda claimed=claimed: claimed):
+            notice.show(argparse.Namespace(cmd='status'))
+
+
 def help_all():
     """`daecore --help --all`: plain help plus the advanced commands and options."""
     parser = build_parser()
@@ -569,7 +590,8 @@ SCREENS = {'front': render_front_door,
            'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup,
-           'first-run': first_run, 'install-ends': install_ends, 'not-set-up': not_set_up}
+           'first-run': first_run, 'install-ends': install_ends, 'not-set-up': not_set_up,
+           'version-notice': version_notice}
 # Timed demonstrations: never part of 'all' or the snapshot set.
 DEMOS = {'live': live}
 
