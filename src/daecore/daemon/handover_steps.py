@@ -48,6 +48,9 @@ def finish_update() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from daecore.daemon import admission_barriers
+
+    admission_barriers.install()
     from daecore import term
 
     step, *arguments = sys.argv[1:] if argv is None else argv

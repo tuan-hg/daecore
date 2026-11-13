@@ -19,6 +19,7 @@ import daecore.storage.janitor._artifacts as artifacts
 import daecore.storage.janitor._audit as audit_delivery
 from daecore.storage import janitor
 from tests._helpers.index_diagnostics import write_diagnostic
+from tests._helpers.processes import PROCESS_START
 
 pytestmark = pytest.mark.usefixtures('artifact_prune_authority')
 
@@ -656,7 +657,7 @@ else:
 with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
     execute_prune(plan_prune(root), audit_path=audit)
 '''
-    child = subprocess.run([sys.executable, '-c', code, str(tmp_path), str(target), str(audit), boundary],
+    child = subprocess.run([sys.executable, '-c', PROCESS_START + code, str(tmp_path), str(target), str(audit), boundary],
                            env={**os.environ, 'DAECORE_HOME': str(tmp_path)},
                            capture_output=True, text=True, timeout=20)
     assert child.returncode == 79, child.stdout + child.stderr

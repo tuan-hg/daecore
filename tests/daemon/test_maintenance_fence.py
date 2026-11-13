@@ -36,6 +36,7 @@ from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
 from daecore.relay_support import identity as relay_identity
 from daecore.storage.index.schema import SCHEMA_VERSION
+from tests._helpers.processes import PROCESS_START
 
 _RESTORE_OPERATION = "daecore.cli.store.restore"
 
@@ -236,7 +237,7 @@ with operation_scope('daecore.cli.store.restore', initiator=Initiator.CLI) as op
             operation_journal_kind='store-restore-v1', operation_journal_id=sys.argv[2]) as handle:
         handle.verify_current_and_reopen(evidence={'outcome': 'restored'})
 '''
-    result = subprocess.run([sys.executable, '-c', code, str(home), journal_id, json.dumps(_identity().as_dict())],
+    result = subprocess.run([sys.executable, '-c', PROCESS_START + code, str(home), journal_id, json.dumps(_identity().as_dict())],
                             env={**os.environ, 'DAECORE_CRASHPOINT': 'drill:maintenance-completed-before-work-release'},
                             capture_output=True, text=True, timeout=25)
     assert result.returncode == CRASH_EXIT_CODE, result.stdout + result.stderr

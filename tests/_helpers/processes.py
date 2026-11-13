@@ -11,6 +11,10 @@ from pathlib import Path
 import psutil
 import pytest
 
+# A test's child that runs Daecore work is a process entry: it installs the admission barrier reader
+# first, as every Daecore process does when it starts.
+PROCESS_START = 'from daecore.daemon import admission_barriers\nadmission_barriers.install()\n'
+
 
 def correct_wall_clock(root: Path, monkeypatch, *pids: int) -> None:
     """Show psutil the boot time a Linux clock correction leaves behind.

@@ -49,4 +49,7 @@ def main() -> int:
 
 
 if __name__ == '__main__':
+    from daecore.daemon import admission_barriers
+
+    admission_barriers.install()
     raise SystemExit(main())

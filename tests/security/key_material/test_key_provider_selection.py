@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from daecore.security import key_material as km
+from tests._helpers.processes import PROCESS_START
 
 pytestmark = pytest.mark.usefixtures('key_material_provision_authority')
 
@@ -143,7 +144,7 @@ print(json.dumps({
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         children = [
             subprocess.Popen(
-                [sys.executable, '-c', program],
+                [sys.executable, '-c', PROCESS_START + program],
                 cwd=isolated_home.parent,
                 env=env,
                 stdout=subprocess.PIPE,

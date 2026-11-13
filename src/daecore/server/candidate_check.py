@@ -56,6 +56,9 @@ def run_checks() -> dict[str, object]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from daecore.daemon import admission_barriers
+
+    admission_barriers.install()
     args = sys.argv[1:] if argv is None else argv
     if args:
         answer = {'schema_version': CANDIDATE_CHECK_SCHEMA, 'ok': False,

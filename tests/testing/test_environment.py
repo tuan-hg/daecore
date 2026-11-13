@@ -7,13 +7,14 @@ import sys
 import pytest
 
 from daecore.relay_support.environment import child_environment
+from tests._helpers.processes import PROCESS_START
 
 pytestmark = pytest.mark.ci
 
 
 def test_child_cannot_select_the_real_os_credential_store():
     result = subprocess.run(
-        [sys.executable, '-c', '''
+        [sys.executable, '-c', PROCESS_START + '''
 import keyring
 from keyring.backends.null import Keyring
 

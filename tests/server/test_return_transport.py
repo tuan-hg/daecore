@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._helpers.processes import PROCESS_START
+
 ROOT = Path(__file__).resolve().parents[2]
 
 _STDIO = r"""
@@ -106,7 +108,7 @@ print('stdio-return-ok')
 def _run(script, tmp_path):
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "DAECORE_HOME": str(tmp_path / "home")}
     result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path)],
+        [sys.executable, "-c", PROCESS_START + script, str(tmp_path)],
         env=env,
         capture_output=True,
         text=True,
@@ -398,7 +400,7 @@ anyio.run(serve_stdio, server)
 """
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "DAECORE_HOME": str(tmp_path / "home")}
     process = subprocess.Popen(
-        [sys.executable, "-c", script, str(tmp_path)],
+        [sys.executable, "-c", PROCESS_START + script, str(tmp_path)],
         env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

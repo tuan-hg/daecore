@@ -13,6 +13,7 @@ from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.checkpoint.verify import verify_checkpoint
 from daecore.operation_files import WorkArea
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
+from tests._helpers.processes import PROCESS_START
 
 
 @pytest.mark.parametrize('boundary', [
@@ -27,7 +28,7 @@ def test_checkpoint_crash_cleanup_preserves_published_artifacts(tmp_path, bounda
               for p in first.rglob('*') if p.is_file()}
     child = subprocess.run(
         [sys.executable, '-c',
-         'import sys; from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine; '
+         PROCESS_START + 'import sys; from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine; '
          'CanonicalCheckpointEngine(sys.argv[1], b"c" * 32).create_explicit(sys.argv[2])',
          str(home), str(target)],
         env={**os.environ, 'DAECORE_HOME': str(home),
@@ -71,7 +72,7 @@ def stop(root, scratch, manifest):
 verify._copy_to_scratch = stop
 verify.verify_checkpoint(sys.argv[1], master_key=b'r' * 32, scratch_root=sys.argv[2])
 '''
-    child = subprocess.run([sys.executable, '-c', code, str(target), str(scratch)], capture_output=True, text=True, timeout=30)
+    child = subprocess.run([sys.executable, '-c', PROCESS_START + code, str(target), str(scratch)], capture_output=True, text=True, timeout=30)
     assert child.returncode == 77, child.stdout + child.stderr
     encrypted = list(scratch.glob('work/checkpoint-verify-*/payload/canonical/projects/*/store.enc'))
     assert encrypted
@@ -101,7 +102,7 @@ from daecore.operations.runtime import operation_scope
 with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
     collect_checkpoint_artifacts(sys.argv[1])
 '''
-    child = subprocess.run([sys.executable, '-c', code, str(home)], env={
+    child = subprocess.run([sys.executable, '-c', PROCESS_START + code, str(home)], env={
         **os.environ, 'DAECORE_HOME': str(home),
         'DAECORE_CRASHPOINT': 'drill:checkpoint-prune-detached',
     }, capture_output=True, text=True, timeout=30)

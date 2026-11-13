@@ -120,6 +120,9 @@ def main(argv=None):
     from daecore.relay_support.environment import capture_handoffs
 
     capture_handoffs()
+    from daecore.daemon import admission_barriers
+
+    admission_barriers.install()
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--authority', required=True)
     parser.add_argument('--runtime', required=True, type=Path)

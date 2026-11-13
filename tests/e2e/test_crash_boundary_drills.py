@@ -58,6 +58,7 @@ from daecore.storage.index.pointer import (
     read_pointer,
     resolve_index_path,
 )
+from tests._helpers.processes import PROCESS_START
 from tests.e2e._drill_harness import assert_crashed, describe
 
 pytestmark = pytest.mark.e2e
@@ -249,7 +250,7 @@ def _run_build(
     if crash_at is not None:
         env['DAECORE_CRASHPOINT'] = f'drill:{crash_at}'
     return subprocess.run(
-        [sys.executable, '-c', _PUBLISH_ONE_GENERATION, str(session.repo)],
+        [sys.executable, '-c', PROCESS_START + _PUBLISH_ONE_GENERATION, str(session.repo)],
         env=env,
         capture_output=True,
         text=True,

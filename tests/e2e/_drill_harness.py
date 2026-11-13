@@ -23,6 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._helpers.processes import PROCESS_START
+
 SRC = str(Path(__file__).resolve().parents[2] / 'src')
 
 
@@ -74,9 +76,13 @@ def run_driver(
     crash_at: str | None = None,
     timeout: float = 240.0,
 ) -> subprocess.CompletedProcess:
-    """Run one driver action in a child, optionally armed to die."""
+    """Run one driver action in a child, optionally armed to die.
+
+    The child is a process entry, so it installs the admission barrier reader first, as every Daecore
+    process does when it starts.
+    """
     return subprocess.run(
-        [sys.executable, '-c', driver, str(home), *argv],
+        [sys.executable, '-c', PROCESS_START + driver, str(home), *argv],
         env=drill_env(home, crash_at=crash_at),
         capture_output=True,
         text=True,

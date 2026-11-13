@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._helpers.processes import PROCESS_START
 from tests.daemon.test_update_transaction import installation as _installation_fixture
 
 installation = _installation_fixture
@@ -87,7 +88,7 @@ def _driver(action, boundary=None):
         env["DAECORE_CRASHPOINT"] = "drill:" + boundary
     else:
         env.pop("DAECORE_CRASHPOINT", None)
-    return {"args": [sys.executable, "-c", DRIVER, action], "env": env, "cwd": root, "text": True}
+    return {"args": [sys.executable, "-c", PROCESS_START + DRIVER, action], "env": env, "cwd": root, "text": True}
 
 
 def run(item, action, *, boundary=None):

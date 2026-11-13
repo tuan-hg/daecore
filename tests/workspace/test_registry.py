@@ -17,6 +17,7 @@ from daecore.workspace.registry import (
     registry_path,
 )
 from daecore.workspace.scope import workspace_at_root
+from tests._helpers.processes import PROCESS_START
 
 
 @pytest.fixture(autouse=True)
@@ -141,7 +142,7 @@ class TestRegisterIdempotency:
             f'Path({str(marker)!r}).write_text("done", encoding="utf-8")\n'
         )
         proc = subprocess.Popen(
-            [sys.executable, '-c', script], env=env, stdout=subprocess.PIPE, text=True,
+            [sys.executable, '-c', PROCESS_START + script], env=env, stdout=subprocess.PIPE, text=True,
         )
         try:
             assert proc.stdout.readline().strip() == 'READY'
@@ -173,7 +174,7 @@ class TestRegisterIdempotency:
                 f'workspace_id="ws-{index}", display_name="repo-{index}", '
                 f'root_path="C:/repo-{index}"))\n'
             )
-            processes.append(subprocess.Popen([sys.executable, '-c', script], env=env))
+            processes.append(subprocess.Popen([sys.executable, '-c', PROCESS_START + script], env=env))
         gate.write_text('go', encoding='utf-8')
         for proc in processes:
             assert proc.wait(timeout=20) == 0

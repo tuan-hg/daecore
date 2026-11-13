@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from tests._helpers.daemon_boot_log import boot_log_on_failure
+from tests._helpers.processes import PROCESS_START
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
@@ -36,7 +37,7 @@ def _run(probe: str, *, timeout: int = 120) -> subprocess.CompletedProcess:
     """Run a ``python -c`` probe in a fresh subprocess with clean DAECORE env."""
     env = os.environ.copy()
     return subprocess.run(
-        [PYTHON, '-c', probe],
+        [PYTHON, '-c', PROCESS_START + probe],
         capture_output=True,
         text=True,
         env=env,
@@ -344,7 +345,7 @@ anyio.run(main)
 """
         with boot_log_on_failure(home):
             result = subprocess.run(
-                [PYTHON, "-c", probe],
+                [PYTHON, "-c", PROCESS_START + probe],
                 capture_output=True,
                 text=True,
                 timeout=90,

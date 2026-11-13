@@ -5,6 +5,8 @@ import time
 import uuid
 from collections.abc import Callable
 
+from daecore.operations import barriers
+from daecore.operations.barriers import InstallationBarriers
 from daecore.operations.context import (
     OperationContext,
     _mint_operation_context,
@@ -48,7 +50,23 @@ def _refuse(
     return OperationRefusedError(refusal)
 
 
+def _require_barriers(operation_type: str, *, initiator: Initiator) -> InstallationBarriers:
+    """This process's barrier reader. An operation that must respect the installation barriers is refused
+    in a process that installed none, so a process that skipped the installation runs no unguarded work."""
+    reader = barriers.installed()
+    if reader is None:
+        raise _refuse(
+            "operation.barriers_unavailable",
+            operation_type,
+            initiator=initiator,
+            reason="this process did not install the maintenance and uninstall checks that admission reads",
+            recovery_action="install the daemon's barrier reader when this process starts",
+        )
+    return reader
+
+
 def _maintenance_refusal(
+    reader: InstallationBarriers,
     operation_type: str,
     *,
     initiator: Initiator,
@@ -62,9 +80,7 @@ def _maintenance_refusal(
     # `setup`/`reconcile` children it spawns) and would put an
     # exclusive lock probe on every admission, where it can lose the
     # single-shot acquire that `update` and `uninstall` depend on.
-    from daecore.daemon.spawn_guard import maintenance_artifact_spawn_refusal
-
-    decision = maintenance_artifact_spawn_refusal()
+    decision = reader.fence()
     if decision is None:
         return None
     if decision.cause is not None:
@@ -83,9 +99,7 @@ def _maintenance_refusal(
             recovery_action=f"{remedy}, then run the command again",
             trace=trace,
         )
-    from daecore.daemon.maintenance.status import read_maintenance_status
-
-    status_action = read_maintenance_status().action
+    status_action = reader.maintenance_status().action
     if status_action is not None:
         recovery_action = status_action
     elif decision.retryable:
@@ -122,6 +136,7 @@ _UNINSTALL_OPERATION_TYPES = frozenset({
 
 
 def _uninstall_transaction_refusal(
+    reader: InstallationBarriers,
     operation_type: str,
     *,
     initiator: Initiator,
@@ -135,19 +150,14 @@ def _uninstall_transaction_refusal(
     # stat miss.
     if operation_type in _UNINSTALL_OPERATION_TYPES:
         return None
-    from daecore.daemon.uninstall_transaction import (
-        RecoveryStatus,
-        inspect_uninstall_transaction,
-    )
-
-    result = inspect_uninstall_transaction()
-    if result.status not in {RecoveryStatus.PENDING, RecoveryStatus.FAILED}:
+    reason = reader.interrupted_uninstall()
+    if reason is None:
         return None
     return _refuse(
         "operation.uninstall_pending",
         operation_type,
         initiator=initiator,
-        reason=result.reason or "an interrupted uninstall requires convergence",
+        reason=reason or "an interrupted uninstall requires convergence",
         blocked_by="uninstall",
         posture=Posture.OFFLINE,
         retryable=True,
@@ -161,6 +171,7 @@ def _uninstall_transaction_refusal(
 
 
 def _current_barrier_refusal(
+    reader: InstallationBarriers,
     operation_type: str,
     *,
     initiator: Initiator,
@@ -168,6 +179,7 @@ def _current_barrier_refusal(
     recovery_failure: str | None = None,
 ):
     refusal = _maintenance_refusal(
+        reader,
         operation_type,
         initiator=initiator,
         trace=trace,
@@ -175,6 +187,7 @@ def _current_barrier_refusal(
     )
     if refusal is None:
         refusal = _uninstall_transaction_refusal(
+            reader,
             operation_type,
             initiator=initiator,
             trace=trace,
@@ -184,6 +197,7 @@ def _current_barrier_refusal(
 
 def _acquire_registered_lease(
     *,
+    reader: InstallationBarriers,
     operation_type: str,
     initiator: Initiator,
     posture: Posture,
@@ -198,7 +212,7 @@ def _acquire_registered_lease(
     descriptor = descriptor_for(operation_type)
 
     def check_barrier():
-        refusal = _current_barrier_refusal(operation_type, initiator=initiator, trace=False)
+        refusal = _current_barrier_refusal(reader, operation_type, initiator=initiator, trace=False)
         if refusal is not None:
             raise refusal
 
@@ -216,7 +230,7 @@ def _acquire_registered_lease(
         # usually Doctor, the one restricted-read operation; nothing records
         # which task holds it, so the refusal does not claim one.
         maintenance = not exclusive and _current_barrier_refusal(
-            operation_type, initiator=initiator, trace=False,
+            reader, operation_type, initiator=initiator, trace=False,
         ) is not None
         raise _refuse(
             "operation.admission_busy",
@@ -278,6 +292,8 @@ def _admit_operation_once(
     if timeout_sec is not None and timeout_sec < 0:
         raise ValueError("operation admission timeout must be non-negative")
 
+    # An operation safe during maintenance never reads the barriers; any other needs this process's reader.
+    reader = None if descriptor.safe_during_maintenance else _require_barriers(operation_type, initiator=initiator)
     recovery_failure = None
     if (
         initiator is not Initiator.RECOVERY
@@ -285,20 +301,13 @@ def _admit_operation_once(
         and any(claim.effect is not Effect.OBSERVE for claim in descriptor.authorities)
         and descriptor.minimum_posture is not Posture.RESTRICTED_READ
     ):
-        from daecore.daemon.automatic_recovery import (
-            AutomaticRecoveryState,
-            attempt_automatic_maintenance_recovery,
-        )
-
-        recovery = attempt_automatic_maintenance_recovery(
+        recovery_failure = reader.recover_maintenance(
             wait_for_update_recovery=operation_type == UPDATE_OPERATION_TYPE,
         )
-        if recovery.state is AutomaticRecoveryState.BLOCKED:
-            recovery_failure = recovery.reason
 
     if not descriptor.safe_during_maintenance:
         refusal = _current_barrier_refusal(
-            operation_type, initiator=initiator,
+            reader, operation_type, initiator=initiator,
             trace=trace_expected_refusals,
             recovery_failure=recovery_failure,
         )
@@ -334,6 +343,7 @@ def _admit_operation_once(
             context.borrow_admission_lease(parent)
         else:
             lease = _acquire_registered_lease(
+                reader=reader,
                 operation_type=operation_type,
                 initiator=initiator,
                 posture=descriptor.minimum_posture,
@@ -358,6 +368,7 @@ def _admit_operation_once(
     # proves no committed destructive window is open — rechecking the
     # maintenance artifacts alone is sufficient.
     refusal = _maintenance_refusal(
+        reader,
         operation_type,
         initiator=initiator,
         trace=trace_expected_refusals,
@@ -397,9 +408,11 @@ def admit_operation(
         except OperationRefusedError as exc:
             if not wait_for_owner:
                 raise
-            from daecore.daemon.maintenance.status import read_maintenance_status
-
-            status = read_maintenance_status()
+            reader = barriers.installed()
+            if reader is None:
+                # Without the reader there is no maintenance owner to wait for.
+                raise
+            status = reader.maintenance_status()
             if (exc.refusal.code != 'operation.maintenance_active' or not status.active
                     or status.integrity != 'ok' or status.recovery_required):
                 if trace_expected_refusals:
@@ -424,7 +437,9 @@ def resume_operation_admission(
     descriptor = context.descriptor
     if descriptor.safe_during_maintenance or descriptor.minimum_posture is not Posture.LIVE:
         raise ValueError("only an admitted live operation can resume a delegated lease")
+    reader = _require_barriers(descriptor.operation_type, initiator=context.initiator)
     refusal = _current_barrier_refusal(
+        reader,
         descriptor.operation_type,
         initiator=context.initiator,
         trace=trace_expected_refusals,
@@ -432,6 +447,7 @@ def resume_operation_admission(
     if refusal is not None:
         raise refusal
     lease = _acquire_registered_lease(
+        reader=reader,
         operation_type=descriptor.operation_type,
         initiator=context.initiator,
         posture=descriptor.minimum_posture,
@@ -445,6 +461,7 @@ def resume_operation_admission(
         lease.release()
         raise
     refusal = _maintenance_refusal(
+        reader,
         descriptor.operation_type,
         initiator=context.initiator,
         trace=trace_expected_refusals,
@@ -473,11 +490,7 @@ def admit_recovery_operation(
             initiator=Initiator.RECOVERY,
             reason="operation has no registered offline recovery contract",
         )
-    from daecore.daemon.maintenance.intent import read_maintenance_intent
-    from daecore.daemon.maintenance.manifest import read_maintenance_manifest
-
-    intent = read_maintenance_intent()
-    manifest = read_maintenance_manifest()
+    intent, manifest = _require_barriers(operation_type, initiator=Initiator.RECOVERY).recovery_records()
     if intent is None:
         raise _refuse(
             "operation.recovery_lineage_mismatch",

@@ -11,6 +11,8 @@ from contextlib import contextmanager
 
 import pytest
 
+from tests._helpers.processes import PROCESS_START
+
 pytestmark = pytest.mark.ci
 
 
@@ -128,7 +130,7 @@ def test_interrupted_authority_creation_retries_atomically(authoritative_store):
     from daecore.storage.database import open_encrypted_db
 
     path, key, opened, _, _ = authoritative_store
-    child = subprocess.run([sys.executable, '-c', '''
+    child = subprocess.run([sys.executable, '-c', PROCESS_START + '''
 import os, sys
 from pathlib import Path
 from daecore.memory.canonical.erasure_ledger import ErasureAuthority
@@ -175,7 +177,7 @@ def test_a_runtime_missing_its_storage_driver_is_sent_to_update():
     # The driver ships in the compiled core, so a runtime that cannot import it is damaged.
     import subprocess
 
-    child = subprocess.run([sys.executable, '-c', '''
+    child = subprocess.run([sys.executable, '-c', PROCESS_START + '''
 import sys
 sys.modules['daecore_core.sqlcipher'] = None
 from daecore.storage.database import EncryptedDbUnavailable, require_storage_driver

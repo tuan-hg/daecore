@@ -203,7 +203,6 @@
   "operations/recovery.py"
  ],
  "operations->daemon": [
-  "operations/admission.py",
   "operations/recovery.py"
  ],
  "operations->observability": [
@@ -280,9 +279,11 @@
   "setup/_uninstall_runtime.py",
   "setup/bootstrap/__init__.py",
   "setup/bootstrap/_acceleration.py",
+  "setup/bootstrap/doctor.py",
   "setup/bootstrap/planning.py",
   "setup/bootstrap/readiness.py",
   "setup/cli.py",
+  "setup/refresh_snapshot.py",
   "setup/render.py",
   "setup/uninstall_execution.py"
  ],
@@ -345,6 +346,7 @@
   "transfer/_verify.py"
  ],
  "transfer->daemon": [
+  "transfer/_verify.py",
   "transfer/cleanup.py",
   "transfer/completion.py",
   "transfer/publish.py",

@@ -8,6 +8,7 @@ import pytest
 
 from tests._helpers.checkpoints import seed_governed_state, write_empty_managed_checkpoint
 from tests._helpers.memory_store import store_config
+from tests._helpers.processes import PROCESS_START
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
@@ -871,7 +872,7 @@ verify._copy_to_scratch = pause
 assert verify.verify_checkpoint(sys.argv[1], master_key=b'c' * 32).scratch_removed
 '''
     child = subprocess.Popen(
-        [sys.executable, '-c', code, str(engine.managed_root / 'cp-5')],
+        [sys.executable, '-c', PROCESS_START + code, str(engine.managed_root / 'cp-5')],
         env=os.environ.copy(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True,
     )

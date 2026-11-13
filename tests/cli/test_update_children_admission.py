@@ -23,6 +23,7 @@ from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
 from daecore.operations.contract import Initiator
 from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.runtime import operation_scope
+from tests._helpers.processes import PROCESS_START
 
 _SRC = str(Path(__file__).resolve().parents[2] / 'src')
 
@@ -70,7 +71,7 @@ def _run_child_probe() -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env['PYTHONPATH'] = _SRC + os.pathsep + env.get('PYTHONPATH', '')
     return subprocess.run(
-        [sys.executable, '-c', _CHILD_ADMISSION_PROBE],
+        [sys.executable, '-c', PROCESS_START + _CHILD_ADMISSION_PROBE],
         capture_output=True,
         text=True,
         timeout=120,
@@ -83,7 +84,7 @@ def _run_disabled_update_child(proof=None) -> subprocess.CompletedProcess[str]:
     env['PYTHONPATH'] = _SRC + os.pathsep + env.get('PYTHONPATH', '')
     env.update(update_ownership.update_convergence_environment() if proof is None else proof)
     return subprocess.run(
-        [sys.executable, '-c', _DISABLED_UPDATE_CHILD_PROBE],
+        [sys.executable, '-c', PROCESS_START + _DISABLED_UPDATE_CHILD_PROBE],
         capture_output=True,
         text=True,
         timeout=120,

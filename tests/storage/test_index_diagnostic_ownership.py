@@ -17,6 +17,7 @@ from daecore.storage.index import key as index_key
 from daecore.storage.index.pointer import catalog_paths
 from daecore.storage.index.shared_generations import collect_shared_storage
 from tests._helpers.index_diagnostics import write_diagnostic
+from tests._helpers.processes import PROCESS_START
 from tests.storage.test_index_diagnostics import KEY, _candidate, _cleanup
 from tests.storage.test_index_diagnostics import clock as clock
 
@@ -58,7 +59,7 @@ _put(conn, 'docs/new.md', 'WAL-only diagnostic payload', vector=(1., 0., 0.))
 conn.commit()
 os._exit(97)
 '''
-    crashed = subprocess.run([sys.executable, '-c', writer, str(source)], capture_output=True, timeout=30)
+    crashed = subprocess.run([sys.executable, '-c', PROCESS_START + writer, str(source)], capture_output=True, timeout=30)
     assert crashed.returncode == 97, crashed.stderr
     assert Path(str(source) + '-wal').stat().st_size > 0
     if partial_move:
@@ -76,7 +77,7 @@ crashpoints.crashpoint = die
 with generations.generation_lease(Path(sys.argv[1])):
     generations.quarantine_next_generation_candidate(Path(sys.argv[1]))
 '''
-        crashed = subprocess.run([sys.executable, '-c', mover, str(base)], capture_output=True, timeout=30)
+        crashed = subprocess.run([sys.executable, '-c', PROCESS_START + mover, str(base)], capture_output=True, timeout=30)
         assert crashed.returncode == 97, crashed.stderr
     else:
         with generations.generation_lease(base):
@@ -202,7 +203,7 @@ with generations.generation_lease(base):
             path.unlink()
         diagnostics.finish_removal(record)
 '''
-    result = subprocess.run([sys.executable, '-c', code, str(base), phase, boundary],
+    result = subprocess.run([sys.executable, '-c', PROCESS_START + code, str(base), phase, boundary],
                             capture_output=True, timeout=30)
     assert result.returncode == 97, result.stderr
     if phase == 'retained':
@@ -388,7 +389,7 @@ _atomic_file.publish_bytes = die
 with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL), generations.generation_lease(base):
     generations.commit_generation(base, candidate, encryption_key=b'd' * 32)
 '''
-    result = subprocess.run([sys.executable, '-c', code, str(base), str(candidate), boundary],
+    result = subprocess.run([sys.executable, '-c', PROCESS_START + code, str(base), str(candidate), boundary],
                             capture_output=True, timeout=30)
     assert result.returncode == 97, result.stderr
     assert pointer.read_pointer(base).path == candidate

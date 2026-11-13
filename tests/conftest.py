@@ -28,6 +28,12 @@ A root fixture pins the shared build-planning capture to explicit roomy
 capacities and model needs. Native inference and memory-owner tests keep their
 own probe seams. Tests exercising planning replace the capture after this
 fixture; no ambient device or host load can select their operation posture.
+
+## Admission barriers
+
+Every Daecore process installs the daemon's reader of the installation
+barriers when it starts, or admission refuses work that must respect
+maintenance. The test process installs it once, as a process entry does.
 """
 from __future__ import annotations
 
@@ -41,6 +47,13 @@ import pytest
 # of commit charge on a many-core host, and parallel workers already occupy
 # every core. Set before anything imports numpy; an explicit value wins.
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+
+
+@pytest.fixture(autouse=True, scope='session')
+def _admission_barriers():
+    from daecore.daemon import admission_barriers
+
+    admission_barriers.install()
 
 
 @pytest.fixture(autouse=True)

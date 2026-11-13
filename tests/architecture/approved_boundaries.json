@@ -1,5 +1,17 @@
 {
   "module_loops": {
+    "daemon": {
+      "owner": "update executor process entry",
+      "reason": "Older runtimes start the update executor by the update transaction's module path, so its process entry installs the admission barrier reader there, and that reader's automatic recovery resumes an interrupted update through the update transaction. The loop ran through operations admission before.",
+      "remove_when": "Remove when the update executor starts from a stable entry module above the update transaction.",
+      "groups": [
+        [
+          "daecore.daemon.admission_barriers",
+          "daecore.daemon.automatic_recovery",
+          "daecore.daemon.update_transaction"
+        ]
+      ]
+    },
     "memory": {
       "owner": "memory erasure convergence",
       "reason": "Store exposure requires convergence of pending memory erasures.",

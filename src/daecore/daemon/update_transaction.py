@@ -906,6 +906,9 @@ def _execute(request, directory, *, restart_service: bool = True):
 
 def main(argv=None) -> int:
     capture_handoffs()
+    from daecore.daemon import admission_barriers
+
+    admission_barriers.install()
     from daecore import term
     from daecore.daemon.update_ownership import update_owner_is_live
     from daecore.held_lock import acquire_held_lock

@@ -26,6 +26,7 @@ from daecore.memory.records.schema import (
     MemoryRecord,
 )
 from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.processes import PROCESS_START
 
 
 def _record(content: str = 'durable body') -> MemoryRecord:
@@ -203,7 +204,7 @@ print('ACK', flush=True)
 os._exit(0)
 '''
     return subprocess.run(
-        [sys.executable, '-c', script, str(memory_dir), mode],
+        [sys.executable, '-c', PROCESS_START + script, str(memory_dir), mode],
         check=False,
         capture_output=True,
         text=True,

@@ -16,6 +16,7 @@ from daecore.memory.canonical.retry_outcomes import (
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
+from tests._helpers.processes import PROCESS_START
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW_MS = 1_800_000_000_000
@@ -389,7 +390,7 @@ with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initi
 @pytest.mark.parametrize('phase', ['before_commit', 'after_commit'])
 def test_abrupt_process_exit_preserves_one_atomic_outcome(store, phase):
     process = subprocess.run(
-        [sys.executable, '-c', _PROCESS_WRITER, str(store.repo_root), str(NOW_MS), phase, BODY],
+        [sys.executable, '-c', PROCESS_START + _PROCESS_WRITER, str(store.repo_root), str(NOW_MS), phase, BODY],
         capture_output=True, text=True, timeout=20, check=False,
     )
     assert process.returncode == 86, process.stderr
@@ -405,7 +406,7 @@ def test_abrupt_process_exit_preserves_one_atomic_outcome(store, phase):
 
 def test_identical_request_in_another_process_cannot_execute_twice(store, blocked_slot):
     process = subprocess.Popen(
-        [sys.executable, '-c', _PROCESS_WRITER, str(store.repo_root), str(NOW_MS), 'hold', BODY],
+        [sys.executable, '-c', PROCESS_START + _PROCESS_WRITER, str(store.repo_root), str(NOW_MS), 'hold', BODY],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
     )

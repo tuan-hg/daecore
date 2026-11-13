@@ -225,6 +225,10 @@ def _route_and_run() -> None:
     # instead of appending a misleading "failed to bind" error.
     if _render_uninstall_spawn_refusal() is not None:
         sys.exit(2)
+    # The relay hand-off above runs no Daecore work; from here this process admits operations.
+    from daecore.daemon import admission_barriers
+
+    admission_barriers.install()
     from daecore.daemon.automatic_recovery import (
         attempt_automatic_maintenance_recovery,
     )

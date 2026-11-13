@@ -29,7 +29,9 @@ switch steps, what a runtime change must leave selected, the update's staging,
 status and the spawn guard; process control;
 the client that asks the daemon to pause; the frozen read window over it;
 the maintenance drivers above it (the fence, recovery, quiescence, and the
-home-relocation and offline-refresh recovery adapters); background labeling; the update transaction; the flows that start it, activation and automatic recovery;
+home-relocation and offline-refresh recovery adapters); background labeling; the update transaction, with automatic recovery and the reader of maintenance
+barriers that every process installs for admission, since the update's own process installs it; the
+flows that start the update, activation among them;
 and the retrieval client, which demand-starts the daemon. The daemon's services
 take the top layer together, since no layered module imports them.
 
@@ -105,9 +107,11 @@ LAYERS = {
             'daecore.daemon.update_proof',
             'daecore.daemon.update_protocol',
             'daecore.daemon.update_transaction',
+            'daecore.daemon.admission_barriers',
+            'daecore.daemon.automatic_recovery',
         ),
         'flows': (
-            'daecore.daemon.activation', 'daecore.daemon.automatic_recovery',
+            'daecore.daemon.activation',
             'daecore.daemon.handover_steps', 'daecore.daemon.refresh',
             'daecore.daemon.relocation', 'daecore.daemon.relocation.coordinator',
             'daecore.daemon.profile_setup',

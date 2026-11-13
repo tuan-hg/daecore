@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from daecore.testing.launch import TEST_LAUNCH_ENV, activate, admitted
+from tests._helpers.processes import PROCESS_START
 
 
 def test_launcher_requires_a_command(capsys):
@@ -25,7 +26,7 @@ def run_child(program, *, environment=None, launcher=False):
     env = dict(os.environ)
     env.pop(TEST_LAUNCH_ENV, None)
     env.update(environment or {})
-    command = [sys.executable, '-c', program]
+    command = [sys.executable, '-c', PROCESS_START + program]
     if launcher:
         command = [sys.executable, '-m', 'daecore.testing.launch', '--', *command]
     return subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)

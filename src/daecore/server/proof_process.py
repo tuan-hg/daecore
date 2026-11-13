@@ -135,6 +135,9 @@ def main(directory: str) -> int:
     The updater writes that line once it has journaled this process, so nothing opens before recovery
     could find it.
     """
+    from daecore.daemon import admission_barriers
+
+    admission_barriers.install()
     from daecore import term
     from daecore.testing.crashpoints import crashpoint
 

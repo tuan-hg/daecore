@@ -24,4 +24,7 @@ def main():
 
 
 if __name__ == '__main__':
+    from daecore.daemon import admission_barriers
+
+    admission_barriers.install()
     main()

@@ -220,6 +220,9 @@ def main():
     from daecore.relay_support.environment import capture_handoffs
 
     capture_handoffs()
+    from daecore.daemon import admission_barriers
+
+    admission_barriers.install()
     from daecore import exit_codes
     from daecore.cli.dispatch import _dispatch
     argv = sys.argv[1:]
