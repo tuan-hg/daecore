@@ -42,10 +42,10 @@ def _write_manifest(path, manifest):
 
 def _populate(home, control):
     for suffix in ('active', 'previous'):
-        runtime = home / 'runtime' / f'daecore-0.2.0-{suffix}'
-        metadata = runtime / 'Lib' / 'site-packages' / 'daecore-0.2.0.dist-info'
+        runtime = home / 'runtime' / f'daecore-0.3.0-{suffix}'
+        metadata = runtime / 'Lib' / 'site-packages' / 'daecore-0.3.0.dist-info'
         metadata.mkdir(parents=True)
-        (metadata / 'METADATA').write_text('Name: daecore\nVersion: 0.2.0\n', encoding='utf-8')
+        (metadata / 'METADATA').write_text('Name: daecore\nVersion: 0.3.0\n', encoding='utf-8')
         if suffix == 'active':
             from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
 

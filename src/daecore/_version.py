@@ -7,4 +7,4 @@ the same value directly.
 
 Bump on release; keep PEP 440 compliant.
 """
-__version__ = "0.2.0"
+__version__ = "0.3.0"

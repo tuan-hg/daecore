@@ -1,6 +1,6 @@
 # Build backend: Hatchling (Python's de facto modern PEP-517 backend in 2026).
-# Migrated from setuptools at v0.2.0 so package data and the top-level entry
-# stub can be declared without a MANIFEST.in side channel.
+# It declares package data and the top-level entry stub without a
+# MANIFEST.in side channel.
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"

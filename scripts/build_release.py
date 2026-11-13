@@ -42,7 +42,7 @@ and both its output and its manifest state that it is not production-eligible.
 
 Usage:
     python scripts/build_release.py
-    python scripts/build_release.py --release-tag v0.2.0
+    python scripts/build_release.py --release-tag v0.3.0
     python scripts/build_release.py --verify-manifest dist/release-custody.json
 """
 from __future__ import annotations

@@ -1,6 +1,6 @@
 Setting up C:\Users\person\.daecore
 
-  v0.2.0
+  v0.3.0
 
 ✓ Ready on this device · <t>
   CUDA profile verified · full diagnostics passed
@@ -10,7 +10,7 @@ Setting up C:\Users\person\.daecore
     Add your first workspace: daecore add <path>
 Setting up C:\Users\person\.daecore
 
-  v0.2.0
+  v0.3.0
 
 ✓ Ready on this device · <t>
   CUDA profile verified · full diagnostics passed

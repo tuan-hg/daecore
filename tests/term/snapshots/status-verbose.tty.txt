@@ -1,4 +1,4 @@
-Daecore v0.2.0                                                 /state/daecore
+Daecore v0.3.0                                                 /state/daecore
 
 Installation
              state  online · recall ready

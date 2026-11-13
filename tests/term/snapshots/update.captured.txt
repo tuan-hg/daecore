@@ -1,7 +1,7 @@
 Updating from C:\Users\person\daecore
   New version installed and verified
 
-  v0.2.0 · local source refreshed
+  v0.3.0 · local source refreshed
 
   Online  open agent sessions reconnect on their next request
 
@@ -9,7 +9,7 @@ Updating from C:\Users\person\daecore
 Updating from C:\Users\person\daecore
   New version installed and verified
 
-  v0.2.0 · local source refreshed
+  v0.3.0 · local source refreshed
 
   Disabled  run `daecore enable` when ready
 
@@ -17,7 +17,7 @@ Updating from C:\Users\person\daecore
 Updating from C:\Users\person\daecore
   New version installed and verified
 
-  v0.2.0 · local source refreshed
+  v0.3.0 · local source refreshed
 
   Online  open agent sessions reconnect on their next request
    Index  rebuilding in the background · live sync resumes when it finishes
@@ -26,7 +26,7 @@ Updating from C:\Users\person\daecore
 Updating from C:\Users\person\daecore
   New version installed and verified
 
-  v0.2.0 · local source refreshed
+  v0.3.0 · local source refreshed
 
   Online  open agent sessions reconnect on their next request
   ▲ Index rebuild paused — automatic configuration rebuild for '*' did not publish after 3 attempts

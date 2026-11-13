@@ -84,7 +84,7 @@ def test_recovery_gallery_keeps_distinct_runtimes_and_unusable_backups_in_view()
     items = recovery.resources['artifacts']['items']
     runtimes = [item for item in items if item['owner'] == 'runtimes']
     assert len(runtimes) == 2 and len({item['identity'] for item in runtimes}) == 2
-    assert {item['version'] for item in runtimes} == {'0.2.0'}
+    assert {item['version'] for item in runtimes} == {'0.3.0'}
     assert sum('Active process use is unknown; automatic cleanup is blocked.' in item['blockers']
                for item in runtimes) == 1
     checkpoints = {Path(item['path']).name: item for item in items if item['owner'] == 'checkpoints'}

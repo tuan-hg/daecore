@@ -19,8 +19,8 @@ Exits 0 when clean, 1 when residue is found, 2 on unusable input.
 
 Usage:
     python scripts/check_artifact_residue.py
-    python scripts/check_artifact_residue.py --wheel dist/packages/daecore-0.2.0-py3-none-any.whl
-    python scripts/check_artifact_residue.py --sdist dist/packages/daecore-0.2.0.tar.gz
+    python scripts/check_artifact_residue.py --wheel dist/packages/daecore-0.3.0-py3-none-any.whl
+    python scripts/check_artifact_residue.py --sdist dist/packages/daecore-0.3.0.tar.gz
 """
 from __future__ import annotations
 

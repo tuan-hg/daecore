@@ -2,7 +2,7 @@ Setting up C:\Users\person\.daecore
 
   ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
   ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
-  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.2.0
+  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.3.0
   ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉   one local-first memory shared across your AI agents
   ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
   ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀
@@ -16,7 +16,7 @@ Setting up C:\Users\person\.daecore
 
   ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
   ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀
-  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.2.0
+  ⣀⣀⣀⠀⠀⣠⣄⠀⠙⣿⣷⣄   Daecore v0.3.0
   ⠙⢿⣿⣄⠀⠙⠋⠀⠀⠉⠉⠉
   ⠀⠀⠙⢿⣷⣤⣤⣾⡿⠋⠀⠀
   ⠀⠀⠀⠀⠙⢿⡿⠋⠀⠀⠀⠀

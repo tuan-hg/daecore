@@ -117,7 +117,7 @@ def status(*, verbose=False):
     corpus = {'generation': 7, 'chunks': 986, 'files': 124, 'workspaces': [
         {'workspace_id': snapshot.workspace.workspace_id, 'files': 124, 'chunks': 986}]}
     recovery = recovery_gallery()
-    render_status(replace(snapshot, version='0.2.0', tool_usage=usage, operations=operations,
+    render_status(replace(snapshot, version='0.3.0', tool_usage=usage, operations=operations,
                           resources=recovery.resources, daecore_home=recovery.home.as_posix(), workspaces=workspaces,
                           inventory={**snapshot.inventory, 'corpus': {**snapshot.inventory['corpus'], 'data': corpus}},
                           daemon=replace(snapshot.daemon, execution_profile=profile, device='NVIDIA GeForce RTX 3060 Ti',
@@ -303,9 +303,9 @@ def update():
     for disabled, rebuild in ((False, None), (True, None), (False, ('background', None)), (False, paused)):
         with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
             flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
-            term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
+            term.step('info', 'Installing Daecore 0.3.0', stream=sys.stdout)
             term.step('info', 'Verifying installation', stream=sys.stdout)
-            render_receipt(UpdateReceipt('0.2.0', '0.2.0', '2m 40s', host_rc=0, restarted=not disabled,
+            render_receipt(UpdateReceipt('0.3.0', '0.3.0', '2m 40s', host_rc=0, restarted=not disabled,
                                          ok=True, source_refresh=True, remains_disabled=disabled,
                                          index_rebuild=rebuild), flow=flow)
             flow.finish('complete', title='Updated')
@@ -317,7 +317,7 @@ def recovery():
 
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
-        term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
+        term.step('info', 'Installing Daecore 0.3.0', stream=sys.stdout)
         term.step('fail', 'Verifying the new version, models and stored data',
                   detail='the new version did not answer its health check', elapsed='12.4s')
         render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=True),
@@ -345,7 +345,7 @@ def failure():
         problem, remedy = custody_refusal(refusal)
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
-        term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
+        term.step('info', 'Installing Daecore 0.3.0', stream=sys.stdout)
         observe = model_preparation_observer(SimpleNamespace(embedder_model='example'), rerun='daecore update')
         with observe('embedder', 'example') as report:
             report(RolePrepareOutcome('embedder', 'failed', problem, refusal.path, remedy))
@@ -414,7 +414,7 @@ def live():
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
         time.sleep(1.5)
-        term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
+        term.step('info', 'Installing Daecore 0.3.0', stream=sys.stdout)
         for label in ('Saving the previous index for recovery',
                       'Verifying hardware and preparing acceleration support',
                       'Preparing classifier — Checking files and running a model test'):
