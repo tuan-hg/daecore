@@ -262,8 +262,7 @@ def _dispatch() -> int:
     if command is not None:
         from daecore.setup.cli import parse_args
 
-        tail = argv[1:]
-        delegated_args = parse_args(tail[1:] if tail[:1] == ['--'] else tail)
+        delegated_args = parse_args(argv[1:])
         delegated_args.cmd = command
         operation_type = operation_type_for_cli(delegated_args)
         refusal = _refuse_disabled_command(

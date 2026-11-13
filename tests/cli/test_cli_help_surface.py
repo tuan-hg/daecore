@@ -163,9 +163,10 @@ def test_all_help_does_not_reinterpret_literal_arguments():
     ordinary = _run_cli('memory', '--help', '--', '--all')
     assert ordinary.returncode == 0
     assert 'restore' not in _screen_commands(ordinary.stdout)
-    result = _run_cli('memory', '--', '--help', '--all')
-    assert result.returncode == 2
-    assert not result.stdout
+    for command in ('memory', 'setup'):
+        result = _run_cli(command, '--', '--help', '--all')
+        assert result.returncode == 2, command
+        assert not result.stdout, command
 
 
 def test_help_reaches_the_delegated_setup_parser():
