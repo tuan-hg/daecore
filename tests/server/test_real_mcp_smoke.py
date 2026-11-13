@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._helpers.daemon_boot_log import boot_log_on_failure
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 PYTHON = sys.executable
@@ -340,19 +342,20 @@ async def main():
 
 anyio.run(main)
 """
-        result = subprocess.run(
-            [PYTHON, "-c", probe],
-            capture_output=True,
-            text=True,
-            timeout=90,
-            env={**os.environ,
-                 # Rerank is default-on; a smoke test must not stage/download the
-                 # reranker bundle in its bounded daemon subprocess.
-                 "DAECORE_RERANK_MODE": "off"},
-        )
+        with boot_log_on_failure(home):
+            result = subprocess.run(
+                [PYTHON, "-c", probe],
+                capture_output=True,
+                text=True,
+                timeout=90,
+                env={**os.environ,
+                     # Rerank is default-on; a smoke test must not stage/download the
+                     # reranker bundle in its bounded daemon subprocess.
+                     "DAECORE_RERANK_MODE": "off"},
+            )
 
-        assert result.returncode == 0, (
-            f"launcher MCP smoke failed: rc={result.returncode}\n"
-            f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
-        )
-        assert result.stdout.startswith("OK "), result.stdout
+            assert result.returncode == 0, (
+                f"launcher MCP smoke failed: rc={result.returncode}\n"
+                f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+            )
+            assert result.stdout.startswith("OK "), result.stdout

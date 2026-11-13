@@ -79,7 +79,6 @@ def start_scheduler(
     )
     from daecore.daemon.scheduler import Scheduler, default_state_path
 
-    admitted_task = _admitted_tasks()
     if config is None:
         # Singleton-daemon scheduler: policy comes from the global daemon
         # config, never from the launch cwd's daecore.toml.
@@ -93,7 +92,7 @@ def start_scheduler(
         scheduler.register(
             'release_notice_refresh',
             DEFAULT_POLL_INTERVAL_SEC,
-            admitted_task(
+            _admitted_task(
                 'release-notice',
                 start_release_notice_refresh,
             ),
@@ -101,12 +100,12 @@ def start_scheduler(
     if prune_enabled:
         scheduler.register(
             'released_work_prune', 300.0,
-            admitted_task('artifact-prune', lambda: _collect_released_work(config)),
+            _admitted_task('artifact-prune', lambda: _collect_released_work(config)),
         )
         scheduler.register(
             'artifact_prune',
             86400.0,
-            admitted_task('artifact-prune', lambda: _reclaim_space(config)),
+            _admitted_task('artifact-prune', lambda: _reclaim_space(config)),
         )
 
     _replay_scheduler_if_due(scheduler)
@@ -118,7 +117,7 @@ def start_scheduler(
     from daecore.resources import REFRESH_SECONDS
 
     scheduler.register('resource_observation', REFRESH_SECONDS,
-                       admitted_task('daemon-scheduler', resource_observation_task(config, checkpoint_observer=observe_managed)))
+                       _admitted_task('daemon-scheduler', resource_observation_task(config, checkpoint_observer=observe_managed)))
 
     from daecore.daemon.name_observation import (
         NAME_SCAN_INTERVAL,
@@ -127,7 +126,7 @@ def start_scheduler(
     )
 
     scheduler.register('name_observation', NAME_SCAN_INTERVAL,
-                       admitted_task('name-observation', name_observation_task(config, stop_event=stop_event)),
+                       _admitted_task('name-observation', name_observation_task(config, stop_event=stop_event)),
                        startup_delay_sec=NAME_SCAN_STARTUP_DELAY)
 
     cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
@@ -139,19 +138,16 @@ def start_scheduler(
     return scheduler
 
 
-def _admitted_tasks():
+def _admitted_task(unit, callback):
     """Wrap a task so it runs only while background work is admitted, and stays due otherwise."""
     from daecore.daemon.quiescence import background_mutation_unit
     from daecore.daemon.scheduler import DEFERRED
 
-    def admitted_task(unit, callback):
-        def run():
-            with background_mutation_unit(unit) as admitted:
-                return callback() if admitted else DEFERRED
+    def run():
+        with background_mutation_unit(unit) as admitted:
+            return callback() if admitted else DEFERRED
 
-        return run
-
-    return admitted_task
+    return run
 
 
 def _report_cleanup(report) -> None:

@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+from tests._helpers.daemon_boot_log import boot_log_on_failure
+
 
 @pytest.mark.smoke
 def test_health_returns_one_package_with_private_readiness_metadata(tmp_path):
@@ -79,16 +81,17 @@ finally:
             except OSError:
                 pass
 """
-    result = subprocess.run(
-        [sys.executable, '-c', probe],
-        capture_output=True,
-        text=True,
-        timeout=90,
-        env={**os.environ, 'DAECORE_RERANK_MODE': 'off'},
-    )
+    with boot_log_on_failure(home):
+        result = subprocess.run(
+            [sys.executable, '-c', probe],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            env={**os.environ, 'DAECORE_RERANK_MODE': 'off'},
+        )
 
-    assert result.returncode == 0, (
-        f'health schema/metadata probe failed: rc={result.returncode}\n'
-        f'stdout={result.stdout!r}\nstderr={result.stderr!r}'
-    )
-    assert result.stdout.startswith('OK '), result.stdout
+        assert result.returncode == 0, (
+            f'health schema/metadata probe failed: rc={result.returncode}\n'
+            f'stdout={result.stdout!r}\nstderr={result.stderr!r}'
+        )
+        assert result.stdout.startswith('OK '), result.stdout

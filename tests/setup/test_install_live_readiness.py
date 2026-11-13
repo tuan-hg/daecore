@@ -6,6 +6,8 @@ import socket
 
 import pytest
 
+from tests._helpers.daemon_boot_log import boot_log_on_failure
+
 
 @pytest.mark.smoke
 def test_install_readiness_uses_a_real_http_mcp_session(
@@ -14,6 +16,7 @@ def test_install_readiness_uses_a_real_http_mcp_session(
     import mcp
     from mcp.client import streamable_http
 
+    from daecore import paths
     from daecore.daemon import replacement, trust
     from daecore.relay_support import identity
 
@@ -35,15 +38,16 @@ def test_install_readiness_uses_a_real_http_mcp_session(
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.delenv('DAECORE_DAEMON_URL', raising=False)
     try:
-        _, result = apply_install_plan()
-        assert result.exit_code == 0, result
-        assert result.readiness.verified, result.readiness
-        assert result.readiness.status == 'memory-ready', result.readiness
-        assert trust.daemon_trusted('127.0.0.1', port, explicit_url=False)
-        # No controlled SDK response supplied this evidence.
-        assert not {'connect', 'initialize', 'tools', 'health'}.intersection(
-            call[0] for call in commands['calls']
-        )
+        with boot_log_on_failure(paths.home()):
+            _, result = apply_install_plan()
+            assert result.exit_code == 0, result
+            assert result.readiness.verified, result.readiness
+            assert result.readiness.status == 'memory-ready', result.readiness
+            assert trust.daemon_trusted('127.0.0.1', port, explicit_url=False)
+            # No controlled SDK response supplied this evidence.
+            assert not {'connect', 'initialize', 'tools', 'health'}.intersection(
+                call[0] for call in commands['calls']
+            )
     finally:
         pid = trust.owned_daemon_pid('127.0.0.1', port)
         if pid is not None:
