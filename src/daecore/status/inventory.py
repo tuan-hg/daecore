@@ -7,13 +7,14 @@ from daecore import exception_text, file_probe
 from daecore.time_utils import utc_now
 
 INVENTORY_REFRESH_SECONDS = 30.0
-# A process's first read also proves the store, which takes longer as the store
-# grows. A proof cut short starts over, so a rerun would get no further.
+# Each ``status`` run is a new process with only this read, and counting a large
+# store can outlast a watch's two-second refresh, so the first read gets longer.
 FIRST_READ_SECONDS = 30.0
 
 
 class InventoryReader:
-    """Reuse canonical admission; never run a population query on every tick.
+    """Count without proving every row of the store, as Doctor's integrity checks do;
+    never run a population query on every tick.
 
     Failed refreshes retain a dated observation, explicitly marked retained.
     A first failure has no counts. The two authorities fail independently.
@@ -74,7 +75,8 @@ class InventoryReader:
             except StoreNotProvisionedError:
                 return empty_inventory_counts()
             budget['timeout_seconds'] = FIRST_READ_SECONDS
-        result = self._store.database.inventory_counts(consent=consent_state(), now=utc_now(), **budget)
+        result = self._store.database.inventory_counts(consent=consent_state(), now=utc_now(),
+                                                       prove_rows=False, **budget)
         result['bytes'] = self._store.database.store_path.stat().st_size
         return result
 

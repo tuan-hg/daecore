@@ -669,7 +669,25 @@ def _schema_inventory(
 
 
 def validate_encrypted_schema(conn: Any) -> None:
-    """Validate the exact current store without changing durable state."""
+    """Validate the exact current store without changing durable state: its structure, then
+    SQLite's own checks of every row.
+
+    The row proof lives here rather than with callers, so no caller proves only the
+    declared structure by accident while existing rows break those exact CHECK constraints.
+    """
+    validate_encrypted_structure(conn)
+    from daecore.sqlite_identity import require_database_integrity
+
+    require_database_integrity(conn)
+
+
+def validate_encrypted_structure(conn: Any) -> None:
+    """Validate the current store's versions, tables, columns, indexes and triggers without
+    proving its rows, which takes longer as the store grows.
+
+    Only counts shown at a glance call this alone; every other reader is admitted by
+    :func:`validate_encrypted_schema`.
+    """
     tables, indexes, triggers, views = _schema_inventory(conn)
     # Serving and checkpoint inspection admit the same current schema.
     if 'daecore_meta' not in tables:
@@ -810,13 +828,6 @@ def validate_encrypted_schema(conn: Any) -> None:
         actual = conn.execute('SELECT sql FROM sqlite_master WHERE type=? AND name=?', ('index', name)).fetchone()[0]
         if sql_contract_tokens(actual) != sql_contract_tokens(statement.replace('IF NOT EXISTS ', '', 1)):
             raise EncryptedSchemaMismatchError(f'encrypted store index differs from its contract: {name}')
-    # This was historically called one line after schema validation by the
-    # database. Keeping it inside the validator makes the public contract true:
-    # callers cannot accidentally prove only DDL while skipping existing rows
-    # that violate those exact CHECK constraints. It adds no store-open work.
-    from daecore.sqlite_identity import require_database_integrity
-
-    require_database_integrity(conn)
 
 
 def init_encrypted_schema(conn: Any) -> None:
@@ -885,4 +896,5 @@ __all__ = [
     "read_encrypted_store_identity",
     "stamp_ledger_ddl",
     "validate_encrypted_schema",
+    "validate_encrypted_structure",
 ]

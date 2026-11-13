@@ -1,6 +1,6 @@
 """Dated count observations and failure recovery through real storage."""
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
 from daecore.status import inventory
@@ -80,11 +80,10 @@ def test_a_count_that_runs_out_of_time_is_marked_for_a_rerun(tmp_path, monkeypat
     assert memory['interrupted'] is True, memory['error']
 
 
-def test_a_first_count_outlasts_the_store_proof_that_later_reads_skip(tmp_path, monkeypatch, canonical_store_authority):
-    """Each ``status`` run is a new process, so a first read that cannot finish
-    proving the store would fail on every run, and a rerun could never help."""
+@contextmanager
+def _status_store(tmp_path, monkeypatch, memories: int = 1):
+    """A store holding some memories, and the status reader that counts them."""
     from daecore.config import load_config, packaged_authority_template_bytes
-    from daecore.memory.canonical import store_schema
     from daecore.memory.store import MemoryStore
     from tests._helpers.records import commit_test_records, make_record
 
@@ -92,18 +91,53 @@ def test_a_first_count_outlasts_the_store_proof_that_later_reads_skip(tmp_path, 
     home.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(home))
     (home / 'daecore.toml').write_bytes(packaged_authority_template_bytes())
-    validate = store_schema.validate_encrypted_schema
-
-    def slow_proof(connection):
-        time.sleep(2.2)  # Longer than a later read's whole budget, as a large store takes.
-        validate(connection)
-
     with closing(MemoryStore(load_config())) as writer, closing(InventoryReader()) as observer:
-        commit_test_records(writer.database, [make_record('first memory')])
-        monkeypatch.setattr(store_schema, 'validate_encrypted_schema', slow_proof)
+        commit_test_records(writer.database, [make_record(f'memory {n}') for n in range(memories)])
+        yield writer, observer
+
+
+def test_status_counts_memories_without_proving_every_row(tmp_path, monkeypatch, canonical_store_authority):
+    """Proving every row takes seconds on a large store, and Doctor's checks do it."""
+    from daecore import sqlite_identity
+
+    proofs = []
+    with _status_store(tmp_path, monkeypatch) as (_writer, observer):
+        monkeypatch.setattr(sqlite_identity, 'require_database_integrity', proofs.append)
         memory = observer.sample()['memory']
     assert memory['state'] == 'available', memory
     assert memory['data']['usable'] == 1
+    assert proofs == []
+
+
+def test_status_still_refuses_a_store_of_another_schema(tmp_path, monkeypatch, canonical_store_authority):
+    with _status_store(tmp_path, monkeypatch) as (writer, observer):
+        connection = writer.database._connection()
+        connection.execute("UPDATE daecore_meta SET value='999' WHERE key='encrypted_schema_version'")
+        connection.commit()
+        memory = observer.sample()['memory']
+    assert memory['state'] == 'unavailable' and memory['data'] is None
+    assert 'store=999' in memory['error'], memory['error']
+
+
+def test_a_first_count_outlasts_a_watch_refresh(tmp_path, monkeypatch, canonical_store_authority):
+    """Each ``status`` run is a new process with only one read, so a count of a large
+    store that outlasts a watch's refresh must still finish, or it would fail every run."""
+    from daecore.memory.canonical.database import CanonicalDatabase
+
+    snapshot = CanonicalDatabase.metadata_snapshot
+
+    @contextmanager
+    def slow_snapshot(database, **options):
+        with snapshot(database, **options) as connection:
+            time.sleep(2.2)  # Longer than a later read's whole budget, as counting a large store takes.
+            yield connection
+
+    # Enough rows that the count runs long enough for SQLite to check the time limit.
+    with _status_store(tmp_path, monkeypatch, memories=100) as (_writer, observer):
+        monkeypatch.setattr(CanonicalDatabase, 'metadata_snapshot', slow_snapshot)
+        memory = observer.sample()['memory']
+    assert memory['state'] == 'available', memory
+    assert memory['data']['usable'] == 100
 
 
 def test_corpus_counts_files_per_workspace_and_refuses_damaged_publication(tmp_path, monkeypatch):

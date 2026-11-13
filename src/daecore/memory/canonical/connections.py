@@ -27,6 +27,7 @@ from daecore.memory.canonical.store_schema import (
     EncryptedSchemaMismatchError,
     init_encrypted_schema,
     validate_encrypted_schema,
+    validate_encrypted_structure,
 )
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -455,13 +456,15 @@ class StoreConnections(RecordReads, HistoryReads):
                 conn.rollback()
 
     @contextmanager
-    def metadata_snapshot(self, *, timeout_seconds: float = 2.0):
+    def metadata_snapshot(self, *, timeout_seconds: float = 2.0, prove_rows: bool = True):
         """Admit one bounded read transaction without running store maintenance.
 
         Integrity admission is shared only by this owner and physical file.
         Each refresh has a fresh read transaction; replacement requires a new
         proof. The deadline also covers cold schema/row admission. It cannot
         bound a filesystem or key-provider call outside SQLite.
+        ``prove_rows=False`` checks the store's structure and skips the row
+        proof, records nothing as admitted, and suits only counts shown at a glance.
         """
         import time
 
@@ -475,17 +478,20 @@ class StoreConnections(RecordReads, HistoryReads):
 
             with sql_read_budget((conn,), until=deadline):
                 conn.execute('BEGIN')
-                self._admission.verify(conn, identity, deadline=deadline)
+                if prove_rows:
+                    self._admission.verify(conn, identity, deadline=deadline)
+                else:
+                    validate_encrypted_structure(conn)
                 yield conn
                 if file_identity(self.store_path) != identity:
                     raise MemoryStoreIntegrityError('memory store changed during observation')
         finally:
             conn.close()
 
-    def inventory_counts(self, *, consent, now, timeout_seconds: float = 2.0) -> dict:
+    def inventory_counts(self, *, consent, now, timeout_seconds: float = 2.0, prove_rows: bool = True) -> dict:
         from daecore.memory import inventory
 
-        with self.metadata_snapshot(timeout_seconds=timeout_seconds) as connection:
+        with self.metadata_snapshot(timeout_seconds=timeout_seconds, prove_rows=prove_rows) as connection:
             return inventory.counts(connection, consent=consent, now=now)
 
 
