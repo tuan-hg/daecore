@@ -197,34 +197,40 @@ class WalkItems:
     def root(self, spec: str) -> tuple[str, str]:
         from daecore.evidence_identity import EvidenceKind, classify
 
-        if classify(spec) not in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED,
-                                  EvidenceKind.DOCUMENT, EvidenceKind.CORPUS):
-            return self._path(spec), 'document'
+        walkable = (EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.DOCUMENT, EvidenceKind.CORPUS)
+        if classify(spec) not in walkable:
+            try:
+                return self._path(spec), 'document'
+            except WalkRootError as exc:
+                # No file has this name, and it reads as a mistyped id rather than a path.
+                if (exc.code == 'not_indexed' and spec.startswith(tuple(kind.prefix for kind in walkable))
+                        and not any(character in spec for character in '/\\.')):
+                    raise WalkRootError('invalid_id', 'root is not an id a read tool returned') from exc
+                raise
         spec = self._exact_root(spec)
         if spec.startswith(('mem_', 'imp_')):
             record = self.visible(spec)
             if record is None or record.pending_winner_for is not None:
-                raise WalkRootError('not_available', 'root is not available here')
+                raise WalkRootError('not_found', 'root is not available here')
             return spec, 'memory'
         if spec.startswith('doc_'):
             if self.document(spec) is None:
-                raise WalkRootError('not_available', 'root is not available here')
+                raise WalkRootError('not_found', 'root is not available here')
             return spec, 'document'
         if self.document(spec) is None:
-            raise WalkRootError('not_available', 'root is not a current passage here')
+            raise WalkRootError('stale_id', 'root is not a current passage here')
         return spec, 'document'
 
     def _exact_root(self, spec: str) -> str:
         """The one id a shown or prefix id names among what this reader may
         see, including retired memory."""
-        from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
+        from daecore.evidence_identity import EvidenceIdentityError
 
         try:
             return self.resolve_reference(spec, memory_available=self._memory_available, current=False)
-        except AmbiguousEvidenceReference as exc:
-            raise WalkRootError('ambiguous_root', str(exc)) from exc
         except EvidenceIdentityError as exc:
-            raise WalkRootError('not_available', 'root is not available here') from exc
+            # Malformed, unknown or ambiguous: the cause's own code, as every tool reports it.
+            raise WalkRootError(exc.code, str(exc) if exc.code == 'ambiguous_id' else 'root is not available here') from exc
 
     def resolve_reference(self, reference: str, *, memory_available: bool, current: bool | None = None) -> str:
         """Expand an inspection abbreviation only within this reader's evidence.
@@ -259,7 +265,7 @@ class WalkItems:
         rows = hydrate_text_rows(self.conn, [row]) if row is not None else []
         visible = self.view.document(str(rows[0]['workspace_id']), str(rows[0]['source_path'])) if rows else None
         if visible is None:
-            raise WalkRootError('not_available', 'root is not a current passage here')
+            raise WalkRootError('stale_id', 'root is not a current passage here')
         stored = self.text(visible.id)
         outline = stored.outline() if stored is not None else None
         body = rows[0]['content'][rows[0]['header_length']:]
@@ -307,7 +313,7 @@ class WalkItems:
             raise WalkRootError('not_indexed', 'No indexed document matches this path in the selected workspaces.')
         if len(found) > 1:
             raise WalkRootError(
-                'ambiguous_root',
+                'ambiguous_name',
                 'root matches several paths: ' + ', '.join(document.path for document in found[:3])
                 + '; select one workspace or give a longer path',
             )
@@ -315,7 +321,7 @@ class WalkItems:
             return found[0].id
         landed = resolve_fragment(found[0], anchor, self.view)
         if landed is None or not landed.resolved:
-            raise WalkRootError('not_available', 'root names a heading its file does not have')
+            raise WalkRootError('not_found', 'root names a heading its file does not have')
         return landed.target
 
 

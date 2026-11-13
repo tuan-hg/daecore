@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from daecore.memory._inspection_contract import (
+    DisconnectedSourceReference,
     DocumentTextUnavailable,
     InvalidContinuation,
     StaleEvidenceReference,
@@ -83,9 +84,11 @@ def inspect_evidence(
     ``store`` (a MemoryStore) serves memory references; ``index_conn`` (the
     serving index connection) serves source-projection references. Either may
     be None when that lane is unavailable — resolution then covers only the
-    supplied lane. Raises :class:`StaleEvidenceReference` when neither lane
-    carries the reference; a memory id is tried against the store first,
-    everything else against the current source projection.
+    supplied lane. A memory id is tried against the store first, everything
+    else against the current source projection. Raises
+    :class:`~daecore.evidence_identity.UnknownEvidenceReference` for a memory id
+    the store does not hold, and :class:`StaleEvidenceReference` when neither
+    lane carries any other reference.
     """
     reference = str(reference or '').strip()
     if not reference:
@@ -105,6 +108,12 @@ def inspect_evidence(
         payload = lanes.indexed(reference)
     if payload is not None:
         return payload
+    if store is not None and reference.startswith(('mem_', 'imp_')):
+        from daecore.evidence_identity import UnknownEvidenceReference
+
+        # A store that holds no record by this id cannot tell an erased memory from a mistyped id, so it is not
+        # found, as every other tool says; stale is left for an id that resolved but was gone when read.
+        raise UnknownEvidenceReference(f'no memory has the id {reference!r}; it was erased or the id is wrong')
     raise StaleEvidenceReference(
         f'reference {reference!r} is not present in the current memory store '
         'or serving index. If it came from an earlier recall, the source was '
@@ -183,7 +192,7 @@ def _require_source_consent(record) -> None:
     from daecore.memory.consent import imported_record_is_eligible
 
     if not imported_record_is_eligible(record):
-        raise StaleEvidenceReference(
+        raise DisconnectedSourceReference(
             f'reference {record.id!r} belongs to a disconnected native source; '
             'run `daecore sources` to inspect its source state'
         )

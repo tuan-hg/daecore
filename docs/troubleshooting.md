@@ -312,7 +312,7 @@ a full worker pool returns `operation_refused`. Human CLI output says
 `Search failed`; JSON output keeps the error envelope, and the command exits `1`.
 An agent host can impose its own shorter timeout. Failed Daecore tool results use
 `outcome: "refused"` for a request that must change or `"error"` for a Daecore
-failure. Read `error.code`, `message`, `retryable`, `action_by` and any `action` to tell
+failure. Read `error.code`, `message`, `retryable`, `action` and `action_by` to tell
 whether the agent can retry or the operator must act.
 
 A timed-out worker may finish later: a read has a minute to do so and a write five

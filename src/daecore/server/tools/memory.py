@@ -119,8 +119,9 @@ def remember(
     (`current_replacement_required`): correct that memory with
     `correct_memory` instead. A quote missing from its text or repeated in it
     (`quote_not_found`, `ambiguous_quote`), or a citation target that is
-    unavailable: fix or drop that citation. `invalid_model`: pass the model as
-    named, or null. Errors say whether a retry can help.
+    unknown (`not_found`), retired (`target_retired`) or no longer current
+    (`stale_id`): fix or drop that citation. `invalid_model`: pass the model
+    as named, or null. Errors say whether a retry can help.
     """
 
     from daecore.memory.action_preflight import (
@@ -300,7 +301,10 @@ def update_citations(
     (`citation_edge_unknown`): copy it from inspect. Another
     change came first (`citations_revision_stale`): the message names the
     current token; inspect what changed, then decide again. A changed memory
-    (`memory_changed`): read it again before deciding. Over 32 changes or 32
+    (`memory_changed`): read it again before deciding. A retired memory
+    (`target_retired`): `retirement` names its replacement; change that one.
+    Imported memory (`authority_denied`): its evidence changes at its source.
+    Over 32 changes or 32
     active citations: split the call or remove first. A quote missing from the
     text or repeated in it: fix the quote.
     """
@@ -325,7 +329,7 @@ def update_citations(
             get_context().memory_store(), parsed.text, expected=EvidenceKind.MEMORY, operation='update_citations',
         )
     except EvidenceIdentityError as exc:
-        return failed(citations_packet, 'invalid_request', f'id: {exc}')
+        return failed(citations_packet, exc.code, f'id: {exc}')
     if not isinstance(citations_revision, str) or not citations_revision.strip():
         return failed(citations_packet, 'invalid_request', 'citations_revision must be the current token.')
     declared, refusal = admit_model(citations_packet, model)
@@ -343,14 +347,14 @@ def update_citations(
             # response may name a citation the proven earlier change removed.
             removals.append(parsed.text)
         except EvidenceIdentityError as exc:
-            return failed(citations_packet, 'invalid_citation', f'remove[{index}]: {exc}')
+            return failed(citations_packet, exc.code, f'remove[{index}]: {exc}')
     replaced: list[str] = []
     for index, change in enumerate(edit or []):
         try:
             edge = change.get('edge_id') if isinstance(change, dict) else None
             replaced.append(require_kind(str(edge).strip(), EvidenceKind.EDGE, operation='update_citations').text)
         except EvidenceIdentityError as exc:
-            return failed(citations_packet, 'invalid_citation', f'edit[{index}].edge_id: {exc}')
+            return failed(citations_packet, exc.code, f'edit[{index}].edge_id: {exc}')
     try:
         # The new form of each edited citation is read exactly as an addition.
         changes = normalize_citation_inputs(

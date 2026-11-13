@@ -469,7 +469,7 @@ def test_roots_by_path_heading_and_passage(world, store):
     assert graph.root('docs/guide.md#install') == (_doc('docs/guide.md', 'Guide', 'Install'), 'document')
     with pytest.raises(WalkRootError) as missing:
         graph.root('docs/guide.md#nowhere')
-    assert missing.value.code == 'not_available'
+    assert missing.value.code == 'not_found'
     chunk = project_chunks([make_chunk(
         'Use it daily, as `docs/notes.md` says.', workspace_id=WS, source_path='docs/guide.md', source='docs',
     )], source_name='docs')[0]
@@ -486,7 +486,7 @@ def test_roots_by_path_heading_and_passage(world, store):
     )
     with pytest.raises(WalkRootError) as ambiguous:
         both.root('docs/guide.md')
-    assert ambiguous.value.code == 'ambiguous_root'
+    assert ambiguous.value.code == 'ambiguous_name'
 
 
 def test_hidden_evidence_changes_nothing_a_page_shows_while_narrowing_or_withdrawing_removes(world, store):

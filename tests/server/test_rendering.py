@@ -7,6 +7,7 @@ import json
 import pytest
 
 from daecore.server.packets import envelope, reply_body
+from daecore.server.refusals import next_step
 from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE, ReplyView, render
 from tests._helpers.recall_packet import with_recording_date
 
@@ -114,13 +115,25 @@ def test_a_failure_is_its_outcome_and_one_error_object():
     assert packet['code'] == 'invalid_filter' and packet['items'] == [], 'the packet itself is left as it was'
 
 
-@pytest.mark.parametrize('outcome, retryable, by', [
-    ('refused', False, 'agent'), ('refused', True, 'agent'), ('error', True, 'agent'), ('error', False, 'operator'),
+@pytest.mark.parametrize('outcome, code, by', [
+    ('refused', 'invalid_filter', 'agent'),
+    # An error the agent can act on: a narrower question fits the reply.
+    ('error', 'composition_failed', 'agent'),
+    ('error', 'metadata_unavailable', 'operator'),
 ])
-def test_a_failure_says_who_acts_on_it(outcome, retryable, by):
-    packet = envelope('recall', outcome=outcome, ok=False, code='x', error='y', retryable=retryable, duration_ms=1.0)
+def test_a_failure_says_who_takes_the_next_step_its_cause_needs(outcome, code, by):
+    packet = envelope('recall', outcome=outcome, ok=False, code=code, error='y', duration_ms=1.0)
 
-    assert render(packet)['error']['by'] == by
+    error = render(packet)['error']
+    assert (error['by'], error['action']) == (by, next_step(code).action)
+
+
+def test_a_failure_site_that_knows_a_more_precise_step_names_it():
+    packet = envelope('explore_link', outcome='error', ok=False, code='links_unavailable', error='y',
+                      action='The operator repairs the index.', by='operator', duration_ms=1.0)
+
+    error = render(packet)['error']
+    assert (error['by'], error['action']) == ('operator', 'The operator repairs the index.')
 
 
 def test_a_failed_reply_keeps_its_notices():

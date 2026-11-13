@@ -78,7 +78,7 @@ def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correc
     save_registry(replace(registry, workspaces=entries))
     before = store.get(other.id).to_dict()
     result = _cite(store, other, [citation])
-    assert result['ok'] is False and result['code'] == 'citation_target_unavailable'
+    assert result['ok'] is False and result['code'] == 'not_found'
     assert store.get(other.id).to_dict() == before
 
 
@@ -102,7 +102,7 @@ def test_an_unprepared_citation_target_is_a_typed_error_before_any_index_read(co
     resolve = corpus_citation_resolver((CitationInput(corp_ref('declared')),))
     with pytest.raises(CitationError) as refused:
         resolve(corp_ref('undeclared'))
-    assert refused.value.code == 'invalid_citation' and not refused.value.retryable
+    assert refused.value.code == 'citation_lookup_failed' and not refused.value.retryable
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -195,7 +195,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
 
     # A records file keeps no document text, so it cannot be quoted.
     refused = _cite(store, target, [{'target_id': records, 'target_quote': '"id"'}])
-    assert (refused['ok'], refused['code']) == (False, 'invalid_citation')
+    assert (refused['ok'], refused['code']) == (False, 'invalid_request')
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -278,7 +278,7 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
     if retained:
         assert [entry['target_id'] for entry in store.get(target.id).citations] == [reference]
     else:
-        assert result['code'] == 'citation_target_unavailable'
+        assert result['code'] == 'not_found'
 
 
 @pytest.mark.usefixtures('generation_publication_authority')

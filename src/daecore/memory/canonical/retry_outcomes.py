@@ -423,10 +423,10 @@ class MutationInvocation:
             token = require_revision_token(value)
             prior = self._expected_revisions.get(record_id)
             if prior is not None and prior != token:
-                raise MemoryRevisionError('conflicting_memory_revisions', 'One target has conflicting reviewed-state tokens.')
+                raise MemoryRevisionError('invalid_request', 'One target has conflicting reviewed-state tokens.')
         absent = frozenset(absent)
         if (self._expected_revisions.keys() | revisions.keys()) & (self._expected_absent | absent):
-            raise MemoryRevisionError('conflicting_memory_revisions', 'One target is both reviewed and expected to be absent.')
+            raise MemoryRevisionError('invalid_request', 'One target is both reviewed and expected to be absent.')
         self._expected_revisions.update(revisions)
         self._expected_absent |= absent
 
@@ -450,7 +450,7 @@ class MutationInvocation:
             if record_id in self._checked_revisions:
                 if self._checked_revisions[record_id] != token:
                     raise MemoryRevisionError(
-                        'conflicting_memory_revisions', 'A mutation cannot replace its checked preimage with another token.',
+                        'invalid_request', 'A mutation cannot replace its checked preimage with another token.',
                     )
             else:
                 unchecked[record_id] = token

@@ -814,7 +814,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
             content='must not annotate disconnected content',
         )
         assert isinstance(prepared, MemoryActionRefusal)
-        assert prepared.code == 'action_preflight.source_disconnected'
+        assert prepared.code == 'source_disconnected'
         with pytest.raises(CorrectionError, match='disconnected native source'):
             annotate_record(
                 store,

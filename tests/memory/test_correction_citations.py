@@ -68,7 +68,7 @@ def test_a_retired_revision_refuses_new_citations_instead_of_dropping_them(tmp_p
                 _pending_winner_for=target.id,
                 now=NOW + timedelta(seconds=2),
             )
-        assert refused.value.code == 'citation_source_retired'
+        assert refused.value.code == 'target_retired'
         assert store.get(hidden.id).citations == []
     finally:
         store.close()
@@ -616,13 +616,14 @@ def test_a_correction_cannot_cite_the_record_it_retires(store) -> None:
     winner = _hidden_winner(store, 'the pool size is ten', target.id)
     events_before = len(store.list_events())
 
-    with pytest.raises(CitationError, match='retired by this correction'):
+    with pytest.raises(CitationError, match='retired by this correction') as refused:
         supersede_record(
             store, target.id, CorrectionRequest(
                 reason='the measured value differs', citations=(CitationInput(target.id),), now=NOW,
                 expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
             ), replacement=Replacement(winner, created=True, activate=True),
         )
+    assert refused.value.code == 'replacement_cites_target'
     assert store.get(target.id).is_current and not store.get(winner.id).is_current
     assert len(store.list_events()) == events_before and store.get(winner.id).citations == []
 
@@ -645,6 +646,6 @@ def test_a_reused_replacement_that_already_cites_a_target_is_refused(store, merg
             now=NOW + timedelta(seconds=1),
             expected_revisions=reviewed_revisions(store, named, winner=winner, winner_created=False),
         ), replacement=Replacement(winner))
-    assert refused.value.code == 'citation_target_unavailable'
+    assert refused.value.code == 'replacement_cites_target'
     assert store.get(target.id).is_current and store.get(other.id).is_current
     assert len(store.list_events()) == events_before

@@ -56,8 +56,8 @@ def test_a_repeated_quote_is_placed_by_the_cited_heading_or_passage(outline, hin
 @pytest.mark.parametrize(('kwargs', 'code'), [
     ({'quote': 'Repeated words.'}, 'ambiguous_quote'),
     ({'quote': 'Not in the guide.'}, 'quote_not_found'),
-    ({'near': 'Words the guide never had.'}, 'citation_target_unavailable'),
-    ({'entry': 9}, 'citation_target_unavailable'),
+    ({'near': 'Words the guide never had.'}, 'stale_id'),
+    ({'entry': 9}, 'stale_id'),
 ])
 def test_words_that_cannot_be_placed_are_refused(outline, kwargs, code) -> None:
     with pytest.raises(LocatorError) as refused:

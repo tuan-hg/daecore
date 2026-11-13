@@ -70,11 +70,14 @@ class Replacement:
 
 
 class CorrectionRefused(Exception):
-    """A request refused before any change, or with ``refused=False`` Daecore's own failure."""
+    """A request refused before any change, or with ``refused=False`` Daecore's own failure.
 
-    def __init__(self, code: str, message: str, *, refused: bool = True):
+    A refusal over a retired target carries ``retirement``: how it was retired and what replaced it.
+    """
+
+    def __init__(self, code: str, message: str, *, refused: bool = True, retirement: dict | None = None):
         super().__init__(message)
-        self.code, self.refused = code, refused
+        self.code, self.refused, self.retirement = code, refused, retirement
 
 
 @dataclass(frozen=True)
@@ -157,7 +160,6 @@ def check_correction(
         prepare_memory_action,
     )
     from daecore.memory.records.contracts import memory_id
-    from daecore.memory.records.origin_rights import is_source_anchored
 
     merge = operation == 'merge'
     require_shape(operation, len(references), new_content)
@@ -172,26 +174,18 @@ def check_correction(
         correction_reason=reason,
     )
     if isinstance(prepared, MemoryActionRefusal):
-        raise CorrectionRefused(prepared.code, prepared.message)
+        raise CorrectionRefused(prepared.code, prepared.message, retirement=prepared.retirement)
     target_ids = tuple(prepared.target_memory_ids)
     assert prepared.correction_reason is not None
 
-    # Cheap deterministic guards before any mint: exists, owned and current. The
-    # core checks again under the commit lock; refusing here means a refused
-    # correction never leaves an orphan replacement.
+    # The preparation above refused a missing, retired or source-read target. The
+    # commit checks each again under the store's lock; a target gone in between
+    # refuses here, so a refused correction never leaves an orphan replacement.
     targets = []
     for target_id in target_ids:
         target = store.get(target_id)
         if target is None:
             raise CorrectionRefused('not_found', f"memory record {target_id!r} not found.")
-        if is_source_anchored(target):
-            raise CorrectionRefused('source_anchored', (
-                f"`{target_id}` is source-anchored ({target.origin.value}). Its content re-syncs from the source "
-                "document, so a correction would be undone by the next reindex — edit the source document instead."
-            ))
-        if not target.is_current:
-            raise CorrectionRefused('already_retired', f"`{target_id}` is already retired; " + (
-                'cannot merge a retired memory.' if merge else 'nothing to correct.'))
         targets.append(target)
 
     content = None
@@ -201,7 +195,7 @@ def check_correction(
         try:
             content = replacement_content(prepared.content)
         except ValueError as exc:
-            raise CorrectionRefused('invalid_content', str(exc)) from exc
+            raise CorrectionRefused('invalid_request', str(exc)) from exc
         if memory_id(content) in set(target_ids):
             raise CorrectionRefused('identical_content', (
                 'new_content is identical to one of the merge targets. Change it so the consolidated memory is '
@@ -230,9 +224,9 @@ def _reviewed_targets(store, target_ids, values, *, replacement_id=None, replace
             record_id = resolve_record_reference(store, reference, expected={EvidenceKind.MEMORY, EvidenceKind.IMPORTED},
                                                  operation='reviewed memory change')
         except (EvidenceIdentityError, TypeError) as exc:
-            raise MemoryRevisionError('memory_revision_targets', 'A reviewed-state token names an invalid target.') from exc
+            raise MemoryRevisionError('invalid_request', 'A reviewed-state token names an invalid target.') from exc
         if record_id in normalized:
-            raise MemoryRevisionError('memory_revision_targets', 'Provide each reviewed target exactly once.')
+            raise MemoryRevisionError('invalid_request', 'Provide each reviewed target exactly once.')
         normalized[record_id] = token
     expected = require_exact_revisions(target_ids, normalized)
     absent = ()
@@ -246,11 +240,11 @@ def _reviewed_targets(store, target_ids, values, *, replacement_id=None, replace
                 expected[replacement_id] = require_revision_token(replacement_revision, field='replacement_revision')
             except MemoryRevisionError as exc:
                 raise MemoryRevisionError(
-                    exc.code, f'Replacement {replacement_id} already exists. Inspect it and copy its memory_revision '
-                    'into replacement_revision before choosing to reuse it.',
+                    'replacement_revision_required', f'Replacement {replacement_id} already exists. Inspect it and '
+                    'copy its memory_revision into replacement_revision before choosing to reuse it.',
                 ) from exc
     elif replacement_revision is not None:
-        raise MemoryRevisionError('memory_revision_targets', 'A retirement has no replacement to review.')
+        raise MemoryRevisionError('invalid_request', 'A retirement has no replacement to review.')
     invocation = current_invocation(store.database)
     if invocation is None:
         raise RuntimeError('reviewed tool targets require the mutation transaction owner')

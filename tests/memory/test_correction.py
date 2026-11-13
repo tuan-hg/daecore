@@ -711,7 +711,7 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
     assert active_annotations(store.get(imported.id))[-1]["content"] == (
         "Used during verification."
     )
-    with pytest.raises(CorrectionError, match="source-anchored"):
+    with pytest.raises(CorrectionError, match="read from its source document"):
         supersede_record(store, imported.id, CorrectionRequest(
             reason="Cannot own this.", now=NOW, expected_revisions=reviewed_revisions(store, imported.id),
         ),
@@ -805,8 +805,9 @@ def test_pending_winner_refuses_a_target_that_cannot_own_the_correction(store, s
         )
     before = [record.to_dict() for record in store.list_records(include_inactive=True)], len(store.list_events())
 
-    with pytest.raises(CorrectionTargetChangedError, match='pending correction target.*current'):
+    with pytest.raises(CorrectionTargetChangedError) as refused:
         _hidden_winner(store, 'An orphan replacement must not be minted.', target_id)
+    assert refused.value.code == {'missing': 'not_found', 'retired': 'target_retired'}[state]
 
     assert ([record.to_dict() for record in store.list_records(include_inactive=True)],
             len(store.list_events())) == before

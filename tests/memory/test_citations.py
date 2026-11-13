@@ -197,20 +197,20 @@ def test_a_refused_citation_target_says_how_to_recover(tmp_path) -> None:
     with pytest.raises(CitationError, match='find the passage again with recall or browse') as stale:
         store.remember('A claim citing a passage that changed.', citations=(CitationInput(PASSAGE),),
                        corpus_resolver=_corpus({}))
-    assert stale.value.code == 'citation_target_unavailable'
+    assert stale.value.code == 'stale_id'
     retired = store.remember('A claim later retired.').record
     supersede_record(store, retired.id, CorrectionRequest(
         reason='It no longer applies.', expected_revisions=reviewed_revisions(store, retired.id)))
     with pytest.raises(CitationError, match='if inspect shows a replacement') as old:
         store.remember('A claim citing the retired one.', citations=(CitationInput(retired.id),))
-    assert old.value.code == 'citation_target_unavailable'
+    assert old.value.code == 'target_retired'
     # Inspecting an erased memory would be refused too, so its refusal does not send a reader there.
     erased = store.remember('A claim later erased.').record
     with store._locked():
         store.database.commit_erasure({erased.id: erased.incarnation_id})
     with pytest.raises(CitationError, match='is not available and cannot be cited; cite other') as gone:
         store.remember('A claim citing the erased one.', citations=(CitationInput(erased.id),))
-    assert gone.value.code == 'citation_target_unavailable'
+    assert gone.value.code == 'not_found'
 
 
 def test_an_unusable_citation_refuses_the_whole_write_before_any_effect(tmp_path) -> None:
@@ -290,11 +290,12 @@ def test_update_citations_is_atomic_token_checked_and_replay_safe(tmp_path) -> N
     replayed, revision, consistent = reduce_citations(events, incarnation_id=current.incarnation_id)
     assert consistent and revision == current.citations_revision and [c['target_id'] for c in replayed] == [other.id]
 
-    # Only a current owned body edits citations.
-    with pytest.raises(CitationError, match='current owned'):
+    # Only a current owned body edits citations: an unknown one is not found.
+    with pytest.raises(CitationError, match='is not a memory you can change') as absent:
         store.update_citations(mem_ref('absent'), citations_revision=token, add=(CitationInput(other.id),),
             memory_revision='mrv1_' + '0' * 64,
         )
+    assert absent.value.code == 'not_found'
 
 
 def test_citation_limits_are_refused_atomically(tmp_path) -> None:
@@ -358,7 +359,7 @@ def test_batch_citation_changes_keep_unmentioned_evidence_and_refuse_partial_upd
             add=(CitationInput(replacement.id), CitationInput(mem_ref('missing'))),
             memory_revision=store.observe(record.id).memory_revision,
         )
-    assert refused.value.code == 'citation_target_unavailable'
+    assert refused.value.code == 'not_found'
     assert store.get(record.id).to_dict() == before
     assert store.database.event_count() == event_count
     changed = store.update_citations(
@@ -384,7 +385,7 @@ def test_a_retired_memory_keeps_the_citations_it_retired_with(tmp_path, canonica
             remove=(retired.citations[0]['edge_id'],), memory_revision=store.observe(record.id).memory_revision,
         )
 
-    assert refused.value.code == 'citation_source_unavailable'
+    assert refused.value.code == 'target_retired'
     assert store.get(record.id).citations == retired.citations
 
 
@@ -417,7 +418,7 @@ def test_colliding_short_citation_ids_refuse_without_removing_either(tmp_path, m
         store.update_citations(record.id, citations_revision=revision, remove=(edges[0][:21],),
             memory_revision=store.observe(record.id).memory_revision,
         )
-    assert ambiguous.value.code == 'invalid_citation'
+    assert ambiguous.value.code == 'ambiguous_id'
     assert all(edge in str(ambiguous.value) for edge in edges)
     assert (store.get(record.id).to_dict(), store.database.event_count()) == before
 

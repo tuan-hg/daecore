@@ -63,5 +63,5 @@ def test_label_write_between_snapshots_never_mixes_counts(exact_population, monk
         else:
             with pytest.raises(PageError) as failure:
                 fetch_stats(Request(words(None), reports=frozenset({'labels'})), **deps)
-            assert failure.value.code == 'snapshot_changed'
+            assert failure.value.code == 'retrieval_changed'
     assert database.query_revision() == query_revision and database.record_revision() == record_revision

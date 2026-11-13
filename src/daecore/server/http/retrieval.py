@@ -18,6 +18,7 @@ from daecore.request_deadline import RequestDeadlineExceeded
 from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import SCOPE_CONTENT
 from daecore.server.reads.execution import InspectionUnavailable
+from daecore.server.scoping import WorkspaceRegistryUnavailable
 from daecore.server.tool_codes import MCP_TOOL_LOCK_FAULT_ERROR_CODE
 from daecore.server.tool_runtime import run_http_tool
 
@@ -168,6 +169,11 @@ async def retrieval(request):
             retryable=True,
         ).to_payload()
         return JSONResponse(response_payload, status_code=503)
+    except WorkspaceRegistryUnavailable as exc:
+        # As a search reports it: the operator repairs the registry, so a retry alone cannot help.
+        return JSONResponse(RetrievalResponse.failure(
+            parsed, mode=parsed.mode, error=str(exc), code=exc.code,
+        ).to_payload(), status_code=500)
     except StaleEvidenceReference as exc:
         response_payload = RetrievalResponse.failure(
             parsed,

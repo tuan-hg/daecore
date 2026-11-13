@@ -208,20 +208,15 @@ def _projection_wakeup_deferred() -> bool:
 # The replies to a write that failed, by the kind of failure; the first kind that matches answers.
 
 def _cancellation_pending(tool_name: str, exc, _calendar) -> dict:
-    return envelope(
-        tool_name, outcome='error', ok=False, code=exc.code, error=str(exc), retryable=True,
-        action='Retry the identical cancellation. If recovery fails again, the operator runs `daecore doctor`.',
-        duration_ms=0.0,
-    )
+    return envelope(tool_name, outcome='error', ok=False, code=exc.code, error=str(exc), retryable=True,
+                    duration_ms=0.0)
 
 
 def _revision_conflict(tool_name: str, exc, _calendar) -> dict:
     # Only this boundary, after invocation rollback, can describe the
     # attempt's effects. An earlier identical action may have succeeded.
-    return envelope(
-        tool_name, outcome='refused', ok=False, code=exc.code, error=f'{exc} This attempt changed no memory.',
-        action='Read the affected memories again before deciding on a new change.', duration_ms=0.0,
-    )
+    return envelope(tool_name, outcome='refused', ok=False, code=exc.code,
+                    error=f'{exc} This attempt changed no memory.', duration_ms=0.0)
 
 
 def _retry_refused(tool_name: str, exc, _calendar) -> dict:
@@ -237,8 +232,6 @@ def _store_lock_failed(tool_name: str, exc, _calendar) -> dict:
         tool_name, outcome='error', ok=False, code='memory_store_lock_failed', retryable=False,
         error=('The memory store lock failed' + ('' if cause is None else f' ({cause})')
                + '. This attempt did not apply the requested change.'),
-        action='The operator runs `daecore doctor` and repairs the storage or lock fault; then retry '
-               'the identical call.',
         duration_ms=0.0,
     )
 
@@ -250,18 +243,13 @@ def _store_busy(tool_name: str, exc, calendar) -> dict:
     return envelope(
         tool_name, outcome='error', ok=False, code='memory_store_busy', retryable=True,
         error=f'{busy}. This attempt did not apply the requested change. Retry the identical call.',
-        action='Wait a few seconds, then retry the identical call. Another writer holds the store for '
-               'now; if it stays busy for several minutes, the operator runs `daecore doctor`.',
         duration_ms=0.0,
     )
 
 
 def _recovery_required(tool_name: str, exc, _calendar) -> dict:
-    return envelope(
-        tool_name, outcome='error', ok=False, code=exc.code, retryable=True, error=str(exc),
-        action='Retry the identical call after recovery. If recovery fails again, the operator runs `daecore doctor`.',
-        duration_ms=0.0,
-    )
+    return envelope(tool_name, outcome='error', ok=False, code=exc.code, retryable=True, error=str(exc),
+                    duration_ms=0.0)
 
 
 def _outcome_unconfirmed(tool_name: str, _exc, _calendar) -> dict:
@@ -269,7 +257,6 @@ def _outcome_unconfirmed(tool_name: str, _exc, _calendar) -> dict:
         tool_name, outcome='error', ok=False, code='mutation_outcome_unconfirmed', retryable=True,
         error='The write may or may not have committed. An identical retry within the hour is safe: it '
               'reports the earlier commit if there was one and never writes twice.',
-        action='Retry the identical call once. If it fails again, the operator runs `daecore doctor`.',
         duration_ms=0.0,
     )
 

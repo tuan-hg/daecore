@@ -55,7 +55,7 @@ REQUEST_CODES = frozenset({
     # A walk that must restart without its cursor.
     'path_changed', 'scope_changed', 'generation_retired',
     # A walk's starting item that cannot be walked as asked.
-    'ambiguous_root', 'ambiguous_name', 'not_indexed', 'not_available',
+    'invalid_id', 'not_found', 'stale_id', 'ambiguous_id', 'ambiguous_name', 'not_indexed',
 })
 
 
@@ -66,10 +66,10 @@ def failure_outcome(code: str) -> str:
 
 def exception_outcome(exc: BaseException) -> str:
     """``error`` for a fault the agent did not cause and cannot fix by changing
-    the request (a retryable fault, or a clock behind retained state), else ``refused``."""
-    from daecore.memory.canonical.errors import MemoryWriteTimeError
+    the request (a retryable fault, or one only the operator can repair), else ``refused``."""
+    from daecore.server.refusals import next_step
 
-    return 'error' if getattr(exc, 'retryable', False) or isinstance(exc, MemoryWriteTimeError) else 'refused'
+    return 'error' if getattr(exc, 'retryable', False) or next_step(exc.code).by == 'operator' else 'refused'
 
 
 def failure_text(exc: BaseException, calendar: Calendar | None = None) -> str:
@@ -88,13 +88,16 @@ def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, co
     packet = {'tool': tool, 'duration_ms': round(float(duration_ms), 1),
               'outcome': outcome, 'ok': bool(ok)}
     if not ok:
+        from daecore.server.refusals import next_step
+
         if outcome not in FAILURE_OUTCOMES:
             raise ValueError(f'a failed {tool} reply is refused or error, not {outcome!r}')
-        packet.update(code=code or 'operation_failed', error=error or 'The operation failed.',
-                      retryable=bool(retryable),
-                      by=by or ('agent' if outcome == 'refused' or retryable else 'operator'))
-        if action:
-            packet['action'] = action
+        if not code:
+            raise ValueError(f'a failed {tool} reply names its cause')
+        # Every failure says what to do next and who does it; the table holds each code's default.
+        step = next_step(code)
+        packet.update(code=code, error=error or 'The operation failed.', retryable=bool(retryable),
+                      by=by or step.by, action=action or step.action)
     return packet
 
 
@@ -529,6 +532,8 @@ class MutationPacket(ToolPacket):
     notices: NotRequired[list[Notice]]
     memory_revision: NotRequired[str]
     memory_revisions: NotRequired[dict[str, str]]
+    # A refusal over a retired memory: how it was retired and what replaced it.
+    retirement: NotRequired[dict[str, Any]]
 
 
 class MemoryNeighbor(TypedDict):
@@ -566,7 +571,6 @@ class RememberPacket(MutationPacket):
     neighbors: NotRequired[list[MemoryNeighbor]]
     outgoing: NotRequired[LinkSummary]
     adoption_event_id: NotRequired[str]
-    retirement: NotRequired[dict[str, Any]]
 
 
 # One edited citation's edge id before (``from``) and after (``to``); the same when renewed.

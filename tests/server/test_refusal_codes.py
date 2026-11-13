@@ -1,0 +1,151 @@
+"""One cause has one refusal code in every tool, and every refusal says what to do next.
+
+Each tool that takes an id gets the same faulty reference and must answer with the same code, and every
+refusal carries the next step and who takes it. A code no step was recorded for cannot be built at all.
+"""
+from __future__ import annotations
+
+import json
+from contextlib import closing
+
+import pytest
+
+from daecore.server.lifecycle import get_context as serving_context
+from daecore.storage.index import chunk_projection, connections, model_policy
+from tests._helpers.evidence_ids import corp_ref, corr_ref, mem_ref
+from tests._helpers.memory_revisions import ABSENT_REVISION, correction_arguments
+from tests._helpers.serving_index import generation_lease_when_free
+from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority', 'manual_memory_projection')
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    """Every registered tool over a real store and an empty serving index, so each reaches its id check."""
+    from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
+    from tests._helpers.execution_profile import stamp_embedding_execution
+
+    server, _ = configured_server(_BASIC_TOML)
+    serving_context().memory_store().list_events()
+    base = serving_context().config().index_path
+    with closing(connections.open_db(base)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=3)
+        stamp_build_contract_meta(conn, character_geometry())
+        stamp_embedding_execution(conn)
+        conn.commit()
+    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
+    with generation_lease_when_free(base):
+        yield {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+
+
+def _refusal(result) -> dict:
+    body = json.loads(text_of(result))
+    assert body['outcome'] == 'refused', body
+    error = body['error']
+    # Every refusal says what to do next and who does it.
+    assert error['action'].strip() and error['action_by'] in {'agent', 'operator'}, error
+    return body
+
+
+def _id_calls(tools, reference):
+    """Every registered tool that takes a memory id, called with ``reference`` and otherwise valid arguments."""
+    return {
+        'inspect': lambda: tools['inspect'](id=reference),
+        'explore_link': lambda: tools['explore_link'](root=reference, workspaces='all'),
+        'annotate_memory': lambda: tools['annotate_memory'](id=reference, model=None, content='A note.',
+                                                            memory_revision=ABSENT_REVISION),
+        'correct_memory': lambda: tools['correct_memory'](
+            operation='retire', targets=[{'id': reference, 'memory_revision': ABSENT_REVISION}],
+            correction_reason='No longer true.', model=None),
+        'update_citations': lambda: tools['update_citations'](
+            id=reference, model=None, memory_revision=ABSENT_REVISION, citations_revision='0' * 32,
+            remove=['edge_' + '0' * 64]),
+    }
+
+
+@pytest.mark.parametrize(('reference', 'code'), [
+    ('mem_not-an-id', 'invalid_id'),
+    (mem_ref('never-saved'), 'not_found'),
+])
+def test_every_tool_names_one_cause_of_a_bad_memory_id_the_same_way(tools, reference, code):
+    codes = {name: _refusal(call())['error']['code'] for name, call in _id_calls(tools, reference).items()}
+    assert codes == dict.fromkeys(codes, code)
+
+
+@pytest.mark.parametrize(('reference', 'code'), [
+    ('corr_not-an-id', 'invalid_id'),
+    (corr_ref('never-made'), 'not_found'),
+])
+def test_undo_names_a_bad_correction_id_as_every_tool_names_a_bad_id(tools, reference, code):
+    assert _refusal(tools['revert_correction'](correction_id=reference, model=None))['error']['code'] == code
+
+
+def test_every_write_refuses_a_retired_memory_as_retired_and_says_what_replaced_it(tools):
+    store = serving_context().memory_store()
+    old = store.remember('The proxy listens on port 8080.').record
+    replaced = json.loads(text_of(tools['correct_memory'](
+        operation='replace', correction_reason='It moved.', new_content='The proxy listens on port 9090.',
+        model=None, **correction_arguments(old.id, 'The proxy listens on port 9090.'))))
+    assert replaced['outcome'] == 'replaced', replaced
+    revision = store.observe(old.id).memory_revision
+    # A note may still be added to a retired memory, so only the writes that change it are refused.
+    calls = {
+        'correct_memory': lambda: tools['correct_memory'](
+            operation='retire', targets=[{'id': old.id, 'memory_revision': revision}],
+            correction_reason='No longer true.', model=None),
+        'update_citations': lambda: tools['update_citations'](
+            id=old.id, model=None, memory_revision=revision, citations_revision='0' * 32,
+            remove=['edge_' + '0' * 64]),
+        'remember': lambda: tools['remember'](content='The proxy moved in March.', model=None,
+                                              citations=[{'target_id': old.id}]),
+    }
+    for name, call in calls.items():
+        refused = _refusal(call())
+        assert refused['error']['code'] == 'target_retired', (name, refused)
+        # Both replies show ids in the same shortened form.
+        assert refused.get('retirement', {}).get('current_id') == replaced['id'], (name, refused)
+
+
+def test_every_tool_names_a_passage_id_the_index_does_not_hold_as_not_found(tools):
+    # A reindex deletes the passages it replaces, so a gone passage's id is indistinguishable from a mistyped one.
+    from daecore.memory.records.citations import citations_revision_for
+
+    reference = corp_ref('never-indexed')
+    store = serving_context().memory_store()
+    memory = store.remember('The queue holds 64 jobs.').record
+    revision = store.observe(memory.id).memory_revision
+    calls = {
+        'inspect': lambda: tools['inspect'](id=reference),
+        'explore_link': lambda: tools['explore_link'](root=reference, workspaces='all'),
+        'remember': lambda: tools['remember'](content='The queue holds at most 64 jobs.', model=None,
+                                              citations=[{'target_id': reference}]),
+        'update_citations': lambda: tools['update_citations'](
+            id=memory.id, model=None, memory_revision=revision,
+            citations_revision=citations_revision_for(store.get(memory.id)), add=[{'target_id': reference}]),
+    }
+    codes = {name: _refusal(call())['error']['code'] for name, call in calls.items()}
+    assert codes == dict.fromkeys(codes, 'not_found')
+
+
+def test_every_tool_leaves_an_unreadable_workspace_registry_to_the_operator(tools, monkeypatch):
+    monkeypatch.setattr('daecore.server.scoping.load_registry_or_none', lambda: None)
+    reference = corp_ref('any-passage')
+    calls = {
+        'inspect': lambda: tools['inspect'](id=reference),
+        'explore_link': lambda: tools['explore_link'](root=reference, workspaces='all'),
+        'remember': lambda: tools['remember'](content='The queue holds at most 64 jobs.', model=None,
+                                              citations=[{'target_id': reference}]),
+    }
+    for name, call in calls.items():
+        body = json.loads(text_of(call()))
+        error = body['error']
+        assert (body['outcome'], error['code'], error['action_by'], error['retryable']) == (
+            'error', 'workspace_registry_unavailable', 'operator', False), (name, body)
+
+
+def test_a_failure_whose_code_has_no_next_step_cannot_be_built():
+    from daecore.server.packet_contracts import envelope
+
+    with pytest.raises(ValueError, match='no recorded next step'):
+        envelope('inspect', outcome='refused', ok=False, code='made_up_cause', duration_ms=0)

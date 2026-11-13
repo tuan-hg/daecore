@@ -172,8 +172,9 @@ class MemoryWriter:
             # Only a current owned revision asserts citations; a superseded
             # one keeps the set it retired with.
             raise CitationError(
-                'citation_source_retired',
+                'target_retired',
                 f'{target.id} is not a current owned revision, so its citations cannot change',
+                memory_id=target.id,
             )
         citation_events: list[MemoryEvent] = []
         if earns_credit:
@@ -282,11 +283,11 @@ class MemoryWriter:
         same writer lock.
         """
         target = self._database.get_record(target_id)
-        if target is None or not target.is_current:
-            raise CorrectionTargetChangedError(
-                f'pending correction target {target_id!r} is no longer current; '
-                'read the target again before retrying'
-            )
+        if target is None:
+            raise CorrectionTargetChangedError(f'correction target {target_id!r} no longer exists', code='not_found')
+        if not target.is_current:
+            raise CorrectionTargetChangedError(f'correction target {target_id!r} was retired by another correction',
+                                               code='target_retired', memory_id=target_id)
         self._database.require_write_time((target_id,), created_at)
 
     def _refuse_inactive_match(self, existing: MemoryRecord, pending_winner_for: str | None) -> None:

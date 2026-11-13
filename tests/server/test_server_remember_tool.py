@@ -78,7 +78,7 @@ def test_content_above_the_real_ceiling_is_refused_without_a_write():
     from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 
     packet = write('x' * (MAX_MEMORY_CONTENT_BYTES + 1))
-    assert not packet['ok'] and packet['code'] == 'action_preflight.invalid_content'
+    assert not packet['ok'] and packet['code'] == 'invalid_request'
     assert 'memory content limit' in packet['error']
     assert get_context().memory_store().list_records(include_inactive=True) == []
 

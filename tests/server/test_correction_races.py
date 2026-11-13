@@ -41,10 +41,11 @@ def test_a_competing_retirement_is_a_request_conflict(served, monkeypatch, merge
     reply = rendered(tools['correct_memory'](operation='merge' if merge else 'replace', **arguments,
                                              new_content='The slower correction.',
                                              correction_reason='Update.', model=None))
+    # The competing correction retired the target, and the refusal says how.
     assert (reply['outcome'], reply['error']['code'], reply['error']['action_by']) == (
-        'refused', 'correction_target_changed', 'agent')
+        'refused', 'target_retired', 'agent')
     assert reply['error']['retryable'] is False
-    assert 'read' in reply['error']['action'].lower()
+    assert reply['retirement']['correction_id'].startswith('corr_')
     assert not store.get(target.id).is_current
     if other is not None:
         assert store.get(other.id).is_current, 'a refused merge must not retire its other target'
@@ -78,7 +79,8 @@ def test_a_retirement_race_is_checked_again_under_the_correction_lock(served, mo
         **correction_arguments(target.id, None),
     ))
     assert (reply['outcome'], reply['error']['code'], reply['error']['action_by']) == (
-        'refused', 'correction_target_changed', 'agent')
+        'refused', 'target_retired', 'agent')
+    assert reply['retirement']['correction_id'].startswith('corr_')
     assert not store.get(target.id).is_current
 
 

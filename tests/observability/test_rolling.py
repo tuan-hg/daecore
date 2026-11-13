@@ -120,12 +120,12 @@ def test_a_degraded_rerank_attempt_is_also_a_fault(monkeypatch):
 def test_health_windows_report_calls_by_tool_and_outcome(monkeypatch):
     monkeypatch.setattr(rolling, 'MCP_CALLS', rolling.RollingWindow())
     rolling.record_mcp_call('recall', 'completed', 100.0)
-    rolling.record_mcp_call('remember', 'refused:action_preflight.content_invalid', 2.0)
+    rolling.record_mcp_call('remember', 'refused:invalid_request', 2.0)
     windows = rolling.health_windows()
     assert set(windows) == {'mcp_calls', 'recalls', 'rerank_attempts', 'write_attribution', 'background_model_holds',
                             'store_lease_holds'}
     assert windows['mcp_calls']['by_tool'] == {'recall': 1, 'remember': 1}
-    assert windows['mcp_calls']['by_outcome'] == {'completed': 1, 'refused:action_preflight.content_invalid': 1}
+    assert windows['mcp_calls']['by_outcome'] == {'completed': 1, 'refused:invalid_request': 1}
     assert windows['mcp_calls']['count'] == 2
 
 

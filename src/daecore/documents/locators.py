@@ -332,7 +332,7 @@ def locate_citation(
     cited: CitedScope = 'section'
     if entry is not None:
         if not 0 <= entry < len(outline.entries):
-            raise LocatorError('citation_target_unavailable', f'the cited heading is not in the document; {REFIND_PASSAGE}')
+            raise LocatorError('stale_id', f'the cited heading is not in the document; {REFIND_PASSAGE}')
         region_entry = outline.entries[entry]
         cited = 'subtree' if entry else 'file'
     elif near is not None:
@@ -342,7 +342,7 @@ def locate_citation(
             region_entry, cited = _covering(outline, *(positions.char_to_byte(p) for p in region_span))
         elif quote is None:
             raise LocatorError(
-                'citation_target_unavailable' if not spans else 'ambiguous_quote',
+                'stale_id' if not spans else 'ambiguous_quote',
                 f'the cited passage no longer matches the indexed document text; {REFIND_PASSAGE}'
                 if not spans else 'the cited passage occurs more than once in the document; quote the words cited',
             )
@@ -429,7 +429,7 @@ def locate_records_file(
     """
     if quote is not None:
         raise LocatorError(
-            'invalid_citation',
+            'invalid_request',
             'a records file keeps no document text to quote; cite it without target_quote',
         )
     return DocumentLocator(

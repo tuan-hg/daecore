@@ -59,7 +59,7 @@ def test_a_canceled_reason_leaves_only_bound_history(store, tmp_path, mode, rest
         assert read_occurrence(history).canceled
         assert correction in current.database.matching_correction_ids(correction[:16], limit=5)
         refusal = prepare_memory_action(MemoryActionIntent.REVERT, store=current, correction_id=correction[:16])
-        assert refusal.code == 'action_preflight.correction_inactive'
+        assert refusal.code == 'correction_inactive'
         records ={record.id: record for record in current.list_records(include_inactive=True)}
         assert correction_state_conflicts(records, current.list_events()) == set()
         with pytest.raises(CorrectionError, match='already been reverted'):

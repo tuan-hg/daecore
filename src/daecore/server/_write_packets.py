@@ -20,7 +20,7 @@ from .packet_contracts import (
 
 def remember_packet(*, memory_id: str | None = None, memory_revision: str | None = None,
                     citations_revision: str | None = None,
-                    adoption_event_id: str | None = None, retirement: dict | None = None,
+                    adoption_event_id: str | None = None,
                     notices=(), neighbors=(), **status) -> RememberPacket:
     packet = envelope('remember', **status)
     if memory_id is not None:
@@ -31,8 +31,6 @@ def remember_packet(*, memory_id: str | None = None, memory_revision: str | None
         packet['citations_revision'] = citations_revision
     if adoption_event_id is not None:
         packet['adoption_event_id'] = adoption_event_id
-    if retirement is not None:
-        packet['retirement'] = retirement
     if neighbors:
         packet['neighbors'] = list(neighbors)
     if notices:

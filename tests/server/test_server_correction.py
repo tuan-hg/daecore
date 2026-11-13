@@ -131,7 +131,7 @@ class CorrectionReasonTests(_CorrectionToolCase):
             )
         result = json.loads(_text(reply))
         if length == 257:
-            assert result['error']['code'] == 'action_preflight.invalid_reason'
+            assert result['error']['code'] == 'invalid_request'
             assert '256 characters' in result['error']['message']
             assert store.get(memory_id(replacement)) is None
             assert [record.to_dict() for record in store.list_records(include_inactive=True)] == before
@@ -160,7 +160,7 @@ class SupersedeValidationTests(_CorrectionToolCase):
     def test_target_not_found(self):
         result = _text(server_tools_correction.correct_memory(model='claude-test', operation='retire', targets=[{'id': mem_ref('phantom'), 'memory_revision': 'mrv1_' + '0' * 64}], correction_reason='x',
         ))
-        assert 'action_preflight.target_missing' in result
+        assert '"not_found"' in result
         assert f"memory record {mem_ref('phantom')!r}" in result
 
     def test_a_retirement_with_citations_refuses_before_the_store_is_used(self, monkeypatch):
@@ -541,7 +541,7 @@ class RevertToolTests(_CorrectionToolCase):
         for memory_id, effect in ((rec.id, 'retired it'), (store.get(rec.id).superseded_by, 'made it the replacement')):
             refused = json.loads(_text(server_tools_correction.revert_correction(model='claude-test',
                 correction_id=memory_id)))
-            assert refused['error']['code'] == 'action_preflight.invalid_correction'
+            assert refused['error']['code'] == 'invalid_id'
             assert effect in refused['error']['message']
             (named,) = set(re.findall(r'corr_[0-9a-f]+', refused['error']['message']))
             assert named.startswith(corrected['correction_id'])
@@ -575,7 +575,7 @@ class RevertToolTests(_CorrectionToolCase):
 
     def test_revert_unknown_correction_errors(self):
         result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=corr_ref('nope')))
-        assert 'action_preflight.correction_missing' in result
+        assert '"not_found"' in result
         assert 'was found' in result and 'no correction' in result
 
 
@@ -836,8 +836,8 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         result = json.loads(_text(reply))
 
         assert reply.is_error
-        assert (result['outcome'], result['error']['code']) == ('refused', 'correction_target_changed')
-        assert 'pending correction target' in result['error']['message']
+        assert (result['outcome'], result['error']['code']) == ('refused', 'target_retired')
+        assert 'was retired by another correction' in result['error']['message']
         assert [record.id for record in store.list_records(include_inactive=True)] == [target.id]
         assert not store.get(target.id).is_current
 
@@ -857,7 +857,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         ))
         after = len(self._fresh_store()._database.read_records())
 
-        assert 'not a current memory revision' in result
+        assert '"target_retired"' in result and 'is retired' in result
         assert after == before  # no replacement minted
 
     def test_residual_supersede_failure_rolls_back_the_staged_winner(self):
@@ -1094,7 +1094,7 @@ class MergeToolTests(_CorrectionToolCase):
             correction_reason='consolidate log sinks', **arguments,
         )))
 
-        assert reply['error']['code'] == 'action_preflight.invalid_target'
+        assert reply['error']['code'] == 'invalid_request'
         assert 'names the same memory' in reply['error']['message']
         after = self._fresh_store()
         assert after.get(a.id).is_current and after.get(b.id).is_current
@@ -1273,7 +1273,7 @@ class MergeToolTests(_CorrectionToolCase):
             operation='merge', new_content='Merged.', correction_reason='y',
             **correction_arguments([a.id, mem_ref('ghost')]),
         ))
-        assert 'action_preflight.target_missing' in result
+        assert '"not_found"' in result
         assert mem_ref('ghost') in result
 
     def test_merge_refuses_source_anchored_target(self):

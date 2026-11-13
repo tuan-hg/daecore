@@ -35,8 +35,9 @@ discovery and the tool list describe the same application configuration.
 
 Every reply has `outcome` and `duration_ms`, the server's processing time in
 milliseconds. A refusal or error has one `error` object containing `code`,
-`message`, `retryable` and `action_by`; `action` explains the next step where available.
-`action_by` distinguishes an agent action from an operator repair. A committed write
+`message`, `retryable`, `action` and `action_by`. One cause has one `code` in every
+tool. `action` is the next step, written to be carried out as it stands, and
+`action_by` says whether the agent or the operator takes it. A committed write
 with unavailable search publication still reports its saved outcome and a notice.
 An interrupted operation can instead report that recovery must finish; do not
 infer rollback from a timeout or missing response.

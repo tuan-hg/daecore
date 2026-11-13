@@ -20,6 +20,7 @@ from daecore.memory.canonical.retry_outcomes import MUTATION_TOOLS, RETRY_WINDOW
 from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
+from daecore.server.refusals import next_step
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_revisions import reviewed_targets
 from tests._helpers.replies import shown_packet
@@ -460,7 +461,8 @@ def test_uncertain_commit_error_guides_an_identical_retry_without_claiming_failu
     assert not uncertain['ok'] and uncertain['code'] == 'mutation_outcome_unconfirmed'
     assert uncertain['retryable'] and 'may or may not have committed' in uncertain['error']
     # A fault that persists, such as a full disk, ends with the operator rather than repeated retries.
-    assert uncertain['action'].startswith('Retry the identical call once') and 'daecore doctor' in uncertain['action']
+    assert uncertain['action'] == next_step('mutation_outcome_unconfirmed').action
+    assert 'fails again' in uncertain['action'] and 'daecore doctor' in uncertain['action']
     before = counts(store)
     replay = call(manager, 'remember', content=BODY, model=None)
     assert replay['ok'] and replay['retry']['replayed'] and replay['outcome'] == 'created'
@@ -484,7 +486,7 @@ def test_a_cancellation_interrupted_after_its_decision_is_saved_asks_for_the_ide
         pending = call(manager, 'revert_correction', **arguments)
     assert not pending['ok'] and (pending['code'], pending['by']) == ('correction_recovery_pending', 'agent')
     # The decision is kept and finishes on its own, so the agent repeats the call; nothing asks the operator yet.
-    assert pending['retryable'] and pending['action'].startswith('Retry the identical cancellation')
+    assert pending['retryable'] and pending['action'].startswith('Retry the identical call')
     finished = call(manager, 'revert_correction', **arguments)
     assert finished['ok'] and finished['outcome'] == 'reverted', finished
     assert store.get(first.id).is_current

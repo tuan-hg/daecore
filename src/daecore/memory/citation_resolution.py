@@ -80,8 +80,9 @@ def resolve_citation_target(
     Memory targets come from the canonical store and must be current and
     eligible; a mirrored record is placed in its note file, read now. Corpus
     passages and indexed documents come from the caller's read-only index
-    resolver, which returns ``None`` when nothing current carries the id and
-    otherwise the document to place the citation in: ``id``, ``content``,
+    resolver, which refuses an id nothing readable carries, returns ``None``
+    when the id matched but no current occurrence carries it, and otherwise
+    returns the document to place the citation in: ``id``, ``content``,
     ``scope``, ``path``, ``outline``, ``input_digest``, ``near`` and ``entry``.
     """
     parsed = parse_lookup(reference)
@@ -94,22 +95,23 @@ def resolve_citation_target(
                 store, parsed.text, expected=parsed.kind, operation='citation',
             )
         except EvidenceIdentityError as exc:
-            raise CitationError('citation_target_unavailable', str(exc)) from exc
+            raise CitationError(exc.code, str(exc)) from exc
         record = store.get(canonical)
         if record is None:
             raise CitationError(
-                'citation_target_unavailable',
+                'not_found',
                 f'{canonical} is not available and cannot be cited; cite other current evidence',
             )
         if not record.is_current:
             raise CitationError(
-                'citation_target_unavailable',
+                'target_retired',
                 f'{canonical} is not a current memory and cannot be cited; '
                 'if inspect shows a replacement cite that, otherwise cite other current evidence',
+                memory_id=canonical,
             )
         if not record.is_owned and memory_context_filter_reason(record, consent=(consent or _consent_snapshot())()):
             raise CitationError(
-                'citation_target_unavailable',
+                'source_disconnected',
                 f'{canonical} belongs to a disconnected source and cannot be cited',
             )
         if not record.is_owned:
@@ -119,13 +121,14 @@ def resolve_citation_target(
         return CitationTarget(id=record.id, content=record.content, binding=record_binding(record))
     if corpus_resolver is None:
         raise CitationError(
-            'citation_target_unavailable',
-            f'{parsed.text} cannot be cited: no serving source index is available',
+            'citation_lookup_failed',
+            f'{parsed.text} cannot be cited: no serving source index is available; retry when the index is ready',
+            retryable=True,
         )
     resolved = corpus_resolver(parsed.text)
     if resolved is None:
         raise CitationError(
-            'citation_target_unavailable',
+            'stale_id',
             f'{parsed.text} is not a current source occurrence and cannot be cited; {REFIND_PASSAGE}',
         )
     return CitationTarget(

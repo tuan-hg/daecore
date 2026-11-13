@@ -60,11 +60,14 @@ def test_action_registry_is_exactly_the_five_public_agent_mutations() -> None:
     }
 
 
-def test_unknown_action_fails_closed_with_typed_refusal(tmp_path: Path) -> None:
-    result = _refusal(prepare_memory_action("forget", store=MemoryStore(store_config(tmp_path))))
+def test_an_unknown_action_is_a_defect_that_stops_before_the_store() -> None:
+    # Actions come from Daecore's own adapters, never from a request, so an unknown one fails closed as a defect.
+    class UnreadStore:
+        def get(self, _id):
+            raise AssertionError('an unknown action must stop before store access')
 
-    assert result.code == "action_preflight.unknown_action"
-    assert result.as_text().startswith("REFUSED [action_preflight.unknown_action]")
+    with pytest.raises(ValueError, match='forget'):
+        prepare_memory_action('forget', store=UnreadStore())
 
 
 @pytest.mark.parametrize('intent', [MemoryActionIntent.ANNOTATE, MemoryActionIntent.SUPERSEDE,
@@ -82,7 +85,7 @@ def test_corpus_mutation_refusal_gives_the_source_repair_route_before_store_acce
         content='A proposed correction.', correction_reason='The source claim is outdated.',
     ))
 
-    assert result.code == 'action_preflight.invalid_target'
+    assert result.code == 'invalid_id'
     assert 'full source location' in result.message
     assert 'read the actual source' in result.message
     assert 'existing authorization' in result.message
@@ -324,9 +327,9 @@ def test_remember_preparation_rejects_malformed_trusted_provenance(
         )
     )
 
-    assert missing_producer.code == "action_preflight.invalid_provenance"
-    assert malformed_workspace.code == "action_preflight.invalid_provenance"
-    assert omitted_producer.code == "action_preflight.invalid_provenance"
+    assert missing_producer.code == "invalid_provenance"
+    assert malformed_workspace.code == "invalid_provenance"
+    assert omitted_producer.code == "invalid_provenance"
 
 
 def test_merge_preparation_allows_different_origins_without_changing_targets(tmp_path: Path) -> None:
@@ -404,7 +407,7 @@ def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> Non
         )
     )
 
-    assert result.code == "action_preflight.invalid_content"
+    assert result.code == "invalid_request"
 
 
 @pytest.mark.parametrize('name,arguments', [
@@ -429,7 +432,7 @@ def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatc
 
     def refuse(action, **kwargs):
         calls.append((action.value, kwargs['store']))
-        return MemoryActionRefusal(action, 'action_preflight.test_refusal', 'the request is refused')
+        return MemoryActionRefusal(action, 'invalid_request', 'the request is refused')
 
     owner = {'remember': memory, 'annotate_memory': annotation}.get(name, correction)
     monkeypatch.setattr(owner, 'get_context', lambda: SimpleNamespace(memory_store=lambda: store))
@@ -447,7 +450,7 @@ def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatc
     assert calls == [(name, store)]
     assert result.packet['ok'] is False
     assert result.packet['outcome'] == 'refused'
-    assert result.packet['code'] == 'action_preflight.test_refusal'
+    assert result.packet['code'] == 'invalid_request'
     assert result.packet['error'] == 'the request is refused'
 
 
@@ -528,7 +531,7 @@ def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
                 correction_reason="testing the namespace gate",
             )
         )
-        assert refusal.code == "action_preflight.invalid_target"
+        assert refusal.code == "invalid_id"
         assert "imp_" in refusal.message
 
 
@@ -541,5 +544,5 @@ def test_a_malformed_merge_target_is_named_by_position_without_repeating_it():
         MemoryActionIntent.MERGE, store=UnreadStore(), target_memory_ids=[mem_ref('first'), 'SECRET-7f3a sentence'],
         content='One merged statement.', correction_reason='Both notes say the same thing.',
     ))
-    assert result.code == 'action_preflight.invalid_target'
+    assert result.code == 'invalid_id'
     assert result.message.startswith('targets[1].id: the reference ') and 'SECRET' not in result.message

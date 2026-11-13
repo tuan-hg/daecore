@@ -175,4 +175,4 @@ def test_semantic_comparison_preserves_json_types_and_unknown_metadata():
 def test_invalid_revision_tokens_are_not_normalized_or_replaced(token):
     with pytest.raises(MemoryRevisionError, match='exact token') as raised:
         require_revision_token(token)
-    assert raised.value.code == 'memory_revision_required'
+    assert raised.value.code == 'invalid_request'

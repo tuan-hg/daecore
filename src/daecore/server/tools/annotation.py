@@ -232,9 +232,9 @@ def annotate_memory(
     replays the committed result (`retry.replayed`); an acknowledgment or its
     withdrawal sets the references' state and runs again instead.
 
-    Refusals: an unknown memory (`action_preflight.target_missing`) or a
-    `corp_` passage (`action_preflight.invalid_target`): use an owned or
-    imported memory id a read tool returned; a passage changes at its source.
+    Refusals: an unknown memory (`not_found`) or a `corp_` passage
+    (`invalid_id`): use an owned or imported memory id a read tool returned;
+    a passage changes at its source.
     Four notes (`annotation_capacity`): the refusal lists them in `notes`
     with their handles; edit one, or withdraw one before adding. A note
     changed since you read it (`annotation_revision_stale`) or a changed

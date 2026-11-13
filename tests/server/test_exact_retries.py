@@ -182,7 +182,7 @@ def test_stats_retries_share_the_aggregate_time_budget(exact_population, monkeyp
     monkeypatch.setattr(CanonicalDatabase, 'attach_query_snapshot', attach)
     with bind_deadline(RequestDeadline(time.perf_counter(), 5)), pytest.raises(PageError) as error:
         fetch_stats(Request(words(None)), **deps, clock=lambda: now[0])
-    assert error.value.code == 'snapshot_changed'
+    assert error.value.code == 'retrieval_changed'
     assert len(writes) == 5
 
 
@@ -248,7 +248,7 @@ def test_data_withdrawal_retries_but_retired_searchers_refuse(exact_population, 
         if change == 'close':
             with pytest.raises(PageError) as error:
                 read()
-            assert error.value.code == ('cursor_stale' if surface == 'page' else 'snapshot_changed')
+            assert error.value.code == ('cursor_stale' if surface == 'page' else 'retrieval_changed')
         else:
             read()
     assert changes == [change]

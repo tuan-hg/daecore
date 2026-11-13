@@ -8,9 +8,19 @@ class CorrectionError(ValueError):
 
 
 class CorrectionTargetChangedError(CorrectionError):
-    """A prepared correction's target or replacement is no longer eligible."""
+    """A correction refused over the state of its target or replacement, found while it held the store.
+
+    ``code`` names the cause, as every tool reports it: the memory changed or is gone, it is retired, it is
+    read from its source, or a retired replacement cannot reopen. ``memory_id`` names the memory concerned.
+    """
 
     code = 'correction_target_changed'
+
+    def __init__(self, message: str, *, code: str | None = None, memory_id: str | None = None) -> None:
+        super().__init__(message)
+        if code is not None:
+            self.code = code
+        self.memory_id = memory_id
 
 
 

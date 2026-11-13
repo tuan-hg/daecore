@@ -350,8 +350,10 @@ def test_document_pages_recheck_workspace_access_and_recover(served, access):
         for continuation in (None, cursor):
             page = rendered(tools['inspect'](id=value, cursor=continuation))
             assert page['outcome'] == ('error' if access == 'unreadable' else 'refused')
-            assert page['error']['code'] == ('inspection_unavailable' if access == 'unreadable' else 'not_found')
-            assert page['error']['retryable'] is (access == 'unreadable')
+            assert page['error']['code'] == ('workspace_registry_unavailable' if access == 'unreadable'
+                                             else 'not_found')
+            assert page['error']['action_by'] == ('operator' if access == 'unreadable' else 'agent')
+            assert page['error']['retryable'] is False
             assert 'content' not in page and 'Retained workspace text' not in repr(page)
     path.write_bytes(original)
     continued = rendered(tools['inspect'](id=reference[:20], cursor=cursor))

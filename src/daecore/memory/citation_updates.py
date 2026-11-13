@@ -98,7 +98,7 @@ def _resolved_edge(edge: str, *, record: MemoryRecord, candidates: list[str], lo
         if isinstance(exc, UnknownEvidenceReference):
             # Refused as a full id is, by the commit's own check.
             raise CitationError('citation_edge_unknown', f'{edge} is not an active citation of {record.id}') from exc
-        raise CitationError('invalid_citation', str(exc)) from exc
+        raise CitationError(exc.code, str(exc)) from exc
 
 
 def update_citations(
@@ -132,11 +132,13 @@ def update_citations(
         at = now or utc_now()
         observation = store.database.observe_record(record_id)
         record = observation.record if observation is not None else None
-        if record is None or not record.is_current or not record.is_owned:
-            raise CitationError(
-                'citation_source_unavailable',
-                f'{record_id} is not a current owned memory; only current owned bodies edit citations',
-            )
+        if record is None:
+            raise CitationError('not_found', f'{record_id} is not a memory you can change')
+        if not record.is_owned:
+            raise CitationError('authority_denied', f'{record_id} is read from its source; its evidence changes there')
+        if not record.is_current:
+            raise CitationError('target_retired', f'{record_id} is retired; only a current memory edits its citations',
+                                memory_id=record_id)
         if not add and not remove and not edit:
             raise CitationError('empty_request', 'update_citations needs at least one addition, removal or edit')
         lost = _lost_response(store, record, citations_revision)

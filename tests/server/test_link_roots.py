@@ -29,7 +29,7 @@ def test_ambiguous_filenames_name_paths_and_unheld_roots_point_to_name_search(se
         conn.commit()
     result = served.tools['explore_link'](root='guide.md', workspaces='all')
     packet = rendered(result)
-    assert result.is_error and packet['error']['code'] == 'ambiguous_root'
+    assert result.is_error and packet['error']['code'] == 'ambiguous_name'
     assert 'docs/guide.md' in packet['error']['message'] and 'other/guide.md' in packet['error']['message']
     outside = served.tools['explore_link'](root='src/unheld.py', workspaces='all')
     refused = rendered(outside)

@@ -290,10 +290,11 @@ does not establish a complete total.
 optional related `bodies` page separately from its own whole body. See
 [inspection and continuation](../usage.md#read-beyond-a-preview). Exact inspection
 does not replace a stale identity with similar content. Each refused identity
-names what is known: `invalid_id` for text no read tool returns, `not_found` for
-a short id or prefix that matches nothing the reader can see, and `stale_id` for
-a full id that names nothing current. Either absence can mean an erased memory, a
-changed source or a wrong id. These reads do not award the lifecycle credit
+names what is known, with the same code in every tool: `invalid_id` for text that
+is not an id a read tool returns, `not_found` for an id or prefix that names
+nothing the reader can see, such as an erased memory, a passage a reindex
+replaced or a mistyped id, and `stale_id` for an id that still matched but whose
+passage was gone by the time it was read. These reads do not award the lifecycle credit
 that a qualifying completed recall response can earn for owned memory.
 
 Finally, earlier states are read from retained history, not reconstructed.

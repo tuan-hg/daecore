@@ -17,6 +17,7 @@ from daecore.memory import index_projection
 from daecore.memory.correction_request import CorrectionRequest
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.server.refusals import next_step
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.document_targets import document_target
@@ -273,7 +274,7 @@ def test_a_walk_continues_by_cursor_and_restarts_when_access_changes(tool):
     )])
     refused = _packet(tool, root='docs/guide.md', direction='in', cursor=again['cursor'])
     assert (refused['ok'], refused['code']) == (False, 'scope_changed')
-    assert refused['action'] == 'call explore_link again without a cursor'
+    assert refused['action'] == next_step(refused['code']).action
 
 
 @pytest.mark.parametrize('groups', [7, 14], ids=['final-page', 'partial-page'])
@@ -369,7 +370,7 @@ def test_a_saved_walk_with_unavailable_evidence_returns_a_restart_instruction(to
         conn.commit()
     refused = _packet(tool, root='docs/guide.md', direction='in', cursor=first['cursor'])
     assert (refused['ok'], refused['code'], refused['retryable']) == (False, 'path_changed', False)
-    assert refused['action'] == 'call explore_link again without a cursor'
+    assert refused['action'] == next_step(refused['code']).action
     # Restarting is the agent's to do, so the walk refuses rather than reports a failure.
     assert refused['outcome'] == 'refused'
 
@@ -462,7 +463,7 @@ def test_link_reads_without_a_memory_store_still_serve_documents(tool, monkeypat
         walked = _packet(tool, root=root)
         assert walked['ok'] and walked['items'][0]['id'] == shown(GUIDE_ID)
     missing_walk = _packet(tool, root='mem_12345678')
-    assert (missing_walk['ok'], missing_walk['code']) == (False, 'not_available')
+    assert (missing_walk['ok'], missing_walk['code']) == (False, 'not_found')
     inspected = _links(tool, GUIDE_ID[:12])
     assert inspected['ok'] and inspected['inspection']['links']['of']['id'] == shown(GUIDE_ID)
     missing = _links(tool, 'mem_12345678')
@@ -659,10 +660,10 @@ def test_a_walk_resolves_short_and_retired_ids_and_explains_ambiguous_roots(tool
     first, second = (tool.store.remember(f'Memory prefix collision case {number}.').record.id for number in (28475, 32810))
     assert first[:12] == second[:12] and first != second
     ambiguous = _packet(tool, root=first[:12])
-    assert (ambiguous['ok'], ambiguous['code']) == (False, 'ambiguous_root')
+    assert (ambiguous['ok'], ambiguous['code']) == (False, 'ambiguous_id')
     assert first in ambiguous['error'] and second in ambiguous['error']
     assert _packet(tool, root=first[:14])['root'] == shown(first)
-    assert _packet(tool, root='mem_' + 'f' * 12)['code'] == 'not_available'
+    assert _packet(tool, root='mem_' + 'f' * 12)['code'] == 'not_found'
 
 
 @pytest.mark.parametrize('path', ['mem_notes.md', 'imp_notes.md', 'corp_notes.md', 'doc_notes/guide.md'])
@@ -828,4 +829,5 @@ def test_a_busy_index_says_retry_rather_than_restart(tool, monkeypatch):
 
     packet = _packet(tool, root='docs/guide.md')
 
-    assert (packet['code'], packet['retryable'], packet['action']) == ('retrieval_changed', True, 'retry shortly')
+    assert (packet['code'], packet['retryable'], packet['action']) == (
+        'retrieval_changed', True, next_step('retrieval_changed').action)

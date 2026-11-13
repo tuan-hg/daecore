@@ -278,7 +278,6 @@ class PendingToolResult:
         if self.packet.get('code') == 'correction_recovery_pending':
             fallback = envelope(self.packet['tool'], outcome='error', ok=False, code='correction_recovery_pending',
                                 retryable=True, error='The cancellation was accepted and requires forward recovery.',
-                                action='Retry the identical cancellation; if recovery fails again, run `daecore doctor`.',
                                 duration_ms=self.packet['duration_ms'])
         elif self.packet.get('outcome') == 'refused' and self.packet['tool'] in write_audit_tools():
             fallback = envelope(self.packet['tool'], outcome='refused', ok=False,
@@ -294,12 +293,11 @@ class PendingToolResult:
         elif self.packet['tool'] in write_audit_tools():
             fallback = envelope(self.packet['tool'], outcome='error', ok=False, code='mutation_outcome_unconfirmed',
                                 retryable=True, error='The prepared response cannot be disclosed. A write may have committed.',
-                                action='Retry the identical call within its one-hour retry window; afterward, inspect current state first.',
                                 duration_ms=self.packet['duration_ms'])
         else:
             fallback = envelope(self.packet['tool'], outcome='error', ok=False, code='content_publication_changed',
                                 retryable=True, error='The prepared evidence is no longer available for publication.',
-                                action='Repeat the read to obtain current evidence.', duration_ms=self.packet['duration_ms'])
+                                duration_ms=self.packet['duration_ms'])
         ticket = issue_ticket(body, reply_body(fallback), stamp=publication,
                               replacement_is_error=not fallback['ok'])
         meta = {**(self.meta or {}), PUBLICATION_META_KEY: ticket} if ticket is not None else self.meta
@@ -311,14 +309,14 @@ class PendingToolResult:
 
 def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True,
                       code: str | None = None, error: str | None = None, action: str | None = None,
-                      inspection: dict | None = None, notices=(), retryable: bool = False):
+                      by: str | None = None, inspection: dict | None = None, notices=(), retryable: bool = False):
     """One inspection package.
 
     A served record object carries its own ``id``; the envelope does not
     repeat it, and a failure never echoes what was asked.
     """
     packet = envelope('inspect', outcome=outcome, ok=ok, code=code, error=error,
-                      retryable=retryable, action=action, duration_ms=duration_ms)
+                      retryable=retryable, action=action, by=by, duration_ms=duration_ms)
     if notices:
         packet['notices'] = list(notices)
     if ok:

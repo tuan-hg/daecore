@@ -195,7 +195,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
 
 
 def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
-                   retryable: bool = False, action: str | None = None, notices=(),
+                   retryable: bool = False, action: str | None = None, by: str | None = None, notices=(),
                    first_page: bool = False, view: ReplyView | None = None, enforce_size: bool = True) -> ExplorePacket:
     """One walk page, or the refusal that replaced it.
 
@@ -204,7 +204,7 @@ def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = 
     """
     if page is None:
         return envelope('explore_link', outcome=failure_outcome(code), ok=False, code=code, error=error,
-                        retryable=retryable, action=action, duration_ms=duration_ms)
+                        retryable=retryable, action=action, by=by, duration_ms=duration_ms)
     packet = {
         **envelope('explore_link', outcome='served', duration_ms=duration_ms),
         'root': page['root'], 'items': page['items'], 'links': page['links'],

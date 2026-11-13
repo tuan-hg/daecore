@@ -74,12 +74,14 @@ class CitationError(ValueError):
 
     ``retryable`` marks a failure of the lookup rather than of the request:
     the same request may succeed once the index can be read again.
+    ``memory_id`` names a memory the refusal is about, such as a retired one.
     """
 
-    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+    def __init__(self, code: str, message: str, *, retryable: bool = False, memory_id: str | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
+        self.memory_id = memory_id
 
 
 class CitationRevisionConflict(CitationError):
@@ -153,12 +155,12 @@ def _normalize_quote(raw: object, *, name: str) -> str | None:
     if raw is None:
         return None
     if not isinstance(raw, str):
-        raise CitationError('invalid_citation', f'{name} must be a string or null')
+        raise CitationError('invalid_request', f'{name} must be a string or null')
     if not raw.strip():
-        raise CitationError('invalid_citation', f'{name} must not be empty')
+        raise CitationError('invalid_request', f'{name} must not be empty')
     if len(raw) > CITATION_QUOTE_MAX_CHARS:
         raise CitationError(
-            'invalid_citation',
+            'invalid_request',
             f'{name} must be at most {CITATION_QUOTE_MAX_CHARS} characters',
         )
     return raw
@@ -172,7 +174,7 @@ def normalize_citation_inputs(raw: object, *, field: str = 'citations') -> tuple
     if raw is None:
         return ()
     if not isinstance(raw, list):
-        raise CitationError('invalid_citation', f'{field} must be a list of citation objects')
+        raise CitationError('invalid_request', f'{field} must be a list of citation objects')
     if len(raw) > CITATION_DELTA_MAX:
         raise CitationError(
             'citation_limit',
@@ -182,23 +184,23 @@ def normalize_citation_inputs(raw: object, *, field: str = 'citations') -> tuple
     for index, item in enumerate(raw):
         entry = f'{field}[{index}]'
         if not isinstance(item, dict):
-            raise CitationError('invalid_citation', f'{entry} must be a citation object')
+            raise CitationError('invalid_request', f'{entry} must be a citation object')
         unknown = set(item) - _CITATION_INPUT_FIELDS
         if unknown:
             raise CitationError(
-                'invalid_citation',
+                'invalid_request',
                 f'{entry} carries unknown field(s): ' + ', '.join(sorted(map(str, unknown))),
             )
         target = item.get('target_id')
         if not isinstance(target, str) or not target.strip():
-            raise CitationError('invalid_citation', f'{entry}.target_id must be a non-empty string')
+            raise CitationError('invalid_request', f'{entry}.target_id must be a non-empty string')
         try:
             parsed = parse_lookup(target.strip())
         except EvidenceIdentityError as exc:
-            raise CitationError('invalid_citation', f'{entry}.target_id: {exc}') from exc
+            raise CitationError(exc.code, f'{entry}.target_id: {exc}') from exc
         if parsed.kind not in _CITED_KINDS:
             raise CitationError(
-                'invalid_citation',
+                'invalid_id',
                 f'{entry}.target_id {parsed.text} is {parsed.kind.label} and cannot be cited; '
                 'cite a memory, a corpus passage or a document',
             )
@@ -373,7 +375,8 @@ def build_citation_entry(
             if source_quote is not None else None
         )
     except CitationError as exc:
-        raise CitationError(exc.code, f'the citation of {target.id}: {exc}', retryable=exc.retryable) from exc
+        raise CitationError(exc.code, f'the citation of {target.id}: {exc}', retryable=exc.retryable,
+                            memory_id=exc.memory_id) from exc
     return {
         'edge_id': edge_identity(source_id=source_record.id, source_incarnation_id=str(source_record.incarnation_id),
                                  target=bound, source_quote=source_quote, target_quote=target_quote),
@@ -523,7 +526,7 @@ def refuse_retired_targets(entries: Sequence[dict[str, Any]], retired: frozenset
     for entry in entries:
         if entry['target_id'] in retired:
             raise CitationError(
-                'citation_target_unavailable',
+                'replacement_cites_target',
                 f"{entry['target_id']} is retired by this correction and cannot be cited",
             )
 
@@ -538,7 +541,7 @@ def refuse_held_retired_targets(record: Any, retired: frozenset[str]) -> None:
     for entry in record.citations:
         if entry['target_id'] in retired:
             raise CitationError(
-                'citation_target_unavailable',
+                'replacement_cites_target',
                 f"{record.id} already cites {entry['target_id']}, which this correction retires; "
                 f"remove citation {entry['edge_id']} with update_citations, then correct again",
             )

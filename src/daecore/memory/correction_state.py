@@ -59,7 +59,7 @@ def review_retirement(database: Any, record_id: str, *, expected_revision: str |
         first = reader.observe_record(record_id)
         require_observed_revision(first.memory_revision if first else None, expected_revision)
         if first is None:
-            raise MemoryRevisionError('readoption_unavailable', 'The retained memory is unavailable; inspect its id again.')
+            raise MemoryRevisionError('not_found', 'The retained memory is unavailable; inspect its id again.')
         return retirement_review(reader, first)
 
 

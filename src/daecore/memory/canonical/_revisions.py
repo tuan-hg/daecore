@@ -104,7 +104,7 @@ def require_absent(conn, record_ids) -> None:
     ).fetchone()
     if present is not None:
         raise MemoryRevisionError(
-            'replacement_changed',
+            'replacement_revision_required',
             f'Replacement {present[0]} already exists. Inspect it and supply its replacement_revision '
             'before choosing to reuse it.',
         )

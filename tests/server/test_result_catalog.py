@@ -46,7 +46,7 @@ def test_catalog_and_per_tool_resources_work_through_the_actual_sdk(installed, m
                 validator = Draft202012Validator(schema)
                 for outcome in ('refused', 'error'):
                     failure = json.loads(reply_body(envelope(name, outcome=outcome, ok=False,
-                        code='example_refusal', error='Recheck the saved state.', duration_ms=0), ReplyView(features=features)))
+                        code='memory_changed', error='Recheck the saved state.', duration_ms=0), ReplyView(features=features)))
                     validator.validate(failure)
                     broken = deepcopy(failure)
                     broken['error']['retryable'] = 'yes'

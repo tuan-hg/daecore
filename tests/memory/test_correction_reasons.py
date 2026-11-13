@@ -48,7 +48,7 @@ def test_preflight_and_direct_writer_share_reason_contract(store, merge, reason,
 
     if expected is None:
         assert isinstance(prepared, MemoryActionRefusal)
-        assert prepared.code == 'action_preflight.invalid_reason'
+        assert prepared.code == 'invalid_request'
         with pytest.raises(CorrectionError, match='correction_reason') as refused:
             write()
         assert str(refused.value) == prepared.message

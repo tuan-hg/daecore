@@ -40,11 +40,16 @@ class MemoryActionIntent(str, Enum):
 
 @dataclass(frozen=True)
 class MemoryActionRefusal:
-    """Stable public refusal without pretending to be a commit capability."""
+    """Stable public refusal without pretending to be a commit capability.
+
+    ``code`` is the cause's public code, the same in every tool. A retired target's
+    refusal carries ``retirement``: how it was retired and what replaced it.
+    """
 
     action: MemoryActionIntent | None
     code: str
     message: str
+    retirement: dict | None = None
 
     def as_text(self) -> str:
         return f"REFUSED [{self.code}]: {self.message}"
@@ -71,6 +76,16 @@ def _refuse(
     message: str,
 ) -> MemoryActionRefusal:
     return MemoryActionRefusal(action=action, code=code, message=message)
+
+
+def _retired(action: MemoryActionIntent, store: Any, target: MemoryRecord) -> MemoryActionRefusal:
+    """The refusal for a retired target, saying how it was retired and where it went."""
+    from daecore.memory.correction_state import review_retirement
+
+    retirement = review_retirement(store.database, target.id).facts
+    replacement = retirement.get('current_id')
+    message = f'{target.id!r} is retired' + (f'; its current replacement is {replacement}.' if replacement else '.')
+    return MemoryActionRefusal(action=action, code='target_retired', message=message, retirement=retirement)
 
 
 def _memory_given_as_correction(store: Any, reference: str) -> str | None:
@@ -123,7 +138,7 @@ def _target_records(
     ):
         return None, None, _refuse(
             action,
-            "action_preflight.invalid_target",
+            "invalid_request",
             "target memory ids must be a non-empty list of strings.",
         )
     # The namespace admits exactly the kinds the record-level rights matrix
@@ -149,16 +164,12 @@ def _target_records(
         except EvidenceIdentityError as exc:
             # The refusal names the public argument, never the text sent.
             field = "id" if action is MemoryActionIntent.ANNOTATE else f"targets[{index}].id"
-            return None, None, _refuse(
-                action,
-                "action_preflight.invalid_target",
-                f"{field}: {exc}",
-            )
+            return None, None, _refuse(action, exc.code, f"{field}: {exc}")
         if canonical in resolved_ids:
             # Two names for one memory would drop one reviewed revision unchecked.
             return None, None, _refuse(
                 action,
-                "action_preflight.invalid_target",
+                "invalid_request",
                 f"targets[{index}].id names the same memory as "
                 f"targets[{resolved_ids.index(canonical)}].id; name each memory once.",
             )
@@ -167,7 +178,7 @@ def _target_records(
     if len(distinct) < minimum:
         return None, None, _refuse(
             action,
-            "action_preflight.invalid_target_count",
+            "invalid_request",
             f"{action.value} requires at least {minimum} distinct target(s).",
         )
     records: list[MemoryRecord] = []
@@ -176,7 +187,7 @@ def _target_records(
         if target is None:
             return None, None, _refuse(
                 action,
-                "action_preflight.target_missing",
+                "not_found",
                 f"memory record {target_id!r} was not found.",
             )
         records.append(target)
@@ -192,7 +203,7 @@ def _target_records(
         if not imported_record_is_eligible(target, consent):
             return None, None, _refuse(
                 action,
-                'action_preflight.source_disconnected',
+                'source_disconnected',
                 f'memory record {target.id!r} belongs to a disconnected source.',
             )
     return distinct, records, None
@@ -205,11 +216,11 @@ def _normalized_reason(
     try:
         return normalize_correction_reason(correction_reason), None
     except ValueError as exc:
-        return None, _refuse(action, "action_preflight.invalid_reason", str(exc))
+        return None, _refuse(action, "invalid_request", str(exc))
 
 
 def prepare_memory_action(
-    action: MemoryActionIntent | str,
+    action: MemoryActionIntent,
     *,
     store: Any,
     content: str | None = None,
@@ -220,14 +231,8 @@ def prepare_memory_action(
 ) -> PreparedActionResult:
     """Normalize and cheaply validate one public agent-facing mutation."""
 
-    try:
-        intent = MemoryActionIntent(action)
-    except (TypeError, ValueError):
-        return _refuse(
-            None,
-            "action_preflight.unknown_action",
-            f"unknown agent-facing memory action {action!r}.",
-        )
+    # The action comes from Daecore's own code, never from a request: an unknown one is a defect.
+    intent = MemoryActionIntent(action)
 
     if intent is MemoryActionIntent.REMEMBER:
         from daecore.memory.records.schema import validate_memory_content
@@ -235,27 +240,16 @@ def prepare_memory_action(
         try:
             normalized_content = validate_memory_content(content)
         except (TypeError, ValueError) as exc:
-            return _refuse(
-                intent,
-                "action_preflight.invalid_content",
-                str(exc),
-            )
+            return _refuse(intent, "invalid_request", str(exc))
         producer_id = author.producer_id if author is not None else None
         workspace_id = author.workspace_id if author is not None else None
         if not isinstance(producer_id, str) or not producer_id.strip():
-            return _refuse(
-                intent,
-                "action_preflight.invalid_provenance",
-                "remember requires a trusted producer identity.",
-            )
+            return _refuse(intent, "invalid_provenance", "remember requires a trusted producer identity.")
         if workspace_id is not None and (
             not isinstance(workspace_id, str) or not workspace_id.strip()
         ):
-            return _refuse(
-                intent,
-                "action_preflight.invalid_provenance",
-                "remember workspace identity must be a non-empty string or null.",
-            )
+            return _refuse(intent, "invalid_provenance",
+                           "remember workspace identity must be a non-empty string or null.")
         return PreparedMemoryAction(
             action=intent,
             content=normalized_content,
@@ -265,37 +259,25 @@ def prepare_memory_action(
 
     if intent is MemoryActionIntent.REVERT:
         if not isinstance(correction_id, str) or not correction_id.strip():
-            return _refuse(
-                intent,
-                "action_preflight.invalid_correction",
-                "correction_id must be a non-empty string.",
-            )
+            return _refuse(intent, "invalid_request", "correction_id must be a non-empty string.")
         try:
             normalized_correction_id = resolve_correction_reference(
                 store, correction_id.strip(), operation='correction reversion',
             )
         except UnknownEvidenceReference as exc:
-            return _refuse(intent, 'action_preflight.correction_missing', str(exc))
+            return _refuse(intent, exc.code, str(exc))
         except EvidenceIdentityError as exc:
             return _refuse(
                 intent,
-                'action_preflight.invalid_correction',
+                exc.code,
                 _memory_given_as_correction(store, correction_id.strip()) or f'correction_id: {exc}',
             )
         history = store.database.correction_events(normalized_correction_id)
         events = [event for event in history if event.event_type in CORRECTION_HISTORY_TYPES]
         if not events:
-            return _refuse(
-                intent,
-                "action_preflight.correction_missing",
-                f"no correction {normalized_correction_id!r} was found.",
-            )
+            return _refuse(intent, "not_found", f"no correction {normalized_correction_id!r} was found.")
         if any(event.event_type == MemoryEventType.CORRECTION_REVERTED for event in history):
-            return _refuse(
-                intent,
-                "action_preflight.correction_inactive",
-                f"correction {normalized_correction_id!r} was already reverted.",
-            )
+            return _refuse(intent, "correction_inactive", f"correction {normalized_correction_id!r} was already reverted.")
         target_ids: list[str] = []
         for event in events:
             metadata = event.metadata or {}
@@ -303,21 +285,14 @@ def prepare_memory_action(
             if not isinstance(target_id, str) or not isinstance(
                 metadata.get("snapshot"), dict
             ):
-                return _refuse(
-                    intent,
-                    "action_preflight.correction_unrecoverable",
-                    f"correction {normalized_correction_id!r} lacks a recoverable target snapshot.",
-                )
+                return _refuse(intent, "correction_unrecoverable",
+                               f"correction {normalized_correction_id!r} lacks a recoverable target snapshot.")
             target = store.get(target_id)
             # A correction is revertible while its effect is still in force:
             # the target is non-current whether it was replaced (successor set)
             # or retired (interval closed with no successor).
             if target is None or target.is_current:
-                return _refuse(
-                    intent,
-                    "action_preflight.correction_inactive",
-                    f"correction target {target_id!r} is no longer corrected.",
-                )
+                return _refuse(intent, "correction_inactive", f"correction target {target_id!r} is no longer corrected.")
             target_ids.append(target_id)
         return PreparedMemoryAction(
             action=intent,
@@ -340,28 +315,18 @@ def prepare_memory_action(
 
         target = targets[0]
         if is_annotate_denied(target):
-            return _refuse(
-                intent,
-                "action_preflight.authority_denied",
-                f"{target.id!r} is corpus-anchored; annotate the source evidence instead.",
-            )
+            return _refuse(intent, "authority_denied",
+                           f"{target.id!r} is a source passage: it changes, and takes notes, only at its source.")
         # A withdrawal carries no text; an addition or edit must.
         normalized_content = None
         if content is not None:
             if not isinstance(content, str) or not content.strip():
-                return _refuse(
-                    intent,
-                    "action_preflight.invalid_content",
-                    "annotation content must be a non-empty string.",
-                )
+                return _refuse(intent, "invalid_request", "annotation content must be a non-empty string.")
             normalized_content = content.strip()
             if len(normalized_content) > ANNOTATION_CONTENT_MAX:
-                return _refuse(
-                    intent,
-                    "action_preflight.invalid_content",
-                    f"the note is {len(normalized_content)} characters; a note holds at most "
-                    f"{ANNOTATION_CONTENT_MAX}.",
-                )
+                return _refuse(intent, "invalid_request",
+                               f"the note is {len(normalized_content)} characters; a note holds at most "
+                               f"{ANNOTATION_CONTENT_MAX}.")
         return PreparedMemoryAction(
             action=intent,
             content=normalized_content,
@@ -378,35 +343,19 @@ def prepare_memory_action(
     assert normalized_reason is not None
     for target in targets:
         if not target.is_current:
-            return _refuse(
-                intent,
-                "action_preflight.target_ineligible",
-                f"{target.id!r} is not a current memory revision.",
-            )
+            return _retired(intent, store, target)
         if is_source_anchored(target):
-            return _refuse(
-                intent,
-                "action_preflight.authority_denied",
-                f"{target.id!r} is source-anchored; edit the source document.",
-            )
+            return _refuse(intent, "authority_denied", f"{target.id!r} is read from its source document; edit it there.")
 
     normalized_content: str | None = None
     if content is not None:
         if not isinstance(content, str) or not content.strip():
-            return _refuse(
-                intent,
-                "action_preflight.invalid_content",
-                f"{intent.value} replacement content must be non-empty when provided.",
-            )
+            return _refuse(intent, "invalid_request", f"{intent.value} replacement content must be non-empty when provided.")
         # New text is kept exactly as given, as remember keeps it.
         normalized_content = content
     if intent is MemoryActionIntent.MERGE:
         if normalized_content is None:
-            return _refuse(
-                intent,
-                "action_preflight.invalid_content",
-                "merge replacement content must be a non-empty string.",
-            )
+            return _refuse(intent, "invalid_request", "merge replacement content must be a non-empty string.")
 
     return PreparedMemoryAction(
         action=intent,

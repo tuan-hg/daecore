@@ -21,18 +21,13 @@ from daecore.server.lifecycle import get_context
 from daecore.server.notices import tool_notice
 from daecore.server.packets import ExplorePacket, PendingToolResult, explore_packet, serialized_size
 from daecore.server.reads.link_walks import Direction
+from daecore.server.refusals import DOCTOR
 from daecore.server.rendering import reply_view
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
 logger = logging.getLogger(__name__)
-_RESTART = 'call explore_link again without a cursor'
-# What a caller can do about a starting item that cannot be walked.
-_ROOT_ACTIONS = {
-    'not_indexed': 'use browse with the named_file filter to find memories naming this file',
-    'ambiguous_root': 'name the file through one workspace, or give a longer id',
-}
 
 
 def _lanes():
@@ -130,9 +125,10 @@ def explore_link(
 
     Refusals: not_indexed means no indexed document matches the path in the
     selected workspaces; browse with named_file finds memories naming it.
-    For ambiguous_root, narrow the workspace or give a longer path or id.
-    For an unavailable root, use an id a read tool returned. Restart without
-    the cursor after cursor_stale, invalid_cursor, walk_expired or path_changed.
+    For ambiguous_name, narrow the workspace or give a longer path; for
+    ambiguous_id, give a longer id. For invalid_id, not_found or stale_id,
+    use an id a read tool returned. Restart without the cursor after
+    cursor_stale, invalid_cursor, walk_expired or path_changed.
     retrieval_changed and read_incomplete are retryable.
     """
     from daecore.server.reads.link_walks import WalkRequest, WalkRestart, WalkRootError
@@ -141,10 +137,10 @@ def explore_link(
 
     started = time.perf_counter()
 
-    def failed(code: str, message: str, *, retryable: bool = False, action: str | None = None):
+    def failed(code: str, message: str, *, retryable: bool = False, action: str | None = None, by: str | None = None):
         return PendingToolResult(explore_packet(
             None, duration_ms=(time.perf_counter() - started) * 1000, code=code, error=message,
-            retryable=retryable, action=action,
+            retryable=retryable, action=action, by=by,
         ))
 
     try:
@@ -191,12 +187,9 @@ def explore_link(
         assert packet is not None
         return PendingToolResult(packet)
     except WalkRootError as exc:
-        return failed(exc.code, str(exc), action=_ROOT_ACTIONS.get(
-            exc.code, 'start from an id a read tool returned, or an indexed workspace file path',
-        ))
+        return failed(exc.code, str(exc))
     except WalkRestart as exc:
-        busy = exc.code in ('retrieval_changed', 'read_incomplete')
-        return failed(exc.code, str(exc), retryable=busy, action='retry shortly' if busy else _RESTART)
+        return failed(exc.code, str(exc), retryable=exc.code in ('retrieval_changed', 'read_incomplete'))
     except LinkReadError as exc:
         return failed(exc.code, str(exc), retryable=exc.retryable)
     except ReadPoolRetired as exc:
@@ -207,7 +200,8 @@ def explore_link(
         raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         logger.exception('explore_link walk failed')
-        return failed('links_unavailable', 'links could not be read; run daecore doctor')
+        # Unlike an index that is briefly unavailable, an unexpected fault needs the operator.
+        return failed('links_unavailable', 'links could not be read', action=DOCTOR.action, by=DOCTOR.by)
     assert packet is not None
     return PendingToolResult(packet, audit={'records_read': len(page.items)}, view=replace(view, reference_aliases=page.aliases))
 

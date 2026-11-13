@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.server.refusals import next_step
 from tests._helpers.evidence_ids import mem_ref, shown
 from tests._helpers.recall_packet import with_recording_date
 from tests._helpers.replies import rendered, shown_packet
@@ -24,7 +25,7 @@ def test_unreadable_event_history_returns_a_safe_operator_error(served):
     assert reply['outcome'] == 'error'
     assert reply['error'] == {
         'code': 'memory_store_integrity', 'message': 'Stored memory history could not be read.',
-        'retryable': False, 'action': 'run daecore doctor', 'action_by': 'operator',
+        'retryable': False, 'action': next_step('memory_store_integrity').action, 'action_by': 'operator',
     }
     assert set(reply) == {'outcome', 'duration_ms', 'error'}
 
@@ -84,7 +85,7 @@ def test_an_inspection_that_breaks_its_own_contract_is_daecores_error(monkeypatc
     # A well-formed id the agent cannot improve on: the read itself failed.
     payload = shown_packet(result)
     assert (payload['outcome'], payload['code'], payload['by']) == ('error', 'inspection_invalid', 'operator')
-    assert payload['action'] == 'run daecore doctor'
+    assert payload['action'] == next_step('inspection_invalid').action
 
 
 def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
@@ -107,7 +108,7 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
 
     payload = shown_packet(result)
     assert payload['code'] == 'invalid_id'
-    assert payload['action'] == 'use an id exactly as a read tool returned it'
+    assert payload['action'] == next_step('invalid_id').action
     # A failure never echoes what was asked.
     assert 'requested_id' not in payload
     assert result.is_error is True
@@ -177,8 +178,10 @@ def test_workspace_access_applies_to_both_id_forms_and_recovers(served, access):
     for value in forms:
         packet = inspect(value)
         assert packet['ok'] is False and content not in repr(packet)
-        assert packet['code'] == ('inspection_unavailable' if access == 'unreadable' else 'not_found')
-        assert bool(packet.get('retryable')) is (access == 'unreadable')
+        # An unreadable registry is the operator's to repair; access that excludes the passage hides it.
+        assert packet['code'] == ('workspace_registry_unavailable' if access == 'unreadable' else 'not_found')
+        assert (packet['by'], bool(packet.get('retryable'))) == (
+            'operator' if access == 'unreadable' else 'agent', False)
     for value in (memory.id, abbreviate(memory.id)):
         packet = inspect(value)
         assert packet['ok'] and packet['inspection']['record']['content'] == memory.content
@@ -200,7 +203,7 @@ def test_ambiguous_inspection_names_full_candidates_for_an_exact_retry(served, l
     packet = shown_packet(result)
     assert result.is_error and packet['code'] == 'ambiguous_id'
     assert first in packet['error'] and second in packet['error']
-    assert packet['action'] == 'call inspect again with one of the ids the error names'
+    assert packet['action'] == next_step('ambiguous_id').action
     for record in records:
         reference = record.id
         result = tools['inspect'](id=reference, links=links, workspaces='all')

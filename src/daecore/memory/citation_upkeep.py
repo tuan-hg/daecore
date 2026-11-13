@@ -305,11 +305,16 @@ def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemo
     return counts
 
 
-def workspace_roots() -> dict[str, str]:
-    """Each registered workspace's root, which decides the workspace owning a path."""
-    from daecore.workspace.registry import load_registry_cached
+def workspace_roots(registry=None) -> dict[str, str]:
+    """Each registered workspace's root, which decides the workspace owning a path.
 
-    return {entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path}
+    ``registry`` is one a caller already read; without it the registry is read here.
+    """
+    if registry is None:
+        from daecore.workspace.registry import load_registry_cached
+
+        registry = load_registry_cached()
+    return {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
 
 
 def judge_document_entries(index_conn, entries, *, roots) -> list[str | None]:

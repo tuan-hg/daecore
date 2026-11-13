@@ -187,7 +187,7 @@ def _failure(packet_type):
     fields = schema['properties']
     error = {'type': 'object', 'additionalProperties': False,
              'properties': {key: fields[key] for key in ('code', 'retryable', 'action', 'by')},
-             'required': ['code', 'message', 'retryable', 'by']}
+             'required': ['code', 'message', 'retryable', 'action', 'by']}
     error['properties']['message'] = fields['error']
     schema['properties'] = {
         'duration_ms': fields['duration_ms'], 'outcome': {'enum': list(packets.FAILURE_OUTCOMES)},

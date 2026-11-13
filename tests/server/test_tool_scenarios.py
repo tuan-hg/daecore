@@ -294,7 +294,7 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         # The replacement the mistaken correction created is removed.
         assert (undone['outcome'], undone['restored'], undone['removed_count']) == ('reverted', [wrong['id']], 1)
         again = await call('revert_correction', correction_id=replaced['correction_id'], model='another-model')
-        assert (again['outcome'], again['code']) == ('refused', 'action_preflight.correction_inactive')
+        assert (again['outcome'], again['code']) == ('refused', 'correction_inactive')
 
         merged = await call('correct_memory', operation='merge', model=MODEL,
                             targets=[{'id': item['id'], 'memory_revision': item['memory_revision']}

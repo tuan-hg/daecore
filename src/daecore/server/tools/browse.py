@@ -33,7 +33,7 @@ from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import BrowseQuery, ReadWorkspaces, StatsQuery
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
-_RETRYABLE_CODES = frozenset({'retrieval_changed', 'snapshot_changed', 'cursor_stale', 'links_unavailable', 'file_checks_unavailable', 'read_incomplete'})
+_RETRYABLE_CODES = frozenset({'retrieval_changed', 'cursor_stale', 'links_unavailable', 'file_checks_unavailable', 'read_incomplete'})
 logger = logging.getLogger(__name__)
 
 
@@ -43,20 +43,24 @@ def _read_context(workspaces, ctx):
 
     from daecore.memory.consent import consent_state
     from daecore.server.reads.pagination import PageError
-    from daecore.server.scoping import WorkspaceRegistryUnavailable, load_registry_or_none
+    from daecore.server.scoping import WorkspaceRegistryUnavailable, require_registry
 
     cwd = extract_request_cwd(ctx)
     try:
         selection = resolve_workspace_selection(workspaces, cwd=cwd)
     except WorkspaceRegistryUnavailable as exc:
-        raise PageError('metadata_unavailable', str(exc)) from exc
+        raise PageError(exc.code, str(exc)) from exc
     except ValueError as exc:
         raise PageError('invalid_request', str(exc)) from exc
 
+    def read_registry():
+        try:
+            return require_registry()
+        except WorkspaceRegistryUnavailable as exc:
+            raise PageError(exc.code, str(exc)) from exc
+
     def policy_snapshot():
-        registry = load_registry_or_none()
-        if registry is None:
-            raise PageError('metadata_unavailable', 'the workspace registry could not be read')
+        registry = read_registry()
         if resolve_workspace_selection(workspaces, cwd=cwd) != selection:
             raise PageError('cursor_stale', 'workspace access changed; restart without a cursor')
         return {'registry': dataclasses.asdict(registry), 'consent': consent_state()}
@@ -78,15 +82,14 @@ def _read_context(workspaces, ctx):
             with store.database.metadata_snapshot() as connection:
                 return retained_origin_exists(connection, workspace_id)
 
-        registry = load_registry_or_none()
-        if registry is None:
-            raise PageError('metadata_unavailable', 'the workspace registry could not be read')
+        registry = read_registry()
         try:
             workspace_id, _label = resolve_origin_workspace(registry, name, retained_origin=retained_origin)
         except PageError:
             raise
         except WorkspaceSuffixCollision as exc:
-            raise PageError('metadata_unavailable', 'the workspace registry is damaged; run `daecore doctor`') from exc
+            raise PageError(WorkspaceRegistryUnavailable.code,
+                            'the workspace registry is damaged; run `daecore doctor`') from exc
         except AmbiguousWorkspaceError as exc:
             names = ', '.join(sorted(display_label(entry, registry) for entry in exc.matches))
             raise PageError('invalid_filter', f'origin_workspace names more than one workspace: {names}') from exc
@@ -325,8 +328,8 @@ def fetch_stats(
     notice names a report left out.
 
     Refusals name the key, value or rule to fix. Restart a stale or mismatched
-    cursor without it. If snapshot_changed or retrieval_changed remains after
-    the built-in retry, retry.
+    cursor without it. If retrieval_changed remains after the built-in retry,
+    retry.
     """
     from daecore.memory.filtering import FilterError
     from daecore.server.reads.exact import compile_request

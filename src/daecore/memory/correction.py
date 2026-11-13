@@ -252,9 +252,10 @@ def _require_correction_winner(
 ) -> MemoryRecord:
     """Validate the prepared replacement again before changing any target."""
     if fresh is None or fresh.incarnation_id != expected.incarnation_id:
-        raise CorrectionTargetChangedError('replacement memory is unavailable or was recreated; read it again')
+        raise CorrectionTargetChangedError('replacement memory is unavailable or was recreated; read it again',
+                                           code='memory_changed')
     if not fresh.is_owned:
-        raise CorrectionTargetChangedError('replacement memory must be owned')
+        raise CorrectionTargetChangedError('replacement memory must be owned', code='authority_denied')
     if fresh.pending_winner_for is not None:
         _require_pending_for_this_correction(fresh, target_ids=target_ids, activate=activate)
     elif not fresh.is_current:
@@ -334,13 +335,14 @@ class _CorrectionWrite:
         for tid in self.targets:
             target = get_record(tid)
             if target is None:
-                raise CorrectionTargetChangedError(f'{self.verb} target {tid!r} not found')
+                raise CorrectionTargetChangedError(f'{self.verb} target {tid!r} not found', code='not_found')
             if not target.is_current:
-                raise CorrectionTargetChangedError(f'{tid!r} is already retired; nothing to {self.verb}')
+                raise CorrectionTargetChangedError(f'{tid!r} is already retired; nothing to {self.verb}',
+                                                   code='target_retired', memory_id=tid)
             if is_source_anchored(target):
-                raise CorrectionError(
-                    f'{tid!r} is source-anchored ({target.origin.value}); edit the '
-                    f'source document instead — a {self.verb} would be undone by the next reindex'
+                raise CorrectionTargetChangedError(
+                    f'{tid!r} is read from its source document ({target.origin.value}); edit it there, '
+                    f'since a {self.verb} would be undone by the next reindex', code='authority_denied',
                 )
             resolved.append(target)
         if not self.merge:
@@ -366,7 +368,8 @@ class _CorrectionWrite:
         incoming_before = None
         if disposition is WinnerDisposition.REOPENED_RETIRED:
             if self.proof_deadline is None:
-                raise CorrectionTargetChangedError('replacement changed after preparation; read it again')
+                raise CorrectionTargetChangedError('replacement changed after preparation; read it again',
+                                                   code='memory_changed')
             incoming_before = encode_dependencies(self.source_references(fresh_winner.id) | canonical_dependencies(
                 self.store, fresh_winner.id, deadline=self.proof_deadline,
             ))
@@ -568,7 +571,7 @@ def _reviewed_retirement(store: Any, identity: str, intent: ReadoptionIntent) ->
         raise MemoryRevisionError('readoption_ineligible',
                                   'Readoption requires a retained retired memory and a complete path with no current replacement.')
     if intent.retirement_revision != review.token:
-        raise MemoryRevisionError('retirement_changed', 'The reviewed retirement changed; inspect it before deciding again.')
+        raise MemoryRevisionError('memory_changed', 'The reviewed retirement changed; inspect it before deciding again.')
     return review
 
 
@@ -579,9 +582,10 @@ def _retired_path(get_record: Callable[[str], Any], review: Any) -> list[MemoryR
     participants = [get_record(item.record.id) for item in review.path]
     if any(record is None or record.is_current or record.pending_winner_for or record.invalid_at is None
            for record in participants) or participants[-1].superseded_by is not None:
-        raise MemoryRevisionError('retirement_changed', 'The reviewed retirement changed; inspect it before deciding again.')
+        raise MemoryRevisionError('memory_changed', 'The reviewed retirement changed; inspect it before deciding again.')
     if any(is_source_anchored(record) for record in participants):
-        raise CorrectionError('source-owned memory cannot be readopted; repair its source')
+        raise CorrectionTargetChangedError('memory read from a source document cannot be readopted; change its source',
+                                           code='authority_denied')
     return participants
 
 

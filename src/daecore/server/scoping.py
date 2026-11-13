@@ -115,6 +115,14 @@ class WorkspaceRegistryUnavailable(ValueError):
     code = 'workspace_registry_unavailable'
 
 
+def require_registry():
+    """The workspace registry, for a read that cannot answer without it."""
+    registry = load_registry_or_none()
+    if registry is None:
+        raise WorkspaceRegistryUnavailable('the workspace registry could not be read; run `daecore doctor`')
+    return registry
+
+
 def current_selection(scope: WorkspaceScope) -> CorpusWorkspaceSelection:
     """The corpus a request's own workspace selects.
 
@@ -145,9 +153,7 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
     if not (workspaces == 'all' or isinstance(workspaces, list | tuple) and workspaces
             and all(isinstance(name, str) and name.strip() for name in workspaces)):
         raise ValueError("workspaces must be 'current', 'all', or a nonempty list of exact public names")
-    registry = load_registry_or_none()
-    if registry is None:
-        raise WorkspaceRegistryUnavailable('the workspace registry could not be read; run `daecore doctor`')
+    registry = require_registry()
     if workspaces == 'all':
         return CorpusWorkspaceSelection.pinned(*(sorted(w.workspace_id for w in registry.serving_workspaces())))
     if len(set(workspaces)) != len(workspaces):

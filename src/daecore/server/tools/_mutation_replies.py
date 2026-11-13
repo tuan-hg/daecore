@@ -9,10 +9,14 @@ from daecore.server.packets import PendingToolResult, exception_outcome, failure
 
 
 def finish(factory, *, outcome: str, code: str | None = None,
-           error: str | None = None, retryable: bool = False, **fields):
-    """One correction package; ``isError`` when ``code`` is set."""
-    return PendingToolResult(factory(outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
-                                     duration_ms=0, **fields))
+           error: str | None = None, retryable: bool = False, retirement: dict | None = None, **fields):
+    """One write's reply; ``isError`` when ``code`` is set. A refusal over a retired memory
+    carries ``retirement``, saying how it was retired and what replaced it."""
+    packet = factory(outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
+                     duration_ms=0, **fields)
+    if retirement is not None:
+        packet['retirement'] = retirement
+    return PendingToolResult(packet)
 
 
 def failed(factory, code: str, message: str, *, refused: bool = True, **fields):
@@ -30,7 +34,9 @@ def failed_from(factory, exc, **fields):
     from daecore.time_utils import calendar as process_calendar
 
     retryable = bool(getattr(exc, 'retryable', False))
-    if isinstance(exc, CorrectionTargetChangedError):
+    if exc.code == 'target_retired' and getattr(exc, 'memory_id', None) and fields.get('retirement') is None:
+        fields['retirement'] = retirement_of(exc.memory_id)
+    if exc.code == 'memory_changed' and isinstance(exc, CorrectionTargetChangedError):
         fields['action'] = 'Read the target and replacement again before choosing a correction.'
     if isinstance(exc, CorrectionIsolationError):
         return failed(factory, exc.code, str(exc), refused=False, retryable=retryable,
@@ -40,8 +46,20 @@ def failed_from(factory, exc, **fields):
 
 
 def preflight_refusal(factory, refusal, **fields):
-    return finish(factory, outcome='refused', code=refusal.code,
-                  error=refusal.message, **fields)
+    return finish(factory, outcome='refused', code=refusal.code, error=refusal.message,
+                  retirement=refusal.retirement, **fields)
+
+
+def retirement_of(memory_id: str) -> dict | None:
+    """How a memory found retired while a write held the store was retired, read once the write let go."""
+    from daecore.memory.correction_state import review_retirement
+    from daecore.memory.records.revisions import MemoryRevisionError
+    from daecore.server.lifecycle import get_context
+
+    try:
+        return review_retirement(get_context().memory_store().database, memory_id).facts
+    except MemoryRevisionError:
+        return None  # Gone since: the refusal's message still names it.
 
 
 def admit_model(factory, model):
@@ -52,4 +70,4 @@ def admit_model(factory, model):
         return None, failed(factory, 'invalid_model', str(exc), refused=True)
 
 
-__all__ = ['admit_model', 'failed', 'failed_from', 'finish', 'preflight_refusal']
+__all__ = ['admit_model', 'failed', 'failed_from', 'finish', 'preflight_refusal', 'retirement_of']

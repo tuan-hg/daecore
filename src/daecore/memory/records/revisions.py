@@ -45,7 +45,7 @@ def require_revision_token(value: Any, *, field: str = 'memory_revision') -> str
     """Validate an opaque token without normalizing, refreshing or shortening it."""
     if not isinstance(value, str) or _TOKEN.fullmatch(value) is None:
         raise MemoryRevisionError(
-            'memory_revision_required',
+            'invalid_request',
             f'{field} must be the exact token returned with the memory you reviewed; '
             'inspect the memory and copy that token.',
         )
@@ -56,7 +56,7 @@ def require_retirement_revision(value: Any) -> str:
     """A readoption token is exact action data, never a shortened memory id."""
     if not isinstance(value, str) or _RETIREMENT_TOKEN.fullmatch(value) is None:
         raise MemoryRevisionError(
-            'retirement_revision_required',
+            'invalid_request',
             'retirement_revision must be the exact token returned with the retirement you reviewed; '
             'inspect the memory before deciding to readopt it.',
         )
@@ -81,7 +81,7 @@ def require_exact_revisions(record_ids, values) -> dict[str, str]:
     """One exact token per explicitly reviewed participant, with no extra targets."""
     if not isinstance(values, Mapping) or set(values) != set(record_ids):
         raise MemoryRevisionError(
-            'memory_revision_targets',
+            'invalid_request',
             'Supply exactly the reviewed target tokens this operation requires, with no missing or additional IDs. '
             'Inspect those memories before deciding again.',
         )

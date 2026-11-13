@@ -126,18 +126,17 @@ def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
     from daecore.server.notices import tool_notice
     from daecore.server.scoping import (
         WorkspaceRegistryUnavailable,
-        load_registry_or_none,
+        require_registry,
         resolve_workspace_selection,
     )
     from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
 
     try:
         selection = resolve_workspace_selection(workspaces, cwd=cwd)
+        registry = require_registry()
     except WorkspaceRegistryUnavailable as exc:
-        raise LinkReadError('links_unavailable', str(exc), retryable=True) from exc
-    registry = load_registry_or_none()
-    if registry is None:
-        raise LinkReadError('links_unavailable', 'the workspace registry could not be read', retryable=True)
+        # An unreadable registry needs the operator, so retrying alone cannot help.
+        raise LinkReadError(exc.code, str(exc)) from exc
     notices = []
     if selection.state == 'unresolved':
         notices.append(tool_notice(

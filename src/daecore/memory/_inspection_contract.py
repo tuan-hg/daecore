@@ -17,6 +17,14 @@ class StaleEvidenceReference(LookupError):
     reference — inspection never retargets to similar text.
     """
 
+    code = 'stale_id'
+
+
+class DisconnectedSourceReference(StaleEvidenceReference):
+    """The memory came from a native source that is disconnected, so nothing reads it until it reconnects."""
+
+    code = 'source_disconnected'
+
 
 class InvalidContinuation(ValueError):
     """The supplied continuation token is not one this surface issued."""

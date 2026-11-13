@@ -346,6 +346,20 @@ def test_inspection_access_failure_is_retryable_over_http(monkeypatch, registry)
     assert payload['code'] == 'inspection_unavailable' and payload['retryable'] is True
 
 
+def test_an_unreadable_workspace_registry_answers_inspection_as_it_answers_search(monkeypatch, registry):
+    from daecore.server.reads import execution as read_execution
+    from daecore.server.scoping import WorkspaceRegistryUnavailable
+    from tests._helpers.evidence_ids import corp_ref
+
+    def unreadable(_request):
+        raise WorkspaceRegistryUnavailable('the workspace registry could not be read')
+
+    monkeypatch.setattr(read_execution, 'execute_retrieval', unreadable)
+    status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.inspect(corp_ref('access')).to_payload())
+    assert status == 500
+    assert (payload['code'], payload['retryable']) == ('workspace_registry_unavailable', False)
+
+
 def test_records_document_refusal_survives_http_and_cli_decoding(monkeypatch, registry):
     from daecore.documents.identity import document_id
     from daecore.memory.evidence_inspection import DocumentTextUnavailable

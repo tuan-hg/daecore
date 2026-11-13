@@ -389,6 +389,6 @@ def fetch_stats(request: Request, *, sources: Sources,
             'complete': False, 'reason': 'the aggregate exceeded its time budget', 'degradations': [],
         }
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
-        raise PageError('snapshot_changed', 'metadata changed during the aggregate; retry') from exc
+        raise PageError('retrieval_changed', 'metadata changed during the aggregate; retry') from exc
     except ReadPoolRetired as exc:
         raise PageError('retrieval_changed', str(exc)) from exc

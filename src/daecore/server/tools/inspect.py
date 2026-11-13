@@ -17,34 +17,17 @@ from daecore import read_posture
 from daecore.memory.records.revisions import MemoryRevisionError, require_observed_revision
 from daecore.server.notices import tool_notices
 from daecore.server.packets import InspectionPacket, inspection_result
+from daecore.server.refusals import DOCTOR
 from daecore.server.rendering import ReplyView, reply_view
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import InspectSection, Workspaces
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
 logger = logging.getLogger(__name__)
-# A prefix several visible records share: the error names each exactly.
-_AMBIGUOUS_ACTION = 'call inspect again with one of the ids the error names'
 # Codes of a read Daecore failed, not one the agent must change.
-_DAECORE_FAILURES = frozenset({'inspection_unavailable', 'inspection_invalid', 'memory_store_integrity'})
-
-
-_INVALID_ID_ACTION = 'use an id exactly as a read tool returned it'
-
-
-def _id_refusal(exc: Exception) -> tuple[str, str]:
-    """The code and fix for an id that names nothing inspect can read: each cause has its own fix."""
-    from daecore.evidence_identity import UnknownEvidenceReference
-    from daecore.memory.evidence_inspection import StaleEvidenceReference
-
-    if isinstance(exc, StaleEvidenceReference):
-        return 'stale_id', ('nothing current has this id: the memory may have been erased, its source '
-                            'changed, or the id is wrong; run recall again for a current id')
-    if isinstance(exc, UnknownEvidenceReference):
-        return 'not_found', ('nothing you can read here matches this id; check it, and the workspaces it '
-                             'came from, against the reply that returned it, and if that reply is old, run '
-                             'recall again')
-    return 'invalid_id', _INVALID_ID_ACTION
+_DAECORE_FAILURES = frozenset({
+    'inspection_unavailable', 'inspection_invalid', 'memory_store_integrity', 'workspace_registry_unavailable',
+})
 
 
 @mcp_tool_guard('inspect', breach_check=True)
@@ -145,9 +128,9 @@ def inspect(
     Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
     from a read reply. Nothing you can read has the id (`not_found`): check it
     and its workspaces against the reply that returned it; if that reply is
-    old, recall again. Nothing current has it (`stale_id`):
-    the memory may have been erased or its source changed, so recall again for
-    a current id. An ambiguous prefix (`ambiguous_id`): give more characters.
+    old, recall again. An erased memory is not found too. Nothing current has
+    it (`stale_id`): its source changed, so recall again for a current id. An
+    ambiguous prefix (`ambiguous_id`): give more characters.
     A repeated section or one from the other lane
     (`invalid_request`): fix `include`. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
     start again without it. A records file (`document_text_unavailable`):
@@ -158,7 +141,7 @@ def inspect(
     lifecycle credit.
     """
 
-    from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
+    from daecore.evidence_identity import EvidenceIdentityError
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.evidence_inspection import (
         DocumentTextUnavailable,
@@ -175,6 +158,7 @@ def inspect(
     from daecore.server.reads.inspection_pages import InspectionPager
     from daecore.server.reads.pagination import PageError
     from daecore.server.reply_contracts import IncludeError, validate_include
+    from daecore.server.scoping import WorkspaceRegistryUnavailable
     t0 = time.perf_counter()
 
     def refused(error: str, action: str):
@@ -201,11 +185,11 @@ def inspect(
         request = RetrievalRequest.inspect(id, include_bodies=pager.include_bodies, cursor=pager.events_cursor)
     except PageError as exc:
         request = None
-        failure = (exc.code, str(exc), 'call inspect again without a cursor')
+        failure = (exc.code, str(exc))
         hits = 0
     except RetrievalContractError as exc:
         request = None
-        failure = ('invalid_id', str(exc), _INVALID_ID_ACTION)
+        failure = ('invalid_id', str(exc))
         hits = 0
     try:
         if request is not None:
@@ -219,32 +203,32 @@ def inspect(
             extras = read_inspection_extras(payload, serving=get_context())
             hits = 1
     except MemoryRevisionError as exc:
-        failure = (exc.code, str(exc), 'read the bare memory id again before deciding')
+        failure = (exc.code, str(exc))
         hits = 0
     except InspectionUnavailable as exc:
-        failure = ('inspection_unavailable', str(exc), 'retry shortly')
+        failure = ('inspection_unavailable', str(exc))
         retryable = True
         hits = 0
+    except WorkspaceRegistryUnavailable as exc:
+        failure = (exc.code, str(exc))
+        hits = 0
     except DocumentTextUnavailable as exc:
-        failure = ('document_text_unavailable', str(exc), 'inspect a returned passage from this file')
+        failure = ('document_text_unavailable', str(exc))
         hits = 0
     except InvalidContinuation as exc:
-        failure = ('invalid_cursor', str(exc), 'call inspect again without a cursor')
-        hits = 0
-    except AmbiguousEvidenceReference as exc:
-        failure = ('ambiguous_id', str(exc), _AMBIGUOUS_ACTION)
+        failure = ('invalid_cursor', str(exc))
         hits = 0
     except (EvidenceIdentityError, StaleEvidenceReference) as exc:
-        code, action = _id_refusal(exc)
-        failure = (code, str(exc), action)
+        # Each cause carries its own code: malformed, unknown, ambiguous or no longer current.
+        failure = (exc.code, str(exc))
         hits = 0
     except RetrievalContractError as exc:
-        failure = ('inspection_invalid', str(exc), 'run daecore doctor')
+        failure = ('inspection_invalid', str(exc))
         hits = 0
     except MemoryStoreIntegrityError:
         if not read_posture.active():
             logger.exception('inspect memory history is unreadable')
-        failure = ('memory_store_integrity', 'Stored memory history could not be read.', 'run daecore doctor')
+        failure = ('memory_store_integrity', 'Stored memory history could not be read.')
         hits = 0
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if failure is None:
@@ -260,16 +244,13 @@ def inspect(
         try:
             pager.pack(result)
         except PageError as exc:
-            action = ('inspect a returned passage from this file' if exc.code == 'document_text_unavailable'
-                      else 'call inspect again without a cursor')
-            failure = (exc.code, str(exc), action)
+            failure = (exc.code, str(exc))
     if failure is not None:
-        code, error, action = failure
+        code, error = failure
         # Only a store that cannot serve the read, or a read that breaks its own
         # contract, is Daecore's failure.
         result = inspection_result(outcome='error' if code in _DAECORE_FAILURES else 'refused', ok=False,
-                                   code=code, error=error, action=action, duration_ms=elapsed_ms,
-                                   retryable=retryable)
+                                   code=code, error=error, duration_ms=elapsed_ms, retryable=retryable)
     result.audit = {'records_read': hits}
     return result
 
@@ -277,7 +258,6 @@ def inspect(
 def _inspect_links(reference, *, cursor, workspaces, ctx, started, memory_revision):
     """One page of the links around one item, or the refusal naming why not."""
     from daecore.evidence_identity import (
-        AmbiguousEvidenceReference,
         EvidenceIdentityError,
         EvidenceKind,
         require_kind,
@@ -296,9 +276,9 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, memory_revisi
         access, notices = reader_access(workspaces, cwd=request_cwd(ctx))
     except LinkReadError as exc:
         retryable = exc.retryable
-        failure = ('error', exc.code, str(exc), 'retry shortly')
+        failure = ('error', exc.code, str(exc), None)
     except ValueError as exc:
-        failure = ('refused', 'invalid_request', str(exc), 'name an exact id and valid workspaces')
+        failure = ('refused', 'invalid_request', str(exc), None)
     if failure is None:
         try:
             # The same kind gate as the evidence view, so a wrong-kind id is invalid in both.
@@ -312,32 +292,28 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, memory_revisi
                                  store=get_context().memory_store(prepare=False), access=access)
             require_observed_revision(page['of'].get('memory_revision'), memory_revision)
         except MemoryRevisionError as exc:
-            failure = ('refused', exc.code, str(exc), 'read the bare memory id again before deciding')
+            failure = ('refused', exc.code, str(exc), None)
         except LinkReadError as exc:
             retryable = exc.retryable
             restart = exc.code in ('invalid_cursor', 'cursor_stale')
-            failure = ('refused' if restart else 'error', exc.code, str(exc),
-                       'call inspect again without a cursor' if restart else 'retry shortly')
-        except AmbiguousEvidenceReference as exc:
-            failure = ('refused', 'ambiguous_id', str(exc), _AMBIGUOUS_ACTION)
-        except WalkRootError as exc:
-            failure = ('refused', exc.code, str(exc), 'use an id a read tool returned')
-        except EvidenceIdentityError as exc:
-            code, action = _id_refusal(exc)
-            failure = ('refused', code, str(exc), action)
+            failure = ('refused' if restart else 'error', exc.code, str(exc), None)
+        except (WalkRootError, EvidenceIdentityError) as exc:
+            failure = ('refused', exc.code, str(exc), None)
         except ReadPoolRetired as exc:
             retryable = True
-            failure = ('error', 'retrieval_changed', str(exc), 'retry the inspection')
+            failure = ('error', 'retrieval_changed', str(exc), None)
         except (SchemaMismatchError, EmbedderMismatchError):
             raise  # An unusable index refuses every tool with the same index-fault answer.
         except Exception:  # noqa: BLE001 - the refusal names the lane; the log keeps the diagnosis
             if not read_posture.active():
                 logger.exception('inspect link view failed')
-            failure = ('error', 'links_unavailable', 'links could not be read', 'run daecore doctor')
+            # Unlike an index that is briefly unavailable, an unexpected fault needs the operator.
+            failure = ('error', 'links_unavailable', 'links could not be read', DOCTOR)
     elapsed_ms = (time.perf_counter() - started) * 1000
     if failure is not None:
-        outcome, code, error, action = failure
-        return inspection_result(outcome=outcome, ok=False, code=code, error=error, action=action,
+        outcome, code, error, step = failure
+        return inspection_result(outcome=outcome, ok=False, code=code, error=error,
+                                 action=step.action if step else None, by=step.by if step else None,
                                  duration_ms=elapsed_ms, notices=notices, retryable=retryable)
     result = inspection_result(outcome='served', duration_ms=elapsed_ms, notices=notices, inspection={
         'kind': 'link_inspection', 'lane': 'links', 'links': page,

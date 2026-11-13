@@ -69,9 +69,9 @@ bounded preview and inspect every note. An identical retry within an hour
 replays the committed result (`retry.replayed`); an acknowledgment or its
 withdrawal sets the references' state and runs again instead.
 
-Refusals: an unknown memory (`action_preflight.target_missing`) or a
-`corp_` passage (`action_preflight.invalid_target`): use an owned or
-imported memory id a read tool returned; a passage changes at its source.
+Refusals: an unknown memory (`not_found`) or a `corp_` passage
+(`invalid_id`): use an owned or imported memory id a read tool returned;
+a passage changes at its source.
 Four notes (`annotation_capacity`): the refusal lists them in `notes`
 with their handles; edit one, or withdraw one before adding. A note
 changed since you read it (`annotation_revision_stale`) or a changed
@@ -749,20 +749,17 @@ left on targets. `referrers` shows up to five current citations or
 mentions of retired targets. An identical retry within an
 hour replays the committed result (`retry.replayed`).
 
-Refusals: an unknown, retired or replaced target
-(`action_preflight.target_missing`, `action_preflight.target_ineligible`):
-correct the current memory, such as inspect's `current_id`. An id that is
-not owned memory, or two ids naming one memory
-(`action_preflight.invalid_target`): fix the ids; one that re-syncs from
-a source document (`action_preflight.authority_denied`): change it at
-its source. An empty or over-long reason
-(`action_preflight.invalid_reason`), a merge naming fewer than two
-distinct memories (`action_preflight.invalid_target_count`), a wrong
-target count, a repeated target, or text missing or given against the
-operation (`invalid_request`): fix the call. A target changed since you
-read it (`memory_changed`, `correction_target_changed`): read it again
-and decide. Exact wording of an existing memory without its
-`replacement_revision` (`memory_revision_required`): pass that memory's
+Refusals: a retired target (`target_retired`): `retirement` says how
+and names its current replacement when one exists; correct that one. An
+unknown id (`not_found`), one that is not a memory (`invalid_id`) or a
+prefix several share (`ambiguous_id`): use an id a read tool returned.
+One that re-syncs from a source document (`authority_denied`): change it
+at its source. An empty or over-long reason, a wrong target count, two
+ids naming one memory, or text missing or given against the operation
+(`invalid_request`): fix the call. A target changed since you read it
+(`memory_changed`): read it again and decide. Exact wording of an
+existing memory without its `replacement_revision`
+(`replacement_revision_required`): pass that memory's
 revision, and if it has a current replacement
 (`current_replacement_required` names it), make that replacement a
 target. Text identical to a target (`identical_content`): change the
@@ -928,9 +925,10 @@ A link records a written reference or structural relationship, never proof.
 
 Refusals: not_indexed means no indexed document matches the path in the
 selected workspaces; browse with named_file finds memories naming it.
-For ambiguous_root, narrow the workspace or give a longer path or id.
-For an unavailable root, use an id a read tool returned. Restart without
-the cursor after cursor_stale, invalid_cursor, walk_expired or path_changed.
+For ambiguous_name, narrow the workspace or give a longer path; for
+ambiguous_id, give a longer id. For invalid_id, not_found or stale_id,
+use an id a read tool returned. Restart without the cursor after
+cursor_stale, invalid_cursor, walk_expired or path_changed.
 retrieval_changed and read_incomplete are retryable.
 ```
 
@@ -1077,8 +1075,8 @@ false means the count could not finish, and no partial total is given. A
 notice names a report left out.
 
 Refusals name the key, value or rule to fix. Restart a stale or mismatched
-cursor without it. If snapshot_changed or retrieval_changed remains after
-the built-in retry, retry.
+cursor without it. If retrieval_changed remains after the built-in retry,
+retry.
 ```
 
 <details>
@@ -1728,9 +1726,9 @@ unavailable `reason`, `repair`) and `cursor`.
 Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
 from a read reply. Nothing you can read has the id (`not_found`): check it
 and its workspaces against the reply that returned it; if that reply is
-old, recall again. Nothing current has it (`stale_id`):
-the memory may have been erased or its source changed, so recall again for
-a current id. An ambiguous prefix (`ambiguous_id`): give more characters.
+old, recall again. An erased memory is not found too. Nothing current has
+it (`stale_id`): its source changed, so recall again for a current id. An
+ambiguous prefix (`ambiguous_id`): give more characters.
 A repeated section or one from the other lane
 (`invalid_request`): fix `include`. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
 start again without it. A records file (`document_text_unavailable`):
@@ -2078,8 +2076,9 @@ a new reason, or save different wording. A current replacement exists
 (`current_replacement_required`): correct that memory with
 `correct_memory` instead. A quote missing from its text or repeated in it
 (`quote_not_found`, `ambiguous_quote`), or a citation target that is
-unavailable: fix or drop that citation. `invalid_model`: pass the model as
-named, or null. Errors say whether a retry can help.
+unknown (`not_found`), retired (`target_retired`) or no longer current
+(`stale_id`): fix or drop that citation. `invalid_model`: pass the model
+as named, or null. Errors say whether a retry can help.
 ```
 
 <details>
@@ -2192,13 +2191,12 @@ to its prior retirement (`retired`), and `citations_removed`. An
 identical retry within an hour replays the committed result
 (`retry.replayed`).
 
-Refusals: a memory id or malformed id
-(`action_preflight.invalid_correction`): the message names the correction
-that last changed that memory. An unknown id
-(`action_preflight.correction_missing`): check it against the correction's
-reply or a target's history. A correction already reverted, or whose
-targets are current again (`action_preflight.correction_inactive`):
-nothing is left to undo. Later corrections, authored edits, citations or
+Refusals: a memory id or malformed id (`invalid_id`): the message names
+the correction that last changed that memory. An unknown id (`not_found`)
+or a prefix several share (`ambiguous_id`): check it against the
+correction's reply or a target's history. A correction already reverted,
+or whose targets are current again (`correction_inactive`): nothing is
+left to undo. Later corrections, authored edits, citations or
 written references that rely on the replacement
 (`correction_has_dependents`): make a new correction instead; reads and
 deliveries never block. A complete check covers retained memory, note
@@ -2290,7 +2288,10 @@ An `edge_id` that is not one of this memory's citations
 (`citation_edge_unknown`): copy it from inspect. Another
 change came first (`citations_revision_stale`): the message names the
 current token; inspect what changed, then decide again. A changed memory
-(`memory_changed`): read it again before deciding. Over 32 changes or 32
+(`memory_changed`): read it again before deciding. A retired memory
+(`target_retired`): `retirement` names its replacement; change that one.
+Imported memory (`authority_denied`): its evidence changes at its source.
+Over 32 changes or 32
 active citations: split the call or remove first. A quote missing from the
 text or repeated in it: fix the quote.
 ```

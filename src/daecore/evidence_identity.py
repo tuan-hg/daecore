@@ -94,7 +94,12 @@ _assert_disjoint_namespaces()
 
 
 class EvidenceIdentityError(ValueError):
-    """An evidence reference could not be used as the caller intended."""
+    """An evidence reference could not be used as the caller intended.
+
+    ``code`` is the public refusal code of the cause, the same in every tool.
+    """
+
+    code = 'invalid_id'
 
 
 class MalformedEvidenceReference(EvidenceIdentityError):
@@ -108,9 +113,13 @@ class EvidenceKindMismatch(EvidenceIdentityError):
 class UnknownEvidenceReference(EvidenceIdentityError):
     """No known referent matches the reference."""
 
+    code = 'not_found'
+
 
 class AmbiguousEvidenceReference(EvidenceIdentityError):
     """Several referents match; the caller must name one exactly."""
+
+    code = 'ambiguous_id'
 
     def __init__(self, message: str, matches: tuple[str, ...]) -> None:
         super().__init__(message)

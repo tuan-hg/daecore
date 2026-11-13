@@ -135,20 +135,17 @@ def correct_memory(
     mentions of retired targets. An identical retry within an
     hour replays the committed result (`retry.replayed`).
 
-    Refusals: an unknown, retired or replaced target
-    (`action_preflight.target_missing`, `action_preflight.target_ineligible`):
-    correct the current memory, such as inspect's `current_id`. An id that is
-    not owned memory, or two ids naming one memory
-    (`action_preflight.invalid_target`): fix the ids; one that re-syncs from
-    a source document (`action_preflight.authority_denied`): change it at
-    its source. An empty or over-long reason
-    (`action_preflight.invalid_reason`), a merge naming fewer than two
-    distinct memories (`action_preflight.invalid_target_count`), a wrong
-    target count, a repeated target, or text missing or given against the
-    operation (`invalid_request`): fix the call. A target changed since you
-    read it (`memory_changed`, `correction_target_changed`): read it again
-    and decide. Exact wording of an existing memory without its
-    `replacement_revision` (`memory_revision_required`): pass that memory's
+    Refusals: a retired target (`target_retired`): `retirement` says how
+    and names its current replacement when one exists; correct that one. An
+    unknown id (`not_found`), one that is not a memory (`invalid_id`) or a
+    prefix several share (`ambiguous_id`): use an id a read tool returned.
+    One that re-syncs from a source document (`authority_denied`): change it
+    at its source. An empty or over-long reason, a wrong target count, two
+    ids naming one memory, or text missing or given against the operation
+    (`invalid_request`): fix the call. A target changed since you read it
+    (`memory_changed`): read it again and decide. Exact wording of an
+    existing memory without its `replacement_revision`
+    (`replacement_revision_required`): pass that memory's
     revision, and if it has a current replacement
     (`current_replacement_required` names it), make that replacement a
     target. Text identical to a target (`identical_content`): change the
@@ -243,7 +240,7 @@ def _apply(packet, operation, targets, request, *, new_content, replacement_revi
         applied = apply_correction(store, operation, [target['id'] for target in targets], request,
                                    new_content=new_content, replacement_revision=replacement_revision)
     except CorrectionRefused as refusal:
-        return failed(packet, refusal.code, str(refusal), refused=refusal.refused)
+        return failed(packet, refusal.code, str(refusal), refused=refusal.refused, retirement=refusal.retirement)
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError) as exc:
         return failed_from(packet, exc)
     winner = applied.winner_id
@@ -293,13 +290,12 @@ def revert_correction(
     identical retry within an hour replays the committed result
     (`retry.replayed`).
 
-    Refusals: a memory id or malformed id
-    (`action_preflight.invalid_correction`): the message names the correction
-    that last changed that memory. An unknown id
-    (`action_preflight.correction_missing`): check it against the correction's
-    reply or a target's history. A correction already reverted, or whose
-    targets are current again (`action_preflight.correction_inactive`):
-    nothing is left to undo. Later corrections, authored edits, citations or
+    Refusals: a memory id or malformed id (`invalid_id`): the message names
+    the correction that last changed that memory. An unknown id (`not_found`)
+    or a prefix several share (`ambiguous_id`): check it against the
+    correction's reply or a target's history. A correction already reverted,
+    or whose targets are current again (`correction_inactive`): nothing is
+    left to undo. Later corrections, authored edits, citations or
     written references that rely on the replacement
     (`correction_has_dependents`): make a new correction instead; reads and
     deliveries never block. A complete check covers retained memory, note

@@ -597,7 +597,7 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     # satisfy a citation resolution.
     with pytest.raises(CitationError) as unavailable:
         resolve_citation_target(corpus_ref, store=None, corpus_resolver=None)
-    assert unavailable.value.code == 'citation_target_unavailable'
+    assert unavailable.value.code == 'citation_lookup_failed'
 
     # And an intentionally excluded corpus is not an integrity fault.
     faults = homes.destination_memory_faults()

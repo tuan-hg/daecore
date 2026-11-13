@@ -37,7 +37,7 @@ class Graph:
 
     def root(self, spec):
         if spec not in self.edges and not any(spec in targets for targets in self.edges.values()):
-            raise WalkRootError('not_available', 'root is not available here')
+            raise WalkRootError('not_found', 'root is not available here')
         return spec, 'document'
 
     def phases(self, item, kind):
@@ -494,7 +494,7 @@ def test_failed_older_request_cannot_discard_a_newer_continuation(partial):
         def root(self, spec):
             entered.set()
             assert release.wait(10)
-            raise WalkRootError('not_available', 'the earlier snapshot cannot use this root')
+            raise WalkRootError('stale_id', 'the earlier snapshot cannot use this root')
 
     with ThreadPoolExecutor(max_workers=1) as workers:
         failed = workers.submit(_page, Unavailable(graph.edges), request, cursor=first.cursor, cache=cache)

@@ -54,7 +54,7 @@ def test_an_existing_unreviewed_replacement_refuses_before_reaffirming_it(served
     result = rendered(tools['correct_memory'](
         operation='replace', targets=[{'id': target.record.id, 'memory_revision': target.memory_revision}],
         new_content=replacement.record.content, correction_reason='Replace.', model=None))
-    assert result['error']['code'] == 'memory_revision_required'
+    assert result['error']['code'] == 'replacement_revision_required'
     assert store.get(target.record.id).is_current
     assert store.observe(replacement.record.id).memory_revision == replacement.memory_revision
     assert len(store.list_events()) == count
@@ -111,7 +111,7 @@ def test_a_concurrently_created_winner_is_not_silently_reused(served, monkeypatc
     reply = rendered(tools['correct_memory'](operation='merge' if merge else 'replace', targets=targets,
                                              new_content=body, correction_reason='Replace.', model=None))
 
-    assert reply['error']['code'] == 'replacement_changed'
+    assert reply['error']['code'] == 'replacement_revision_required'
     assert store.get(first.record.id).is_current
     if second is not None:
         assert store.get(second.record.id).is_current

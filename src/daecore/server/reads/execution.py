@@ -27,7 +27,11 @@ from daecore.server.reads.degradation import (
     embed_query_or_degrade,
 )
 from daecore.server.reads.recall import search_channels
-from daecore.server.scoping import load_registry_or_none, resolve_workspace_selection
+from daecore.server.scoping import (
+    load_registry_or_none,
+    require_registry,
+    resolve_workspace_selection,
+)
 from daecore.time_utils import (
     UTC_CALENDAR,
     Calendar,
@@ -587,9 +591,7 @@ def _visible_passages(config) -> tuple[str, tuple]:
     current = 'SELECT id FROM chunks WHERE memory_id IS NULL AND invalid_at IS NULL'
     if not getattr(config, 'is_global', False):
         return current, ()
-    registry = load_registry_or_none()
-    if registry is None:
-        raise InspectionUnavailable('workspace access could not be read; retry shortly')
+    registry = require_registry()
     enabled = sorted(entry.workspace_id for entry in registry.workspaces if not entry.disabled)
     if not enabled:
         return current + ' AND 0', ()
@@ -603,9 +605,7 @@ def _inspection_document_scope(conn, config):
 
     roots = {}
     if getattr(config, 'is_global', False):
-        registry = load_registry_or_none()
-        if registry is None:
-            raise InspectionUnavailable('workspace access could not be read; retry shortly')
+        registry = require_registry()
         enabled = [entry.workspace_id for entry in registry.workspaces if not entry.disabled]
         roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
     else:

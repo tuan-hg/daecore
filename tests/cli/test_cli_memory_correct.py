@@ -128,12 +128,12 @@ def test_a_retired_target_is_refused_by_the_shared_checks(store, capsys):
     code, out = _run(capsys, _args(target.id, replace='The service listens on port 3002.'))
 
     error = json.loads(out)
-    assert code == exit_codes.FAILED and error['code'].startswith('correct.action_preflight')
+    assert code == exit_codes.FAILED and error['code'] == 'correct.target_retired'
 
 
 @pytest.mark.parametrize(('module', 'name', 'code'), [
     ('daecore.memory.records.revisions', 'MemoryRevisionError', 'memory_changed'),
-    ('daecore.memory.records.revisions', 'MemoryRevisionError', 'memory_revision_required'),
+    ('daecore.memory.records.revisions', 'MemoryRevisionError', 'replacement_revision_required'),
     ('daecore.memory.records.citations', 'CitationError', 'citation_lookup_failed'),
     ('daecore.memory.canonical.retry_outcomes', 'MutationRetryError', 'mutation_in_progress'),
 ], ids=['changed-target', 'replacement-saved-since', 'citation-lookup', 'retry-slot'])
@@ -334,7 +334,7 @@ def test_one_memory_named_by_two_prefixes_is_refused_before_anything_applies(sto
                                    merge='The cache holds 256 entries in total.'))
 
     error = json.loads(out)
-    assert code == exit_codes.FAILED and error['code'] == 'correct.action_preflight.invalid_target'
+    assert code == exit_codes.FAILED and error['code'] == 'correct.invalid_request'
     assert 'names the same memory' in error['error']
     assert store.get(first.id).is_current and store.get(second.id).is_current
 

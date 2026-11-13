@@ -62,10 +62,14 @@ def _ticket(token):
 def _unavailable():
     # An unknown/expired ticket no longer proves whether a write committed. It
     # must not claim either success or rollback, or repeat the original content.
+    # It replaces a rendered reply, so it names the actor as replies show it.
+    from daecore.server.refusals import next_step
+
+    step = next_step('publication_unavailable')
     return json.dumps({'duration_ms': 0.0, 'outcome': 'error',
-                       'error': {'code': 'publication_unavailable', 'retryable': True, 'action_by': 'agent',
+                       'error': {'code': 'publication_unavailable',
                                  'message': 'The prepared response is no longer available. A write may have committed.',
-                                 'action': 'Inspect the current memory state before deciding whether to retry.'}},
+                                 'retryable': True, 'action': step.action, 'action_by': step.by}},
                        separators=(',', ':'))
 
 

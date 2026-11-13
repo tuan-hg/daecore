@@ -3,11 +3,12 @@
 A mutation that cites a source passage or an indexed document must prove it is
 currently served without starting an index build, and place the cited words in
 the document they live in. The resolver reads the already-published generation
-through the searcher's snapshot. A passage or document that is not served is
-unavailable; a generation that cannot be read is a retryable lookup failure,
-and a reference matching several items is its own refusal, because a caller
-told "not a current occurrence" would drop a citation the index could have
-resolved a moment later.
+through the searcher's snapshot. An id that nothing served carries is not
+found, as every tool reports it, and a reference matching several items is its
+own refusal. A generation that cannot be read is a retryable lookup failure
+rather than a missing passage, because a caller told the passage is gone would
+drop a citation the index could have resolved a moment later. An unreadable
+workspace registry is the operator's to repair.
 """
 from __future__ import annotations
 
@@ -44,10 +45,13 @@ def corpus_citation_resolver(inputs: Sequence[CitationInput]) -> Callable[[str],
     def resolve(ref: str) -> dict | None:
         nonlocal resolved
         if ref not in references:
-            raise CitationError('invalid_citation', 'citation target was not included in this write\'s lookup batch')
+            raise CitationError('citation_lookup_failed', 'citation target was not included in this write\'s lookup batch')
         if resolved is None:
             resolved = _resolve_corpus_targets(references)
-        return resolved[ref]
+        # An id nothing citable carries refuses when its own citation is checked.
+        if isinstance(found := resolved[ref], CitationError):
+            raise found
+        return found
 
     return resolve
 
@@ -60,10 +64,12 @@ def judge_document_citations(entries: Sequence[dict]) -> list[str | None]:
     holds, with the registered roots deciding which workspace owns a path. A
     generation that cannot be read is a retryable failure, as for a lookup:
     dropping the citations instead would lose evidence the index may still hold.
-    An unusable generation is an index fault instead, refused like any other call.
+    An unusable generation is an index fault instead, refused like any other call,
+    and an unreadable workspace registry is the operator's to repair.
     """
     from daecore.memory.citation_upkeep import judge_document_entries, workspace_roots
     from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.server.scoping import WorkspaceRegistryUnavailable, require_registry
 
     for _attempt in range(2):
         try:
@@ -72,13 +78,15 @@ def judge_document_citations(entries: Sequence[dict]) -> list[str | None]:
                 raise CitationError('citation_lookup_failed',
                                     'no serving source index is available; retry when the index is ready',
                                     retryable=True)
-            roots = workspace_roots()
+            roots = workspace_roots(require_registry())
             with searcher.read_snapshot(include_memory=False, include_vectors=False):
                 return judge_document_entries(searcher.conn, entries, roots=roots)
         except RetrievalStateChanged:
             continue
         except (CitationError, SchemaMismatchError, EmbedderMismatchError):
             raise  # An unusable index refuses with the index-fault answer, not a retry.
+        except WorkspaceRegistryUnavailable as exc:
+            raise CitationError(exc.code, str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a stale citation
             raise CitationError(
                 'citation_lookup_failed',
@@ -142,19 +150,24 @@ def _document_handle_target(conn, canonical: str, read_file, *, membership: str,
     return _document_target(stored, target_id=canonical, content='', entry=entry)
 
 
-def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | None]:
-    """Resolve one complete list; a retired snapshot retries the whole list."""
+def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | CitationError | None]:
+    """Resolve one complete list; a retired snapshot retries the whole list.
+
+    Each reference maps to its target, to the refusal for an id nothing citable
+    carries, or to None when it matched but its occurrence was gone when read.
+    """
     from functools import cache
 
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.server.scoping import resolve_workspace_selection
+    from daecore.server.scoping import WorkspaceRegistryUnavailable, resolve_workspace_selection
     from daecore.storage.index.document_reads import read_document_by_id
 
     for _attempt in range(2):
         try:
             workspaces = resolve_workspace_selection('all').workspace_ids
             if not workspaces:
-                return {ref: None for ref in references}
+                return {ref: CitationError('not_found', f'no workspace serves sources, so nothing matches {ref}')
+                        for ref in references}
             membership = f"workspace_id IN ({','.join('?' for _ in workspaces)})"
             searcher = get_context().searcher(allow_build=False)
             if searcher is None:
@@ -168,7 +181,7 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
                 def read_file(doc_id, connection=conn):
                     return read_document_by_id(connection, doc_id, include_text=True, include_navigation=False)
 
-                canonical_by_ref, rows, handles = {}, {}, {}
+                canonical_by_ref, refused, rows, handles = {}, {}, {}, {}
                 for ref in references:
                     try:
                         canonical = _reference.resolve_evidence_reference(ref, index_conn=conn, selections={
@@ -182,11 +195,10 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
                         })
                     except AmbiguousEvidenceReference as exc:
                         raise CitationError(
-                            'citation_target_ambiguous',
-                            f'{ref} names several sources ({", ".join(exc.matches)}); cite one exact id',
+                            exc.code, f'{ref} names several sources ({", ".join(exc.matches)}); cite one exact id',
                         ) from exc
-                    except EvidenceIdentityError:
-                        canonical_by_ref[ref] = None
+                    except EvidenceIdentityError as exc:
+                        refused[ref] = CitationError(exc.code, str(exc))
                         continue
                     canonical_by_ref[ref] = canonical
                     if parse_lookup(canonical).kind is EvidenceKind.DOCUMENT:
@@ -202,7 +214,7 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
                 # Missing or withdrawn occurrences require no payload access.
                 targets = _passage_targets(conn, [row for row in rows.values() if row is not None], read_file)
                 targets.update((key, value) for key, value in handles.items() if value is not None)
-                result = {ref: targets.get(canonical) for ref, canonical in canonical_by_ref.items()}
+                result = {**refused, **{ref: targets.get(canonical) for ref, canonical in canonical_by_ref.items()}}
                 if resolve_workspace_selection('all').workspace_ids != workspaces:
                     continue
             return result
@@ -210,6 +222,8 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
             continue
         except (CitationError, SchemaMismatchError, EmbedderMismatchError):
             raise  # An unusable index refuses with the index-fault answer, not a retry.
+        except WorkspaceRegistryUnavailable as exc:
+            raise CitationError(exc.code, str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a missing passage
             raise CitationError(
                 'citation_lookup_failed',
