@@ -79,6 +79,18 @@ def _pinned_calendar(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _immediate_loader(monkeypatch):
+    """Live rows and bars draw at once, so a test reads them without waiting.
+
+    Production holds the loader back for a wait's first second, so quick work
+    shows only its result; the tests of that hold set their own delay.
+    """
+    from daecore.term import loader
+
+    monkeypatch.setattr(loader, 'DELAY', 0.0)
+
+
+@pytest.fixture(autouse=True)
 def _allow_deterministic_test_key(_daecore_env_isolation, monkeypatch):
     """Keep encrypted-storage tests independent of the host's key providers.
 

@@ -369,7 +369,7 @@ class LifecycleSingleRegionTests(unittest.TestCase):
             (ln for ln in live.splitlines() if 'ingesting sources' in ln), None,
         )
         self.assertIsNotNone(row, live)
-        self.assertTrue(row.startswith('    ingesting sources · '), repr(row))
+        self.assertTrue(row.startswith('    ingesting sources... · '), repr(row))
 
     def test_captured_lifecycle_matches_the_finished_screen_and_buffers_approval(self):
         s = Plain()

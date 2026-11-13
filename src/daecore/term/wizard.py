@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from daecore.term._console import console_for
-from daecore.term.capabilities import glyph, use_unicode
+from daecore.term.capabilities import glyph
+from daecore.term.loader import frame, working
 from daecore.term.rendering import _bar, _visible_len, fmt_secs
 
 
@@ -32,8 +33,9 @@ def key_hints(hints, width):
 def progress_screen(stream, render):
     from rich.live import Live
 
+    # Twenty repaints a second show each loader frame for the same time.
     return Live(console=console_for(stream, interactive=True), get_renderable=render,
-                screen=True, refresh_per_second=4, redirect_stdout=False, redirect_stderr=False)
+                screen=True, refresh_per_second=20, redirect_stdout=False, redirect_stderr=False)
 
 
 def progress_frame(*, title, elapsed, measured, activity, completed, height, stream, output=()):
@@ -41,17 +43,15 @@ def progress_frame(*, title, elapsed, measured, activity, completed, height, str
     the bar row, quiet completed steps and the shared problem marks."""
     from rich.console import Group
     from rich.layout import Layout
-    from rich.spinner import Spinner
     from rich.text import Text
 
     dot = glyph('·', stream)
     rows = [Text('Daecore', style='bold'), Text(''),
-            Spinner('circleHalves' if use_unicode(stream) else 'line',
-                    text=Text.assemble(f'{title}...  ', (fmt_secs(elapsed), 'dim')), style='bold', speed=0.4)]
+            Text.assemble((frame(elapsed, stream), 'bold'), f' {working(title)}  ', (fmt_secs(elapsed), 'dim'))]
     if measured is not None:
         label, done, total, note = measured
         pct = done * 100 // total if total else 0
-        row = Text.assemble(f'{label}  ', Text.from_ansi(_bar(done, total, width=16, stream=stream)),
+        row = Text.assemble(f'{working(label)}  ', Text.from_ansi(_bar(done, total, width=16, stream=stream)),
                             f'  {done:,} / {total:,} ', (f'{dot} {pct}%', 'dim'))
         if note:
             row.append(f'  {note}', style='dim')

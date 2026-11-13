@@ -37,7 +37,7 @@ class LiveRowWidthTests(unittest.TestCase):
                 bar.update(2)
                 visible = terminal_screen(stream.getvalue())
                 self.assertEqual([line for line in visible if 'Preparing models' in line],
-                                 ['  Preparing models'])
+                                 ['  Preparing models...'])
 
     def test_wrapped_labels_and_detail_keep_every_word(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}), \
@@ -65,7 +65,7 @@ class LiveRowWidthTests(unittest.TestCase):
                     column.render(progress.tasks[task_id])
                 self.assertEqual(width.call_count, before)
 
-    def test_elapsed_time_follows_the_operation_without_loading_dots(self):
+    def test_elapsed_time_follows_the_in_progress_label(self):
         label = 'Backing up memories and settings'
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}):
             for kind in ('child', 'task'):
@@ -76,8 +76,8 @@ class LiveRowWidthTests(unittest.TestCase):
                         if kind == 'child':
                             active.stage('apply', label)
                         active._rich[0].refresh()
-                        self.assertRegex(strip_ansi(stream.getvalue()), r'Backing up memories and settings · \d')
-                        self.assertNotIn('settings...', strip_ansi(stream.getvalue()))
+                        self.assertRegex(strip_ansi(stream.getvalue()),
+                                         r'Backing up memories and settings\.\.\. · \d')
 
     def test_child_flow_reserves_chrome_and_returns_the_row_after_a_bar(self):
         for width in (24, 60, 91):
@@ -120,7 +120,7 @@ class LiveRowWidthTests(unittest.TestCase):
     def test_live_and_completed_timers_stay_beside_the_operation(self):
         settled, live = self._live_frame(120)
         self.assertRegex(settled, r'Update prepared · \d')
-        self.assertRegex(live, r'Saving the previous index for recovery · \d')
+        self.assertRegex(live, r'Saving the previous index for recovery\.\.\. · \d')
 
     def test_live_row_leaves_two_cells_on_a_narrow_terminal(self):
         """One miscounted wide character still cannot reach the final column."""

@@ -8,6 +8,7 @@ render through ``step``.
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -22,6 +23,7 @@ from daecore.term.live_region import (
     _start_renderer,
     _stop_renderer,
 )
+from daecore.term.loader import LABEL_COLUMN, appear_at, working
 from daecore.term.rendering import (
     _bar,
     _emit_text,
@@ -61,9 +63,9 @@ def _notify(observer, label, done, total, note) -> None:
 class _Task:
     """The shared loader for one blocking step, then a result row.
 
-    On a capable terminal the shared loader animates beside the label until
-    the work finishes; an interactive terminal without animation prints
-    ``label …`` once, and captured output prints nothing until the
+    On a capable terminal the shared loader animates beside ``label...`` once
+    the step has run a second; an interactive terminal without animation
+    prints ``label...`` once, and captured output prints nothing until the
     result. On exit (or an explicit ``stop``) the loader is replaced with a
     ``term.step`` result row.
 
@@ -92,7 +94,7 @@ class _Task:
             return self
         if self._animate and _acquire_live(self._s):
             try:
-                self._rich = _start_state_line(self._s, label=self.label)
+                self._rich = _start_state_line(self._s, label=self.label, appear_at=appear_at(self._t0))
             except BaseException as exc:
                 _release_live(self._s)
                 if not isinstance(exc, Exception):
@@ -100,7 +102,7 @@ class _Task:
         if self._rich is None and _is_tty(self._s):
             # An interactive reader needs a sign of life; a log receives
             # only the settled row.
-            _emit_text(self._s, f'  {self.label} {glyph("…", self._s)}\n')
+            _emit_text(self._s, f'  {working(self.label)}\n')
         return self
 
     def stop(self, status: str = 'ok', *, detail: str | None = None, path: str | None = None,
@@ -194,7 +196,7 @@ def _bar_row(
     *,
     width: int,
     cells: int,
-    prefix: str = '    ',
+    prefix: str = ' ' * LABEL_COLUMN,
     eta: str = '',
     note: str = '',
     elapsed: str = '',
@@ -207,7 +209,7 @@ def _bar_row(
     dot = glyph('·', stream)
     pct = f'{done * 100 // total if total > 0 else 0}%'
     count = f'{done:,} / {total:,}'
-    header = _timed(label, f'{elapsed} elapsed' if elapsed else '', stream)
+    header = _timed(working(label), f'{elapsed} elapsed' if elapsed else '', stream)
     header = _timed(header, f'{eta} left' if eta else '', stream)
     meta = f'{count} {dot} {pct}'
     room = width - _visible_len(prefix)
@@ -236,13 +238,18 @@ def _start_rich_bar(
     label: str,
     total: int,
     width: int,
+    *,
+    started: float,
+    appear_at: float,
 ):
     """A transient Rich region drawing :func:`_bar_row`.
 
-    A determinate row repaints only when durable progress or its note
-    changes: steady repaints flickered on long GPU batches. Indeterminate
-    work uses :func:`task`. Returns ``(progress, task_id)``; the caller feeds
-    real progress via ``update``.
+    The row stays blank until ``appear_at``, so work that ends within its
+    first second shows only its result. Elapsed time counts from ``started``,
+    when the work began. A determinate row repaints only when durable
+    progress or its note changes: steady repaints flickered on long GPU
+    batches. Indeterminate work uses :func:`task`. Returns ``(progress,
+    task_id)``; the caller feeds real progress via ``update``.
     """
     from rich.progress import ProgressColumn
     from rich.text import Text
@@ -251,11 +258,14 @@ def _start_rich_bar(
 
     class _Row(ProgressColumn):
         def render(self, task):
+            now = time.monotonic()
+            if now < appear_at:
+                return Text('')
             row = _bar_row(
                 str(task.description), int(task.completed), int(task.total or 0),
                 width=rp.console.width, cells=width,
                 eta=str(task.fields.get('eta') or ''), note=str(task.fields.get('note') or ''),
-                elapsed=fmt_secs(task.elapsed or 0.0), stream=stream,
+                elapsed=fmt_secs(max(0.0, now - started)), stream=stream,
             )
             return Text.from_ansi(row, no_wrap=True)
 
@@ -334,6 +344,7 @@ class Progress:
         self._rich = None
         self._rail = None
         self._borrowed_live = False
+        self._reveal = None
         self._observer = _OBSERVER.get()
 
     def rebaseline_eta(self) -> None:
@@ -460,6 +471,11 @@ class Progress:
         self._eta_seconds = remaining
         return _fmt_eta_coarse(self._eta_seconds)
 
+    def _appear_at(self) -> float:
+        """When the bar may first draw: once its wait has run a second, or at
+        once inside a flow whose live row already shows."""
+        return self._rail._appear_at() if self._rail is not None else appear_at(self._start)
+
     def _render_line(self, pct: int, eta: str) -> str:
         """Static (plain-TTY) frame of the shared bar row, without animation."""
         return _bar_row(
@@ -494,7 +510,10 @@ class Progress:
                 if not self._rail._lend_live_region():
                     self._borrowed_live = False
                     return
-            self._rich = _start_rich_bar(self.stream, self.label, self.total, self.width)
+            shown_at = self._appear_at()
+            self._rich = _start_rich_bar(self.stream, self.label, self.total, self.width,
+                                         started=self._start, appear_at=shown_at)
+            self._schedule_reveal(shown_at)
         except BaseException as exc:
             if self._borrowed_live:
                 self._borrowed_live = False
@@ -509,6 +528,24 @@ class Progress:
             if self._rail is None:
                 self._color_tty = False
                 self._tty = False
+
+    def _schedule_reveal(self, at: float) -> None:
+        """Repaint once when the bar's first second ends, so a slow first batch
+        still shows its bar without waiting for the next update."""
+        delay = at - time.monotonic()
+        if delay <= 0 or self._reveal is not None:
+            return
+
+        def reveal() -> None:
+            renderer = self._rich[0] if self._rich is not None else None
+            if self._closed or renderer is None or not renderer.live.is_started:
+                return
+            with suppress(Exception):  # rendering must never break the work
+                renderer.refresh()
+
+        self._reveal = threading.Timer(delay, reveal)
+        self._reveal.daemon = True
+        self._reveal.start()
 
     def set_note(self, text: str) -> None:
         """Set a short transient status (e.g. a RAM-throttle notice) shown on the
@@ -599,6 +636,8 @@ class Progress:
         if self._closed:
             return
         self._closed = True
+        if self._reveal is not None:
+            self._reveal.cancel()
         rail = self._rail
         try:
             if self._rich is not None:

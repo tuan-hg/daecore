@@ -34,6 +34,7 @@ from daecore.term.live_region import (
     _stop_renderer,
     _suspend_lifecycle_rail,
 )
+from daecore.term.loader import LABEL_COLUMN, appear_at, frame, lead, working
 from daecore.term.rendering import (
     _emit_text,
     _flush_terminal,
@@ -95,29 +96,31 @@ def consume_interrupt_receipt() -> bool:
     _INTERRUPT_RECEIPT.set(False)
     return rendered
 
-def _start_state_line(stream, *, label: str = ''):
-    """One owned loader row: the shared spinner, the work in progress with
-    its time, and complete wrapped detail."""
+def _start_state_line(stream, *, appear_at: float, label: str = ''):
+    """One owned loader row: nothing until ``appear_at``, then the shared
+    loader, the work in progress with its time, and complete wrapped detail."""
     from rich.progress import ProgressColumn
-    from rich.spinner import Spinner
     from rich.text import Text
 
     from ._console import progress_for
 
-    spinner = Spinner('circleHalves' if use_unicode(stream) else 'line', speed=0.4)
+    hang = ' ' * LABEL_COLUMN
 
     class _Row(ProgressColumn):
         def render(self, task):
+            now = time.monotonic()
+            if now < appear_at:
+                return Text('')
             t0 = task.fields.get('t0')
-            elapsed = fmt_secs(max(0.0, time.monotonic() - t0)) if t0 is not None else ''
-            body = _timed(str(task.description), f'{elapsed} elapsed' if elapsed else '', stream)
+            elapsed = fmt_secs(max(0.0, now - t0)) if t0 is not None else ''
+            body = _timed(working(str(task.description)), f'{elapsed} elapsed' if elapsed else '', stream)
             body = _with_reason(body, task.fields.get('detail'), stream)
-            mark = style(spinner.render(task.get_time()).plain, 'bold', stream=stream)
-            # The text starts four columns in, level with marked rows' text.
-            row = _wrap_row(body, rp.console.width, prefix='  ' + mark + ' ', hang='    ')
+            mark = style(frame(now - appear_at, stream), 'bold', stream=stream)
+            row = _wrap_row(body, rp.console.width, prefix=lead(stream) + mark + ' ', hang=hang)
             return Text.from_ansi(row, no_wrap=True)
 
-    rp = progress_for(stream, _Row(), refresh_per_second=10)
+    # Twenty repaints a second show each loader frame for the same time.
+    rp = progress_for(stream, _Row(), refresh_per_second=20)
     return _start_renderer(stream, rp, label, total=None, t0=time.monotonic(), detail=None)
 
 
@@ -171,6 +174,11 @@ class LifecycleRail:
     def finished(self) -> bool:
         """Whether a terminal lifecycle verdict has already been rendered."""
         return self._finished
+
+    def _appear_at(self) -> float:
+        """The live row shows once the command has run a second; after that a
+        restarted row returns at once."""
+        return appear_at(self._t0)
 
     def stage(
         self,
@@ -239,8 +247,8 @@ class LifecycleRail:
         if state is None:
             return ''
         label, detail = state
-        body = _with_reason(label, detail, self._s)
-        margin = '    '
+        body = _with_reason(working(label), detail, self._s)
+        margin = ' ' * LABEL_COLUMN
         return _wrap_row(body, live_width(self._s), prefix=margin, hang=margin)
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
@@ -253,7 +261,7 @@ class LifecycleRail:
         description, detail = self._display_state()
         if self._rich is None:
             try:
-                self._rich = _start_state_line(self._s)
+                self._rich = _start_state_line(self._s, appear_at=self._appear_at())
             except Exception:  # noqa: BLE001 - display failure must not break command work
                 self._rich = None
                 self._live = False
@@ -461,6 +469,7 @@ class ChildFlow:
     def __init__(self, *, stream=None) -> None:
         self._s = _resolve(stream)
         self._parent = _active_lifecycle_rail(self._s)
+        self._started = time.monotonic()
         try:
             self._tty = bool(self._s.isatty())
         except Exception:  # noqa: BLE001 - unknown streams use captured form
@@ -497,11 +506,14 @@ class ChildFlow:
         if not self._live and self._tty:
             # A renderer that cannot start or has failed still announces work
             # through the ordinary terminal boundary, respecting other output.
-            text = _with_reason(safe_text(label), safe_text(detail) if detail else None, self._s)
+            text = _with_reason(working(safe_text(label)), safe_text(detail) if detail else None, self._s)
             _emit_text(self._s, f'  {text}\n')
 
     def complete_stage(self, *, timed: bool = True) -> None:
         """The parent owns completed major stages, not composed child work."""
+
+    def _appear_at(self) -> float:
+        return self._parent._appear_at() if self._parent is not None else appear_at(self._started)
 
     def finish(self, status: str, *, detail: str | None = None, title: str | None = None) -> None:
         if self._finished:
@@ -550,7 +562,7 @@ class ChildFlow:
                     return
                 self._owns_live = True
             try:
-                self._rich = _start_state_line(self._s)
+                self._rich = _start_state_line(self._s, appear_at=self._appear_at())
             except BaseException as exc:
                 _release_live(self._s)
                 self._owns_live = False
