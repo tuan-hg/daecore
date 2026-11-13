@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import product
 from typing import Any
@@ -53,7 +53,6 @@ class Tally:
         return {'sum': self.total, 'min': self.low, 'max': self.high}[operation]
 
 
-
 def _label_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) -> dict[str, Any]:
     """Both label cuts of the whole population, side by side.
 
@@ -88,47 +87,46 @@ def _label_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) ->
     }
 
 
+# What one memory fact says for each grouping it carries a value of; several values for overlapping ones.
+_FACT_VALUES: dict[str, Callable[[dict[str, Any]], list[Any]]] = {
+    'id_prefix': lambda fact: [_FACT_PREFIXES[fact['type']]],
+    'state': lambda fact: ['current' if fact['current'] else 'retired'],
+    'retired_how': lambda fact: [fact['retired_how']],
+    'source_provider': lambda fact: [fact['source_provider'] if fact['type'] != 'owned' else INAPPLICABLE],
+    # A record not labeled yet is an explicit null bucket, as a passage is.
+    'label': lambda fact: list(dict.fromkeys(fact['facets'])) or [None],
+    # A record the current classifier never scored is an explicit null bucket, like unknown attribution.
+    'strict_label': lambda fact: [None] if fact['strict_facets'] is None else list(fact['strict_facets']),
+    'lifecycle': lambda fact: [fact['lifecycle']],
+    'tier': lambda fact: [fact['tier']],
+    'origin_workspace': lambda fact: list(fact['workspace_ids']),
+    'named_file': lambda fact: list(fact.get('named_files', {})),
+    'size': lambda fact: [fact['size']],
+    'lineage_members': lambda fact: [fact['lineage_members']],
+    # Facts of a file: its passages name their document, and a whole document its format.
+    'document': lambda fact: [INAPPLICABLE],
+    'format': lambda fact: [INAPPLICABLE],
+    **{dimension: (lambda fact, dimension=dimension: fact[dimension]) for dimension in DATE_DIMENSIONS},
+}
+
+
 def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[str, Any]]) -> list[Any]:
     """The values one record contributes to a dimension; several for overlapping ones."""
-    if dimension == 'id_prefix':
-        return [_FACT_PREFIXES[fact['type']]]
-    if dimension == 'state':
-        return ['current' if fact['current'] else 'retired']
-    if dimension == 'retired_how':
-        return [fact['retired_how']]
-    if dimension == 'source_provider':
-        return [fact['source_provider'] if fact['type'] != 'owned' else INAPPLICABLE]
-    if dimension == 'label':
-        # A record not labeled yet is an explicit null bucket, as a passage is.
-        return list(dict.fromkeys(fact['facets'])) or [None]
-    if dimension == 'strict_label':
-        # A record the current classifier never scored is an explicit null
-        # bucket, like unknown attribution.
-        return [None] if fact['strict_facets'] is None else list(fact['strict_facets'])
-    if dimension == 'lifecycle':
-        return [fact['lifecycle']]
-    if dimension == 'tier':
-        return [fact['tier']]
-    if dimension == 'origin_workspace':
-        return list(fact['workspace_ids'])
-    if dimension == 'named_file':
-        return list(fact.get('named_files', {}))
-    if dimension in DATE_DIMENSIONS:
-        return fact[dimension]
-    if dimension in ('size', 'lineage_members'):
-        return [fact[dimension]]
-    if dimension in ('document', 'format'):
-        # Facts of a file: its passages name their document, and a whole document its format.
-        return [INAPPLICABLE]
     if dimension in ('creator_client', 'creator_model'):
-        if fact['type'] != 'owned':
-            # Only owned memory has an author; an import has the tool it came from instead.
-            return [INAPPLICABLE]
-        creators = [item for item in contributions if item['creator']]
-        if not creators:
-            return [None]
-        return [creators[0]['client' if dimension == 'creator_client' else 'model']]
-    raise ValueError(dimension)
+        return _creator_value(dimension, fact, contributions)
+    if dimension not in _FACT_VALUES:
+        raise ValueError(dimension)
+    return _FACT_VALUES[dimension](fact)
+
+
+def _creator_value(dimension: str, fact: dict[str, Any], contributions: list[dict[str, Any]]) -> list[Any]:
+    if fact['type'] != 'owned':
+        # Only owned memory has an author; an import has the tool it came from instead.
+        return [INAPPLICABLE]
+    creators = [item for item in contributions if item['creator']]
+    if not creators:
+        return [None]
+    return [creators[0]['client' if dimension == 'creator_client' else 'model']]
 
 
 def _spelled_models(contributions: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
@@ -150,6 +148,96 @@ def _spelled_models(contributions: dict[str, list[dict[str, Any]]]) -> dict[str,
             for record_id, items in contributions.items()}
 
 
+class _Grouping:
+    """One count's buckets while its records are placed in them."""
+
+    def __init__(self, dimensions: tuple[str, ...], operation: str | None, unit: str):
+        self.dimensions, self.operation, self.unit = dimensions, operation, unit
+        self.contributor_dims = tuple(dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS)
+        self.link_dims = tuple(dimension for dimension in dimensions if dimension in LINK_GROUPS)
+        self.plain_dims = [dimension for dimension in dimensions
+                           if dimension not in (*self.contributor_dims, *self.link_dims)]
+        self.buckets: Counter[tuple] = Counter()
+        self.name_matches: Counter[tuple] = Counter()
+        self.tallies: dict[tuple, Tally] = {}
+
+    def place(self, fact: dict[str, Any], items: list[dict[str, Any]]) -> None:
+        """Count one record, or with ``unit`` links each of its links, in every bucket it falls in."""
+        joint = []
+        if self.contributor_dims:
+            # With a contributed_by condition, only the contributions it matched.
+            joint.append((self.contributor_dims, {
+                tuple(item[dimension[len('contributor_'):]] for dimension in self.contributor_dims)
+                for item in items if item['matched']
+            } or {tuple(None for _ in self.contributor_dims)}))
+        plain = {dimension: _bucket_keys(dimension, fact, items) for dimension in self.plain_dims}
+        if self.unit == 'links':
+            # Each link once in each bucket its record's values and its own reach; a link without a value
+            # of a grouped split is in none of that split's buckets.
+            for values in fact['link_rows']:
+                if None not in values:
+                    self._count(fact, bucket_keys(self.dimensions, plain, [*joint, (self.link_dims, [values])]))
+            return
+        if self.link_dims:
+            joint.append((self.link_dims, fact['link_keys']))
+        keys = bucket_keys(self.dimensions, plain, joint)
+        self._count(fact, keys)
+        if self.operation is not None:
+            for key in keys:
+                self.tallies.setdefault(key, Tally()).add(fact['measured'])
+
+    def _count(self, fact: dict[str, Any], keys: set[tuple]) -> None:
+        self.buckets.update(keys)
+        if 'named_file' in self.dimensions:
+            for key in keys:
+                self.name_matches[key, fact['named_files'][key[self.dimensions.index('named_file')]]] += 1
+
+    @property
+    def overlapping(self) -> bool:
+        """Whether one record can fall in several buckets, so the buckets add up to more than the records."""
+        # A record is in one bucket of the items it links, and in each bucket of every other link split; a link
+        # is in one bucket of each link split.
+        return bool(self.contributor_dims) or (
+            self.unit == 'records' and self.link_dims not in ((), ('link_items',))) or bool(
+            {'label', 'strict_label', 'origin_workspace', 'named_file', 'recorded_within'} & set(self.dimensions))
+
+    def _merged(self, source_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """One bucket per key: several lanes can carry one key, and their records count together."""
+        measured = self.operation is not None
+        merged: dict[str, dict[str, Any]] = {}
+        for bucket in [
+            {'key': dict(zip(self.dimensions, key, strict=True)), 'records': count,
+             **({'tally': self.tallies[key]} if measured else {}),
+             **({'matches': {match: self.name_matches[key, match] for match in NAME_MATCHES}}
+                if 'named_file' in self.dimensions else {})}
+            for key, count in self.buckets.items()
+        ] + source_groups:
+            slot = merged.setdefault(json.dumps(bucket['key'], sort_keys=True, default=str),
+                                     {**bucket, 'records': 0, **({'tally': Tally()} if measured else {})})
+            slot['records'] += bucket['records']
+            if measured:
+                slot['tally'].merge(bucket['tally'])
+            check_read_budget()
+        return list(merged.values())
+
+    def rendered(self, source_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The buckets as a reply shows them, from the largest measure or count down."""
+        operation, unit = self.operation, self.unit
+        rendered = self._merged(source_groups)
+        for bucket in rendered:
+            if operation is not None:
+                bucket['value'] = bucket.pop('tally').value(operation)
+            if unit == 'links':
+                bucket['links'] = bucket.pop('records')
+        # Files named clearly lead: a possible match may mean another file, and one
+        # bare name counts toward every file of that name.
+        rendered.sort(key=lambda bucket: (
+            -(bucket['value'] or 0) if operation is not None else -bucket.get('matches', {}).get('clear', 0),
+            0 if operation is not None else -bucket[unit],
+            json.dumps(bucket['key'], sort_keys=True, default=str)))
+        return rendered
+
+
 def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, Any]]],
            dimensions: tuple[str, ...], source_groups: list[dict[str, Any]],
            operation: str | None = None, unit: str = 'records') -> dict[str, Any]:
@@ -158,76 +246,12 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
     ``unit`` links, each counts the links of its records that carry its link values, once a link."""
     if {'creator_model', 'contributor_model'} & set(dimensions):
         contributions = _spelled_models(contributions)
-    contributor_dims = tuple(dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS)
-    link_dims = tuple(dimension for dimension in dimensions if dimension in LINK_GROUPS)
-    plain_dims = [dimension for dimension in dimensions if dimension not in (*contributor_dims, *link_dims)]
-    buckets: Counter[tuple] = Counter()
-    name_matches: Counter[tuple] = Counter()
-    tallies: dict[tuple, Tally] = {}
+    grouping = _Grouping(dimensions, operation, unit)
     for fact in facts:
         check_read_budget()
-        items = contributions.get(fact['id'], [])
-        joint = []
-        if contributor_dims:
-            # With a contributed_by condition, only the contributions it matched.
-            joint.append((contributor_dims, {
-                tuple(item[dimension[len('contributor_'):]] for dimension in contributor_dims)
-                for item in items if item['matched']
-            } or {tuple(None for _ in contributor_dims)}))
-        plain = {dimension: _bucket_keys(dimension, fact, items) for dimension in plain_dims}
-        if unit == 'links':
-            # Each link once in each bucket its record's values and its own reach; a link without a value
-            # of a grouped split is in none of that split's buckets.
-            for values in fact['link_rows']:
-                if None in values:
-                    continue
-                keys = bucket_keys(dimensions, plain, [*joint, (link_dims, [values])])
-                buckets.update(keys)
-                if 'named_file' in dimensions:
-                    for key in keys:
-                        name_matches[key, fact['named_files'][key[dimensions.index('named_file')]]] += 1
-            continue
-        if link_dims:
-            joint.append((link_dims, fact['link_keys']))
-        keys = bucket_keys(dimensions, plain, joint)
-        buckets.update(keys)
-        if operation is not None:
-            for key in keys:
-                tallies.setdefault(key, Tally()).add(fact['measured'])
-        if 'named_file' in dimensions:
-            for key in keys:
-                name_matches[key, fact['named_files'][key[dimensions.index('named_file')]]] += 1
-    # A record is in one bucket of the items it links, and in each bucket of every other link split; a link
-    # is in one bucket of each link split.
-    overlapping = bool(contributor_dims) or (unit == 'records' and link_dims not in ((), ('link_items',))) or bool(
-        {'label', 'strict_label', 'origin_workspace', 'named_file', 'recorded_within'} & set(dimensions))
-    merged: dict[str, dict[str, Any]] = {}
-    for bucket in [
-        {'key': dict(zip(dimensions, key, strict=True)), 'records': count,
-         **({'tally': tallies[key]} if operation is not None else {}),
-         **({'matches': {match: name_matches[key, match] for match in NAME_MATCHES}} if 'named_file' in dimensions else {})}
-        for key, count in buckets.items()
-    ] + source_groups:
-        # Several lanes can carry one key; one bucket per key counts them together.
-        slot = merged.setdefault(json.dumps(bucket['key'], sort_keys=True, default=str),
-                                 {**bucket, 'records': 0, **({'tally': Tally()} if operation is not None else {})})
-        slot['records'] += bucket['records']
-        if operation is not None:
-            slot['tally'].merge(bucket['tally'])
-        check_read_budget()
-    rendered = list(merged.values())
-    for bucket in rendered:
-        if operation is not None:
-            bucket['value'] = bucket.pop('tally').value(operation)
-        if unit == 'links':
-            bucket['links'] = bucket.pop('records')
-    # Files named clearly lead: a possible match may mean another file, and one
-    # bare name counts toward every file of that name.
-    rendered.sort(key=lambda bucket: (
-        -(bucket['value'] or 0) if operation is not None else -bucket.get('matches', {}).get('clear', 0),
-        0 if operation is not None else -bucket[unit],
-        json.dumps(bucket['key'], sort_keys=True, default=str)))
-    return {'dimensions': list(dimensions), 'buckets': rendered, 'overlapping': overlapping}
+        grouping.place(fact, contributions.get(fact['id'], []))
+    return {'dimensions': list(dimensions), 'buckets': grouping.rendered(source_groups),
+            'overlapping': grouping.overlapping}
 
 
 def bucket_keys(dimensions: Sequence[str], plain: Mapping[str, Iterable[Any]],
@@ -248,7 +272,6 @@ def bucket_keys(dimensions: Sequence[str], plain: Mapping[str, Iterable[Any]],
             chosen.update(zip(names, value, strict=True))
         keys.add(tuple(chosen[dimension] for dimension in dimensions))
     return keys
-
 
 
 def _attribution(count):
@@ -301,7 +324,7 @@ def _measure(count, measure: tuple[str, str]) -> dict[str, Any]:
     return {'op': operation, 'number': number, 'value': tally.value(operation), 'records': tally.records}
 
 
-def measurements(count, *, include, group_by, links, measure=None):
+def measurements(count, *, include, group_by, measure=None):
     """Build only requested reports, after the population has been fully counted."""
     result = {'totals': count.totals}
     if measure is not None:
@@ -314,8 +337,6 @@ def measurements(count, *, include, group_by, links, measure=None):
         result['citations'] = _citations(count.facts)
     if 'labels' in include:
         result['labels'] = _label_report(count.facts, count.corpus)
-    if links is not None:
-        result['links'] = links
     if group_by:
         result['groups'] = _group(count.facts, count.contributions, group_by, count.source_groups,
                                   measure[0] if measure is not None else None, unit=count.unit)

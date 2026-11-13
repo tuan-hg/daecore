@@ -279,7 +279,7 @@ class _CountRead:
             result['reason'] = count.reason
             return result
         try:
-            measures = reports.measurements(count, include=request.reports, group_by=request.group, links=None,
+            measures = reports.measurements(count, include=request.reports, group_by=request.group,
                                             measure=request.measure)
             check_deadline(self.clock, self.deadline)
         except ReadBudgetExceeded:
