@@ -123,9 +123,27 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
     assert by_tool['browse'][0]['query_keys'] == ['where']
     assert by_tool['browse'][0]['filter_keys'] == ['contains', 'id_prefix']
     assert by_tool['annotate_memory'][0]['operation'] == 'add'
+    assert [row['operation'] for row in by_tool['correct_memory']] == ['replace', 'merge']
     assert all(row['response_bytes'] > 0 for row in rows if row.get('code') != 'invalid_arguments'
                or row['tool'] == 'browse')
     assert by_tool['recall'][0]['records_read'] >= 1
+
+
+@pytest.mark.parametrize('tool,arguments,expected', [
+    ('annotate_memory', {'operation': 'acknowledge'}, 'acknowledge'),
+    ('annotate_memory', {}, 'add'),
+    ('annotate_memory', {'operation': SECRET}, 'invalid'),
+    ('correct_memory', {'operation': 'retire'}, 'retire'),
+    ('correct_memory', {}, 'invalid'),
+])
+def test_a_write_row_names_the_operation_its_call_chose(tool, arguments, expected):
+    from daecore.server.tool_audit import CallAudit, emit_call_audit
+
+    emit_call_audit(CallAudit(tool, arguments, ran=True, outcome='completed'), None, result=None, failure=None,
+                    duration_ms=1.0, registered=True)
+    row = _rows()[-1]
+    assert (row['tool'], row['operation']) == (tool, expected)
+    assert SECRET not in json.dumps(row)
 
 
 def test_a_codex_write_records_the_model_its_call_carried(world):  # noqa: F811 - imported pytest fixture

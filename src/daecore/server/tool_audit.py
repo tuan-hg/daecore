@@ -57,7 +57,8 @@ _CALL_AUDIT: ContextVar[CallAudit | None] = ContextVar('daecore_call_audit', def
 # Names are recorded, never values; both stay bounded whatever a client sends.
 _AUDIT_NAME_CHARS = 64
 _AUDIT_NAMES_MAX = 32
-_ANNOTATION_OPERATIONS = frozenset({'add', 'edit', 'withdraw'})
+# The writes whose `operation` argument chooses what a call does, with the operation an omitted one means.
+_OPERATION_DEFAULTS = {'annotate_memory': 'add', 'correct_memory': None}
 # Runtime refusals arrive as MCP errors; the row names them, not their text.
 _MCP_ERROR_NAMES = {
     RATE_LIMIT_ERROR_CODE: 'rate_limited',
@@ -174,10 +175,8 @@ def emit_call_audit(audit: CallAudit, ctx: Any | None, *, result: Any, failure: 
                 row['query_keys'] = _audit_names(query)
                 if isinstance(query.get('where'), Mapping):
                     row['filter_keys'] = _audit_names(query['where'])
-            if tool == 'annotate_memory':
-                operation = audit.arguments.get('operation', 'add')
-                row['operation'] = (operation if isinstance(operation, str) and operation in _ANNOTATION_OPERATIONS
-                                    else 'invalid')
+            if tool in _OPERATION_DEFAULTS:
+                row['operation'] = _operation(tool, audit.arguments)
         row.update(audit.facts)
         append_mcp_event('write_audit' if tool in write_audit_tools() else 'read_audit',
                          'info' if failure is None and outcome not in {'refused', 'error'} else 'warn', **row)
@@ -189,6 +188,17 @@ def emit_call_audit(audit: CallAudit, ctx: Any | None, *, result: Any, failure: 
         from daecore.observability.rolling import FAULTS
 
         FAULTS.record('call_audit:failed')
+
+
+def _operation(tool: str, arguments: Mapping) -> str:
+    """The operation a call named, from the tool's own choices, or ``invalid``; never the value sent."""
+    from typing import get_args
+
+    from daecore.server.tools._arguments import AnnotationOperation, CorrectionOperation
+
+    choices = get_args(AnnotationOperation if tool == 'annotate_memory' else CorrectionOperation)
+    operation = arguments.get('operation', _OPERATION_DEFAULTS[tool])
+    return operation if isinstance(operation, str) and operation in choices else 'invalid'
 
 
 def result_outcome(result: Any) -> str:

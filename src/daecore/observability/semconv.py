@@ -136,7 +136,7 @@ _TOOL_CALL_AUDIT = {
     # from earlier runtimes still carry it; it stays readable until the
     # rotating log no longer holds a row written before that change.
     'as_of': BOOL,
-    # annotate_memory: `add`, `edit`, `withdraw`, or `invalid`.
+    # annotate_memory and correct_memory: the operation the call named, or `invalid`.
     'operation': STR,
 }
 
