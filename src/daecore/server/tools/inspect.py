@@ -30,9 +30,6 @@ _DAECORE_FAILURES = frozenset({'inspection_unavailable', 'inspection_invalid', '
 
 
 _INVALID_ID_ACTION = 'use an id exactly as a read tool returned it'
-# Actions for roots that need a more precise reference.
-_LINK_ROOT_ACTIONS = {
-}
 
 
 def _id_refusal(exc: Exception) -> tuple[str, str]:
@@ -324,7 +321,7 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started, memory_revisi
         except AmbiguousEvidenceReference as exc:
             failure = ('refused', 'ambiguous_id', str(exc), _AMBIGUOUS_ACTION)
         except WalkRootError as exc:
-            failure = ('refused', exc.code, str(exc), _LINK_ROOT_ACTIONS.get(exc.code, 'use an id a read tool returned'))
+            failure = ('refused', exc.code, str(exc), 'use an id a read tool returned')
         except EvidenceIdentityError as exc:
             code, action = _id_refusal(exc)
             failure = ('refused', code, str(exc), action)

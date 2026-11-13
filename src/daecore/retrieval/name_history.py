@@ -226,7 +226,6 @@ def read_names_upkeep(store, index_path, *, config, boot_id, flagged: list | Non
 
 # Readers' acknowledgments that a memory stays valid although written names
 # disappeared: machine-local name history, like the observations they answer.
-REASON_LIMIT = 512
 
 
 class NameReviewError(ValueError):
@@ -303,4 +302,4 @@ def change_name_reviews(
 
 __all__ = ['reconcile_name_history', 'observation_epoch', 'current_observation_epoch',
            'read_name_support', 'current_name_support', 'read_names_upkeep',
-           'NameReviewError', 'REASON_LIMIT', 'change_name_reviews']
+           'NameReviewError', 'change_name_reviews']

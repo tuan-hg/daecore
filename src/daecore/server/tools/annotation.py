@@ -101,22 +101,6 @@ def _note_handle_problem(operation, note_id, note_revision, *, reviewing) -> str
     return f"{operation} needs the note's note_id and current note_revision."
 
 
-def _note_target_refusal(packet, target, memory_id: str):
-    """Why this memory takes no note, once its identity is settled."""
-    from daecore.memory.records.origin_rights import is_annotate_denied
-
-    if target is None:
-        return failed(packet, 'not_found', f"memory record {memory_id!r} not found.")
-    if is_annotate_denied(target):
-        return failed(packet, 'source_anchored', (
-            f"`{memory_id}` is corpus-anchored "
-            f"({target.origin.value}) — its content re-syncs from a source "
-            "document, so an annotation would be lost on reindex. Cite the "
-            "source from a note on owned memory instead."
-        ), refused=True)
-    return None
-
-
 def _write_note(request: _NoteRequest):
     """Add, edit or withdraw one note and describe the result."""
     from daecore.memory.annotation_writes import (
@@ -291,9 +275,6 @@ def annotate_memory(
     target_memory_id = prepared.target_memory_ids[0]
     note_content = prepared.content
     packet = functools.partial(packet, memory_id=target_memory_id)
-    refusal = _note_target_refusal(packet, store.get(target_memory_id), target_memory_id)
-    if refusal is not None:
-        return refusal
 
     request = _NoteRequest(packet, store, target_memory_id, mutation_author(ctx, model), operation,
                            memory_revision=memory_revision, content=note_content, note_id=note_id,
