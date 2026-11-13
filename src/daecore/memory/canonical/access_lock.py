@@ -62,7 +62,8 @@ _WIN32_LOCK_BYTE = 0xFFFFFFFE
 
 _registry_guard = threading.Lock()
 _path_locks: dict[str, threading.RLock] = {}
-# Each held path's open handle, nesting depth and the holder it recorded.
+# Each held path's open handle, nesting depth and the holder it recorded, then when and by which operation the
+# lease was taken: the hold belongs to the lease, whichever nested frame happens to release it last.
 _held: dict[str, list] = {}
 
 
@@ -217,7 +218,6 @@ def store_access(
             raise _busy(path, waited)
         raise StoreAccessBusyError.held(waited, entry[2], thread=True)
     opened: IO | None = None
-    taken_at = 0.0
     try:
         with _registry_guard:
             entry = _held.get(key)
@@ -231,9 +231,8 @@ def store_access(
                     f'{operation} could not take the canonical store lease {path}', exc,
                 ) from exc
             opened = handle
-            taken_at = time.monotonic()
             with _registry_guard:
-                _held[key] = [handle, 1, holder]
+                _held[key] = [handle, 1, holder, time.monotonic(), operation]
         else:
             with _registry_guard:
                 entry[1] += 1
@@ -244,21 +243,21 @@ def store_access(
             # whatever the registry currently maps. A stranded handle keeps the
             # OS lock AND, on Windows, blocks deletion of the directory holding
             # it — surfacing later as an unrelated cleanup failure.
-            drop_handle: IO | None = None
+            dropped: list | None = None
             with _registry_guard:
                 entry = _held.get(key)
                 if entry is not None:
                     entry[1] -= 1
                     if entry[1] <= 0:
-                        drop_handle = entry[0]
-                        _held.pop(key, None)
-            if drop_handle is not None:
+                        dropped = _held.pop(key)
+            if dropped is not None:
+                drop_handle, _depth, _holder, taken_at, taken_by = dropped
                 try:
                     _unlock(drop_handle)
                 finally:
                     drop_handle.close()
                     opened = None
-                record_store_lease_hold(operation, time.monotonic() - taken_at)
+                record_store_lease_hold(taken_by, time.monotonic() - taken_at)
     finally:
         if opened is not None and opened.closed is False and key not in _held:
             opened.close()

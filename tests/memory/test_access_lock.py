@@ -95,6 +95,22 @@ def test_a_released_lease_records_how_long_its_outermost_operation_held_it(tmp_p
     assert entry['operation'] == 'outer' and entry['duration_ms'] >= 0
 
 
+def test_a_lease_a_nested_frame_releases_last_records_its_own_hold(tmp_path, monkeypatch):
+    """The hold is the lease's own time, whichever frame releases it, never the clock's age."""
+    from daecore.observability import rolling
+
+    monkeypatch.setattr(rolling, 'STORE_LEASE_HOLDS', rolling.RollingWindow())
+    outer = store_access(tmp_path, operation='outer')
+    inner = store_access(tmp_path, operation='inner')
+    outer.__enter__()
+    inner.__enter__()
+    outer.__exit__(None, None, None)
+    inner.__exit__(None, None, None)
+
+    (entry,) = rolling.STORE_LEASE_HOLDS.entries()
+    assert entry['operation'] == 'outer' and 0 <= entry['duration_ms'] < 60_000
+
+
 def test_a_waiter_behind_a_queued_thread_names_the_holder_it_waits_for(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
