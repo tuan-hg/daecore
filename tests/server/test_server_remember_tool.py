@@ -83,6 +83,18 @@ def test_content_above_the_real_ceiling_is_refused_without_a_write():
     assert get_context().memory_store().list_records(include_inactive=True) == []
 
 
+def test_text_an_unfinished_correction_holds_is_refused_with_its_own_code():
+    """The wording of a replacement another correction has not finished yet is not the caller's error."""
+    store = get_context().memory_store()
+    target = store.remember('The proxy listens on port 8080.').record
+    store.remember('The proxy listens on port 9090.', _pending_winner_for=target.id)
+
+    packet = write('The proxy listens on port 9090.')
+
+    assert (packet['outcome'], packet['code']) == ('refused', 'pending_correction_collision'), packet
+    assert 'finish that correction or use different content' in packet['error']
+
+
 def test_success_is_compact_and_says_nothing_about_classification():
     packet = write('A coherent decision ' * 80, 'Codex CLI')
     assert packet['outcome'] == 'created'

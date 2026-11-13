@@ -300,7 +300,9 @@ class MemoryWriter:
         if existing.is_current or retry_owned:
             return
         if existing.pending_winner_for is not None:
-            raise ValueError(
+            from daecore.memory.correction_errors import PendingCorrectionCollisionError
+
+            raise PendingCorrectionCollisionError(
                 f'memory content matches inactive revision {existing.id!r} '
                 'pending for another correction; finish that correction or use different content'
             )
