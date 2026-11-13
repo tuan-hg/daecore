@@ -9,7 +9,7 @@ listing of links shows the rows themselves.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from daecore.link_contract import WRITTEN_KINDS
@@ -269,37 +269,7 @@ class LinkFilterRead:
         return self._counts.get(holder_id)
 
 
-def cited_memories(conn, memory_ids: Collection[str], *, consent: dict) -> set[str]:
-    """Targets a current visible memory's body cites."""
-    from daecore.memory.citation_lookup import cited_targets
-    from daecore.memory.policy import canonical_selection_sql
-
-    return cited_targets(conn, memory_ids, database='canonical_memory', selection=canonical_selection_sql(
-        consent, current=True, database='canonical_memory',
-    ))
-
-
-def incoming_written_kinds(conn, memory_ids: Collection[str], *, consent: dict) -> dict[str, set[str]]:
-    """Current visible writers by written form, using the indexed ID predicate."""
-    if not memory_ids:
-        return {}
-    from daecore.memory.policy import indexed_memory_selection
-
-    found = {}
-    for form, kind in (('explicit', 'points_to'), ('mention', 'mentions')):
-        predicate, params = incoming_memory_mentions_sql(indexed_memory_selection(consent, current=True),
-                                                         targets=indexed_memory_selection(consent, current=False), form=form)
-        for row in conn.execute(
-            f'SELECT rec.id FROM (SELECT value AS id FROM json_each(?)) rec WHERE {predicate}',
-            (json.dumps(sorted(memory_ids)), *params),
-        ):
-            found.setdefault(str(row[0]), set()).add(kind)
-    return found
-
-
 __all__ = [
     'LinkFilterRead',
-    'cited_memories',
-    'incoming_written_kinds',
     'link_candidates_sql',
 ]

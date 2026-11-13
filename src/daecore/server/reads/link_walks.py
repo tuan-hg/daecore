@@ -535,6 +535,26 @@ def _begin(request: WalkRequest, graph: WalkGraph, *, epoch: str, generation: st
     return walk
 
 
+@dataclass(slots=True)
+class _Proposal:
+    """What one occurrence would add to the page and the walk, gathered before any of it is taken."""
+
+    link: Link | None
+    skipped: str | None
+    identity: tuple
+    # The root count the occurrence adds: its key in the walk, and its category.
+    counted: tuple | None
+    # Whether the walk has not shown this occurrence yet.
+    new: bool
+    row: tuple | None = None
+    attention: dict | None = None
+    # The item it reaches for the first time, and what expanding that item reads.
+    item: Reached | None = None
+    phases: tuple[str, ...] = ()
+    # The root's headings its link row names.
+    parts: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+
 class _Page:
     """Accept each occurrence and its reached item atomically, after exact fitting."""
 
@@ -639,25 +659,14 @@ class _Page:
         while True:
             if len(walk.visited) >= self.ceilings.visited or walk.examined >= self.ceilings.examined:
                 return 'limit_reached'
-            if not walk.frontier:
-                if not walk.later:
-                    return 'complete'
-                walk.frontier = sorted(walk.later, key=lambda expansion: expansion.item)
-                walk.later = []
-            expansion = walk.frontier[0]
-            if not expansion.phases:
-                walk.frontier.pop(0)
-                continue
+            expansion = self._next()
+            if expansion is None:
+                return 'complete'
             if bound := self._bound():
                 return bound
             self._available((*expansion.path, *expansion.witnesses))
-            examine = max(1, min(
-                self.limits.examined - self.examined, self.ceilings.examined - walk.examined,
-                self.limits.links - len(self.links), self.limits.items - len(self.items),
-                self.limits.visited - self.visited, self.ceilings.visited - len(walk.visited),
-            ))
             expanded = self.graph.expand(expansion.item, expansion.kind, expansion.phases[0],
-                                         expansion.resume, examine=examine)
+                                         expansion.resume, examine=self._allowance())
             if (not expanded.steps and not expanded.examined and expanded.resume is not None
                     and expanded.resume == expansion.resume):
                 raise RuntimeError(f'the walk graph made no progress expanding {expansion.item}')
@@ -671,6 +680,29 @@ class _Page:
             if expanded.resume is None:
                 expansion.phases.pop(0)
 
+    def _next(self) -> _Expansion | None:
+        """The expansion the walk reads next: the first on the frontier with something left to read, the
+        next level taken up in item order once a level is done. None when nothing is left."""
+        walk = self.walk
+        while True:
+            if not walk.frontier:
+                if not walk.later:
+                    return None
+                walk.frontier = sorted(walk.later, key=lambda expansion: expansion.item)
+                walk.later = []
+            if walk.frontier[0].phases:
+                return walk.frontier[0]
+            walk.frontier.pop(0)
+
+    def _allowance(self) -> int:
+        """How many links one read of the graph may examine: what the page and the walk have left, at least one."""
+        walk = self.walk
+        return max(1, min(
+            self.limits.examined - self.examined, self.ceilings.examined - walk.examined,
+            self.limits.links - len(self.links), self.limits.items - len(self.items),
+            self.limits.visited - self.visited, self.ceilings.visited - len(walk.visited),
+        ))
+
     def _root_counts(self, expansion, step, identity):
         if expansion.item != self.walk.root or step.link is None or step.skipped not in (None, 'outside'):
             return None
@@ -680,91 +712,120 @@ class _Page:
         return None if key in self.walk.counted else (key, category)
 
     def _accept(self, expansion: _Expansion, step: Step) -> bool:
+        """Add one occurrence and the item it reaches to the page and the walk together, or neither.
+        False when the page is full and the occurrence waits for the next one."""
         check_read_budget()
+        proposal = self._proposed(expansion, step)
+        if proposal is None:
+            return True
+        candidate = self._with(proposal)
+        if self._has_room(candidate, proposal.item) and self._fits(candidate):
+            self._show(candidate, proposal, expansion)
+        elif self._fits(self._alone(candidate, proposal)):
+            # It fits a fresh page, so it waits for the next one.
+            return False
+        else:
+            # It can never fit a page: the walk passes it and says so.
+            self.skipped['oversized'] += 1
+            if proposal.item is not None:
+                self._visit(proposal.item.item)
+        if proposal.counted is not None:
+            self.walk.counted.add(proposal.counted[0])
+            self.walk.counts[proposal.counted[1]] += 1
+        if proposal.new:
+            self.walk.seen.add(proposal.identity)
+            self.walk.attention_total += proposal.attention is not None
+        return True
+
+    def _proposed(self, expansion: _Expansion, step: Step) -> _Proposal | None:
+        """What accepting ``step`` would add, or None when the walk already holds all of it."""
         link = step.link
         if link is None and step.skipped is None:
-            return True
+            return None
         identity = link.identity if link is not None else ('skip', expansion.item, expansion.phases[0], digest(step.position))
-        counted = self._root_counts(expansion, step, identity)
-        new = identity not in self.walk.seen
-        target = step.followed_item(expansion.item) if link is not None and step.skipped is None else None
-        needs_item = target is not None and target not in self.walk.reached
-        if not new and counted is None and not needs_item:
-            return True
-        item = None
-        phases = ()
-        row = self.graph.present_link(link) if new and link is not None and step.skipped is None else None
-        attention = self.graph.attention(link) if new and link is not None else None
-        if needs_item:
-            item = self._presented(Reached(target, self.graph.kind(target), expansion.depth + 1,
-                                          (*expansion.path, target)))
-            if item.depth < self.request.max_depth:
-                phases = self.graph.phases(item.item, item.kind)
+        followed = link is not None and step.skipped is None
+        proposal = _Proposal(link, step.skipped, identity, counted=self._root_counts(expansion, step, identity),
+                             new=identity not in self.walk.seen)
+        target = step.followed_item(expansion.item) if followed else None
+        reaches = target is not None and target not in self.walk.reached
+        if not proposal.new and proposal.counted is None and not reaches:
+            return None
+        if proposal.new and link is not None:
+            proposal.row = self.graph.present_link(link) if followed else None
+            proposal.attention = self.graph.attention(link)
+        if reaches:
+            proposal.item = self._presented(Reached(target, self.graph.kind(target), expansion.depth + 1,
+                                                    (*expansion.path, target)))
+            if proposal.item.depth < self.request.max_depth:
+                proposal.phases = tuple(self.graph.phases(proposal.item.item, proposal.item.kind))
+        proposal.parts = self._parts(proposal.row)
+        return proposal
+
+    def _with(self, proposal: _Proposal) -> WalkPage:
+        """The page as it would read with the proposal on it."""
         # Build only the small proposed public fields; never copy a whole frontier per link.
         candidate = self._snapshot()
+        link, item, row, attention = proposal.link, proposal.item, proposal.row, proposal.attention
         counts = {kind: dict(value) if isinstance(value, dict) else value for kind, value in candidate.counts.items()}
-        if counted is not None:
-            kind, direction = counted[1]
+        if proposal.counted is not None:
+            kind, direction = proposal.counted[1]
             if kind == 'outside':
                 counts[kind] = counts.get(kind, 0) + 1
             else:
                 counts.setdefault(kind, {})[direction] = counts.get(kind, {}).get(direction, 0) + 1
         levels = list(candidate.levels)
         if item is not None:
-            while len(levels) <= item.depth:
-                levels.append(0)
+            levels.extend([0] * (item.depth + 1 - len(levels)))
             levels[item.depth] += 1
         skipped = dict(self.skipped)
-        if new and step.skipped is not None:
-            skipped[step.skipped] = skipped.get(step.skipped, 0) + 1
+        if proposal.new and proposal.skipped is not None:
+            skipped[proposal.skipped] = skipped.get(proposal.skipped, 0) + 1
         problems = sorted([*self.attention, *([attention] if attention is not None else [])],
                           key=lambda problem: SUPPORT_PRIORITY.index(problem['status']))[:5]
-        parts = self._parts(row)
-        candidate = replace(candidate, items=(*candidate.items, *((item,) if item is not None else ())),
-                            links=_with_row(candidate.links, row) if row is not None else candidate.links, counts=counts,
-                            levels=tuple(levels), skipped=skipped, attention=tuple(problems),
-                            attention_total=self.walk.attention_total + (attention is not None),
-                            names_pending=self.names_pending or bool(link and link.detail.get('names_pending')),
-                            root_parts={**candidate.root_parts, **parts})
-        room = (len(candidate.items) <= self.limits.items and len(candidate.links) <= self.limits.links
-                and (item is None or item.item in self.walk.visited or
-                     self.visited < self.limits.visited and len(self.walk.visited) < self.ceilings.visited))
-        if not room or not self._fits(candidate):
-            # Retry on a fresh page unless this occurrence can never fit one.
-            fresh = replace(candidate, items=(item,) if item is not None else (),
-                            links=(row,) if row is not None else (),
-                            attention=(attention,) if attention is not None else (),
-                            skipped={step.skipped: 1} if step.skipped else {}, aliases=dict(self.walk.aliases),
-                            root_parts=parts)
-            if self._fits(fresh):
-                return False
-            self.skipped['oversized'] += 1
-            if item is not None:
-                self._visit(item.item)
-        else:
-            self.items = list(candidate.items)
-            self.links = list(candidate.links)
-            self.attention = list(candidate.attention)
-            self.skipped = Counter(candidate.skipped)
-            self.names_pending = candidate.names_pending
-            self.root_parts = dict(candidate.root_parts)
-            self.walk.aliases = candidate.aliases
-            if item is not None:
-                self.walk.reached.add(item.item)
-                self.walk.levels[item.depth] += 1
-                self._visit(item.item)
-                if phases:
-                    self.walk.later.append(_Expansion(
-                        item.item, item.kind, item.depth, item.path, list(phases),
-                        witnesses=tuple(dict.fromkeys((*expansion.witnesses, link.source, link.target))),
-                    ))
-        if counted is not None:
-            self.walk.counted.add(counted[0])
-            self.walk.counts[counted[1]] += 1
-        if new:
-            self.walk.seen.add(identity)
-            self.walk.attention_total += attention is not None
-        return True
+        return replace(candidate, items=(*candidate.items, *((item,) if item is not None else ())),
+                       links=_with_row(candidate.links, row) if row is not None else candidate.links, counts=counts,
+                       levels=tuple(levels), skipped=skipped, attention=tuple(problems),
+                       attention_total=self.walk.attention_total + (attention is not None),
+                       names_pending=self.names_pending or bool(link and link.detail.get('names_pending')),
+                       root_parts={**candidate.root_parts, **proposal.parts})
+
+    def _has_room(self, candidate: WalkPage, item: Reached | None) -> bool:
+        """Whether the page's and the walk's limits leave room for the candidate and a first visit of ``item``."""
+        if len(candidate.items) > self.limits.items or len(candidate.links) > self.limits.links:
+            return False
+        if item is None or item.item in self.walk.visited:
+            return True
+        return self.visited < self.limits.visited and len(self.walk.visited) < self.ceilings.visited
+
+    def _alone(self, candidate: WalkPage, proposal: _Proposal) -> WalkPage:
+        """The proposal as the first thing on a fresh page, to tell one that must wait from one that never fits."""
+        item, row, attention = proposal.item, proposal.row, proposal.attention
+        return replace(candidate, items=(item,) if item is not None else (),
+                       links=(row,) if row is not None else (),
+                       attention=(attention,) if attention is not None else (),
+                       skipped={proposal.skipped: 1} if proposal.skipped else {}, aliases=dict(self.walk.aliases),
+                       root_parts=proposal.parts)
+
+    def _show(self, candidate: WalkPage, proposal: _Proposal, expansion: _Expansion) -> None:
+        """Take the candidate as the page, and the item the proposal reaches into the walk."""
+        self.items = list(candidate.items)
+        self.links = list(candidate.links)
+        self.attention = list(candidate.attention)
+        self.skipped = Counter(candidate.skipped)
+        self.names_pending = candidate.names_pending
+        self.root_parts = dict(candidate.root_parts)
+        self.walk.aliases = candidate.aliases
+        item, link = proposal.item, proposal.link
+        if item is None:
+            return
+        self.walk.reached.add(item.item)
+        self.walk.levels[item.depth] += 1
+        self._visit(item.item)
+        if proposal.phases:
+            self.walk.later.append(_Expansion(
+                item.item, item.kind, item.depth, item.path, list(proposal.phases),
+                witnesses=tuple(dict.fromkeys((*expansion.witnesses, link.source, link.target))),
+            ))
 
     def _presented(self, reached: Reached) -> Reached:
         check_read_budget()

@@ -408,131 +408,14 @@ def recall_support(
     resolver as navigation.
     A few batched reads serve every item; nothing changes what recall ranks.
     """
-    from functools import cache
+    from daecore.server.reads.recall_links import RecallHint
 
-    from daecore.memory.citation_upkeep import read_citation
-    from daecore.memory.records.citations import record_citations
-    from daecore.memory.support import memory_support
-    from daecore.server.reads.browse_links import cited_memories, incoming_written_kinds
-    from daecore.server.reads.link_rows import HolderLinks
-    from daecore.storage.index.citation_reading import IndexCitationView
-
-    memories = [reference for reference in references if reference.startswith(('mem_', 'imp_'))]
-    passages = [reference for reference in references if reference.startswith('corp_')]
-    flags: dict[str, dict] = {}
-    connections: dict[str, dict[str, str]] = {}
-
-    def connect(reference: str, kind: str, direction: str) -> None:
-        held = connections.setdefault(reference, {})
-        held[kind] = direction if held.get(kind) in (None, direction) else 'both'
-
-    with link_snapshot(searcher, get_store() if memories else None, access) as (conn, snapshot):
-        # Several selected memories may cite the same memory. Decode each
-        # canonical identity once, within the same read snapshot.
-        observation_for = cache(snapshot.observe)
-
-        def record_for(identity):
-            observation = observation_for(identity)
-            return observation.record if observation is not None else None
-        view = IndexCitationView(conn, access.scopes, roots=access.roots)
-        records = []
-        for memory_id in memories:
-            record = record_for(memory_id)
-            if record is None or not access.admit(record):
-                flags[memory_id] = {'status': 'unavailable'}
-                continue
-            if (expected_revisions is not None and observation_for(memory_id).memory_revision !=
-                    expected_revisions.get(memory_id)):
-                flags[memory_id] = {'status': 'unavailable'}
-                continue
-            records.append(record)
-        view.prefetch(entry for record in records for _owner, entry in record_citations(record))
-
-        def citations_for(record):
-            yield from (entry for _owner, entry in record_citations(record))
-
-        for record in records:
-            memory_id = record.id
-            # Recall carries no name-change signal; browse, inspect and health show it for upkeep.
-            repair = memory_support(observation_for(memory_id), view, record_for, access.admit)
-            if repair is not None:
-                flags[memory_id] = repair
-            if any(read_citation(entry, view, record_for, access.admit, need_target=True).followable
-                   for entry in citations_for(record)):
-                connect(memory_id, 'cites', 'out')
-        written = HolderLinks(conn, None if isinstance(snapshot, _NoMemory) else snapshot.database,
-                              consent=access.consent, workspaces=access.workspaces, scopes=access.scopes,
-                              roots=access.roots)
-        if records:
-            # The index names memories a current citation targets; as for outgoing
-            # citations, a walk must also be able to follow one of them.
-            for memory_id in sorted(cited_memories(conn, [record.id for record in records], consent=access.consent)):
-                if _followable_citation_into(memory_id, conn, snapshot, access, record_for, written.documents):
-                    connect(memory_id, 'cites', 'in')
-            written.prefetch([record.id for record in records])
-            for record in records:
-                if kind := written.held_written_kind(record):
-                    connect(record.id, kind, 'out')
-            for memory_id, kinds in incoming_written_kinds(conn, [record.id for record in records], consent=access.consent).items():
-                for kind in sorted(kinds):
-                    connect(memory_id, kind, 'in')
-        for passage, kind in _passages_linking(conn, passages, written.documents).items():
-            connect(passage, kind, 'out')
-    return flags, {reference: connections[reference] for reference in references if reference in connections}
-
-
-# Citations into one recalled memory are judged on one page, the size a walk examines.
-_INCOMING_CHECKED = 32
-
-
-def _followable_citation_into(target: str, conn, snapshot, access: LinkAccess, record_for, documents) -> bool:
-    """Whether a walk would follow at least one current citation into ``target``."""
-    from daecore.memory.citation_lookup import incoming_citations
-    from daecore.memory.citation_upkeep import read_citation
-    from daecore.storage.index.citation_reading import IndexCitationView
-
-    found, _after, _examined = incoming_citations(
-        snapshot, conn, target, visible_scopes=access.scopes, consent=access.consent,
-        limit=_INCOMING_CHECKED, examine=_INCOMING_CHECKED, documents=documents,
-    )
-    view = IndexCitationView(conn, access.scopes, roots=access.roots, documents=documents)
-    return any(read_citation(citation.entry, view, record_for, access.admit, reading=citation.reading,
-                             need_target=True).followable for citation in found)
-
-
-def _passages_linking(conn, passages: Sequence[str], view) -> dict[str, str]:
-    """Resolve each returned file's links once, under the same visibility."""
-    from daecore.documents.identity import document_id
-    from daecore.documents.resolution import LinkSource
-    from daecore.storage.index.document_reads import (
-        read_document_link_prefixes,
-        read_document_links,
-    )
-
-    if not passages:
-        return {}
-    placeholders = ','.join('?' for _ in passages)
-    rows = conn.execute(
-        f'SELECT id, workspace_id, source_path FROM chunks WHERE id IN ({placeholders})', tuple(passages),
-    ).fetchall()
-    documents = {str(row[0]): document_id(str(row[1]), str(row[2])) for row in rows}
-    sources = {documents[str(row[0])]: LinkSource(str(row[1]), str(row[2])) for row in rows}
-    linking = {}
-    size = 16
-    prefixes = read_document_link_prefixes(conn, sorted(sources), limit=size)
-    for identity, source in sources.items():
-        batch = prefixes.pop(identity)
-        while batch:
-            found = next((link.relationship for link in batch
-                          if view.resolve(link, source, classify_unheld=False).resolved), None)
-            if found is not None:
-                linking[identity] = found
-                break
-            if len(batch) < size:
-                break
-            after = batch[-1].start, batch[-1].ordinal
-            batch = read_document_links(conn, identity, first=0, last=None, after=after, limit=size)
-    return {passage: linking[document] for passage, document in documents.items() if document in linking}
+    # The store is opened only for a reply that holds a memory.
+    holds_memory = any(reference.startswith(('mem_', 'imp_')) for reference in references)
+    with link_snapshot(searcher, get_store() if holds_memory else None, access) as (conn, snapshot):
+        hint = RecallHint(conn, snapshot, access, reader=None if isinstance(snapshot, _NoMemory) else snapshot.database)
+        hint.read(references, expected_revisions)
+    return hint.flags, {reference: hint.connections[reference] for reference in references if reference in hint.connections}
 
 
 # -- remember: the uncited-files notice ----------------------------------------
