@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, NotRequired, TypedDict
 
 from daecore.memory.name_state import FileNameMatch
+from daecore.request_deadline import ReadBudgetExceeded
 from daecore.server.reads.pagination import encode_cursor
 from daecore.storage.index.text_match import MatchSpan
 
@@ -258,3 +259,13 @@ def continuation_for(prefix: ExactPrefix | LinkPage) -> str | None:
 
 def within(position: Position, frontier: Position, order: str) -> bool:
     return position >= frontier if order == 'newest_first' else position <= frontier
+
+
+class IncompleteCount(Exception):
+    """The population cannot be counted whole, so nothing is counted; the message is the reason the reply gives."""
+
+
+def check_deadline(clock, deadline: float) -> None:
+    """Stop a count whose time has run out, by the clock the count was given."""
+    if clock() >= deadline:
+        raise ReadBudgetExceeded
