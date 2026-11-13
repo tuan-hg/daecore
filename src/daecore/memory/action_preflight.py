@@ -88,14 +88,23 @@ def _memory_given_as_correction(store: Any, reference: str) -> str | None:
         return (f'{memory_id} is a memory id. The latest change involving it deliberately readopted '
                 f'{latest[1].record_id}. Readoption is not a correction to undo; '
                 'use correct_memory to record a new change or retirement.')
-    if latest is None or latest[1].event_type is not MemoryEventType.SUPERSEDED:
-        return (f'{memory_id} is a memory id, not a correction id, and no correction in force last changed it; '
+    correction_id, effect = _correction_in_force(store, memory_id)
+    if correction_id is None:
+        return (f'{memory_id} is a memory id, not a correction id, and no correction in force changed it; '
                 'inspect it with include ["events"] for its history.')
-    event = latest[1]
-    correction_id = (event.metadata or {}).get('correction_id')
-    effect = 'retired it' if event.record_id == memory_id else 'made it the replacement'
     return (f'{memory_id} is a memory id, not a correction id. Correction {correction_id} {effect}; '
             f'pass correction_id {correction_id} to undo that correction.')
+
+
+def _correction_in_force(store: Any, memory_id: str) -> tuple[str | None, str]:
+    """The correction now in force on a memory: the one retiring it, else the newest that made it a
+    replacement. An undone correction is in force on nothing, whatever came after it."""
+    record = store.get(memory_id)
+    if record is not None and record.closed_by:
+        return record.closed_by, 'retired it'
+    relationships = store.database.correction_relationships(memory_id, newest=True, limit=64).rows
+    return next((row['correction_id'] for row in relationships
+                 if row['replacement'] == memory_id and row['correction_id']), None), 'made it the replacement'
 
 
 def _target_records(

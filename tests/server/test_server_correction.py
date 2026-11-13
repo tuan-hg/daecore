@@ -549,6 +549,30 @@ class RevertToolTests(_CorrectionToolCase):
         reverted = json.loads(_text(server_tools_correction.revert_correction(model='claude-test', correction_id=named)))
         assert reverted['outcome'] == 'reverted' and store.get(rec.id).is_current
 
+    def test_a_memory_id_names_the_correction_still_in_force_after_a_later_one_was_undone(self):
+        import re
+
+        store = self._fresh_store()
+        first = store.remember('The cache holds an hour.').record
+        made = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='it holds a day', new_content='The cache holds a day.',
+            **correction_arguments(first.id, 'The cache holds a day.'),
+        )))
+        middle = store.get(first.id).superseded_by
+        later = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='it holds a week', new_content='The cache holds a week.',
+            **correction_arguments(middle, 'The cache holds a week.'),
+        )))
+        undone = json.loads(_text(server_tools_correction.revert_correction(model='claude-test',
+                                                                          correction_id=later['correction_id'])))
+        assert undone['outcome'] == 'reverted' and store.get(middle).is_current
+
+        refused = json.loads(_text(server_tools_correction.revert_correction(model='claude-test',
+                                                                           correction_id=middle)))
+        assert 'made it the replacement' in refused['error']['message']
+        (named,) = set(re.findall(r'corr_[0-9a-f]+', refused['error']['message']))
+        assert named.startswith(made['correction_id'])
+
     def test_revert_unknown_correction_errors(self):
         result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=corr_ref('nope')))
         assert 'action_preflight.correction_missing' in result
