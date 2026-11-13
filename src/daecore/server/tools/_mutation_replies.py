@@ -1,5 +1,5 @@
-"""The replies the correction and annotation tools share: a finished or refused packet, a domain failure's
-reply, a preflight refusal, and the model declaration every mutation admits first."""
+"""The replies every memory-changing tool shares: a finished or refused packet, a domain failure's reply, a
+preflight refusal, and the model declaration every mutation admits first."""
 from __future__ import annotations
 
 from daecore.memory.correction import CorrectionTargetChangedError

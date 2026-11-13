@@ -13,10 +13,6 @@ from daecore.memory.correction import CorrectionError
 from daecore.memory.records.revisions import MemoryRevisionError
 
 # mcp is bound before tools is imported
-from daecore.server.attribution import (
-    InvalidModelDeclaration,
-    declared_model,
-)
 from daecore.server.lifecycle import get_context
 from daecore.server.mutations import mutation_author
 from daecore.server.packets import (
@@ -24,8 +20,6 @@ from daecore.server.packets import (
     PendingToolResult,
     RememberPacket,
     citations_packet,
-    exception_outcome,
-    failure_text,
     memory_neighbors,
     remember_packet,
 )
@@ -40,17 +34,14 @@ from daecore.server.tools._arguments import (
     Readopt,
 )
 from daecore.server.tools._evidence import corpus_citation_resolver
+from daecore.server.tools._mutation_replies import (
+    admit_model,
+    failed,
+    failed_from,
+    preflight_refusal,
+)
 
 logger = logging.getLogger(__name__)
-
-def _remember_failed(code: str, text: str, *, retryable: bool = False, retirement: dict | None = None):
-    """A refusal or failure in the same JSON package, with ``isError`` set."""
-    message = text.split(': ', 1)[1] if text.startswith(('ERROR: ', 'REFUSED ')) else text
-    return PendingToolResult(remember_packet(
-        outcome='refused' if text.startswith('REFUSED') else 'error', ok=False, code=code, error=message,
-        retryable=retryable, duration_ms=0, retirement=retirement,
-    ))
-
 
 @mcp_tool_guard('remember')
 def remember(
@@ -143,14 +134,13 @@ def remember(
     from daecore.time_utils import calendar as process_calendar
 
     calendar = process_calendar()
-    try:
-        declared = declared_model(model)
-    except InvalidModelDeclaration as exc:
-        return _remember_failed('invalid_model', f'REFUSED [invalid_model]: {exc}')
+    declared, refusal = admit_model(remember_packet, model)
+    if refusal is not None:
+        return refusal
     try:
         requested_citations = normalize_citation_inputs(None if citations is None else list(citations))
     except CitationError as exc:
-        return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
+        return failed(remember_packet, exc.code, str(exc))
     # Write provenance comes from the SAME per-request working directory the
     # transport stamps for recall. The daemon is a singleton serving concurrent
     # sessions from different checkouts; anything resolved outside this request
@@ -162,7 +152,7 @@ def remember(
     store = get_context().memory_store()
     prepared = prepare_memory_action(MemoryActionIntent.REMEMBER, store=store, content=content, author=author)
     if isinstance(prepared, MemoryActionRefusal):
-        return _remember_failed(prepared.code, prepared.as_text())
+        return preflight_refusal(remember_packet, prepared)
     assert prepared.content is not None
 
     try:
@@ -179,21 +169,17 @@ def remember(
             readopt=intent,
         )
     except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
-        if exception_outcome(exc) == 'error':
-            return _remember_failed(exc.code, f'ERROR: {failure_text(exc, calendar)}', retryable=exc.retryable)
-        return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {failure_text(exc, calendar)}',
-                                retirement=getattr(exc, 'retirement', None))
+        return failed_from(remember_packet, exc, retirement=getattr(exc, 'retirement', None))
     except MemoryRevisionError as exc:
-        return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
+        return failed(remember_packet, exc.code, str(exc))
     except CorrectionError as exc:
-        code = getattr(exc, 'code', 'readoption_ineligible')
-        return _remember_failed(code, f'REFUSED [{code}]: {exc}')
+        return failed(remember_packet, getattr(exc, 'code', 'readoption_ineligible'), str(exc))
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (MemoryStoreWriteError, OSError) as e:
-        return _remember_failed('write_not_persisted', f"ERROR: memory write was not persisted: {e}")
+        return failed(remember_packet, 'write_not_persisted', f'memory write was not persisted: {e}', refused=False)
     except (TypeError, ValueError) as e:
-        return _remember_failed('invalid_request', f"REFUSED [invalid_request]: {e}")
+        return failed(remember_packet, 'invalid_request', str(e))
     # A writer that breaks its own contract is Daecore's failure, never the request's.
     if not isinstance(outcome, RememberWriteResult):
         raise TypeError("the memory writer did not return a typed result")
@@ -247,13 +233,6 @@ def _remember_result(outcome, *, calendar, notices=()):
         citations_revision=citations_revision_for(stored) if stored.is_owned else None,
         adoption_event_id=outcome.adoption_event_id,
         notices=notices, neighbors=memory_neighbors(outcome.neighbors, outcome.neighbor_closeness, calendar=calendar),
-    ))
-
-
-def _citations_failed(code: str, message: str, *, refused: bool = True, retryable: bool = False):
-    return PendingToolResult(citations_packet(
-        outcome='refused' if refused else 'error', ok=False, code=code, error=message,
-        retryable=retryable, duration_ms=0,
     ))
 
 
@@ -338,27 +317,24 @@ def update_citations(
     )
     from daecore.memory.reference import resolve_record_reference
     from daecore.memory.store import MemoryStoreWriteError
-    from daecore.time_utils import calendar as process_calendar
-
     if not isinstance(id, str) or not id.strip():
-        return _citations_failed('invalid_request', 'id must be a non-empty memory id.')
+        return failed(citations_packet, 'invalid_request', 'id must be a non-empty memory id.')
     try:
         parsed = require_kind(id.strip(), EvidenceKind.MEMORY, operation='update_citations')
         memory_id = parsed.text if parsed.is_canonical else resolve_record_reference(
             get_context().memory_store(), parsed.text, expected=EvidenceKind.MEMORY, operation='update_citations',
         )
     except EvidenceIdentityError as exc:
-        return _citations_failed('invalid_request', f'id: {exc}')
+        return failed(citations_packet, 'invalid_request', f'id: {exc}')
     if not isinstance(citations_revision, str) or not citations_revision.strip():
-        return _citations_failed('invalid_request', 'citations_revision must be the current token.')
-    try:
-        declared = declared_model(model)
-    except InvalidModelDeclaration as exc:
-        return _citations_failed('invalid_model', str(exc))
+        return failed(citations_packet, 'invalid_request', 'citations_revision must be the current token.')
+    declared, refusal = admit_model(citations_packet, model)
+    if refusal is not None:
+        return refusal
     try:
         additions = normalize_citation_inputs(add, field='add')
     except CitationError as exc:
-        return _citations_failed(exc.code, str(exc))
+        return failed(citations_packet, exc.code, str(exc))
     removals: list[str] = []
     for index, edge in enumerate(remove or []):
         try:
@@ -367,25 +343,24 @@ def update_citations(
             # response may name a citation the proven earlier change removed.
             removals.append(parsed.text)
         except EvidenceIdentityError as exc:
-            return _citations_failed('invalid_citation', f'remove[{index}]: {exc}')
+            return failed(citations_packet, 'invalid_citation', f'remove[{index}]: {exc}')
     replaced: list[str] = []
     for index, change in enumerate(edit or []):
         try:
             edge = change.get('edge_id') if isinstance(change, dict) else None
             replaced.append(require_kind(str(edge).strip(), EvidenceKind.EDGE, operation='update_citations').text)
         except EvidenceIdentityError as exc:
-            return _citations_failed('invalid_citation', f'edit[{index}].edge_id: {exc}')
+            return failed(citations_packet, 'invalid_citation', f'edit[{index}].edge_id: {exc}')
     try:
         # The new form of each edited citation is read exactly as an addition.
         changes = normalize_citation_inputs(
             [{key: value for key, value in change.items() if key != 'edge_id'} for change in edit or []], field='edit',
         )
     except CitationError as exc:
-        return _citations_failed(exc.code, str(exc))
+        return failed(citations_packet, exc.code, str(exc))
     if len(additions) + len(removals) + len(changes) > CITATION_DELTA_MAX:
-        return _citations_failed(
-            'citation_limit', f'at most {CITATION_DELTA_MAX} additions, removals and edits per request.',
-        )
+        return failed(citations_packet, 'citation_limit',
+                      f'at most {CITATION_DELTA_MAX} additions, removals and edits per request.')
     store = get_context().memory_store()
     try:
         result = store.update_citations(
@@ -395,15 +370,11 @@ def update_citations(
             author=mutation_author(ctx, declared),
         )
     except (CitationError, MemoryWriteTimeError) as exc:
-        return _citations_failed(exc.code, failure_text(exc, process_calendar()),
-                                 refused=exception_outcome(exc) == 'refused', retryable=exc.retryable)
+        return failed_from(citations_packet, exc)
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (MemoryStoreWriteError, OSError) as exc:
-        return PendingToolResult(citations_packet(
-            outcome='error', ok=False, code='write_not_persisted', error=str(exc),
-            duration_ms=0,
-        ))
+        return failed(citations_packet, 'write_not_persisted', str(exc), refused=False)
     return PendingToolResult(citations_packet(
         outcome=result['outcome'], duration_ms=0, memory_id=memory_id,
         memory_revision=result['memory_revision'],
