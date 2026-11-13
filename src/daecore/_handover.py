@@ -322,17 +322,11 @@ class Screen:
 
 # --- What to install, and where it can run --------------------------------------------------
 
-def release_version() -> str:
-    """This release's version, read from its own files without importing them."""
-    text = (Path(__file__).resolve().parent / '_version.py').read_text(encoding='utf-8')
-    found = re.search(r'''^__version__\s*=\s*['"]([^'"]+)['"]''', text, re.MULTILINE)
-    if found is None:
-        raise _Failed('this release does not name its version')
-    return found.group(1)
+def install_title(request: dict, release: str | None = None) -> str:
+    """The title an install opens with, which the new version's own screen continues.
 
-
-def install_title(request: dict, release: str) -> str:
-    """The title an install opens with, which the new version's own screen continues."""
+    It is the one place an install names the version it brings; its rows do not repeat it.
+    """
     if request.get('mode') == 'provision':
         return f'Setting up {request["home"]}'
     artifact = request.get('artifact') or {}
@@ -487,9 +481,8 @@ def _opening(screen: Screen, request: dict) -> None:
     """
     mode = request['mode']
     if mode == 'provision':
-        release = release_version()
-        screen.title(install_title(request, release))
-        screen.work(f'Installing {version(release)}')
+        screen.title(install_title(request))
+        screen.work('Installing')
     elif mode == 'recover':
         screen.work('Finishing the interrupted update')
     else:

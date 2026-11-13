@@ -54,11 +54,10 @@ _screen = _handover.Screen()
 @contextlib.contextmanager
 def _installing(request: dict):
     """One row for the whole install, under the title the new version's screen continues."""
-    shown = _handover.version(__version__)
     _screen.title(_handover.install_title(request, __version__))
-    _screen.work(f'Installing {shown}')
+    _screen.work('Installing')
     yield
-    _screen.done(f'Installed {shown}')
+    _screen.done('Installed')
 
 
 def reusable(target: Path, root: Path, version: str) -> bool:
@@ -421,7 +420,7 @@ def run(request: dict) -> int:
     try:
         return _run(request)
     except (InstallFailed, OSError, RuntimeError) as exc:
-        _screen.failed(f'Could not install {_handover.version(__version__)}', str(exc))
+        _screen.failed('Could not install Daecore', str(exc))
         return 1
     except KeyboardInterrupt:
         # Interrupted while building, before a runtime had the terminal; a runtime cancels for itself.

@@ -77,13 +77,13 @@ def test_the_copies_keep_the_terminal_packages_timing_frames_and_words():
 def test_the_title_and_a_settled_row_match_the_terminal_package(stream, frozen):
     screen = install.Screen(stream)
     screen.title('Updating to v0.3.1')
-    screen._step = ('Installing v0.3.1', frozen['now'])
+    screen._step = ('Installing', frozen['now'])
     frozen['now'] += 64.4
-    screen.done('Installed v0.3.1')
+    screen.done('Installed')
 
     expected = type(stream)()
     expected.write(capabilities.style('Updating to v0.3.1', 'bold', stream=expected) + '\n')
-    term.step('ok', 'Installed v0.3.1', elapsed='1m 04s', persistent=True, stream=expected)
+    term.step('ok', 'Installed', elapsed='1m 04s', persistent=True, stream=expected)
     assert stream.getvalue() == expected.getvalue()
 
 
@@ -261,6 +261,6 @@ def test_drawing_never_fails_the_install():
     # A console that vanished loses the words; the install carries on.
     screen = install.Screen(Broken(), errors=Broken())
     screen.title('Updating to v0.3.1')
-    screen.done('Installed v0.3.1')
+    screen.done('Installed')
     screen.failed('Could not install v0.3.1', 'no route')
     assert screen.titled

@@ -346,7 +346,7 @@ def lifecycle():
         flow.finish('complete', title='Workspace ready', detail='986 file chunks indexed')
 
 
-def _installed(title: str, shown: str = 'v0.3.0') -> None:
+def _installed(title: str) -> None:
     """The install code's screen once its work settled: the title the new version's screen continues."""
     import json
 
@@ -354,8 +354,8 @@ def _installed(title: str, shown: str = 'v0.3.0') -> None:
 
     screen = _handover.Screen()
     screen.title(title)
-    screen.work(f'Installing {shown}')
-    screen.done(f'Installed {shown}')
+    screen.work('Installing')
+    screen.done('Installed')
     term.continue_screen(json.dumps({'started': screen.started}))
 
 
@@ -371,7 +371,7 @@ def update():
     for disabled, rebuild in ((False, None), (True, None), (False, ('background', None)), (False, paused)):
         _installed(r'Updating from C:\Users\person\daecore')
         with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-            flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
+            flow.stage('preflight', 'Checking the new version', settled='New version verified')
             term.step('info', 'Verifying installation', stream=sys.stdout)
             render_receipt(UpdateReceipt('0.3.0', '0.3.0', '2m 40s', host_rc=0, restarted=not disabled,
                                          ok=True, source_refresh=True, remains_disabled=disabled,
@@ -385,7 +385,7 @@ def recovery():
 
     _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
+        flow.stage('preflight', 'Checking the new version', settled='New version verified')
         term.step('fail', 'Verifying the new version, models and stored data',
                   detail='the new version did not answer its health check', elapsed='12.4s')
         render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=True),
@@ -413,7 +413,7 @@ def failure():
         problem, remedy = custody_refusal(refusal)
     _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
+        flow.stage('preflight', 'Checking the new version', settled='New version verified')
         observe = model_preparation_observer(SimpleNamespace(embedder_model='example'), rerun='daecore update')
         with observe('embedder', 'example') as report:
             report(RolePrepareOutcome('embedder', 'failed', problem, refusal.path, remedy))
@@ -427,7 +427,7 @@ def refused():
 
     _installed(r'Updating from C:\Users\person\daecore')
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
+        flow.stage('preflight', 'Checking the new version', settled='New version verified')
         render_not_applied(SimpleNamespace(
             notes=(), detail='Daecore could not be paused safely: it did not confirm the pause and is accepting work again',
             repair='daecore disable, then daecore update'), flow=flow)
@@ -488,12 +488,12 @@ def live():
     screen.work('Checking for updates')
     time.sleep(2.0)
     screen.title(r'Updating from C:\Users\person\daecore')
-    screen.work('Installing v0.3.0')
+    screen.work('Installing')
     time.sleep(3.0)
-    screen.done('Installed v0.3.0')
+    screen.done('Installed')
     term.continue_screen(json.dumps({'started': screen.started}))
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
-        flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
+        flow.stage('preflight', 'Checking the new version', settled='New version verified')
         time.sleep(1.5)
         for label in ('Saving the previous index for recovery',
                       'Verifying hardware and preparing acceleration support',
@@ -531,12 +531,12 @@ def install_ends():
 
     failed = _handover.Screen()
     failed.title('Updating to v0.3.1')
-    failed.work('Installing v0.3.1')
-    failed.failed('Could not install v0.3.1', 'package installation failed (exit 2)\n'
+    failed.work('Installing')
+    failed.failed('Could not install Daecore', 'package installation failed (exit 2)\n'
                   'error: Failed to fetch: https://pypi.org/simple/onnxruntime/')
     stopped = _handover.Screen()
     stopped.title('Updating to v0.3.1')
-    stopped.work('Installing v0.3.1')
+    stopped.work('Installing')
     stopped.cancelled('nothing changed')
     with mock.patch.object(_handover, 'this_platform', lambda: ('aarch64-pc-windows-msvc', 'Windows on Arm')):
         _handover.Screen().problem(*_handover.platform_refusal())

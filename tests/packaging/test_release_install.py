@@ -817,8 +817,7 @@ def test_an_install_settles_as_one_row_under_its_title(handed, from_source, monk
     _hold_the_install_lock(monkeypatch, handed.request['staging'])
     monkeypatch.setattr(release_install, 'installed_runtime', lambda _home: (handed.home / 'daecore-old', '1'))
     assert release_install.run({**handed.request, 'mode': 'update'}) == 0
-    shown = re.escape(release_install.__version__)
-    assert re.fullmatch(rf'Updating from {re.escape(str(from_source.tree))}\n  Installed v{shown} (·|-) \d+\.\ds\n',
+    assert re.fullmatch(rf'Updating from {re.escape(str(from_source.tree))}\n  Installed (·|-) \d+\.\ds\n',
                         capsys.readouterr().out), 'one title, and one row for the build and the install'
 
 
@@ -853,6 +852,6 @@ def test_a_failed_install_under_its_title_ends_with_a_verdict(handed, from_sourc
     monkeypatch.setattr(source_build, 'build_wheels', fail)
     assert release_install.run({**handed.request, 'mode': 'update'}) == 1
     err = capsys.readouterr().err
-    assert f'Could not install v{release_install.__version__}\n    package installation failed (exit 2)\n' in err
+    assert 'Could not install Daecore\n    package installation failed (exit 2)\n' in err
     assert '\n    error: no route to the index\n' in err
     assert re.search(r'\n(✗|x) Failed (·|-) ', err), 'the title opened a screen, so a verdict closes it'

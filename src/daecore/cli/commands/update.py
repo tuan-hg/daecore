@@ -519,14 +519,10 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
 
     t_start = time.monotonic()
     if flow is not None:
-        # One work row stands for preparing, installing and verifying: it
-        # settles once the receipt confirms success, under the verdict's time.
-        flow.stage(
-            'preflight',
-            'Preparing the update',
-            detail='checking the new version before switching',
-            settled='New version installed and verified',
-        )
+        # The install screen above already settled the install. One work row stands for
+        # checking the new version and switching to it: it settles once the receipt
+        # confirms success, under the verdict's time.
+        flow.stage('preflight', 'Checking the new version', settled='New version verified')
     plan = resolved.plan
     core: package_build.CompiledCore | None = None
     if resolved.source_hash is not None:
@@ -576,8 +572,7 @@ def _prepare_update(args, resolved: _UpdateResolution, flow) -> _PreparedUpdate 
 
     term.step(
         'info',
-        f'Installing Daecore {term.version(display_target_version)}',
-        detail='preparing and checking the new copy before switching',
+        'Checking the new version',
         stream=sys.stdout,
     )
 

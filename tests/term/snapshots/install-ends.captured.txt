@@ -1,5 +1,5 @@
 Updating to v0.3.1
-  ✗ Could not install v0.3.1
+  ✗ Could not install Daecore
     package installation failed (exit 2)
     error: Failed to fetch: https://pypi.org/simple/onnxruntime/
 

@@ -1,5 +1,5 @@
 Setting up C:\Users\person\.daecore
-  Installed v0.3.0 · <t>
+  Installed · <t>
 
   ⠀⠀⠀⠀⣠⣾⣷⣄⠀⠀⠀⠀
   ⠀⠀⣠⣾⡿⠛⠛⢿⣷⣄⠀⠀

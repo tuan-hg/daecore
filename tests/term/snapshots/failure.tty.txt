@@ -1,5 +1,5 @@
 Updating from C:\Users\person\daecore
-  Installed v0.3.0 · <t>
+  Installed · <t>
   ✗ Preparing embedding model · <t>
     Another account can change files in Daecore's model folder
     C:/Users/person/.daecore/models/managed

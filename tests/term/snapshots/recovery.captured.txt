@@ -1,5 +1,5 @@
 Updating from C:\Users\person\daecore
-  Installed v0.3.0 · <t>
+  Installed · <t>
   ✗ Verifying the new version, models and stored data · <t> — the new version did not answer its health check
 
 ✗ Update failed · <t>
