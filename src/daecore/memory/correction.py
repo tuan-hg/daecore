@@ -686,7 +686,7 @@ def supersede_record(
 
     winner = replacement.record if replacement is not None else None
     if winner is not None and winner.id == target_id:
-        raise CorrectionError('a record cannot supersede itself')
+        raise CorrectionError('a memory cannot replace itself')
     if request.citations and winner is None:
         raise CorrectionError('a retire has no replacement body to cite from')
 

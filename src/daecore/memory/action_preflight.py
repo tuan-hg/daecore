@@ -279,7 +279,7 @@ def prepare_memory_action(
             return _refuse(
                 intent,
                 "action_preflight.correction_missing",
-                f"no supersession found for correction {normalized_correction_id!r}.",
+                f"no correction {normalized_correction_id!r} was found.",
             )
         if any(event.event_type == MemoryEventType.CORRECTION_REVERTED for event in history):
             return _refuse(

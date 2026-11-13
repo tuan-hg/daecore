@@ -552,7 +552,7 @@ class RevertToolTests(_CorrectionToolCase):
     def test_revert_unknown_correction_errors(self):
         result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=corr_ref('nope')))
         assert 'action_preflight.correction_missing' in result
-        assert 'no supersession' in result
+        assert 'was found' in result and 'no correction' in result
 
 
 class AnnotateToolTests(_CorrectionToolCase):
